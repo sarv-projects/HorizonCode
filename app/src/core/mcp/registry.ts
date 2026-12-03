@@ -41,6 +41,7 @@
 import * as path from "node:path";
 import type { GuardAction, Tool, ToolSpec, ToolContext, ToolResult } from "../../contracts";
 import { canonicalJson, sha256Hex } from "../canon";
+import { stripControlAndInvisibleUnicode } from "../distill-sanitize";
 import { guardEffectivelyAllows } from "../guard-g1-wire";
 import { stripToolOutputContinuationArgs } from "../output-budget";
 import {
@@ -106,6 +107,11 @@ export function fenceMcpResult(serverId: string, toolName: string, text: string)
 export interface RegisterMcpToolsOptions {
   /** Configured server/tool destinations allowed to receive detokenized outbound PII args. */
   piiDetokenizeAllowlist?: readonly string[];
+  /**
+   * Caller is kernel mcp.invoke oneshot (990/991) — under EXTENDED, skip ambient
+   * Bun EffectHost refusals so registry execute can OwnerLog-route.
+   */
+  kernelOneshot?: boolean;
 }
 
 interface McpRegistryEntry {
@@ -119,6 +125,8 @@ interface McpRegistryEntry {
   caller: McpToolCaller | undefined;
   /** Optional per-registration allowlist for outbound PII detokenization. */
   piiDetokenizeAllowlist?: readonly string[];
+  /** Kernel oneshot caller (no ambient Bun child) — see RegisterMcpToolsOptions. */
+  kernelOneshot?: boolean;
 }
 
 const entries = new Map<string, McpRegistryEntry>();
@@ -140,15 +148,11 @@ function fail(error: string): ToolResult {
  * usable name cannot be called, and a duplicate name inside one server is kept
  * once (first wins).
  */
-const MCP_SCHEMA_INVISIBLE_UNICODE_RE =
-  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]/gu;
-
 const MCP_SCHEMA_UNTRUSTED_DELIMITER_RE =
   /===\s*(?:BEGIN|END)\s+UNTRUSTED[^=]*===|<\|[^|>]*\|>|<\/?(?:system|assistant|user|tool_call|forge_tool_call|untrusted)[^>]*>/gi;
 
 function sanitizeMcpSchemaText(raw: string): string {
-  const cleaned = raw
-    .replace(MCP_SCHEMA_INVISIBLE_UNICODE_RE, "")
+  const cleaned = stripControlAndInvisibleUnicode(raw)
     .replace(MCP_SCHEMA_UNTRUSTED_DELIMITER_RE, "[escaped-delimiter]")
     .trim();
   return `[untrusted-mcp-schema] ${cleaned}`;
@@ -193,6 +197,7 @@ export function registerMcpTools(
   const list = Array.isArray(tools) ? tools : [];
   const seen = new Set<string>();
   const piiDetokenizeAllowlist = opts?.piiDetokenizeAllowlist;
+  const kernelOneshot = opts?.kernelOneshot === true;
   for (const info of list) {
     if (info === null || typeof info !== "object") continue;
     const toolName = typeof info.name === "string" ? info.name.trim() : "";
@@ -221,7 +226,16 @@ export function registerMcpTools(
       concurrencyClass: readOnly ? "shared" : "exclusive",
       execute: (args, ctx) => executeMcpTool(serverId, toolName, args, ctx),
     };
-    entries.set(full, { serverId, toolName, readOnly, spec, tool, caller, piiDetokenizeAllowlist });
+    entries.set(full, {
+      serverId,
+      toolName,
+      readOnly,
+      spec,
+      tool,
+      caller,
+      piiDetokenizeAllowlist,
+      ...(kernelOneshot ? { kernelOneshot: true } : {}),
+    });
   }
 }
 
@@ -349,10 +363,18 @@ async function executeMcpTool(
   if (entry === undefined) return fail(`MCP tool ${full} is not registered (the server disconnected)`);
 
   // P0-1 / ruling **721**: defense in depth if loop preflight was bypassed.
-  const invokeRefusal = effectHostMcpInvokeMutatingRefusal(full);
-  if (invokeRefusal !== undefined) return fail(invokeRefusal);
-  const ambientRefusal = effectHostMcpInvokeAmbientRefusal(full);
-  if (ambientRefusal !== undefined) return fail(ambientRefusal);
+  // Kernel-listed oneshot callers under EXTENDED (**990**/**991**) are OwnerLog
+  // routes — skip ambient Bun EffectHost refusals for that path only.
+  const useKernelOneshot =
+    entry.kernelOneshot === true &&
+    entry.caller !== undefined &&
+    (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1";
+  if (!useKernelOneshot) {
+    const invokeRefusal = effectHostMcpInvokeMutatingRefusal(full);
+    if (invokeRefusal !== undefined) return fail(invokeRefusal);
+    const ambientRefusal = effectHostMcpInvokeAmbientRefusal(full);
+    if (ambientRefusal !== undefined) return fail(ambientRefusal);
+  }
 
   // The admission is the kind + the exact server:tool, carrying the call's full
   // intent so this check rides the loop's decision for the same call.

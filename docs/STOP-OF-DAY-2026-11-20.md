@@ -2,13 +2,13 @@
 
 > **Goal: NOT COMPLETE.** LICENSE deferred ([`LICENSE-STATUS.md`](LICENSE-STATUS.md)). Never claim shell-net egress **`enforced`**. Nothing is **RELEASED**.
 >
-> **Authoritative status:** [`28-implementation-status.md`](28-implementation-status.md) §3 through ruling **970**. Live queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Progress: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md). Build/test: [`33-handoff.md`](33-handoff.md). Snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). Deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md). Competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md).
+> **Authoritative status:** [`28-implementation-status.md`](28-implementation-status.md) §3 through ruling **983**. Live queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Progress: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md). Build/test: [`33-handoff.md`](33-handoff.md). Snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). Deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md). Competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md).
 >
 > **Recheck:** inventory through **735** + honesty **736** + viability **737** + follow-up **738** (ruling-ID cites, GOAL dedupe, steal-list spend alignment) + docs-consistency **739** (P1/P2 closure) + authority hardening & stability **740** + G1 wire projection & TUI chat bar validation & 8/8 gates **741** + smart key detection & interactive /model & auth diagnostics **742** + Three-Layer Termination Gate & First-Time Auth Wizard & R170 settle **743** + interactive TTY model picker & command palette & prefix autocomplete & prompt queue combiner & goal driver **744**.
 
 ## Session outcome
 
-Finish-all /goal work resumed. Inventory through **735**; honesty **736**; competitive viability **737**; follow-up **738** (mis-cites + GOAL dedupe + steal/F-4 honesty); docs-consistency **739** (OOO note, **9b**, steal C-12/H-7, FULL counts, deep-audit consolidation); authority hardening & test stability **740**; G1 wire projection parity, interactive TUI PTY validation, and all-8-gates clean pass **741**; smart key detection, interactive /model catalog selector, fuzzy resolver, and actionable auth error diagnostics **742** + Three-Layer Termination Gate & First-Time Auth Wizard & R170 settle **743** + interactive TTY model picker & command palette & prefix autocomplete & prompt queue combiner & goal driver **744**. Gates **8/8** passed (all 8 gates green: rust-kernel-suite, kernel-selftest, ts-typecheck, ts-suite, e2e-headless-smoke, e2e-budget-rail, e2e-usage-error, startup-latency) — gates-green ≠ release / ≠ P0 closed.
+Finish-all /goal work resumed. Inventory through **735**; honesty **736**; competitive viability **737**; follow-up **738** (mis-cites + GOAL dedupe + steal/F-4 honesty); docs-consistency **739** (OOO note, **9b**, steal C-12/H-7, FULL counts, deep-audit consolidation); authority hardening & test stability **740**; G1 wire projection parity, interactive TUI PTY validation, and all-8-gates clean pass **741**; smart key detection, interactive /model catalog selector, fuzzy resolver, and actionable auth error diagnostics **742** + Three-Layer Termination Gate & First-Time Auth Wizard & R170 settle **743** + interactive TTY model picker & command palette & prefix autocomplete & prompt queue combiner & goal driver **744**. Gates historically **8/8** at this stop-of-day; later **9/9** (2026-11-25, includes `ruling-ceiling`) — prefer GOAL/`28` header. Gates-green ≠ release / ≠ P0 closed.
 
 ---
 
@@ -71,7 +71,7 @@ Gates alone do **not** ship. Until the owner lowers the bar, this is the release
 |---:|---|---|---|
 | **P0-1** | Universal EffectHost | **PARTIAL** | Ambient Bun under `=default`; shape-ineligible write/edit Bun under non-require; hooks/MCP not OwnerLog-admitted; kernel `mcp.invoke` OwnerLog route OPEN; first-hit fuzz Bun-only under require |
 | **P0-2** | Full postimage / Rust observe | **PARTIAL** | Arbitrary shell FS/net observe; deleted-byte reconstruction; deep universal nested observe |
-| **P0-3** | Full R170 | **PARTIAL** | Kernel-owned Bun/SQLite/MCP/hooks barrier; alias-race TOCTOU; UNKNOWN beyond prepare-only / abandon / write+edit+delete observe-settle; shell/`fs.batch`/`fs.rename` observe-settle OPEN |
+| **P0-3** | Full R170 | **PARTIAL** | Kernel-owned Bun/SQLite/MCP/hooks barrier; alias-race TOCTOU; UNKNOWN beyond prepare-only / abandon / write+edit+delete observe-settle; rename/batch/shell observe-settle landed partial (**749**/**750**/**766**/**771**/**777** — not full mandatory barrier) |
 | **P0-4** | Product routed egress | **PARTIAL** | WSL/CAP/TLS MITM product E2E; **never** claim shell-net **`enforced`** |
 
 ### 2.2 Wave-0 / trust — OPEN / PARTIAL / DEFERRED
@@ -79,7 +79,7 @@ Gates alone do **not** ship. Until the owner lowers the bar, this is the release
 | Item | Status | Residual |
 |---|---|---|
 | **R172** | **PARTIAL** | Human issuer principal; standalone unbound parity; universal cross-process verify lock |
-| **G1** | **PARTIAL** | Remove frozen `decision:"allow"` from `contracts.ts` (breaking V2); untrusted-path default-on |
+| **G1** | **PARTIAL** | Wave B / §Z Z-P0-6 removed frozen `decision:"allow"` from `GuardDecisionValue`; residual: untrusted-path default-on + legacy raw lease/grant |
 | **Human approval principal** | **PARTIAL** | Cryptographic human identity; kernel-bound UI attestation; policy-allow internal mint stamps |
 | **H-29 / H-30 / CB-6** | **PARTIAL** | Windows `--socket` / SO_PEERCRED detach; hot-swap without orphan teardown |
 | **H-31** | **PARTIAL** | Intermediate-component / non-Linux TOCTOU beyond **734** |
@@ -106,7 +106,7 @@ Gates alone do **not** ship. Until the owner lowers the bar, this is the release
 | **C-11** | PARTIAL | Empirical difficulty-corpus calibration |
 | **C-12** | PARTIAL | Windows parent-walk prove; full R170 / live D-6 over pipe |
 | **C-13** | PARTIAL | Kernel-owned R170 (not SQLite fence alone) |
-| **D-3** | PARTIAL | Monotonic sleep-wake re-anchor tested (**881**); Windows births |
+| **D-3** | PARTIAL | Monotonic sleep-wake re-anchor tested (**881**); adopt into `verifyIdentity` still OPEN (FULL §C); Windows births |
 | **F-4** | PARTIAL | Live invoice truth (+ shell-net egress) |
 | **G-1** | PARTIAL | Live-provider cost capture / invoice reconciliation |
 | **G-9** | PARTIAL | Full external if-bench corpus |
@@ -136,7 +136,7 @@ Gates alone do **not** ship. Until the owner lowers the bar, this is the release
 
 | Item | Note |
 |---|---|
-| Gates | `ops/gates.sh` **8/8** ≠ trust product / ≠ RELEASED |
+| Gates | Prefer GOAL/`28`: **9/9** (2026-11-25); this stop recorded **8/8** — gates ≠ trust product / ≠ RELEASED |
 | docs/24 §3.5 | 18 rows remain `declared-gap` in `ops/gate-catalogue.md` |
 | NOTICE / provenance | Release-grade NOTICE rows (`33-handoff` §6) still OPEN |
 | Never claim | Shell-net egress **`enforced`** |
@@ -159,7 +159,7 @@ Still separate from spend: harness-only secrets (J-1/J-3/J-4 official credential
 |---|---|---|
 | **Release bar** | Strict P0-1…4 done-bars vs lowered “honesty product” bar | **Yes** for calling v1 |
 | **LICENSE** | Choose SPDX / distribution terms | Deferred; needed for distribution |
-| **G1 breaking change** | Approve removing frozen `decision:"allow"` from `contracts.ts` | Needed for G1 done-bar |
+| **G1 residual** | Untrusted-path default-on + legacy raw lease/grant (frozen `"allow"` removed in Wave B) | G1 done-bar |
 | **Human crypto principal** | Scope / UX for real human attestation (not Bun fd-3) | Needed for human-principal done-bar |
 | **Live provider spend** | ~~Ask for keys / SKIP~~ → **GRANTED unlimited** (§3.1) | **Not blocking** |
 | **J-1 / J-3 / J-4** | Official harness credentials + OS proxy policy (if absent on host) | Needed for those §7 rows only |

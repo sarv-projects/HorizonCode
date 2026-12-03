@@ -6,6 +6,7 @@
 
 import type { SessionInfo } from "../core/session";
 import { bufferFromLines, type CellBuffer } from "./cellbuffer";
+import { loadSessionPreferences, sortSessionsWithPins } from "./session-preferences";
 import { sanitizeDisplay } from "./style";
 
 export type ResumePickerItem = SessionInfo & {
@@ -53,7 +54,8 @@ export function initialResumePickerState(
   search: ResumePickerSearch,
   limit = 40,
 ): ResumePickerState {
-  const items = search("", limit);
+  const pinned = loadSessionPreferences().pinned;
+  const items = pinned.length > 0 ? sortSessionsWithPins(search("", limit), pinned) : search("", limit);
   return { query: "", selectedIndex: items.length > 0 ? 0 : -1, scrollOffset: 0, items };
 }
 
@@ -63,7 +65,9 @@ export function resumePickerStateWithQuery(
   search: ResumePickerSearch,
   limit = 40,
 ): ResumePickerState {
-  const items = search(query, limit);
+  const pinned = loadSessionPreferences().pinned;
+  const raw = search(query, limit);
+  const items = pinned.length > 0 ? sortSessionsWithPins(raw, pinned) : raw;
   const selectedIndex = items.length > 0 ? 0 : -1;
   return { query, selectedIndex, scrollOffset: 0, items };
 }

@@ -149,9 +149,9 @@ if (!SCRIPT) {
       const ws = pool.make();
       const proc = startChat(ws);
 
-      proc.write("/model\n");
-      // the notice line (a bullet), not the banner's model line
-      expect(await waitFor(proc, "\u00b7 model mock-1")).toBe(true);
+      // Bare `/model` opens the interactive picker on a TTY; `--list` stays a notice.
+      proc.write("/model --list\n");
+      expect(await waitFor(proc, "model mock-1")).toBe(true);
       expect(await waitForPrompt(proc)).toBe(true);
 
       proc.write("/models\n");
@@ -176,7 +176,7 @@ if (!SCRIPT) {
       // the tool list names real tools and stays in order
       expect(out).toMatch(/tools \(\d+ registered\): [\s\S]*glob/);
       expect(out).toMatch(/tools \(\d+ registered\): [\s\S]*shell/);
-      expect(out.indexOf("\u00b7 model mock-1")).toBeLessThan(out.indexOf("tools ("));
+      expect(out.indexOf("model mock-1")).toBeLessThan(out.indexOf("tools ("));
       expect(out.indexOf("tools (")).toBeLessThan(out.indexOf("unknown command /nope"));
     },
     PTY_TIMEOUT_MS + 5_000,
@@ -384,8 +384,11 @@ if (SCRIPT) {
       const proc = startChat(ws, { NO_COLOR: "", FORCE_COLOR: "1", LANG: "en_US.UTF-8" });
       proc.write("/theme mono\n");
       expect(await waitFor(proc, "theme: mono")).toBe(true);
+      // Bare `/theme` opens the interactive theme picker; Esc returns to the prompt.
       proc.write("/theme\n");
-      expect(await waitFor(proc, "theme: mono, colour level")).toBe(true);
+      expect(await waitFor(proc, "Select Theme")).toBe(true);
+      proc.write("\u001b"); // Esc — revert / dismiss picker
+      expect(await waitForPrompt(proc)).toBe(true);
       proc.write("\u0004");
       const run = await proc.done;
       expect(run.code).toBe(0);

@@ -79,7 +79,8 @@ describe("Track 5 P1-12: eval-run --ratchet-auto exit code", () => {
     expect(code).toBe(1);
     const logText = readFileSync(decisionLogPath, "utf8");
     expect(logText).toContain('"verdict":"revert"');
-  }, 15_000);
+    // Hang bound under parallel /mnt/c load — not a latency budget (see pty.test.ts).
+  }, 60_000);
 
   test("returns exit code 0 when ratchet-auto verdict is keep and all eval cases pass", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hz-eval-ratchet-keep-"));
@@ -150,5 +151,5 @@ describe("Track 5 P1-12: eval-run --ratchet-auto exit code", () => {
     expect(err).toEqual([]);
     expect(out.some((l) => l.includes("ratchet-auto: keep"))).toBe(true);
     expect(code).toBe(0);
-  }, 15_000);
+  }, 60_000);
 });

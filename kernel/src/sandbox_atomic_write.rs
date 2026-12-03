@@ -2,8 +2,10 @@
 //! (EffectHost `fs.write` / `fs.edit` / `fs.delete` / `fs.rename`).
 //!
 //! Fails closed when the destination parent is outside `sandbox_root`, when a sibling
-//! temp path would escape the root, or when temp and target are not on the same device
-//! (cross-device `rename` is not atomic).
+//! temp path would escape the root, or when `rename()` fails with `EXDEV` (cross-device
+//! rename is not atomic). We intentionally do NOT pre-check `st_dev` before `rename()`:
+//! on Linux overlayfs, a newly created upper-layer file can report a different `st_dev`
+//! than its parent directory even though `rename()` succeeds atomically on the same mount.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -14,7 +16,7 @@ use crate::jsonl_append;
 use crate::sandbox_path_verify;
 
 #[cfg(unix)]
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 
 fn random_suffix() -> String {
     format!(
@@ -36,16 +38,22 @@ fn temp_path_beside(target: &Path) -> PathBuf {
     parent.join(format!(".{base}.hz-tmp-{suffix}", suffix = random_suffix()))
 }
 
-#[cfg(unix)]
-fn same_device(a: &Path, b: &Path) -> Result<bool, String> {
-    let meta_a = fs::metadata(a).map_err(|e| format!("cannot stat {}: {e}", a.display()))?;
-    let meta_b = fs::metadata(b).map_err(|e| format!("cannot stat {}: {e}", b.display()))?;
-    Ok(meta_a.dev() == meta_b.dev())
-}
-
-#[cfg(not(unix))]
-fn same_device(_a: &Path, _b: &Path) -> Result<bool, String> {
-    Ok(true)
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        if err.raw_os_error() == Some(libc::EXDEV) {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_NOT_SAME_DEVICE (0x11 = 17)
+        if err.raw_os_error() == Some(17) {
+            return true;
+        }
+    }
+    let _ = err;
+    false
 }
 
 /// Replace `target` with `payload` using a sibling temp file + `rename` inside `sandbox_root`.
@@ -94,26 +102,17 @@ pub fn write_bytes_atomic_in_sandbox(
             .map_err(|e| format!("HZ_PRECONDITION_FAILED: atomic write temp fsync failed: {e}"))?;
     }
 
-    if !same_device(&tmp, parent)? {
-        let _ = fs::remove_file(&tmp);
-        return Err(
-            "HZ_PRECONDITION_FAILED: atomic write refused: temp and parent on different devices (cross-device rename)"
-                .to_string(),
-        );
-    }
-    if target.exists() && !same_device(&tmp, &target)? {
-        let _ = fs::remove_file(&tmp);
-        return Err(
-            "HZ_PRECONDITION_FAILED: atomic write refused: temp and target on different devices (cross-device rename)"
-                .to_string(),
-        );
-    }
-
     sandbox_path_verify::recheck_path_in_sandbox(sandbox_root, &target, Some(&target))?;
 
     fs::rename(&tmp, &target).map_err(|e| {
         let _ = fs::remove_file(&tmp);
-        format!("HZ_PRECONDITION_FAILED: atomic write rename failed: {e}")
+        if is_cross_device_error(&e) {
+            format!(
+                "HZ_PRECONDITION_FAILED: atomic write refused: cross-device rename (EXDEV): {e}"
+            )
+        } else {
+            format!("HZ_PRECONDITION_FAILED: atomic write rename failed: {e}")
+        }
     })?;
     jsonl_append::sync_jsonl_parent_dir_best_effort(&target);
     Ok(())
@@ -174,14 +173,13 @@ pub fn rename_file_in_sandbox(sandbox_root: &Path, from: &Path, to: &Path) -> Re
                 .to_string(),
         );
     }
-    if !same_device(from, parent)? {
-        return Err(
-            "HZ_PRECONDITION_FAILED: fs.rename refused: source and destination parent on different devices (cross-device rename)"
-                .to_string(),
-        );
-    }
-    fs::rename(from, to)
-        .map_err(|e| format!("HZ_PRECONDITION_FAILED: effect.execute fs.rename failed: {e}"))?;
+    fs::rename(from, to).map_err(|e| {
+        if is_cross_device_error(&e) {
+            format!("HZ_PRECONDITION_FAILED: fs.rename refused: cross-device rename (EXDEV): {e}")
+        } else {
+            format!("HZ_PRECONDITION_FAILED: effect.execute fs.rename failed: {e}")
+        }
+    })?;
     jsonl_append::sync_jsonl_parent_dir_best_effort(to);
     Ok(())
 }
@@ -293,5 +291,32 @@ mod tests {
         assert_eq!(fs::read(&secret).unwrap(), b"secret");
         let _ = fs::remove_dir_all(&sandbox);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn atomic_write_overwrites_existing_file_without_stdev_precheck() {
+        let sandbox = fresh_sandbox("overwrite");
+        let target = sandbox.join("existing.txt");
+        fs::write(&target, b"v1").unwrap();
+        write_bytes_atomic_in_sandbox(&sandbox, &target, b"v2-updated").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"v2-updated");
+        let entries: Vec<_> = fs::read_dir(&sandbox)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["existing.txt".to_string()]);
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn exdev_is_the_only_cross_device_signal() {
+        let exdev = std::io::Error::from_raw_os_error(libc::EXDEV);
+        let enoent = std::io::Error::from_raw_os_error(libc::ENOENT);
+        let eacces = std::io::Error::from_raw_os_error(libc::EACCES);
+        assert!(is_cross_device_error(&exdev));
+        assert!(!is_cross_device_error(&enoent));
+        assert!(!is_cross_device_error(&eacces));
     }
 }

@@ -340,6 +340,15 @@ export interface HookContextFragment {
   truncated: boolean;
 }
 
+/**
+ * P0-1 / ruling **984**: optional kernel `hook.exec` runner for hooks.json under
+ * EffectHost + EXTENDED. When present, ambient Bun `spawnOwned` is never used.
+ */
+export type KernelHookExec = (req: {
+  hook: LoadedHook;
+  inputLine: string;
+}) => Promise<{ kind: "ok"; stdout: string } | { kind: "failure"; error: string }>;
+
 /** The call context every hook run receives. */
 export interface HookContext {
   sessionId: string;
@@ -359,6 +368,8 @@ export interface HookContext {
    * keeps the historical behaviour: the hook runs.
    */
   admit?: (hook: HookSpawnRequest) => Promise<{ allow: boolean; reason?: string }>;
+  /** Kernel-routed hooks.json under EXTENDED (**984**); skips ambient Bun spawn. */
+  kernelExec?: KernelHookExec;
 }
 
 /** `postTool` adds the settled result; the excerpt is capped by this module. */
@@ -386,6 +397,8 @@ export interface LifecycleHookContext {
   onEvent?: (type: string, payload: unknown) => void;
   /** P0-1 (ruling 909): admit the hook process before it starts (see HookContext). */
   admit?: (hook: HookSpawnRequest) => Promise<{ allow: boolean; reason?: string }>;
+  /** Kernel-routed hooks.json under EXTENDED (**984**); skips ambient Bun spawn. */
+  kernelExec?: KernelHookExec;
 }
 
 /** The process a hook would start: what an admission decision is about. */
@@ -897,6 +910,7 @@ async function runHook(
   input: Record<string, unknown>,
   workspace: string,
   admit?: HookContext["admit"],
+  kernelExec?: KernelHookExec,
 ): Promise<{ kind: "ok"; output: Record<string, unknown> } | { kind: "failure"; error: string }> {
   // P0-1 (ruling 909): the hook PROCESS is a guarded spawn. An absent handler
   // keeps the historical behaviour; a handler that refuses stops the spawn
@@ -915,6 +929,23 @@ async function runHook(
       };
     }
   }
+
+  const inputLine = `${JSON.stringify(input)}\n`;
+
+  // P0-1 / ruling **984**: EffectHost + EXTENDED routes hooks.json via kernel
+  // hook.exec (with stdin). Ambient Bun spawnOwned must not run on this path.
+  if (kernelExec !== undefined) {
+    const routed = await kernelExec({ hook, inputLine });
+    if (routed.kind === "failure") return routed;
+    if (Buffer.byteLength(routed.stdout, "utf8") > MAX_STDOUT_BYTES) {
+      return {
+        kind: "failure",
+        error: `wrote more than ${MAX_STDOUT_BYTES} bytes to stdout (expected exactly one JSON line)`,
+      };
+    }
+    return parseHookOutput(routed.stdout);
+  }
+
   let proc: OwnedProc;
   try {
     ({ proc } = await spawnOwned([hook.command, ...hook.args], {
@@ -941,7 +972,7 @@ async function runHook(
 
   try {
     const writeError = await withDeadline(
-      writeInput(proc, `${JSON.stringify(input)}\n`),
+      writeInput(proc, inputLine),
       "the hook did not accept its input in time",
       hook.timeoutMs + KILL_GRACE_MS + 1_000,
     );
@@ -1003,7 +1034,7 @@ export async function runPreToolHooks(config: HooksConfig, ctx: HookContext): Pr
   }
   for (const hook of config.points.preTool) {
     if (!matchesTool(hook, ctx.tool)) continue;
-    const result = await runHook(hook, preToolInput(ctx), ctx.workspace, ctx.admit);
+    const result = await runHook(hook, preToolInput(ctx), ctx.workspace, ctx.admit, ctx.kernelExec);
     if (result.kind === "failure") {
       const reason = `hook_denied: ${hookLabel(hook)} failed (${hook.source}): ${result.error}`;
       emitEvent(ctx, "hook.failure", { tool: ctx.tool, hook: hookLabel(hook), error: result.error });
@@ -1105,7 +1136,7 @@ export async function runPostToolHooks(config: HooksConfig, ctx: PostToolHookCon
   }
   for (const hook of config.points.postTool) {
     if (!matchesTool(hook, ctx.tool)) continue;
-    const result = await runHook(hook, postToolInput(ctx), ctx.workspace, ctx.admit);
+    const result = await runHook(hook, postToolInput(ctx), ctx.workspace, ctx.admit, ctx.kernelExec);
     collectObservation("postTool", hook, result, ctx, { tool: ctx.tool }, fragments, "the tool result");
   }
   return fragments;
@@ -1140,7 +1171,7 @@ export async function runLifecycleHooks(config: HooksConfig, ctx: LifecycleHookC
     return fragments;
   }
   for (const hook of config.points[ctx.point]) {
-    const result = await runHook(hook, lifecycleInput(ctx), ctx.workspace, ctx.admit);
+    const result = await runHook(hook, lifecycleInput(ctx), ctx.workspace, ctx.admit, ctx.kernelExec);
     collectObservation(ctx.point, hook, result, ctx, { point: ctx.point }, fragments, "the lifecycle step");
   }
   return fragments;

@@ -159,6 +159,8 @@ test("an explicit accept-edits request is narrowed to read-only when the kernel 
 
 test("--allow-untrusted preserves the historical write-capable fallback", async () => {
   const { workspace } = kernellessWorkspace();
+  // EffectHost must stay off so the historical Bun fallback remains reachable.
+  setEnv({ HZ_EFFECT_HOST_KERNEL: "off" });
   const runtime = await createRuntime({ workspace, mock: true, allowUntrusted: true });
   try {
     expect(runtime.kernelMode).toBe("untrusted");
@@ -168,6 +170,18 @@ test("--allow-untrusted preserves the historical write-capable fallback", async 
     const write = await runTool(workspace, runtime.permissionMode(), oneCall("write", { path: target, content: "ok\n" }));
     expect(existsSync(target)).toBe(true);
     expect(write.asked).toHaveLength(0);
+  } finally {
+    await runtime.close();
+  }
+}, 60_000);
+
+test("EffectHost-on ignores --allow-untrusted and keeps untrusted read-only", async () => {
+  const { workspace } = kernellessWorkspace();
+  setEnv({ HZ_EFFECT_HOST_KERNEL: "default" });
+  const runtime = await createRuntime({ workspace, mock: true, allowUntrusted: true });
+  try {
+    expect(runtime.kernelMode).toBe("untrusted");
+    expect(runtime.permissionMode()).toBe("read-only");
   } finally {
     await runtime.close();
   }

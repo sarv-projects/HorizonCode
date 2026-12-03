@@ -109,15 +109,32 @@ describe("sync output and footer", () => {
   }
   test("footer ladder", () => {
     setColorEnabled(false);
-    const wide = strip(footerLine({ ...base, width: 100 }));
-    expect(wide).toContain("Reading math.ts\u2026 12s \u00b7 esc to cancel");
-    expect(wide.trimEnd().endsWith("1m51s \u21e331k")).toBe(true);
-    expect(strip(footerLine({ ...base, width: 70 }))).toContain("12s \u00b7 esc");
-    expect(strip(footerLine({ ...base, width: 70 }))).not.toContain("to cancel");
-    const mid = strip(footerLine({ ...base, width: 50 }));
-    expect(mid).not.toContain("12s");
-    expect(mid).toContain("1m51s");
-    expect(strip(footerLine({ ...base, width: 22 }))).toHaveLength(1);
-    expect(strip(footerLine({ ...base, verb: "Reading", more: 2, width: 100 }))).toContain("Reading + 2 more\u2026");
+    // reduceMotion() treats NO_COLOR as reduced-motion ("● LIVE"); pin off so
+    // the narrow ladder still collapses to the single spinner glyph.
+    const prevNoColor = process.env.NO_COLOR;
+    const prevReduced = process.env.REDUCED_MOTION;
+    const prevHzReduced = process.env.HZ_REDUCE_MOTION;
+    delete process.env.NO_COLOR;
+    delete process.env.REDUCED_MOTION;
+    delete process.env.HZ_REDUCE_MOTION;
+    try {
+      const wide = strip(footerLine({ ...base, width: 100 }));
+      expect(wide).toContain("Reading math.ts\u2026 12s \u00b7 esc to cancel");
+      expect(wide.trimEnd().endsWith("1m51s \u21e331k")).toBe(true);
+      expect(strip(footerLine({ ...base, width: 70 }))).toContain("12s \u00b7 esc");
+      expect(strip(footerLine({ ...base, width: 70 }))).not.toContain("to cancel");
+      const mid = strip(footerLine({ ...base, width: 50 }));
+      expect(mid).not.toContain("12s");
+      expect(mid).toContain("1m51s");
+      expect(strip(footerLine({ ...base, width: 22 }))).toHaveLength(1);
+      expect(strip(footerLine({ ...base, verb: "Reading", more: 2, width: 100 }))).toContain("Reading + 2 more\u2026");
+    } finally {
+      if (prevNoColor === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = prevNoColor;
+      if (prevReduced === undefined) delete process.env.REDUCED_MOTION;
+      else process.env.REDUCED_MOTION = prevReduced;
+      if (prevHzReduced === undefined) delete process.env.HZ_REDUCE_MOTION;
+      else process.env.HZ_REDUCE_MOTION = prevHzReduced;
+    }
   });
 });

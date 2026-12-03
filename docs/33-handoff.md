@@ -12,7 +12,7 @@
 
 ---
 
-> **2026-11-26 status sync — finish-all paused; Goal NOT COMPLETE:** Working tree through ruling **970** (`docs/28` §3; 2026-11-25 Waves 1-3 audit remediation + 9/9 gates passing in WSL; fresh-eyes release audit in [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md) §Z; deep audit [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md); competitive viability [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md)). Full done/left/owner-input/v1 inventory: [`STOP-OF-DAY-2026-11-20.md`](STOP-OF-DAY-2026-11-20.md). Snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). P0-1…4 done-bars still OPEN; never shell-net **`enforced`**; LICENSE deferred. **Owner live-spend grant:** unlimited usage / no holding back — run live residuals and fix rate-limits/errors in place (stop-of-day §3.1).
+> **2026-11-26 status sync — finish-all paused; Goal NOT COMPLETE:** Working tree through ruling **983** (`docs/28` §3; 2026-11-25 Waves 1-3 audit remediation + 9/9 gates passing in WSL; fresh-eyes release audit in [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md) §Z; deep audit [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md); competitive viability [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md)). Full done/left/owner-input/v1 inventory: [`STOP-OF-DAY-2026-11-20.md`](STOP-OF-DAY-2026-11-20.md). Snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). P0-1…4 done-bars still OPEN; never shell-net **`enforced`**; LICENSE deferred. **Owner live-spend grant:** unlimited usage / no holding back — run live residuals and fix rate-limits/errors in place (stop-of-day §3.1).
 
 > **2026-11-15 ruling 478 — R172 nested event-stream replay reduced, R172 still OPEN:** `receipt-nested-event-stream-replay.ts` walks nested child session JSONL streams from a verified parent event read (depth/cycle budgets; missing/broken child refusal) into the receipt inspector and `hzcode session verify` (exit 3). Complements **456** nested receipt-graph replay and **357** flat parent/child hash inspection. Does **not** complete authenticated issuer, `parentReceiptId` contracts, or keyed attestation. See [status §3](28-implementation-status.md) ruling **478**.
 >
@@ -133,7 +133,7 @@ Entry points:
 
 | File | Role |
 |---|---|
-| `main.rs` | NDJSON stdio server; also `--selftest` (25 checks) |
+| `main.rs` | NDJSON stdio server; also `--selftest` (40 checks) |
 | `protocol.rs` | Request dispatch (20 methods in `protocol.rs`; the TS `KERNEL_METHODS` in `contracts.ts` also has 20) |
 | `guard.rs` | Authority evaluation returning G1 decisions (`ask` with `leaseId` or `deny`; `"allow"` removed from `GuardDecisionValue` in Wave B), in-memory leases, structural deny on the kernel state directory (symlink-lexical), Ed25519 human-principal verification (`human_principal.rs`), consults `egress.rs` for `net.fetch` and `execpolicy.rs` for `shell.exec` |
 | `egress.rs` | Pure per-origin decider for `net.fetch` (admission only; no traffic is intercepted) |
@@ -211,7 +211,7 @@ The app finds the kernel via `HZ_KERNEL_BIN`, else `kernel/target/release/hz-ker
 cd app && bun run typecheck      # tsc --noEmit; expect 0 errors
 cd app && bun test               # expect 1792 pass / 8 skip / 0 fail (148 files) as root
 cd kernel && cargo test --locked # expect 49 + 50 passing (unit + integration)
-./kernel/target/release/hz-kernel --selftest --state-dir <fresh dir>   # SELFTEST OK (25 checks)
+./kernel/target/release/hz-kernel --selftest --state-dir <fresh dir>   # SELFTEST OK (40 checks)
 bash ops/gates.sh                # 8 gates, see 2.6
 ```
 

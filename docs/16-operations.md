@@ -165,7 +165,7 @@ Owner: `@horizoncode/observe` (OTel, logging, metrics, redaction — `_conventio
 
 | # | Rule | Test |
 |---|---|---|
-| **R-ops-34** | The export mode is one setting, `HZ_OTEL_EXPORT ∈ {off, local, otlp}` (default `local`). `local` writes traces to the local trace file (§2.5.1) and starts no exporter; `otlp` requires an explicitly configured endpoint. No implicit endpoint, no environment-variable pickup of a third-party collector. | `packages/observe/test/export-mode.test.ts` `[planned]`. |
+| **R-ops-34** | The export mode is one setting, `HZ_OTEL_EXPORT ∈ {off, local, otlp}` (planned / not implemented; default `local`). `local` writes traces to the local trace file (§2.5.1) and starts no exporter; `otlp` requires an explicitly configured endpoint. No implicit endpoint, no environment-variable pickup of a third-party collector. | `packages/observe/test/export-mode.test.ts` `[planned]`. |
 | **R-ops-35** | Recorded: span/event ids, timestamps, durations, capability IDs, effect classes, decision reason codes, receipt and artifact digests, token and cost counters, model/provider identifiers, git commit of the workspace. **Redacted by default**: prompt text, tool input/output bodies, file contents, environment variable values, header values, user home paths beyond the workspace root. Redacted values appear as `sha256:<digest>` plus a length, never as truncation of the raw value. | `gate:log-redaction` `[planned]`: canary secrets and canary prompt strings injected into a fixture session MUST NOT appear in traces, logs, a crash record or a support bundle. |
 | **R-ops-36** | OpenTelemetry attributes follow the GenAI semantic conventions for model calls (`gen_ai.*`) and carry `hz.*` attributes for `hz.capability.id`, `hz.effect.class`, `hz.decision.reason_code`, `hz.receipt.digest`, `hz.session.id`, `hz.step.id`. One step = one span tree rooted at `hz.step`; an effect is a child span that ends only at a terminal vocabulary word (RC-7). | `packages/observe/test/semconv.test.ts` `[planned]`; conformance fixture `packages/testing/fixtures/traces/genai-minimal.jsonl` `[planned]`. |
 | **R-ops-37** | Every span exported to OTLP MUST also be representable as a line of the local trace file (§4). The local file is the substrate; OTLP is a projection. A trace that cannot be written locally MUST NOT be exported. | `packages/observe/test/trace-roundtrip.test.ts` `[planned]`. |
@@ -355,7 +355,7 @@ Operations owns the commands, files and settings below. Anything not listed here
 | `~/.local/state/horizon/` | state root | ops | Traces, crash records, bench results, staging; name addition required in `_conventions.md` §1 (R-ops-74). |
 | `~/.config/horizon/support/` | output | ops | Default location for `hzcode support-bundle` output. |
 
-Environment settings owned here: `HZ_LOG` (R-ops-46), `HZ_OTEL_EXPORT` (R-ops-34), `HZ_OTLP_ENDPOINT` (only read when the mode is `otlp`), `HZ_UPDATE_CHANNEL`, `HZ_TELEMETRY` (must be an explicit `1`/`on`, never inferred, R-ops-40).
+Environment settings owned here: `HZ_LOG` (R-ops-46), `HZ_OTEL_EXPORT` (planned / not implemented; R-ops-34), `HZ_OTLP_ENDPOINT` (only read when the mode is `otlp`), `HZ_UPDATE_CHANNEL`, `HZ_TELEMETRY` (must be an explicit `1`/`on`, never inferred, R-ops-40).
 
 ### 3.3 What operations does *not* own
 
@@ -502,7 +502,7 @@ Operations exposes almost no capability surface, deliberately. The kernel is the
 | `hzcode doctor` | none | `UserAction` | Read-only; no network without `--online` (R-ops-42) |
 | `hzcode support-bundle` | none (host read) | `UserAction` | Reads only state/trace/log artifacts it owns; redaction applies (R-ops-43) |
 | `hzcode bench` | none (host run) | `UserAction` | Runs local fixtures; no network in the default suites (R-ops-28) |
-| OTLP export | `net.fetch` | operator setting | Only with `HZ_OTEL_EXPORT=otlp` and an explicit endpoint; one endpoint, allow-listed, never inferred (R-ops-34, R-ops-40) |
+| OTLP export | `net.fetch` | operator setting | Only with `HZ_OTEL_EXPORT=otlp` (planned / not implemented) and an explicit endpoint; one endpoint, allow-listed, never inferred (R-ops-34, R-ops-40) |
 | Cost dashboard collection | `net.fetch` | `ManagedRun`/server config | Opt-in; endpoint from managed policy or explicit config; payload restricted to counts/tokens/micros (R-ops-72) |
 
 Nothing in this table is reachable from a model batch. A session cannot update its own kernel, cannot change the OTEL endpoint, cannot raise telemetry consent, and cannot read the support bundle of another workspace. Those are properties of the authority split, not of prompt text.
@@ -757,7 +757,7 @@ Profile artifacts share the redaction classification of §2.5: metadata may be s
 | **R-ops-108** | The metrics catalog is **closed**. Every metric has exactly one definition, one unit and a declared cardinality cap (the maximum number of distinct label-value combinations the process will keep). A metric MUST NOT be emitted with labels outside its definition. When a cap is reached, the emitting side MUST collapse the excess dimension to `other` and increment `hz.metrics.cardinality.overflow{metric}` — silent label growth is a defect, not a feature. | `packages/observe/test/metrics-catalog.test.ts` `[planned]` diffs the registry against §14.1; `gate:event-catalogue-parity` covers the metric names. |
 | **R-ops-109** | Span attributes are bounded and typed. Model, provider, capability and outcome attributes are enumerated (R-ops-36); identifiers that are unbounded in principle (workspace paths, session ids, tool arguments) MUST be hashed or dropped. No attribute may exceed 256 characters; a longer value is truncated to a digest plus length, never silently stored in full. | `packages/observe/test/attribute-bounds.test.ts` `[planned]`. |
 | **R-ops-110** | Sampling defaults: the **local trace file is never sampled** (100 % of spans, bounded by retention — it is the substrate per R-ops-37); the OTLP exporter uses parent-based sampling at **10 %** by default with **error-forced 100 %** (any span whose `outcome` is `failed`, `denied`, `timeout`, `budget_exhausted` or `unknown` is exported regardless of ratio). The ratio is a managed/user policy value; tail-sampling is optional and MUST NOT be the only path by which an error span reaches an exporter. | `packages/observe/test/sampling.test.ts` `[planned]`; an error-forced fixture in `gate:log-redaction`'s harness. |
-| **R-ops-111** | The local dashboard is `hzcode observe dashboard` `[planned]`: it binds `127.0.0.1` by default, serves only local data (trace file plus read-only database projections), ships its assets in-repo (no CDN, no external font, no analytics), is read-only, and MUST warn loudly when asked to bind a non-loopback address. It MUST function with `HZ_OTEL_EXPORT=off`. | `packages/observe/test/dashboard-bind.test.ts` `[planned]`; an assets test that fails on any external URL in the bundle. |
+| **R-ops-111** | The local dashboard is `hzcode observe dashboard` `[planned]`: it binds `127.0.0.1` by default, serves only local data (trace file plus read-only database projections), ships its assets in-repo (no CDN, no external font, no analytics), is read-only, and MUST warn loudly when asked to bind a non-loopback address. It MUST function with `HZ_OTEL_EXPORT=off` (planned / not implemented). | `packages/observe/test/dashboard-bind.test.ts` `[planned]`; an assets test that fails on any external URL in the bundle. |
 | **R-ops-112** | Export configuration: endpoint and protocol (`otlp/grpc` default, `http/protobuf` supported), headers sourced from the secret vault (never from a plain config value), batch defaults (512 spans or 5 s, whichever first), timeout 10 s, retry with exponential backoff capped at 60 s and a bounded queue that drops oldest first while incrementing `hz.otel.dropped{reason}`. **Offline behaviour**: with no reachable endpoint the run continues normally, nothing blocks, and the exporter reports the condition once per interval — telemetry failure is never a run failure, and never a retry storm. | `packages/observe/test/exporter-offline.test.ts` `[planned]`; a queue-overflow fixture asserting drop-oldest and the counter. |
 
 ### 14.1 Metrics catalog
@@ -802,7 +802,7 @@ No span attribute carries prompt text, tool arguments, file paths or file conten
 
 | Setting | Default | Notes |
 |---|---|---|
-| `HZ_OTEL_EXPORT` | `local` | `off` suppresses file and exporter; `otlp` requires `HZ_OTLP_ENDPOINT` |
+| `HZ_OTEL_EXPORT` *(planned / not implemented)* | `local` | `off` suppresses file and exporter; `otlp` requires `HZ_OTLP_ENDPOINT` |
 | `HZ_OTLP_ENDPOINT` | unset | Must be explicit; never inferred from another tool's environment |
 | Protocol | `otlp/grpc` | `http/protobuf` opt-in |
 | Sampling ratio (OTLP) | 0.10 | Parent-based; error-forced 1.0 (R-ops-110) |

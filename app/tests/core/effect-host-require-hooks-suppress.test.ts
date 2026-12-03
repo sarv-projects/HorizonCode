@@ -51,11 +51,27 @@ describe("effectHostRequireSuppressHooks (rulings 651 + 666)", () => {
     }
   });
 
+  test("HZ_EFFECT_HOST_KERNEL_EXTENDED=1 does not re-enable ambient Bun hooks (976)", () => {
+    const snap = snapshotEnv();
+    try {
+      const ready = { state: "ready" as const, points: { preTool: [] }, sources: [] };
+      for (const mode of ["require", "default", "1"] as const) {
+        setEnv({ HZ_EFFECT_HOST_KERNEL: mode, HZ_EFFECT_HOST_KERNEL_EXTENDED: "1" });
+        const out = effectHostRequireSuppressHooks(ready);
+        expect(out.suppressed).toBe(true);
+        expect(out.hooks).toEqual({ state: "none" });
+      }
+    } finally {
+      restoreEnv(snap);
+    }
+  });
+
   test("notice matches mode", () => {
     const snap = snapshotEnv();
     try {
       setEnv({ HZ_EFFECT_HOST_KERNEL: "require" });
       expect(effectHostHooksSuppressedNotice()).toBe(EFFECT_HOST_KERNEL_REQUIRE_HOOKS_SUPPRESSED_NOTICE);
+      expect(effectHostHooksSuppressedNotice()).toContain("hooks.json");
       setEnv({ HZ_EFFECT_HOST_KERNEL: "default" });
       expect(effectHostHooksSuppressedNotice()).toBe(EFFECT_HOST_KERNEL_ON_HOOKS_SUPPRESSED_NOTICE);
       setEnv({ HZ_EFFECT_HOST_KERNEL: "1" });
@@ -77,7 +93,9 @@ beforeEach(() => {
   setEnv({
     HOME: home,
     HZ_EFFECT_HOST_KERNEL: "require",
+    HZ_EFFECT_HOST_KERNEL_EXTENDED: undefined,
   });
+  delete process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED;
 });
 
 afterEach(() => {

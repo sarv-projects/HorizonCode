@@ -240,10 +240,13 @@ describe("mcp client (stdio transport)", () => {
       expect(echo?.concurrencyClass).toBe("shared");
       expect(note?.concurrencyClass).toBe("exclusive");
       expect(slow?.concurrencyClass).toBe("exclusive");
-      // The parameters are the server's inputSchema, verbatim.
+      // Schema shape is preserved; description/title strings are fenced as
+      // untrusted MCP text (sanitizeMcpSchemaText) so delimiter injection fails closed.
       expect(echo?.parameters).toEqual({
         type: "object",
-        properties: { text: { type: "string", description: "the text to return" } },
+        properties: {
+          text: { type: "string", description: "[untrusted-mcp-schema] the text to return" },
+        },
         required: ["text"],
       });
       expect(mcpToolSpecs().map((spec) => spec.name)).toEqual([

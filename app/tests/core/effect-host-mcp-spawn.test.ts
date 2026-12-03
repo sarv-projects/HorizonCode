@@ -35,6 +35,20 @@ describe("effectHostMcpAmbientSpawnRefusal (ruling 702)", () => {
     }
   });
 
+  test("HZ_EFFECT_HOST_KERNEL_EXTENDED=1 does not re-enable ambient MCP spawn (977)", () => {
+    const snap = snapshotEnv();
+    try {
+      for (const mode of ["require", "default", "1"] as const) {
+        setEnv({ HZ_EFFECT_HOST_KERNEL: mode, HZ_EFFECT_HOST_KERNEL_EXTENDED: "1" });
+        const refusal = effectHostMcpAmbientSpawnRefusal("ext-server");
+        expect(refusal).toContain(EFFECT_HOST_KERNEL_MCP_SPAWN_REFUSED_NOTICE);
+        expect(refusal).toContain("ext-server");
+      }
+    } finally {
+      restoreEnv(snap);
+    }
+  });
+
   test("doctor names MCP spawn refuse under default", () => {
     const posture = effectHostDoctorPosture({ HZ_EFFECT_HOST_KERNEL: "default" });
     expect(posture.detail).toContain("702");

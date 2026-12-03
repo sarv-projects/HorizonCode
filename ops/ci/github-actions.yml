@@ -7,9 +7,12 @@
 #
 # The `gates` job installs the two toolchains and hands verification to
 # ops/gates.sh — the same entry point a developer runs locally. The
+# `container-overlayfs` job runs Rust kernel tests and `--selftest` inside an
+# `ubuntu:24.04` container to catch overlayfs EXDEV/rename regressions. The
 # `cross-platform` matrix verifies Rust kernel tests/builds, Bun typecheck,
-# and targeted CLI/eval/ops tests on macOS and Windows. No secrets and no
-# network beyond the toolchain/dev-type installs.
+# and targeted CLI/eval/ops tests on macOS and Windows. Kernel release builds
+# enable reproducible flags (CARGO_INCREMENTAL=0, --remap-path-prefix). No
+# secrets and no network beyond the toolchain/dev-type installs.
 
 name: ci
 
@@ -54,7 +57,44 @@ jobs:
       # kernel selftest, bun run typecheck, bun test, e2e smokes, latency, and
       # doc consistency in fail-fast order.
       - name: Run the gate suite
-        run: bash ops/gates.sh
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: RUSTFLAGS="--remap-path-prefix=$PWD=." bash ops/gates.sh
+
+  container-overlayfs:
+    name: container-overlayfs (ubuntu:24.04)
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:24.04
+    timeout-minutes: 45
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config
+
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test Rust kernel on container overlayfs
+        working-directory: kernel
+        run: cargo test --locked
+
+      - name: Build Rust kernel (release, reproducible)
+        working-directory: kernel
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked
+
+      - name: Run kernel selftest on container overlayfs
+        working-directory: kernel
+        run: |
+          STATE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STATE_DIR"' EXIT
+          ./target/release/hz-kernel --selftest --state-dir "$STATE_DIR"
 
   cross-platform:
     name: build-and-test (${{ matrix.os }})
@@ -80,7 +120,10 @@ jobs:
 
       - name: Build Rust kernel (release)
         working-directory: kernel
-        run: cargo build --release --locked
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked
 
       - name: Install the app's dev type definitions
         working-directory: app

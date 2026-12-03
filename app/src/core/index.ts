@@ -38,13 +38,17 @@ import type {
 } from "../contracts";
 import { EventTypes, newId, nowIso } from "../contracts";
 import { AdmissionQueue } from "./admission";
+import { resolveAnyProvider, resolveProviderPresetKey } from "./provider-presets";
 import {
   acceptInterjection,
+  formatInterjection,
   formatStrandedInterjections,
+  formatSystemInterruptSteer,
   INTERJECTION_BUFFER_CAP,
   InterjectionBuffer,
   type DrainedInterjection,
 } from "./interjection";
+import { drainSteering, enqueueSteering, pendingSteeringCount } from "./steering-drain";
 import { hydrateSavedGrants } from "./saved-allows";
 import { durableAutoMergeEnabled, durableTodosEnabled, maybeAutoMergeDurableOnBranchChange } from "./durable-todos";
 import { hydrateTodosFromDurable } from "../tools/todo";
@@ -59,7 +63,11 @@ import {
   applyEffectHostKernelSandboxDefault,
   applyEffectHostKernelTrustedDefault,
   applyEffectHostKernelTrustedRequire,
+  applyR170SqliteBarrierFromEffectHostRequire,
+  applyR172KeyedFromEffectHostRequire,
+  applyNoAmbientFallbackFromEffectHostRequire,
 } from "./effect-host-runtime";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { applyEngineeringBrainFromAutonomy } from "./engineering-viability";
 import { applyProductNetnsCapableDefault } from "./sandbox-netns-runtime";
 import { kernelEnforcesProcessSandbox } from "./sandbox-spawn";
@@ -148,6 +156,7 @@ import {
   appendMarkdownTranscriptEvent,
   markdownTranscriptCursor,
   markdownTranscriptEnabled,
+  markdownTranscriptStreamEnabled,
   markdownTranscriptPath,
   resumeMessagesFromMarkdownTranscript,
   syncMarkdownTranscript,
@@ -196,7 +205,7 @@ import { loadEffectLedger, WorkspaceEffectLedger } from "./effect-ledger";
 import { collectUnknownEffectRows, type UnknownEffectRow } from "./effect-unknown-list";
 import { mirrorEffectReconcileToKernel } from "./effect-kernel-reconcile";
 import { reconcileEffectsOnAttach } from "./effect-reconcile-attach";
-import { effectHostKernelRequireRefusal } from "./effect-host-posture";
+import { effectHostUiCliMutationRefusal } from "./effect-host-posture";
 import {
   applyReconcileBlockSpineDefault,
   effectReconcileBlockLatchView,
@@ -209,7 +218,7 @@ import {
 /** The runtime the TUI drives: the base contract plus the hooks it offers. */
 export interface HzRuntime extends Runtime {
   readonly workspace: string;
-  readonly config: HzConfig;
+  config: HzConfig;
   /** Register (or clear, with a non-function) this instance's approval handler. */
   setApprovalHandler(fn: ApprovalHandler): void;
   /** Register this instance's structured `ask_user` handler (TUI / client). */
@@ -219,6 +228,11 @@ export interface HzRuntime extends Runtime {
   /** Start a fresh session in this workspace and switch to it. */
   newSession(title?: string): HzRuntime;
   setModel(model: string): string;
+  /** Hot-swap the live provider & model in-process after /connect or /auth (zero restart). */
+  connectProvider(
+    provider: string,
+    opts?: { model?: string; envVar?: string; baseUrl?: string },
+  ): { provider: string; model: string };
   history(): ChatMsg[];
   sessions(): SessionInfo[];
   /**
@@ -278,6 +292,11 @@ export interface HzRuntime extends Runtime {
   setGoal?(statement: string, status?: "active" | "achieved" | "abandoned" | "blocked"): Promise<string>;
   /** Wave 0: current session goal statement, if any. */
   goalStatement?(): string | undefined;
+  /**
+   * P0-1 / **993**: refresh kernel-listed MCP tool schemas via oneshot listOnly
+   * (no ambient Bun; no live list_changed). Omitting `serverId` refreshes all.
+   */
+  refreshMcp?(serverId?: string): Promise<number>;
   /** T-12: drop the last reply and return the last user text to send again. */
   retryLast?(): string | undefined;
   /** T-12: the session title (for exports). */
@@ -325,7 +344,7 @@ class HzRuntimeImpl implements HzRuntime {
   readonly config: HzConfig;
   private readonly store: SessionStore;
   private readonly kernel: KernelClient;
-  private readonly provider: Provider;
+  private provider: Provider;
   private readonly leases: Lease[] = [];
   private session: SessionInfo;
   private currentModel: string;
@@ -581,7 +600,7 @@ class HzRuntimeImpl implements HzRuntime {
   /** A note from the kernel: shown now when a turn is running, else on the next one. */
   note(message: string): void {
     if (this.active) emit(this.active, { type: "notice", message });
-    else if (this.queued.length < 8) this.queued.push(message);
+    else if (this.queued.length < 32 && !this.queued.includes(message)) this.queued.push(message);
   }
 
   /** E-4: user-facing wording for the default-on continuous transcript. */
@@ -641,7 +660,7 @@ class HzRuntimeImpl implements HzRuntime {
    * Requires a prior successful `ensureTranscriptWriteAdmitted` (ruling 575).
    */
   private mirrorTranscript(): void {
-    if (!markdownTranscriptEnabled()) return;
+    if (!markdownTranscriptEnabled() || !markdownTranscriptStreamEnabled()) return;
     if (this.transcriptWriteAdmit !== "allow") return;
     const total = this.store.messageCount(this.session.id);
     const from = markdownTranscriptCursor(this.workspace, this.session.id, total);
@@ -675,6 +694,19 @@ class HzRuntimeImpl implements HzRuntime {
         this.note(`could not record a steered user message: ${errorMessage(err)}`);
       }
     }
+    try {
+      if (this.store.db && pendingSteeringCount(this.store.db, this.session.id) > 0) {
+        const durableRows = drainSteering(this.store.db, this.session.id);
+        for (const d of durableRows) {
+          const modelText =
+            d.framing === "interrupt" ? formatSystemInterruptSteer(d.text) : formatInterjection(d.text);
+          this.store.appendMessage(this.session.id, { role: "user", content: modelText });
+          emit(cb, { type: "interjection.admitted", text: d.text });
+        }
+      }
+    } catch (err) {
+      this.note(`could not drain durable steering queue: ${errorMessage(err)}`);
+    }
   }
 
   setApprovalHandler(fn: ApprovalHandler): void {
@@ -686,15 +718,16 @@ class HzRuntimeImpl implements HzRuntime {
   }
 
   /**
-   * UI/CLI mutations that bypass runTurn still obey the EffectHost gates.
-   * They have not been wired to kernel effect.execute; strict mode therefore
-   * refuses rather than silently running an ambient Bun mutation.
+   * UI/CLI mutations that bypass runTurn still obey the EffectHost gates
+   * (require + default/opt-in ambient refuse spine — release **971**).
+   * They have not been wired to kernel effect.execute; unrouted mutations
+   * therefore refuse rather than silently running ambient Bun.
    */
   private directMutationRefusal(tool: string, args: Record<string, unknown>): string | undefined {
     return (
       effectReconcileBlockRefusal(this.workspace, this.session.id, tool, args, this.effectHost) ??
       effectReconcileBlockObservePendingRefusal(this.workspace, tool, args, this.effectHost) ??
-      effectHostKernelRequireRefusal(tool, args, false)
+      effectHostUiCliMutationRefusal(tool, args)
     );
   }
 
@@ -817,10 +850,76 @@ class HzRuntimeImpl implements HzRuntime {
     return this;
   }
 
+  connectProvider(
+    provider: string,
+    opts?: { model?: string; envVar?: string; baseUrl?: string },
+  ): { provider: string; model: string } {
+    const raw = provider.trim().toLowerCase();
+    const preset = resolveAnyProvider(raw);
+    const adapterProvider =
+      preset !== undefined
+        ? preset.adapter === "openai-compatible"
+          ? "openai"
+          : preset.adapter
+        : raw === "openrouter" || raw === "groq"
+          ? "openai"
+          : raw;
+    const keyEnv =
+      opts?.envVar ??
+      preset?.envVar ??
+      (adapterProvider === "nvidia"
+        ? "NVIDIA_API_KEY"
+        : adapterProvider === "anthropic"
+          ? "ANTHROPIC_API_KEY"
+          : adapterProvider === "google"
+            ? "GEMINI_API_KEY"
+            : "OPENAI_API_KEY");
+    const liveKey =
+      adapterProvider === "ollama"
+        ? undefined
+        : process.env[keyEnv]?.trim() || (preset ? resolveProviderPresetKey(preset, process.env) : undefined);
+    const nextModel = (opts?.model ?? preset?.defaultModel ?? this.currentModel).trim() || this.currentModel;
+    const baseUrl = opts?.baseUrl ?? preset?.baseUrl ?? this.config.baseUrl;
+    const nextCfg = {
+      ...this.config,
+      provider: adapterProvider as HzConfig["provider"],
+      model: nextModel,
+      ...(liveKey ? { apiKey: liveKey } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+    };
+    this.provider = makeProvider(nextCfg);
+    Object.assign(this.config, nextCfg);
+    this.currentModel = nextModel;
+    return { provider: preset?.id ?? adapterProvider, model: nextModel };
+  }
+
   setModel(model: string): string {
     const next = typeof model === "string" ? model.trim() : "";
     if (next === "") throw new Error("a model name is required");
     this.currentModel = next;
+    // Daily-driver UX: when switching to `<provider>/<model>` while on `mock`
+    // (or a different provider), auto-swap if credentials exist or surface an
+    // actionable `/connect <provider>` hint.
+    const slash = next.indexOf("/");
+    if (slash > 0) {
+      const prefix = next.slice(0, slash).toLowerCase();
+      const preset = resolveAnyProvider(prefix);
+      if (preset && this.config.provider !== preset.id && this.config.provider !== preset.adapter) {
+        const liveKey = resolveProviderPresetKey(preset, process.env);
+        if (liveKey || preset.keyless) {
+          try {
+            const swapped = this.connectProvider(preset.id, { model: next, envVar: preset.envVar });
+            this.note(`provider → ${swapped.provider} (live hot-swap for ${swapped.model})`);
+          } catch (err) {
+            this.note(`could not hot-swap provider to ${preset.id}: ${errorMessage(err)}`);
+          }
+        } else if (this.config.provider === "mock") {
+          this.note(
+            `provider is currently 'mock'; to run ${next} live, run \`/connect ${preset.id}\` (or set ${preset.envVar} / \`hzcode login ${preset.id}\`)`,
+          );
+        }
+      }
+    }
     return next;
   }
 
@@ -1297,11 +1396,33 @@ class HzRuntimeImpl implements HzRuntime {
       sessionId: this.session.id,
       trustedWorkspaceHooks: this.config.trustedWorkspaceHooks,
       home: homedir(),
+      kernel: this.kernel,
       guard: (action: GuardAction) =>
         this.kernel.checkGuard(action, scopeFor(action, this.workspace), this.leases, this.session.id),
       approve: (req: ApprovalRequest) => (this.instanceApproval ?? getApprovalHandler())(req),
       onNotice: (message: string) => this.note(message),
     });
+  }
+
+  /**
+   * P0-1 / ruling **993**: re-list kernel-listed MCP schemas (oneshot; no ambient
+   * Bun; no live list_changed). When `serverId` is omitted, refreshes every
+   * connected kernel-listed server. Returns how many refreshes succeeded.
+   */
+  async refreshMcp(serverId?: string): Promise<number> {
+    const manager = this.mcp;
+    if (manager === undefined) return 0;
+    if (typeof serverId === "string" && serverId.trim() !== "") {
+      return (await manager.refreshKernelListed(serverId.trim())) ? 1 : 0;
+    }
+    let n = 0;
+    for (const row of manager.report()) {
+      if (row.state !== "connected" || row.reason === undefined || !row.reason.includes("kernel-listed")) {
+        continue;
+      }
+      if (await manager.refreshKernelListed(row.serverId)) n += 1;
+    }
+    return n;
   }
 
   sessions(): SessionInfo[] {
@@ -1548,6 +1669,13 @@ class HzRuntimeImpl implements HzRuntime {
     const outcome = acceptInterjection(this.turnInterjection, text, opts);
     if (!outcome.accepted) return outcome;
     const trimmed = typeof text === "string" ? text.trim() : "";
+    try {
+      if (this.store.db && trimmed !== "") {
+        enqueueSteering(this.store.db, this.session.id, trimmed, opts?.mode);
+      }
+    } catch {
+      /* best-effort durable steering mirror; in-memory buffer remains authoritative */
+    }
     if (this.active) {
       emit(this.active, { type: "interjection.queued", text: trimmed });
       if (outcome.imagesRefused === true) {
@@ -2042,6 +2170,13 @@ class HzRuntimeImpl implements HzRuntime {
           }
           this.pendingSteeredUserRows.push(row);
         }
+        try {
+          if (this.store.db && pendingSteeringCount(this.store.db, this.session.id) > 0) {
+            drainSteering(this.store.db, this.session.id);
+          }
+        } catch {
+          /* best-effort sync with durable queue */
+        }
       }
       if (this.controller === controller) this.controller = undefined;
       if (this.active === cb) this.active = undefined;
@@ -2134,8 +2269,34 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
     onModeChange: (_mode, reason) => impl?.note(`kernel: ${reason}`),
   });
   const kernelMode = await kernel.start();
+  // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
+  // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
+  // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier
+  // defaults on under require (**973**) before the barrier cache is wired.
+  const effectHostTrustedRequire = applyEffectHostKernelTrustedRequire(
+    process.env,
+    kernelMode === "trusted",
+  );
+  if (effectHostTrustedRequire.notice) startupNotices.push(effectHostTrustedRequire.notice);
+  const effectHostSandboxDefault = applyEffectHostKernelSandboxDefault(
+    process.env,
+    await kernelEnforcesProcessSandbox(kernel),
+  );
+  if (effectHostSandboxDefault.notice) startupNotices.push(effectHostSandboxDefault.notice);
+  const effectHostTrustedDefault = applyEffectHostKernelTrustedDefault(
+    process.env,
+    kernelMode === "trusted",
+  );
+  if (effectHostTrustedDefault.notice) startupNotices.push(effectHostTrustedDefault.notice);
+  const r170SqliteFromRequire = applyR170SqliteBarrierFromEffectHostRequire(process.env);
+  if (r170SqliteFromRequire.notice) startupNotices.push(r170SqliteFromRequire.notice);
+  const r172KeyedFromRequire = applyR172KeyedFromEffectHostRequire(process.env);
+  if (r172KeyedFromRequire.notice) startupNotices.push(r172KeyedFromRequire.notice);
+  const noAmbientFromRequire = applyNoAmbientFallbackFromEffectHostRequire(process.env);
+  if (noAmbientFromRequire.notice) startupNotices.push(noAmbientFromRequire.notice);
+
   let cachedReconcileBarrier =
-    process.env.HZ_R170_SQLITE_BARRIER === "1"
+    process.env.HZ_R170_SQLITE_BARRIER !== "0"
       ? await kernel.checkReconcileBarrier()
       : { blocked: false, unresolvedCount: 0, unresolvedIds: [] as string[] };
   let barrierRefreshInFlight: Promise<void> | undefined;
@@ -2147,7 +2308,7 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
         cachedReconcileBarrier = status;
       })
       .catch((err) => {
-        if (process.env.HZ_R170_SQLITE_BARRIER === "1") {
+        if (process.env.HZ_R170_SQLITE_BARRIER !== "0") {
           cachedReconcileBarrier = {
             blocked: true,
             unresolvedCount: 0,
@@ -2164,11 +2325,20 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
     refreshReconcileBarrier();
     return cachedReconcileBarrier;
   });
+
   // An absent, crashed or pin-rejected kernel is UNTRUSTED: guard decisions
   // still run (contract-identical), but there is no OS-level process boundary.
   // Unless the caller explicitly opted in, the only honest posture is
   // read-only — a warning alone would still let the model write and shell.
-  const allowUntrusted = opts?.allowUntrusted === true;
+  // EffectHost-on + untrusted: ignore --allow-untrusted (would reopen ambient Bun
+  // under a kernel-routing claim).
+  let allowUntrusted = opts?.allowUntrusted === true;
+  if (allowUntrusted && kernelMode !== "trusted" && effectHostKernelMode(process.env) !== "off") {
+    allowUntrusted = false;
+    startupNotices.push(
+      "[effect-host-kernel] --allow-untrusted ignored while EffectHost is on; untrusted kernel stays read-only (ambient Bun mutations under a routing claim are refused)",
+    );
+  }
   const untrustedReadOnly = kernelMode !== "trusted" && !allowUntrusted;
   const effectivePermissionMode: PermissionMode = untrustedReadOnly
     ? "read-only"
@@ -2227,23 +2397,7 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   const repaired = claim.repaired;
   const interrupted = claim.interrupted;
 
-  // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540**);
-  // sandbox =default remains the untrusted/Linux-wrap fallback. Explicit env/config win.
-  const effectHostTrustedRequire = applyEffectHostKernelTrustedRequire(
-    process.env,
-    kernelMode === "trusted",
-  );
-  if (effectHostTrustedRequire.notice) startupNotices.push(effectHostTrustedRequire.notice);
-  const effectHostSandboxDefault = applyEffectHostKernelSandboxDefault(
-    process.env,
-    await kernelEnforcesProcessSandbox(kernel),
-  );
-  if (effectHostSandboxDefault.notice) startupNotices.push(effectHostSandboxDefault.notice);
-  const effectHostTrustedDefault = applyEffectHostKernelTrustedDefault(
-    process.env,
-    kernelMode === "trusted",
-  );
-  if (effectHostTrustedDefault.notice) startupNotices.push(effectHostTrustedDefault.notice);
+  // EffectHost trusted/sandbox/default already applied above (before allowUntrusted).
   const productNetnsDefault = applyProductNetnsCapableDefault(process.env, {
     kernelTrusted: kernelMode === "trusted",
   });

@@ -6,6 +6,8 @@
  * the existing `/apply <path>:<hunks>` parser. Nothing here mutates files.
  */
 
+import { createVirtualDiffChunks, renderVirtualDiffWindow, VIRTUAL_MIN_LINES } from "./diff";
+
 export type HunkReviewDecision = "accept" | "reject" | "edit";
 
 export interface HunkReviewItem {
@@ -83,14 +85,53 @@ const DECISION_MARK: Record<HunkReviewDecision, string> = {
   edit: "e",
 };
 
-/** Scrollback-safe rendering of the review modal block. */
-export function renderHunkReview(hunks: readonly HunkReviewItem[], cursor: number): string {
+export interface HunkReviewRenderOptions {
+  /** 0-based scroll offset into the active hunk diff when virtualized. */
+  scrollTop?: number;
+  /** Visible viewport height in rows for virtualized large-hunk diff rendering. */
+  viewportHeight?: number;
+  /** Terminal width for virtualized diff rendering (default 80). */
+  width?: number;
+}
+
+/**
+ * Scrollback-safe rendering of the review modal block.
+ * Large hunks (>= VIRTUAL_MIN_LINES) or explicit viewport options use virtual
+ * diff windowing (`createVirtualDiffChunks` + `renderVirtualDiffWindow`) so
+ * multi-thousand-line hunks materialize only the visible window.
+ */
+export function renderHunkReview(
+  hunks: readonly HunkReviewItem[],
+  cursor: number,
+  opts: HunkReviewRenderOptions = {},
+): string {
   const lines: string[] = ["Per-hunk review: [a]ccept [r]eject [e]dit, arrows move, Enter applies accepted hunks"];
   for (const hunk of hunks) {
     const mark = hunk.decision === undefined ? "?" : DECISION_MARK[hunk.decision];
     const pointer = hunk.index - 1 === cursor ? "❯" : " ";
     lines.push(`${pointer} [${hunk.index}] ${mark} ${hunk.path} ${hunk.header}`);
-    for (const line of hunk.lines.slice(0, 6)) lines.push(`    ${line}`);
+    const useVirtual =
+      hunk.lines.length >= VIRTUAL_MIN_LINES ||
+      (opts.viewportHeight !== undefined && hunk.index - 1 === cursor);
+    if (useVirtual) {
+      const syntheticDiff = `--- a/${hunk.path}\n+++ b/${hunk.path}\n${hunk.header}\n${hunk.lines.join("\n")}`;
+      const plan = createVirtualDiffChunks(syntheticDiff, {
+        minLines: opts.viewportHeight !== undefined ? 1 : VIRTUAL_MIN_LINES,
+      });
+      const win = renderVirtualDiffWindow(plan, {
+        scrollTop: opts.scrollTop ?? 0,
+        viewportHeight: opts.viewportHeight ?? 6,
+        width: opts.width ?? 80,
+        level: 0,
+      });
+      const visible = win.lines.slice(0, opts.viewportHeight ?? 6);
+      for (const line of visible) lines.push(`    ${line}`);
+      if (win.trailingPlaceholderRows > 0) {
+        lines.push(`    … ${win.trailingPlaceholderRows} more lines`);
+      }
+    } else {
+      for (const line of hunk.lines.slice(0, 6)) lines.push(`    ${line}`);
+    }
   }
   if (hunks.length === 0) lines.push("(no hunks to review)");
   return lines.join("\n");

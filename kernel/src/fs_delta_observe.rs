@@ -797,6 +797,182 @@ mod unix_ops {
         })
     }
 
+    pub fn in_kernel_rmdir(workspace: &Path, rel_path: &Path) -> Result<FsOpReceipt, String> {
+        let (parent_fd, leaf_c, normalized) =
+            open_parent_dir_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let pre = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+            .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
+        let Some(st) = pre else {
+            return Err(format!("in_kernel_rmdir target missing '{}'", normalized));
+        };
+        if is_symlink(&st) {
+            return Err(format!("refusing in_kernel_rmdir on symlink '{}'", normalized));
+        }
+        if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return Err(format!("refusing in_kernel_rmdir on non-directory '{}'", normalized));
+        }
+        let rc = unsafe { libc::unlinkat(parent_fd.raw(), leaf_c.as_ptr(), libc::AT_REMOVEDIR) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!("in_kernel_rmdir unlinkat failed for '{}': {}", normalized, err));
+        }
+        Ok(FsOpReceipt {
+            op: "rmdir".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: None,
+            post_sha256: None,
+            src_sha256: None,
+            existed_before: true,
+            exists_after: false,
+            mode: None,
+        })
+    }
+
+    pub fn in_kernel_mkdir(
+        workspace: &Path,
+        rel_path: &Path,
+        parents: bool,
+    ) -> Result<FsOpReceipt, String> {
+        let (components, leaf, normalized) = split_safe_rel_path(rel_path)?;
+        if !parents && !components.is_empty() {
+            // Single mkdir still requires parent dirs to exist; open_parent handles that.
+        }
+        if parents {
+            let mut built = PathBuf::new();
+            for part in components.iter().chain(std::iter::once(&leaf)) {
+                built.push(part);
+                let (parent_fd, leaf_c, _) =
+                    open_parent_dir_no_escape(workspace, &built).map_err(|(_, e)| e)?;
+                let existing = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+                    .map_err(|e| format!("fstatat failed during mkdir -p: {e}"))?;
+                if let Some(st) = existing {
+                    if is_symlink(&st) {
+                        return Err(format!(
+                            "refusing in_kernel_mkdir -p through symlink '{}'",
+                            built.display()
+                        ));
+                    }
+                    if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+                        continue;
+                    }
+                    return Err(format!(
+                        "refusing in_kernel_mkdir -p: '{}' exists and is not a directory",
+                        built.display()
+                    ));
+                }
+                let rc = unsafe {
+                    libc::mkdirat(parent_fd.raw(), leaf_c.as_ptr(), 0o755)
+                };
+                if rc != 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.raw_os_error() == Some(libc::EEXIST) {
+                        continue;
+                    }
+                    return Err(format!(
+                        "in_kernel_mkdir -p mkdirat failed for '{}': {}",
+                        built.display(),
+                        err
+                    ));
+                }
+            }
+            return Ok(FsOpReceipt {
+                op: "mkdir".to_string(),
+                path: normalized,
+                src_path: None,
+                pre_sha256: None,
+                post_sha256: None,
+                src_sha256: None,
+                existed_before: false,
+                exists_after: true,
+                mode: Some(0o755),
+            });
+        }
+        let (parent_fd, leaf_c, normalized) =
+            open_parent_dir_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let existing = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+            .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
+        if let Some(st) = existing {
+            if is_symlink(&st) {
+                return Err(format!("refusing in_kernel_mkdir on symlink '{}'", normalized));
+            }
+            return Err(format!("in_kernel_mkdir target already exists '{}'", normalized));
+        }
+        let rc = unsafe { libc::mkdirat(parent_fd.raw(), leaf_c.as_ptr(), 0o755) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!("in_kernel_mkdir mkdirat failed for '{}': {}", normalized, err));
+        }
+        Ok(FsOpReceipt {
+            op: "mkdir".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: None,
+            post_sha256: None,
+            src_sha256: None,
+            existed_before: false,
+            exists_after: true,
+            mode: Some(0o755),
+        })
+    }
+
+    pub fn in_kernel_truncate(
+        workspace: &Path,
+        rel_path: &Path,
+        size: u64,
+    ) -> Result<FsOpReceipt, String> {
+        let (parent_fd, leaf_c, normalized) =
+            open_parent_dir_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let pre = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+            .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
+        let Some(st) = pre else {
+            return Err(format!("in_kernel_truncate target missing '{}'", normalized));
+        };
+        if is_symlink(&st) {
+            return Err(format!("refusing in_kernel_truncate on symlink '{}'", normalized));
+        }
+        if !is_regular(&st) {
+            return Err(format!("refusing in_kernel_truncate on non-regular '{}'", normalized));
+        }
+        let (pre_sha256, _) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
+        let fd = unsafe {
+            libc::openat(
+                parent_fd.raw(),
+                leaf_c.as_ptr(),
+                libc::O_WRONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "in_kernel_truncate openat failed for '{}': {}",
+                normalized, err
+            ));
+        }
+        let owned = OwnedFd(fd);
+        let rc = unsafe { libc::ftruncate(owned.raw(), size as libc::off_t) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "in_kernel_truncate ftruncate failed for '{}': {}",
+                normalized, err
+            ));
+        }
+        drop(owned);
+        let (post_sha256, mode) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
+        Ok(FsOpReceipt {
+            op: "truncate".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: Some(pre_sha256),
+            post_sha256: Some(post_sha256),
+            src_sha256: None,
+            existed_before: true,
+            exists_after: true,
+            mode: Some(mode),
+        })
+    }
+
     pub fn hash_regular_file_nofollow(path: &Path) -> Result<String, String> {
         let c_path = path_to_cstring(path)?;
         let fd = unsafe {
@@ -1165,6 +1341,150 @@ mod fallback_ops {
             mode,
         })
     }
+
+    pub fn in_kernel_rmdir(workspace: &Path, rel_path: &Path) -> Result<FsOpReceipt, String> {
+        let (parent, leaf, normalized) =
+            resolve_parent_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let target = parent.join(&leaf);
+        let meta = fs::symlink_metadata(&target)
+            .map_err(|e| format!("in_kernel_rmdir target missing '{}': {}", normalized, e))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "refusing in_kernel_rmdir on symlink/non-directory '{}'",
+                normalized
+            ));
+        }
+        fs::remove_dir(&target)
+            .map_err(|e| format!("in_kernel_rmdir remove_dir failed for '{}': {}", normalized, e))?;
+        Ok(FsOpReceipt {
+            op: "rmdir".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: None,
+            post_sha256: None,
+            src_sha256: None,
+            existed_before: true,
+            exists_after: false,
+            mode: None,
+        })
+    }
+
+    pub fn in_kernel_mkdir(
+        workspace: &Path,
+        rel_path: &Path,
+        parents: bool,
+    ) -> Result<FsOpReceipt, String> {
+        let (components, leaf, normalized) = split_safe_rel_path(rel_path)?;
+        if parents {
+            let mut built = PathBuf::new();
+            for part in components.iter().chain(std::iter::once(&leaf)) {
+                built.push(part);
+                let abs = workspace.join(&built);
+                match fs::symlink_metadata(&abs) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(format!(
+                            "refusing in_kernel_mkdir -p through symlink '{}'",
+                            built.display()
+                        ));
+                    }
+                    Ok(meta) if meta.is_dir() => continue,
+                    Ok(_) => {
+                        return Err(format!(
+                            "refusing in_kernel_mkdir -p: '{}' exists and is not a directory",
+                            built.display()
+                        ));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        fs::create_dir(&abs).map_err(|err| {
+                            format!(
+                                "in_kernel_mkdir -p create_dir failed for '{}': {}",
+                                built.display(),
+                                err
+                            )
+                        })?;
+                    }
+                    Err(e) => {
+                        return Err(format!(
+                            "symlink_metadata failed during mkdir -p '{}': {}",
+                            built.display(),
+                            e
+                        ));
+                    }
+                }
+            }
+            return Ok(FsOpReceipt {
+                op: "mkdir".to_string(),
+                path: normalized,
+                src_path: None,
+                pre_sha256: None,
+                post_sha256: None,
+                src_sha256: None,
+                existed_before: false,
+                exists_after: true,
+                mode: Some(0o755),
+            });
+        }
+        let (parent, leaf, normalized) =
+            resolve_parent_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let target = parent.join(&leaf);
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("refusing in_kernel_mkdir on symlink '{}'", normalized));
+            }
+            return Err(format!("in_kernel_mkdir target already exists '{}'", normalized));
+        }
+        fs::create_dir(&target)
+            .map_err(|e| format!("in_kernel_mkdir create_dir failed for '{}': {}", normalized, e))?;
+        Ok(FsOpReceipt {
+            op: "mkdir".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: None,
+            post_sha256: None,
+            src_sha256: None,
+            existed_before: false,
+            exists_after: true,
+            mode: Some(0o755),
+        })
+    }
+
+    pub fn in_kernel_truncate(
+        workspace: &Path,
+        rel_path: &Path,
+        size: u64,
+    ) -> Result<FsOpReceipt, String> {
+        let (parent, leaf, normalized) =
+            resolve_parent_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let target = parent.join(&leaf);
+        let meta = fs::symlink_metadata(&target)
+            .map_err(|e| format!("in_kernel_truncate target missing '{}': {}", normalized, e))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "refusing in_kernel_truncate on symlink/non-regular '{}'",
+                normalized
+            ));
+        }
+        let pre_sha256 = hash_regular_file_nofollow(&target)?;
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
+            .map_err(|e| format!("in_kernel_truncate open failed for '{}': {}", normalized, e))?;
+        file.set_len(size)
+            .map_err(|e| format!("in_kernel_truncate set_len failed for '{}': {}", normalized, e))?;
+        drop(file);
+        let post_sha256 = hash_regular_file_nofollow(&target)?;
+        Ok(FsOpReceipt {
+            op: "truncate".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: Some(pre_sha256),
+            post_sha256: Some(post_sha256),
+            src_sha256: None,
+            existed_before: true,
+            exists_after: true,
+            mode: None,
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,6 +1541,47 @@ pub fn in_kernel_install(
     #[cfg(not(unix))]
     {
         fallback_ops::in_kernel_install(workspace, src_rel, dst_rel, mode)
+    }
+}
+
+pub fn in_kernel_rmdir(workspace: &Path, rel_path: &Path) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_rmdir(workspace, rel_path)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_rmdir(workspace, rel_path)
+    }
+}
+
+pub fn in_kernel_mkdir(
+    workspace: &Path,
+    rel_path: &Path,
+    parents: bool,
+) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_mkdir(workspace, rel_path, parents)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_mkdir(workspace, rel_path, parents)
+    }
+}
+
+pub fn in_kernel_truncate(
+    workspace: &Path,
+    rel_path: &Path,
+    size: u64,
+) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_truncate(workspace, rel_path, size)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_truncate(workspace, rel_path, size)
     }
 }
 

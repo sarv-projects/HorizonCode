@@ -56,6 +56,8 @@ export interface FullscreenSlashContext {
   toggleFocusMode?: () => boolean;
   /** Handle `/btw <question>` side-question in fullscreen. */
   sendBtw?: (question: string) => Promise<void>;
+  /** Handle `/image <path> [prompt]` staging or immediate multimodal turn in fullscreen. */
+  handleImageSlash?: (rawLine: string) => Promise<void>;
   /** D-9: close the alt-screen loop for `/exit` / `/quit`. */
   requestExit?: () => void;
 }
@@ -74,7 +76,7 @@ function showContext(renderer: Renderer, runtime: Runtime): void {
 
 function slashStatusInfo(ctx: FullscreenSlashContext): StatusInfo {
   const rt = ctx.runtime as RuntimeWithExtras;
-  const badge = ctx.planState.on ? "PLAN" : modeBadge(readPermissionMode(ctx.runtime));
+  const badge = ctx.planState.on ? "PLAN" : (modeBadge(readPermissionMode(ctx.runtime)) || "ACT");
   const unknownCount = ctx.unknownCount ?? 0;
   const principal = inspectPrincipalPosture();
   return {
@@ -185,6 +187,14 @@ export async function tryRunFullscreenLocalSlash(
           await ctx.sendBtw(question);
         } else {
           renderer.notice(`[btw] ${sanitizeText(question)}`);
+        }
+        return true;
+      }
+      case "image": {
+        if (ctx.handleImageSlash) {
+          await ctx.handleImageSlash(parsed.raw);
+        } else {
+          renderer.notice("usage: /image <path> [prompt]");
         }
         return true;
       }

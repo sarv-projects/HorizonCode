@@ -39,8 +39,15 @@ import {
   createTranscriptMountBudget,
   fullscreenRichTranscriptEnabled,
   mountFullscreenTranscriptWindow,
+  pushStyledTranscriptChunks,
   pushTranscriptChunks,
 } from "./fullscreen-transcript";
+import {
+  formatImageChips,
+  parseImageAttachments,
+  toChatMsgContent,
+  type ImageAttachmentPart,
+} from "./multimodal";
 import { EscapeWriter, type TerminalHooks } from "./escape-writer";
 import {
   FULLSCREEN_INPUT_PROMPT,
@@ -104,9 +111,11 @@ import { modeBadge } from "../core/permission-mode";
 import { shortenPath } from "./banner";
 import {
   exitLine,
+  isShiftTabKey,
   readPermissionMode,
   rememberHistory,
   runInteractive,
+  togglePlanActMode,
   type InteractiveOptions,
   type PlanCommandState,
   type RuntimeWithExtras,
@@ -123,6 +132,7 @@ import {
 import {
   formatIdleStatusLine,
   readGitBranch,
+  spinnerFrame,
   syncEnabled,
   syncFrame,
   unicodeLocale,
@@ -148,8 +158,10 @@ import {
   type ResumePickerOutcome,
 } from "./resume-picker";
 import { createRenderer } from "./render";
+import { createFrameEmitGate } from "./frame-emit-gate";
+import { startTerminalCapabilityProbe } from "./terminal-query";
 import { isTuiMouseEnabled } from "./screen-mode";
-import { errorMessage, sanitizeText, strip } from "./style";
+import { errorMessage, sanitizeText, setThemeMode, strip, themeMode } from "./style";
 import { unknownCountAfterEvent } from "./unknown-chip";
 import { fullscreenReconcileBlockExtra } from "./reconcile-block-chip";
 
@@ -182,8 +194,11 @@ function defaultHooks(): FullscreenChatHooks {
   };
 }
 
+export const FULLSCREEN_PAINT_COALESCE_MS = 33;
+
 function permissionBadge(planOn: boolean, runtime: Runtime): string {
-  return planOn ? "PLAN" : modeBadge(readPermissionMode(runtime));
+  if (planOn) return "PLAN";
+  return modeBadge(readPermissionMode(runtime)) || "ACT";
 }
 
 function transcriptLinesFromHistory(history: readonly ChatMsg[]): string[] {
@@ -320,9 +335,54 @@ export async function runFullscreenExperimentalChat(
 
   let focusModeOn = false;
   const turnQueue = createTurnQueueController();
+  const pendingImages: ImageAttachmentPart[] = [];
   const doubleEsc = createDoubleEscDetector();
   const fullRepaintMode = process.env.HORIZON_FULL_REPAINT === "1";
-  const syncOut = syncEnabled();
+  let syncOut = syncEnabled();
+  const frameGate = createFrameEmitGate();
+  let coalescedPaintTimer: ReturnType<typeof setTimeout> | undefined;
+  let spinnerTick = 0;
+  let spinnerTimer: ReturnType<typeof setInterval> | undefined;
+  const clearCoalescedPaint = (): void => {
+    if (coalescedPaintTimer !== undefined) {
+      clearTimeout(coalescedPaintTimer);
+      coalescedPaintTimer = undefined;
+    }
+  };
+  const scheduleCoalescedPaint = (): void => {
+    if (exiting || overlayBlocksInput()) return;
+    if (coalescedPaintTimer !== undefined) return;
+    coalescedPaintTimer = setTimeout(() => {
+      coalescedPaintTimer = undefined;
+      paint();
+    }, FULLSCREEN_PAINT_COALESCE_MS);
+    (coalescedPaintTimer as { unref?: () => void }).unref?.();
+  };
+  const startBusySpinner = (): void => {
+    spinnerTick = 0;
+    if (spinnerTimer !== undefined) return;
+    spinnerTimer = setInterval(() => {
+      if (!busy || exiting) return;
+      spinnerTick += 1;
+      scheduleCoalescedPaint();
+    }, 100);
+    (spinnerTimer as { unref?: () => void }).unref?.();
+  };
+  const stopBusySpinner = (): void => {
+    if (spinnerTimer !== undefined) {
+      clearInterval(spinnerTimer);
+      spinnerTimer = undefined;
+    }
+  };
+  const stopTermProbe = startTerminalCapabilityProbe({
+    timeoutMs: 50,
+    onResult: (caps) => {
+      syncOut = caps.syncOutput;
+      if (caps.probed && !process.env.HZ_THEME && themeMode() === "auto") {
+        setThemeMode(caps.theme);
+      }
+    },
+  });
 
   const canRawMode =
     hooks.readStdin !== false &&
@@ -336,8 +396,9 @@ export async function runFullscreenExperimentalChat(
     rich: richTranscript,
     focusMode: () => focusModeOn,
     out: (chunk) => {
-      pushTranscriptChunks(transcript, chunk);
-      paint();
+      if (richTranscript) pushStyledTranscriptChunks(transcript, chunk);
+      else pushTranscriptChunks(transcript, chunk);
+      scheduleCoalescedPaint();
     },
   });
   ui.renderer = renderer;
@@ -445,9 +506,100 @@ export async function runFullscreenExperimentalChat(
     const prev = fullRepaintMode ? null : lastPaintedFrame;
     const prevKind = fullRepaintMode ? null : lastPaintedKind;
     const diff = encodeFullscreenConsecutiveFrameDiff(prev, frame, prevKind, kind);
-    if (diff !== "") hooks.write(syncFrame(diff, syncOut));
+    if (frameGate.emit(diff, { force: fullRepaintMode || prev === null })) {
+      hooks.write(syncFrame(diff, syncOut));
+    }
     lastPaintedFrame = frame;
     lastPaintedKind = kind;
+  };
+
+  type CommonOverlayKey =
+    | { kind: "dismiss" }
+    | { kind: "confirm" }
+    | { kind: "backspace" }
+    | { kind: "up" }
+    | { kind: "down" }
+    | { kind: "filter"; ch: string };
+
+  /** Shared key-to-event mapper for fullscreen overlays differing only in enabled keys. */
+  const mapOverlayKey = <TEvent>(
+    str: string | undefined,
+    key: readline.Key,
+    spec: {
+      confirmKey?: "enter" | "tab" | "none";
+      allowFilter?: boolean;
+      allowBackspace?: boolean;
+    },
+  ): TEvent | undefined => {
+    let common: CommonOverlayKey | undefined;
+    if (key.name === "escape" || (key.ctrl === true && key.name === "c") || str === "\x03") {
+      common = { kind: "dismiss" };
+    } else if (spec.confirmKey === "tab" && key.name === "tab") {
+      common = { kind: "confirm" };
+    } else if ((spec.confirmKey ?? "enter") === "enter" && (key.name === "return" || key.name === "enter")) {
+      common = { kind: "confirm" };
+    } else if (spec.allowBackspace && key.name === "backspace") {
+      common = { kind: "backspace" };
+    } else if (key.name === "up") {
+      common = { kind: "up" };
+    } else if (key.name === "down") {
+      common = { kind: "down" };
+    } else if (spec.allowFilter && typeof str === "string" && str.length === 1) {
+      const code = str.codePointAt(0) ?? 0;
+      if (code >= 0x20 && code <= 0x7e) common = { kind: "filter", ch: str };
+    }
+    return common as TEvent | undefined;
+  };
+
+  /**
+   * Shared modal overlay state-machine runner: activates the overlay, paints the
+   * initial frame, attaches a single keypress listener + mouse-backdrop dismiss
+   * hook, dispatches mapped keys through `step`, and tears down cleanly on exit.
+   */
+  const runModalOverlay = async <TState, TEvent, TOutcome>(cfg: {
+    setActive: (on: boolean) => void;
+    initialState: TState;
+    paintOverlay: (state: TState) => void;
+    mapKey: (str: string | undefined, key: readline.Key) => TEvent | undefined;
+    step: (state: TState, event: TEvent) => { state: TState; outcome: TOutcome };
+    isDone: (outcome: TOutcome) => boolean;
+    onFinish: (outcome: TOutcome, done: () => void) => void;
+  }): Promise<void> => {
+    cfg.setActive(true);
+    let state = cfg.initialState;
+    let resolveWait: (() => void) | undefined;
+    const settle = (): void => {
+      resolveWait?.();
+      resolveWait = undefined;
+    };
+
+    const onOverlayKeypress = (str: string | undefined, key: readline.Key): void => {
+      if (exiting) return;
+      const event = cfg.mapKey(str, key);
+      if (event === undefined) return;
+      const next = cfg.step(state, event);
+      state = next.state;
+      if (cfg.isDone(next.outcome)) {
+        process.stdin.off("keypress", onOverlayKeypress);
+        cfg.setActive(false);
+        requestOverlayMouseDismiss = undefined;
+        cfg.onFinish(next.outcome, settle);
+        return;
+      }
+      cfg.paintOverlay(state);
+    };
+
+    requestOverlayMouseDismiss = () => onOverlayKeypress(undefined, { name: "escape" } as readline.Key);
+    cfg.paintOverlay(state);
+    if (hooks.readStdin !== false && process.stdin.isTTY) {
+      process.stdin.on("keypress", onOverlayKeypress);
+      await new Promise<void>((resolve) => {
+        resolveWait = resolve;
+      });
+    } else {
+      cfg.setActive(false);
+      requestOverlayMouseDismiss = undefined;
+    }
   };
 
   const paintPicker = (state: ReturnType<typeof initialResumePickerState>): void => {
@@ -495,8 +647,7 @@ export async function runFullscreenExperimentalChat(
 
   const runResumePicker = async (seedQuery = "", freshOnDismiss = true): Promise<void> => {
     if (busy || approvalResolve !== null || approvalKeyResolve !== null) return;
-    pickerActive = true;
-    let state =
+    const initialState =
       seedQuery === ""
         ? initialResumePickerState(sessionSearch)
         : resumePickerStateWithQuery(
@@ -505,51 +656,21 @@ export async function runFullscreenExperimentalChat(
             sessionSearch,
           );
     const listRows = Math.max(1, rows - 4);
-    let resolveWait: (() => void) | undefined;
-
-    const finishPicker = (outcome: ResumePickerOutcome): void => {
-      pickerActive = false;
-      requestOverlayMouseDismiss = undefined;
-      applyPickerOutcome(outcome, { freshOnDismiss });
-      paint();
-      resolveWait?.();
-      resolveWait = undefined;
-    };
-
-    const onPickerKeypress = (str: string | undefined, key: readline.Key): void => {
-      if (exiting) return;
-      let event: ResumePickerKey | undefined;
-      if (key.name === "escape" || (key.ctrl === true && key.name === "c") || str === "\x03") event = { kind: "dismiss" };
-      else if (key.name === "return" || key.name === "enter") event = { kind: "confirm" };
-      else if (key.name === "backspace") event = { kind: "backspace" };
-      else if (key.name === "up") event = { kind: "up" };
-      else if (key.name === "down") event = { kind: "down" };
-      else if (typeof str === "string" && str.length === 1) {
-        const code = str.codePointAt(0) ?? 0;
-        if (code >= 0x20 && code <= 0x7e) event = { kind: "filter", ch: str };
-      }
-      if (event === undefined) return;
-      const step = applyResumePickerKey(state, event, { listRows, search: sessionSearch });
-      state = step.state;
-      if (step.outcome.kind !== "pending") {
-        process.stdin.off("keypress", onPickerKeypress);
-        finishPicker(step.outcome);
-        return;
-      }
-      paintPicker(state);
-    };
-
-    requestOverlayMouseDismiss = () => onPickerKeypress(undefined, { name: "escape" } as readline.Key);
-    paintPicker(state);
-    if (hooks.readStdin !== false && process.stdin.isTTY) {
-      process.stdin.on("keypress", onPickerKeypress);
-      await new Promise<void>((resolve) => {
-        resolveWait = resolve;
-      });
-    } else {
-      pickerActive = false;
-      requestOverlayMouseDismiss = undefined;
-    }
+    await runModalOverlay<ReturnType<typeof initialResumePickerState>, ResumePickerKey, ResumePickerOutcome>({
+      setActive: (on) => {
+        pickerActive = on;
+      },
+      initialState,
+      paintOverlay: paintPicker,
+      mapKey: (str, key) => mapOverlayKey<ResumePickerKey>(str, key, { confirmKey: "enter", allowFilter: true, allowBackspace: true }),
+      step: (state, event) => applyResumePickerKey(state, event, { listRows, search: sessionSearch }),
+      isDone: (outcome) => outcome.kind !== "pending",
+      onFinish: (outcome, done) => {
+        applyPickerOutcome(outcome, { freshOnDismiss });
+        paint();
+        done();
+      },
+    });
   };
 
   const hasActiveLatchBanner = (): boolean => {
@@ -590,77 +711,40 @@ export async function runFullscreenExperimentalChat(
 
   const runCommandPalette = async (seedQuery = ""): Promise<void> => {
     if (busy || approvalResolve !== null || approvalKeyResolve !== null || overlayBlocksInput()) return;
-    paletteActive = true;
     const custom = customSlashNames();
-    let state =
+    const initialState =
       seedQuery === ""
         ? initialFullscreenPaletteState(custom)
         : fullscreenPaletteStateWithQuery(custom, seedQuery);
     const listRows = Math.max(1, rows - 4);
-    let resolveWait: (() => void) | undefined;
-
-    const finishPalette = (outcome: FullscreenPaletteOutcome): void => {
-      paletteActive = false;
-      requestOverlayMouseDismiss = undefined;
-      if (outcome.kind === "run" && isHzReceiptPaletteCommand(outcome.commandName)) {
-        const id = parseHzReceiptUri(outcome.commandName);
-        if (id !== undefined) {
-          void openReceiptInspectorById(id).then(() => {
-            resolveWait?.();
-            resolveWait = undefined;
-          });
+    await runModalOverlay<ReturnType<typeof initialFullscreenPaletteState>, FullscreenPaletteKey, FullscreenPaletteOutcome>({
+      setActive: (on) => {
+        paletteActive = on;
+      },
+      initialState,
+      paintOverlay: paintPalette,
+      mapKey: (str, key) => mapOverlayKey<FullscreenPaletteKey>(str, key, { confirmKey: "enter", allowFilter: true, allowBackspace: true }),
+      step: (state, event) => applyFullscreenPaletteKey(state, event, { listRows, customNames: custom }),
+      isDone: (outcome) => outcome.kind !== "pending",
+      onFinish: (outcome, done) => {
+        if (outcome.kind === "run" && isHzReceiptPaletteCommand(outcome.commandName)) {
+          const id = parseHzReceiptUri(outcome.commandName);
+          if (id !== undefined) {
+            void openReceiptInspectorById(id).then(done);
+            return;
+          }
+        }
+        if (outcome.kind === "run" && fullscreenPaletteRunsImmediately(outcome.commandName)) {
+          void runPaletteSlashNow(outcome.commandName).then(done);
           return;
         }
-      }
-      if (outcome.kind === "run" && fullscreenPaletteRunsImmediately(outcome.commandName)) {
-        void runPaletteSlashNow(outcome.commandName).then(() => {
-          resolveWait?.();
-          resolveWait = undefined;
-        });
-        return;
-      }
-      if (outcome.kind === "run") {
-        editorText = slashComposerSeed(outcome.commandName);
-      }
-      paint();
-      resolveWait?.();
-      resolveWait = undefined;
-    };
-
-    const onPaletteKeypress = (str: string | undefined, key: readline.Key): void => {
-      if (exiting) return;
-      let event: FullscreenPaletteKey | undefined;
-      if (key.name === "escape" || (key.ctrl === true && key.name === "c") || str === "\x03") event = { kind: "dismiss" };
-      else if (key.name === "return" || key.name === "enter") event = { kind: "confirm" };
-      else if (key.name === "backspace") event = { kind: "backspace" };
-      else if (key.name === "up") event = { kind: "up" };
-      else if (key.name === "down") event = { kind: "down" };
-      else if (typeof str === "string" && str.length === 1) {
-        const code = str.codePointAt(0) ?? 0;
-        if (code >= 0x20 && code <= 0x7e) event = { kind: "filter", ch: str };
-      }
-      if (event === undefined) return;
-      const step = applyFullscreenPaletteKey(state, event, { listRows, customNames: custom });
-      state = step.state;
-      if (step.outcome.kind !== "pending") {
-        process.stdin.off("keypress", onPaletteKeypress);
-        finishPalette(step.outcome);
-        return;
-      }
-      paintPalette(state);
-    };
-
-    requestOverlayMouseDismiss = () => onPaletteKeypress(undefined, { name: "escape" } as readline.Key);
-    paintPalette(state);
-    if (hooks.readStdin !== false && process.stdin.isTTY) {
-      process.stdin.on("keypress", onPaletteKeypress);
-      await new Promise<void>((resolve) => {
-        resolveWait = resolve;
-      });
-    } else {
-      paletteActive = false;
-      requestOverlayMouseDismiss = undefined;
-    }
+        if (outcome.kind === "run") {
+          editorText = slashComposerSeed(outcome.commandName);
+        }
+        paint();
+        done();
+      },
+    });
   };
 
   const paintReceiptInspector = (state: ReturnType<typeof initialReceiptInspectorState>): void => {
@@ -681,47 +765,21 @@ export async function runFullscreenExperimentalChat(
 
   const runReceiptInspectorOverlay = async (lines: ReadonlyArray<string>): Promise<void> => {
     if (busy || approvalResolve !== null || approvalKeyResolve !== null || overlayBlocksInput()) return;
-    inspectorActive = true;
-    let state = initialReceiptInspectorState(lines);
     const listRows = Math.max(1, rows - 2);
-    let resolveWait: (() => void) | undefined;
-
-    const finishInspector = (): void => {
-      inspectorActive = false;
-      requestOverlayMouseDismiss = undefined;
-      paint();
-      resolveWait?.();
-      resolveWait = undefined;
-    };
-
-    const onInspectorKeypress = (str: string | undefined, key: readline.Key): void => {
-      if (exiting) return;
-      let event: FullscreenReceiptInspectorKey | undefined;
-      if (key.name === "escape" || (key.ctrl === true && key.name === "c") || str === "\x03") event = { kind: "dismiss" };
-      else if (key.name === "up") event = { kind: "up" };
-      else if (key.name === "down") event = { kind: "down" };
-      if (event === undefined) return;
-      const step = applyReceiptInspectorKey(state, event, listRows);
-      state = step.state;
-      if (step.outcome.kind === "dismiss") {
-        process.stdin.off("keypress", onInspectorKeypress);
-        finishInspector();
-        return;
-      }
-      paintReceiptInspector(state);
-    };
-
-    requestOverlayMouseDismiss = () => onInspectorKeypress(undefined, { name: "escape" } as readline.Key);
-    paintReceiptInspector(state);
-    if (hooks.readStdin !== false && process.stdin.isTTY) {
-      process.stdin.on("keypress", onInspectorKeypress);
-      await new Promise<void>((resolve) => {
-        resolveWait = resolve;
-      });
-    } else {
-      inspectorActive = false;
-      requestOverlayMouseDismiss = undefined;
-    }
+    await runModalOverlay<ReturnType<typeof initialReceiptInspectorState>, FullscreenReceiptInspectorKey, { kind: "pending" | "dismiss" }>({
+      setActive: (on) => {
+        inspectorActive = on;
+      },
+      initialState: initialReceiptInspectorState(lines),
+      paintOverlay: paintReceiptInspector,
+      mapKey: (str, key) => mapOverlayKey<FullscreenReceiptInspectorKey>(str, key, { confirmKey: "none" }),
+      step: (state, event) => applyReceiptInspectorKey(state, event, listRows),
+      isDone: (outcome) => outcome.kind === "dismiss",
+      onFinish: (_outcome, done) => {
+        paint();
+        done();
+      },
+    });
   };
 
   const paintCompletion = (state: NonNullable<ReturnType<typeof initialFullscreenCompletionState>>): void => {
@@ -734,53 +792,50 @@ export async function runFullscreenExperimentalChat(
     if (busy || overlayBlocksInput() || !shouldShowFullscreenCompletion(editorText)) return;
     const initial = initialFullscreenCompletionState(editorText, completionCtx());
     if (!initial) return;
-    completionActive = true;
-    let state = initial;
-    let resolveWait: (() => void) | undefined;
+    await runModalOverlay<
+      NonNullable<ReturnType<typeof initialFullscreenCompletionState>>,
+      FullscreenCompletionKey,
+      ReturnType<typeof applyFullscreenCompletionKey>["outcome"]
+    >({
+      setActive: (on) => {
+        completionActive = on;
+      },
+      initialState: initial,
+      paintOverlay: paintCompletion,
+      mapKey: (str, key) => mapOverlayKey<FullscreenCompletionKey>(str, key, { confirmKey: "tab" }),
+      step: (state, event) => applyFullscreenCompletionKey(editorText, state, event),
+      isDone: (outcome) => outcome.kind === "apply" || outcome.kind === "cancel",
+      onFinish: (outcome, done) => {
+        if (outcome.kind === "apply") editorText = outcome.completedLine;
+        paint();
+        done();
+      },
+    });
+  };
 
-    const finishCompletion = (line?: string): void => {
-      completionActive = false;
-      requestOverlayMouseDismiss = undefined;
-      if (line !== undefined) editorText = line;
+  /** Dispatch a keypress to the 5th overlay surface (inset scrollback pane) when open. */
+  const dispatchInsetOverlayKey = (key: readline.Key): boolean => {
+    if (!insetPaneOpen) return false;
+    const insetRows = activeInsetPaneRows();
+    const insetLogical = buildFullscreenInsetLogicalLines({
+      transcript,
+      mainScrollUp: scrollUp,
+      unknownRows: unknownRowsForInset(),
+      reconcileBlock: sessionStatus().reconcileBlock,
+    });
+    const maxInset = fullscreenTranscriptScrollBackMax(insetLogical, cols, insetRows);
+    const insetKey = applyFullscreenInsetKey(key, {
+      insetOpen: true,
+      insetScrollUp,
+      maxInsetScroll: maxInset,
+      insetPaneRows: insetRows,
+    });
+    if (insetKey.kind === "scroll_inset") {
+      insetScrollUp = insetKey.insetScrollUp;
       paint();
-      resolveWait?.();
-      resolveWait = undefined;
-    };
-
-    const onCompletionKeypress = (str: string | undefined, key: readline.Key): void => {
-      if (exiting) return;
-      let event: FullscreenCompletionKey | undefined;
-      if (key.name === "escape" || (key.ctrl === true && key.name === "c") || str === "\x03") event = { kind: "dismiss" };
-      else if (key.name === "tab") event = { kind: "confirm" };
-      else if (key.name === "up") event = { kind: "up" };
-      else if (key.name === "down") event = { kind: "down" };
-      if (event === undefined) return;
-      const step = applyFullscreenCompletionKey(editorText, state, event);
-      state = step.state;
-      if (step.outcome.kind === "apply") {
-        process.stdin.off("keypress", onCompletionKeypress);
-        finishCompletion(step.outcome.completedLine);
-        return;
-      }
-      if (step.outcome.kind === "cancel") {
-        process.stdin.off("keypress", onCompletionKeypress);
-        finishCompletion();
-        return;
-      }
-      paintCompletion(state);
-    };
-
-    requestOverlayMouseDismiss = () => onCompletionKeypress(undefined, { name: "escape" } as readline.Key);
-    paintCompletion(state);
-    if (hooks.readStdin !== false && process.stdin.isTTY) {
-      process.stdin.on("keypress", onCompletionKeypress);
-      await new Promise<void>((resolve) => {
-        resolveWait = resolve;
-      });
-    } else {
-      completionActive = false;
-      requestOverlayMouseDismiss = undefined;
+      return true;
     }
+    return false;
   };
 
   const syncUnknownFromRuntime = (): void => {
@@ -835,6 +890,21 @@ export async function runFullscreenExperimentalChat(
     sendBtw: async (question: string) => {
       await sendTurn(`[btw side-question — answer concisely without changing the main task] ${question}`);
     },
+    handleImageSlash: async (rawLine: string) => {
+      const parsed = parseImageAttachments(rawLine, opts.workspace);
+      for (const err of parsed.errors) transcript.push(`(image: ${sanitizeText(err)})`);
+      if (parsed.attachments.length === 0) {
+        paint();
+        return;
+      }
+      if (parsed.text !== "") {
+        await sendTurn(parsed.text, parsed.attachments);
+        return;
+      }
+      pendingImages.push(...parsed.attachments);
+      transcript.push(`(staged ${formatImageChips(parsed.attachments)} for next prompt)`);
+      paint();
+    },
     // D-9: /exit and /quit close the alt-screen loop instead of prompting the model.
     requestExit: () => finish(0),
   });
@@ -876,6 +946,7 @@ export async function runFullscreenExperimentalChat(
     insetPaneOpen ? fullscreenInsetPaneRowCount(rows) : 0;
 
   const paint = (): void => {
+    clearCoalescedPaint();
     if (exiting || overlayBlocksInput()) return;
     const insetRows = activeInsetPaneRows();
     const layout =
@@ -891,7 +962,9 @@ export async function runFullscreenExperimentalChat(
             : "";
     const blockExtra = fullscreenReconcileBlockExtra(currentStatus.reconcileBlock ?? { latched: false, mode: "off" });
     const grantExtra = approvalGrantStatus ?? "";
-    const extraBits = [approvalExtra, grantExtra, blockExtra].filter((s) => s !== "");
+    const imageChip = formatImageChips(pendingImages);
+    const spinExtra = busy ? `${spinnerFrame(spinnerTick, unicodeLocale())} streaming` : "";
+    const extraBits = [spinExtra, imageChip, approvalExtra, grantExtra, blockExtra].filter((s) => s !== "");
     if (insetPaneOpen) extraBits.push("inset");
     const status = formatIdleStatusLine(currentStatus, cols, {
       plain: true,
@@ -937,7 +1010,7 @@ export async function runFullscreenExperimentalChat(
             prompt: FULLSCREEN_INPUT_PROMPT,
           });
     writePaintedFrame(frame, "main");
-    const col = inputCursorColumn(FULLSCREEN_INPUT_PROMPT, editorText);
+    const col = inputCursorColumn(FULLSCREEN_INPUT_PROMPT, editorText, cols);
     hooks.write(`\x1b[${layout.inputRow + 1};${col}H`);
   };
 
@@ -1004,6 +1077,9 @@ export async function runFullscreenExperimentalChat(
   const finish = (code: number): void => {
     if (exiting) return;
     exiting = true;
+    clearCoalescedPaint();
+    stopBusySpinner();
+    stopTermProbe();
     submitGuard.cancel();
     clearApprovalKeyTick();
     if (approvalResolve !== null) {
@@ -1043,18 +1119,26 @@ export async function runFullscreenExperimentalChat(
     resolveDone = resolve;
   });
 
-  const sendTurn = async (text: string): Promise<void> => {
+  const sendTurn = async (text: string, extraAttachments: readonly ImageAttachmentPart[] = []): Promise<void> => {
     const trimmed = text.trim();
-    if (trimmed === "") return;
+    const inline = parseImageAttachments(trimmed, opts.workspace);
+    for (const err of inline.errors) transcript.push(`(image: ${sanitizeText(err)})`);
+    const staged = pendingImages.splice(0, pendingImages.length);
+    const allAttachments = [...staged, ...extraAttachments, ...inline.attachments];
+    const effectiveText = inline.attachments.length > 0 ? inline.text : trimmed;
+    if (effectiveText === "" && allAttachments.length === 0) return;
     busy = true;
     editorText = "";
-    transcript.push(`${FULLSCREEN_INPUT_PROMPT}${sanitizeText(text)}`);
+    const chip = formatImageChips(allAttachments);
+    const echo = chip ? `${chip} ${sanitizeText(effectiveText)}`.trim() : sanitizeText(text);
+    transcript.push(`${FULLSCREEN_INPUT_PROMPT}${echo}`);
     emitOsc7501((c) => hooks.write(c), "working");
+    startBusySpinner();
     paint();
     let hadError = false;
     try {
-      const result = await runtime.send(trimmed, {
-        onEvent: (ev) => {
+      const callbacks = {
+        onEvent: (ev: import("../contracts").RuntimeEvent) => {
           const before = unknownCount;
           unknownCount = unknownCountAfterEvent(unknownCount, ev);
           if (ev.type === "effect.unknown" && typeof ev.receiptId === "string" && ev.receiptId !== "") {
@@ -1065,7 +1149,11 @@ export async function runFullscreenExperimentalChat(
           renderer.handle(ev);
           if (unknownCount !== before && !exiting) paint();
         },
-      });
+      };
+      const result =
+        allAttachments.length > 0 && typeof runtime.sendMultimodal === "function"
+          ? await runtime.sendMultimodal(toChatMsgContent(effectiveText, allAttachments), callbacks)
+          : await runtime.send(effectiveText, callbacks);
       const line = exitLine(result?.exit);
       if (line !== undefined) {
         transcript.push(line);
@@ -1078,6 +1166,7 @@ export async function runFullscreenExperimentalChat(
       paint();
     } finally {
       busy = false;
+      stopBusySpinner();
       if (!hadError) emitOsc7501((c) => hooks.write(c), "done");
       paint();
     }
@@ -1209,6 +1298,7 @@ export async function runFullscreenExperimentalChat(
     layoutVersion += 1;
     lastPaintedFrame = null;
     lastPaintedKind = null;
+    frameGate.reset();
     paint();
   };
 
@@ -1396,6 +1486,12 @@ export async function runFullscreenExperimentalChat(
       flushTranscriptToScrollback();
       return;
     }
+    if (isShiftTabKey(str, key) && !busy && approvalResolve === null) {
+      const toggled = togglePlanActMode(runtime, planState);
+      transcript.push(`(${toggled.notice})`);
+      paint();
+      return;
+    }
     if (key.name === "tab" && busy && editorText.trim() !== "") {
       const queuedText = editorText.trim();
       void turnQueue.withCommitGuard(() => {
@@ -1431,27 +1527,7 @@ export async function runFullscreenExperimentalChat(
       paint();
       return;
     }
-    if (insetPaneOpen) {
-      const insetRows = activeInsetPaneRows();
-      const insetLogical = buildFullscreenInsetLogicalLines({
-        transcript,
-        mainScrollUp: scrollUp,
-        unknownRows: unknownRowsForInset(),
-        reconcileBlock: sessionStatus().reconcileBlock,
-      });
-      const maxInset = fullscreenTranscriptScrollBackMax(insetLogical, cols, insetRows);
-      const insetKey = applyFullscreenInsetKey(key, {
-        insetOpen: true,
-        insetScrollUp,
-        maxInsetScroll: maxInset,
-        insetPaneRows: insetRows,
-      });
-      if (insetKey.kind === "scroll_inset") {
-        insetScrollUp = insetKey.insetScrollUp;
-        paint();
-        return;
-      }
-    }
+    if (dispatchInsetOverlayKey(key)) return;
     if (key.name === "tab" && shouldShowFullscreenCompletion(editorText)) {
       void runCompletionOverlay();
       return;

@@ -29,6 +29,8 @@ export interface EffectStep {
   resultDigestEvidenceStable?: boolean;
   /** True when mutating tool ok:true but expected postimage file absent (**257**). */
   postimageMissingAtObserve?: boolean;
+  /** True when the tool was cleanly refused or staged before execution/allow (no host mutation). */
+  refusedBeforeExecution?: boolean;
   /** Resolved workspace path when observe recorded a postimage (R170 gate). */
   resourceKey?: string;
   /** Spawn/subagent child effects linked from this step (R172; additive). */
@@ -153,6 +155,7 @@ export class EffectHost {
       postimageObservationStable?: boolean;
       resultDigestEvidenceStable?: boolean;
       postimageMissingAtObserve?: boolean;
+      refusedBeforeExecution?: boolean;
       resourceKey?: string;
     },
   ): void {
@@ -168,22 +171,24 @@ export class EffectHost {
       postimageObservationStable: detail.postimageObservationStable,
       resultDigestEvidenceStable: detail.resultDigestEvidenceStable,
       postimageMissingAtObserve: detail.postimageMissingAtObserve,
+      ...(detail.refusedBeforeExecution === true ? { refusedBeforeExecution: true } : {}),
       resourceKey: detail.resourceKey,
     });
     this.snap(effectId);
   }
 
-  /** Settled when allow, execute, and observe (with receipt seq) are all recorded. */
+  /** Settled when allow, execute, and observe (with receipt seq) are all recorded, or cleanly refused before execution. */
   reconcileEffect(effectId: string): EffectReconcileVerdict {
     const rec = this.records.get(effectId);
     if (!rec) return "unknown";
     const phases = new Set(rec.steps.map((s) => s.phase));
-    if (!phases.has("allow") || !phases.has("execute") || !phases.has("observe")) return "unknown";
     const observe = rec.steps.find((s) => s.phase === "observe");
     if (observe?.receiptSeq === undefined || observe.receiptId === undefined) return "unknown";
     if (observe.postimageObservationStable === false) return "unknown";
     if (observe.resultDigestEvidenceStable === false) return "unknown";
     if (observe.postimageMissingAtObserve === true) return "unknown";
+    if (observe.refusedBeforeExecution === true && !phases.has("allow")) return "settled";
+    if (!phases.has("allow") || !phases.has("execute") || !phases.has("observe")) return "unknown";
     return "settled";
   }
 

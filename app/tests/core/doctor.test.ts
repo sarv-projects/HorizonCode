@@ -528,6 +528,16 @@ describe("R172 strict mode posture (ruling 754)", () => {
     const on = checkR172StrictMode(fakeEnv({ env: { ...fakeEnv().env, HZ_R172_REQUIRE_KEYED: "1" } }));
     expect(on.status).toBe("ok");
     expect(on.detail).toContain("HZ_R172_REQUIRE_KEYED");
+
+    // Under EffectHost-on, unset still WARNs but names createRuntime default (**974**/**981**).
+    for (const mode of ["require", "default", "1"] as const) {
+      const under = checkR172StrictMode(
+        fakeEnv({ env: { ...fakeEnv().env, HZ_EFFECT_HOST_KERNEL: mode } }),
+      );
+      expect(under.status).toBe("warn");
+      expect(under.detail).toContain("createRuntime defaults");
+      expect(under.detail).toContain("EffectHost-on");
+    }
   });
 });
 
@@ -757,7 +767,15 @@ describe("provider, key and model", () => {
   });
 
   test("a known model resolves in the catalog; an unknown one is a WARN", () => {
-    const env = { HZ_PROVIDER: "anthropic", ANTHROPIC_API_KEY: "k", LANG: "C.UTF-8" };
+    // Pin an explicit in-catalog id so catalog-default churn (haiku vs sonnet)
+    // cannot flip this under parallel suite load.
+    const env = {
+      HZ_PROVIDER: "anthropic",
+      ANTHROPIC_API_KEY: "k",
+      LANG: "C.UTF-8",
+      HZ_MODEL: "claude-haiku-5-5",
+      HZ_KERNEL_PIN: "off",
+    };
     const known = byId(runDoctor(fakeEnv({ env })), "model");
     expect(known.status).toBe("ok");
     expect(known.detail).toContain("catalog");
@@ -857,13 +875,14 @@ describe("the real CLI", () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.checks.map((c) => c.id)).toContain("kernel.selftest");
     expect(parsed.published?.some((b) => b.includes("saved allows exact-target rows"))).toBe(true);
-  }, 15_000);
+    // Hang bound under parallel /mnt/c load — doctor selftest is not a latency budget.
+  }, 60_000);
   test("a broken config makes the command exit 1 and print FAIL", () => {
     writeConfig("{ nope");
     const r = run(["doctor", "--workspace", workspace], {});
     expect(r.exitCode).toBe(1);
     expect(r.stdout.toString()).toContain("[FAIL] config file");
-  }, 15_000);
+  }, 60_000);
   test("code_mode.vm check runs real bytecode through the full VM stack", () => {
     const c = checkCodeModeVm();
     expect(c.id).toBe("code_mode.vm");
@@ -876,5 +895,5 @@ describe("the real CLI", () => {
     expect(run(["doctor", "--bogus"], {}).exitCode).toBe(2);
     expect(run(["--help"], {}).stdout.toString()).toContain("hzcode doctor");
     expect(run(["doctor", "--help"], {}).exitCode).toBe(0);
-  }, 20_000);
+  }, 90_000);
 });

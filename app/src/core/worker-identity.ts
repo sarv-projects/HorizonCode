@@ -45,7 +45,7 @@
 
 import { readFileSync } from "node:fs";
 import { type DarwinBirthReaders, readDarwinProcessFacts } from "./boot-birth-honesty";
-import { reconcileBirthAnchor } from "./monotonic-birth-anchor";
+import { type BirthAnchorState, reconcileBirthAnchor } from "./monotonic-birth-anchor";
 
 /** A process birth identity: the pid and its starttime in clock ticks. */
 export interface ProcessIdentity {
@@ -57,6 +57,12 @@ export interface ProcessIdentity {
    * (ruling 473). Absent on legacy ruling-22 identities and non-Linux hosts.
    */
   bootId?: string;
+  /**
+   * Optional monotonic birth anchor recorded alongside this process identity.
+   * When present, `verifyIdentity` reconciles sleep-wake drift or tamper
+   * automatically through `reconcileBirthAnchor`.
+   */
+  birthAnchor?: BirthAnchorState;
 }
 
 /** The /proc facts this module parses from one stat line. */
@@ -256,19 +262,23 @@ export function verifyIdentity(
       reason: `pid ${identity.pid} was reused (startTicks ${facts.startTicks} does not match the recorded ${identity.startTicks})`,
     };
   }
-  if (monotonicCtx !== undefined) {
+  if (monotonicCtx !== undefined || identity.birthAnchor !== undefined) {
+    const recorded =
+      monotonicCtx !== undefined
+        ? {
+            bootId: identity.bootId ?? "legacy",
+            startTicks: identity.startTicks,
+            monotonicNs: monotonicCtx.recordedMonotonicNs,
+            wallAtRecordMs: monotonicCtx.recordedWallMs,
+          }
+        : identity.birthAnchor!;
     const verdict = reconcileBirthAnchor({
-      recorded: {
-        bootId: identity.bootId ?? "legacy",
-        startTicks: identity.startTicks,
-        monotonicNs: monotonicCtx.recordedMonotonicNs,
-        wallAtRecordMs: monotonicCtx.recordedWallMs,
-      },
-      observedBootId: anchor?.bootId ?? identity.bootId ?? "legacy",
+      recorded,
+      observedBootId: anchor?.bootId ?? identity.bootId ?? recorded.bootId,
       observedStartTicks: facts.startTicks,
-      observedMonotonicNs: monotonicCtx.currentMonotonicNs ?? process.hrtime.bigint(),
-      observedWallMs: monotonicCtx.currentWallMs ?? Date.now(),
-      skewToleranceMs: monotonicCtx.skewToleranceMs,
+      observedMonotonicNs: monotonicCtx?.currentMonotonicNs ?? process.hrtime.bigint(),
+      observedWallMs: monotonicCtx?.currentWallMs ?? Date.now(),
+      skewToleranceMs: monotonicCtx?.skewToleranceMs,
     });
     if (verdict === "refuse") {
       return {

@@ -132,6 +132,11 @@ impl Receipts {
             if let Some(p) = &postimage_path {
                 receipt.insert("postimagePath".to_string(), json!(p));
             }
+            if let Some(rows) = input.get("postimageRows") {
+                if !rows.is_null() {
+                    receipt.insert("postimageRows".to_string(), rows.clone());
+                }
+            }
             if let Some(e) = &effect_id {
                 receipt.insert("effectId".to_string(), json!(e));
             }

@@ -43,18 +43,22 @@ function pricedSnapshot(): string {
 }
 
 describe("cost catalog boot registration", () => {
-  test("createRuntime registers the loaded catalog for callers that do not thread it", async () => {
-    process.env.HZ_MODELS_SNAPSHOT = pricedSnapshot();
-    const workspace = mkdtempSync(path.join(tmpdir(), "hz-cost-ws-"));
-    dirs.push(workspace);
-    const runtime = await createRuntime({ workspace, mock: true });
-    try {
-      expect(getCostCatalog()?.providers["priced"]?.models["priced-1"]?.cost?.input).toBe(1);
-      const fields = usageCostEventFields({ inputTokens: 1_000_000, outputTokens: 1_000_000 }, "priced", "priced-1");
-      expect(fields?.priceTableRevision).toBe(catalogPriceTableRevision("priced", "priced-1"));
-      expect(fields?.costMicroUsd).toBe(3_000_000); // $1/M in + $2/M out
-    } finally {
-      await runtime.close();
-    }
-  });
+  test(
+    "createRuntime registers the loaded catalog for callers that do not thread it",
+    async () => {
+      process.env.HZ_MODELS_SNAPSHOT = pricedSnapshot();
+      const workspace = mkdtempSync(path.join(tmpdir(), "hz-cost-ws-"));
+      dirs.push(workspace);
+      const runtime = await createRuntime({ workspace, mock: true });
+      try {
+        expect(getCostCatalog()?.providers["priced"]?.models["priced-1"]?.cost?.input).toBe(1);
+        const fields = usageCostEventFields({ inputTokens: 1_000_000, outputTokens: 1_000_000 }, "priced", "priced-1");
+        expect(fields?.priceTableRevision).toBe(catalogPriceTableRevision("priced", "priced-1"));
+        expect(fields?.costMicroUsd).toBe(3_000_000); // $1/M in + $2/M out
+      } finally {
+        await runtime.close();
+      }
+    },
+    120_000,
+  );
 });

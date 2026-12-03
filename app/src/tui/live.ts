@@ -13,7 +13,9 @@
 
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { blend, bold, colorEnabled, paint, colorLevel, cyan, dim, pulse, rgbFg, sanitizeText, strip, terminalWidth, truncate, visibleWidth, wrapText, yellow, type RGB } from "./style";
+import { createFrameEmitGate } from "./frame-emit-gate";
+import { createFramePlanRenderer } from "./frame-plan";
+import { activeTheme, bgCode, blend, bold, colorEnabled, fgCode, green, paint, colorLevel, cyan, dim, pulse, rgbFg, sanitizeText, strip, terminalWidth, themeMode, truncate, visibleWidth, wrapText, yellow, type RGB } from "./style";
 import {
   buildStatusLinePayload,
   runStatusLineScript,
@@ -411,10 +413,19 @@ export function formatIdleStatusLine(info: StatusInfo, width: number, opts: Idle
   return line;
 }
 
+/** Distinct status-bar mode indicator pill: `PLAN` (read-only/staged) vs `ACT` (workspace-write). */
+export function formatModePill(badge: string): string {
+  const safe = sanitizeText(badge).trim();
+  if (safe === "") return dim("default");
+  const upper = safe.toUpperCase();
+  if (upper === "PLAN") return bold(yellow("PLAN"));
+  if (upper === "ACT") return bold(green("ACT"));
+  return bold(yellow(safe));
+}
+
 export function composeStatusBar(info: StatusInfo, width: number): string {
   const limit = Math.max(10, Math.floor(width));
-  const safeBadge = sanitizeText(info.badge);
-  const mode = safeBadge !== "" ? bold(yellow(safeBadge)) : dim("default");
+  const mode = formatModePill(info.badge);
   const usageHint = formatTokenHint(info.contextUsed, info.contextWindow);
   const unknown =
     info.unknownCount !== undefined && info.unknownCount > 0
@@ -534,13 +545,32 @@ export function readGitBranch(dir: string): string | undefined {
 
 /* --------------------------- blocks and footer --------------------------- */
 
-const BLOCK_BG = "\u001b[48;5;236m";
 const RESET = "\u001b[0m";
+
+/** Resolve theme-aware background + foreground SGR prefix for `userBlock`. */
+function userBlockStyle(): { bg: string; fg: string } | null {
+  if (themeMode() === "mono") return null;
+  const lvl = colorLevel() >= 2 ? colorLevel() : 2;
+  if (activeTheme() === "light") {
+    const bg = bgCode("bgUser", lvl);
+    const fg = fgCode("text", lvl);
+    return {
+      bg: bg ? `\u001b[${bg}m` : "\u001b[48;5;254m",
+      fg: fg ? `\u001b[${fg}m` : "\u001b[38;5;235m",
+    };
+  }
+  const bg = lvl === 3 ? bgCode("bgUser", 3) : "48;5;236";
+  const fg = fgCode("text", lvl);
+  return {
+    bg: bg ? `\u001b[${bg}m` : "\u001b[48;5;236m",
+    fg: fg ? `\u001b[${fg}m` : "",
+  };
+}
 
 /**
  * The human's message as a shaded full-width block with a right-aligned
  * timestamp. Returns the lines (no trailing newline). Plain `❯ text` lines
- * without colour.
+ * without colour. Uses theme-aware role colors so `/theme light` stays legible.
  */
 export function userBlock(text: string, width: number, time: string, color = colorEnabled()): string[] {
   const w = Math.max(20, Math.floor(width));
@@ -548,7 +578,10 @@ export function userBlock(text: string, width: number, time: string, color = col
   const safeTime = sanitizeText(time);
   const body = wrapText(safeText, w - 4);
   if (!color) return body.map((l, i) => (i === 0 ? "\u276f " : "  ") + l);
-  const fill = (inner: string): string => BLOCK_BG + inner + " ".repeat(Math.max(0, w - visibleWidth(inner))) + RESET;
+  const style = userBlockStyle();
+  if (!style) return body.map((l, i) => (i === 0 ? "\u276f " : "  ") + l);
+  const prefix = style.bg + style.fg;
+  const fill = (inner: string): string => prefix + inner + " ".repeat(Math.max(0, w - visibleWidth(inner))) + RESET;
   const lines = [fill("")];
   body.forEach((l, i) => {
     const lead = i === 0 ? " \u276f " : "   ";
@@ -615,8 +648,8 @@ export interface LiveOptions {
   statusScript?: StatusLineScript;
   /** When set, status scripts spawn through `spawnOwned` instead of `spawnSync`. */
   statusSpawn?: StatusLineSpawnContext;
-  /** DEC 2026 around each redraw (default: not under tmux) */
-  sync?: boolean;
+  /** DEC 2026 around each redraw (default: not under tmux); may be a live getter */
+  sync?: boolean | (() => boolean);
 }
 
 export interface Live {
@@ -631,7 +664,7 @@ export interface Live {
   showIdle(): void;
   beginTurn(): void;
   toolStart(name: string, args: unknown, callId?: string): void;
-  toolEnd(callId?: string): void;
+  toolEnd(callId?: string, name?: string): void;
   noteUsage(inputTokens: number): void;
   /** stats for the footer; stops the spinner */
   endTurn(): { ms: number; tools: number; inputTokens?: number };
@@ -654,18 +687,20 @@ export function eraseRegion(n: number): string {
 export function createLive(opts: LiveOptions): Live {
   const now = opts.now ?? Date.now;
   const unicode = unicodeLocale();
-  const sync = opts.sync ?? syncEnabled();
+  const isSync = (): boolean => (typeof opts.sync === "function" ? opts.sync() : (opts.sync ?? syncEnabled()));
   const frameMs = reduceMotion() ? FRAME_MS * 4 : FRAME_MS;
   const spinMs = spinnerIntervalMs();
   let drawnLines = 0;
   let cursorHidden = false;
-  let lastFrame = "";
+  const emitGate = createFrameEmitGate();
+  const framePlan = createFramePlanRenderer();
   let timer: ReturnType<typeof setInterval> | undefined;
   let startedAt = 0;
   let phaseAt = 0;
   let tools = 0;
-  // Running tools in start order: the footer names the oldest and counts the rest.
-  const runningTools = new Map<string, string>();
+  // Running tools in start order keyed by callId (or anonymous id): the footer
+  // names the oldest still-running tool and counts the rest.
+  const runningTools = new Map<string, { name: string; verb: string }>();
   let anonymous = 0;
   let inputTokens: number | undefined;
   let busy = false;
@@ -675,7 +710,7 @@ export function createLive(opts: LiveOptions): Live {
   const restoreCursor = (): void => {
     if (!cursorHidden) return;
     cursorHidden = false;
-    opts.write((sync ? SYNC_END : "") + CURSOR_SHOW);
+    opts.write((isSync() ? SYNC_END : "") + CURSOR_SHOW);
   };
 
   const erase = (): void => {
@@ -684,7 +719,8 @@ export function createLive(opts: LiveOptions): Live {
     if (drawnLines === 0) return;
     const n = drawnLines;
     drawnLines = 0;
-    lastFrame = "";
+    emitGate.reset();
+    framePlan.reset();
     restoreCursor();
     opts.write(eraseRegion(n));
   };
@@ -692,7 +728,8 @@ export function createLive(opts: LiveOptions): Live {
   const draw = (): void => {
     const t = now();
     const w = terminalWidth() - 1;
-    const verb = runningTools.size > 0 ? (runningTools.values().next().value as string) : "Thinking";
+    const firstRunning = runningTools.values().next().value as { name: string; verb: string } | undefined;
+    const verb = firstRunning ? firstRunning.verb : "Thinking";
     const foot = footerLine({
       tick: Math.floor((t - startedAt) / spinMs),
       pulseTick: reduceMotion() ? 0 : Math.floor((t - startedAt) / PULSE_MS),
@@ -709,16 +746,13 @@ export function createLive(opts: LiveOptions): Live {
       visibleWidth(l) > w ? truncate(strip(l), w) : l,
     );
     const frame = lines.join("\n");
-    if (frame === lastFrame && drawnLines === lines.length) return;
-    const body = (
-      (drawnLines > 0 ? eraseRegion(drawnLines) : "\r\u001b[2K") +
-      (cursorHidden ? "" : CURSOR_HIDE) +
-      frame
-    ).replace(/\u001b\[2J/g, "");
-    cursorHidden = true;
-    drawnLines = lines.length;
-    lastFrame = frame;
-    opts.write(syncFrame(body, sync));
+    if (!emitGate.emit(frame, { force: drawnLines !== lines.length })) return;
+    const rendered = framePlan.render({ viewport: lines }, { sync: isSync(), hideCursor: true });
+    cursorHidden = framePlan.state().cursorHidden;
+    drawnLines = framePlan.state().drawnLines;
+    if (rendered.output !== "") {
+      opts.write(rendered.output);
+    }
   };
 
   const frame = (): void => {
@@ -815,11 +849,40 @@ export function createLive(opts: LiveOptions): Live {
     toolStart(name, args, callId) {
       tools++;
       if (runningTools.size === 0) phaseAt = now();
-      runningTools.set(callId ?? `#${anonymous++}`, toolVerb(name, args));
+      const id = typeof callId === "string" && callId !== "" && callId !== "undefined" ? callId : `#${anonymous++}`;
+      runningTools.set(id, { name: sanitizeText(name), verb: toolVerb(name, args) });
     },
-    toolEnd(callId) {
-      if (callId !== undefined && runningTools.has(callId)) runningTools.delete(callId);
-      else if (runningTools.size > 0) runningTools.delete(runningTools.keys().next().value as string);
+    toolEnd(callId, name) {
+      const id = typeof callId === "string" && callId !== "" && callId !== "undefined" ? callId : undefined;
+      if (id !== undefined && runningTools.has(id)) {
+        runningTools.delete(id);
+      } else {
+        const targetName = typeof name === "string" && name !== "" ? sanitizeText(name) : undefined;
+        let removed = false;
+        if (targetName !== undefined) {
+          for (const [k, entry] of runningTools) {
+            if (entry.name === targetName) {
+              runningTools.delete(k);
+              removed = true;
+              break;
+            }
+          }
+        }
+        if (!removed && id !== undefined) {
+          // Only fall back to anonymous entries when an explicit callId wasn't found,
+          // so a stale/duplicate tool.end never evicts a different active callId.
+          for (const k of runningTools.keys()) {
+            if (k.startsWith("#")) {
+              runningTools.delete(k);
+              removed = true;
+              break;
+            }
+          }
+        }
+        if (!removed && id === undefined && runningTools.size > 0) {
+          runningTools.delete(runningTools.keys().next().value as string);
+        }
+      }
       phaseAt = now();
     },
     noteUsage(n) {

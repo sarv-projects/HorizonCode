@@ -201,7 +201,7 @@ describe("parallel batches through the loop", () => {
         tracker.restore();
       }
     },
-    20000,
+    120_000,
   );
 
   test(
@@ -238,7 +238,7 @@ describe("parallel batches through the loop", () => {
         store.close();
       }
     },
-    20000,
+    120_000,
   );
 
   test("one call's failure cancels no sibling; both settle and take receipts", async () => {

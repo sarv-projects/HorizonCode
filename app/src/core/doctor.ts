@@ -1998,18 +1998,32 @@ export function checkLocalHumanApprovalKey(d: DoctorEnv): DoctorCheck {
 
 export function checkR172StrictMode(d: DoctorEnv): DoctorCheck {
   const strict = d.env.HZ_R172_REQUIRE_KEYED === "1";
-  return strict
-    ? ok(
-        "receipt.issuer.strict",
-        "R172 strict keyed verify",
-        "enabled: session verify requires the kernel issuer key for v2 receipt chains (HZ_R172_REQUIRE_KEYED=1)",
-      )
-    : warn(
-        "receipt.issuer.strict",
-        "R172 strict keyed verify",
-        "off: session verify checks nested issuer stamps when present but does not require keyed issuer evidence for all v2 chains",
-        "export HZ_R172_REQUIRE_KEYED=1 to fail closed on unkeyed v2 receipt chains (opt-in; not a default)",
-      );
+  const effectHostOn = (() => {
+    const raw = (d.env.HZ_EFFECT_HOST_KERNEL ?? "").trim().toLowerCase();
+    return raw === "require" || raw === "default" || raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+  })();
+  if (strict) {
+    return ok(
+      "receipt.issuer.strict",
+      "R172 strict keyed verify",
+      "enabled: session verify requires the kernel issuer key for v2 receipt chains (HZ_R172_REQUIRE_KEYED=1)",
+    );
+  }
+  if (effectHostOn) {
+    // createRuntime defaults keyed=1 under EffectHost-on (**974**/**981**); doctor env alone may still be unset.
+    return warn(
+      "receipt.issuer.strict",
+      "R172 strict keyed verify",
+      "unset in this env; createRuntime defaults HZ_R172_REQUIRE_KEYED=1 under EffectHost-on (rulings 974/981)",
+      "export HZ_R172_REQUIRE_KEYED=1 explicitly, or rely on createRuntime under EffectHost-on; set =0 to opt out",
+    );
+  }
+  return warn(
+    "receipt.issuer.strict",
+    "R172 strict keyed verify",
+    "off: session verify checks nested issuer stamps when present but does not require keyed issuer evidence for all v2 chains",
+    "export HZ_R172_REQUIRE_KEYED=1 to fail closed on unkeyed v2 receipt chains (createRuntime also defaults this under EffectHost-on)",
+  );
 }
 
 export function checkWebSearch(d: DoctorEnv): DoctorCheck {

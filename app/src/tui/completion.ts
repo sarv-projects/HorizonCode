@@ -12,7 +12,8 @@
 
 import { readdirSync } from "node:fs";
 import * as path from "node:path";
-import { visibleWidth } from "./style";
+import { fuzzyScore } from "./fuzzy";
+import { cyan, dim, visibleWidth } from "./style";
 
 /** Directories never offered for `@` completion. */
 const SKIP_DIRS = new Set([".git", "node_modules", ".hz", ".hzcode"]);
@@ -69,13 +70,22 @@ export function candidates(line: string, ctx: CompletionContext): { hits: string
   if (line.startsWith("/") && !/\s/.test(line)) {
     const typed = line.slice(1).toLowerCase();
     const seen = new Set<string>();
-    const hits: string[] = [];
+    const scored: Array<{ cmd: string; prefix: boolean; score: number }> = [];
     for (const name of ctx.commands) {
-      if (name === "?" || !name.toLowerCase().startsWith(typed) || seen.has(name)) continue;
+      if (name === "?" || seen.has(name)) continue;
       seen.add(name);
-      hits.push("/" + name);
+      const lower = name.toLowerCase();
+      if (typed === "") {
+        scored.push({ cmd: "/" + name, prefix: true, score: 1 });
+      } else if (lower.startsWith(typed)) {
+        scored.push({ cmd: "/" + name, prefix: true, score: 1000 - lower.length });
+      } else {
+        const s = fuzzyScore(typed, lower);
+        if (s >= 0) scored.push({ cmd: "/" + name, prefix: false, score: s });
+      }
     }
-    return { hits: hits.sort(), token: line };
+    scored.sort((a, b) => Number(b.prefix) - Number(a.prefix) || b.score - a.score || a.cmd.localeCompare(b.cmd));
+    return { hits: scored.map((r) => r.cmd), token: line };
   }
   return { hits: [], token: line };
 }
@@ -98,6 +108,7 @@ export function formatCompletionDropdown(
   hits: readonly string[],
   selectedIndex = 0,
   maxRows = DROPDOWN_MAX_ROWS,
+  maxWidth = 40,
 ): string {
   if (hits.length === 0) return "";
   const cap = Math.max(1, maxRows);
@@ -107,7 +118,7 @@ export function formatCompletionDropdown(
   if (selected >= cap) start = selected - cap + 1;
   const slice = hits.slice(start, start + cap);
   const width = Math.min(
-    40,
+    Math.max(16, maxWidth),
     Math.max(12, ...slice.map((h) => visibleWidth(h)), visibleWidth("… +N more")),
   );
   const lines: string[] = [];
@@ -128,6 +139,53 @@ export function formatCompletionDropdown(
   }
   lines.push("└" + "─".repeat(width + 2) + "┘");
   return lines.join("\n");
+}
+
+/**
+ * OpenCode-style left-rail completion popup (`┃` selection bar + highlighted
+ * active row + full-width descriptions) for live interactive TTYs.
+ */
+export function formatLiveCompletionPopup(
+  hits: readonly { cmd: string; description?: string }[],
+  selectedIndex = 0,
+  maxRows = DROPDOWN_MAX_ROWS,
+  maxWidth = 76,
+): string[] {
+  if (hits.length === 0) return [];
+  const cap = Math.max(1, maxRows);
+  const selected = Math.min(Math.max(0, selectedIndex), hits.length - 1);
+  let start = 0;
+  if (selected >= cap) start = selected - cap + 1;
+  const slice = hits.slice(start, start + cap);
+  const cmdCol = Math.min(20, Math.max(10, ...slice.map((h) => visibleWidth(h.cmd) + 1)));
+  const totalW = Math.max(24, maxWidth);
+  const out: string[] = [];
+  for (let i = 0; i < slice.length; i += 1) {
+    const item = slice[i]!;
+    const isSel = start + i === selected;
+    const cmdPad = item.cmd + " ".repeat(Math.max(1, cmdCol - visibleWidth(item.cmd)));
+    const descRoom = Math.max(0, totalW - cmdCol - 4);
+    const rawDesc = (item.description ?? "").replace(/\s+/g, " ").trim();
+    const desc =
+      descRoom > 3 && rawDesc !== ""
+        ? visibleWidth(rawDesc) > descRoom
+          ? rawDesc.slice(0, descRoom - 1) + "…"
+          : rawDesc
+        : "";
+    if (isSel) {
+      const text = ` ${cmdPad}${desc}`.padEnd(totalW - 2, " ").slice(0, totalW - 2);
+      out.push(`${cyan("┃")}\u001b[7m${text}\u001b[27m`);
+    } else {
+      out.push(`${dim("┃")} ${cmdPad}${dim(desc)}`);
+    }
+  }
+  const remaining = hits.length - (start + slice.length);
+  if (remaining > 0) {
+    out.push(`${dim("┃")} ${dim(`… +${remaining} more  (↑/↓ move · Tab/Enter select · Esc close)`)}`);
+  } else {
+    out.push(`${dim("┃")} ${dim("(↑/↓ move · Tab/Enter select · Esc close)")}`);
+  }
+  return out;
 }
 
 /**

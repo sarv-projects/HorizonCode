@@ -60,20 +60,40 @@ export function strip(s: unknown): string {
 /** Columns one code point occupies: 0 combining/joiners, 2 wide (CJK, emoji), else 1. */
 export function charWidth(cp: number): number {
   if (cp < 0x300) return 1;
-  if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
+  if (
+    (cp >= 0x300 && cp <= 0x36f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  )
+    return 0;
   if (
     (cp >= 0x1100 && cp <= 0x115f) ||
+    cp === 0x2329 ||
+    cp === 0x232a ||
     (cp >= 0x2e80 && cp <= 0xa4cf) ||
     (cp >= 0xac00 && cp <= 0xd7a3) ||
     (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe10 && cp <= 0xfe19) ||
     (cp >= 0xfe30 && cp <= 0xfe6f) ||
     (cp >= 0xff00 && cp <= 0xff60) ||
     (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1faff)
+    (cp >= 0x1f000 && cp <= 0x1fbff) ||
+    (cp >= 0x20000 && cp <= 0x2fffd) ||
+    (cp >= 0x30000 && cp <= 0x3fffd)
   )
     return 2;
   return 1;
 }
+
+/** Alias for `charWidth`: terminal cell width of a single Unicode code point. */
+export const charCellWidth = charWidth;
 
 /** Width of the text as a terminal sees it (escape sequences ignored, wide chars count 2). */
 export function visibleWidth(s: unknown): number {
@@ -81,6 +101,9 @@ export function visibleWidth(s: unknown): number {
   for (const ch of strip(s)) w += charWidth(ch.codePointAt(0) ?? 0);
   return w;
 }
+
+/** Alias for `visibleWidth`: terminal display column width of a string. */
+export const displayWidth = visibleWidth;
 
 /** Shorten to `max` columns, marking the cut with a single ellipsis. */
 export function truncate(s: unknown, max: number, ellipsis = "\u2026"): string {
@@ -117,13 +140,15 @@ export function truncate(s: unknown, max: number, ellipsis = "\u2026"): string {
 }
 
 /**
- * Word-wrap plain text to `width` columns. Long words are hard-broken so an odd
- * terminal width can never produce a line that overflows.
+ * Word-wrap plain text to `width` display columns. Long words and wide CJK/emoji
+ * runs are hard-broken on code-point boundaries so an odd terminal width can never
+ * produce a line that overflows or splits a surrogate pair.
  */
 export function wrapText(text: unknown, width: number, indent = ""): string[] {
   const limit = Math.max(8, Math.floor(width) - visibleWidth(indent));
   const out: string[] = [];
   const lines = String(text ?? "").replace(/\r/g, "").replace(/\t/g, "  ").split("\n");
+  const minWordBreakCol = Math.min(20, Math.max(1, limit >> 1));
   for (const raw of lines) {
     if (raw === "") {
       out.push(indent);
@@ -131,10 +156,27 @@ export function wrapText(text: unknown, width: number, indent = ""): string[] {
     }
     let rest = raw;
     let guard = 0;
-    while (rest.length > limit && guard++ < 10000) {
-      let cut = rest.lastIndexOf(" ", limit);
+    while (visibleWidth(rest) > limit && guard++ < 10000) {
+      let col = 0;
+      let idx = 0;
+      let lastSpaceIdx = -1;
+      let lastSpaceCol = -1;
+      for (const ch of rest) {
+        const cw = charWidth(ch.codePointAt(0) ?? 0);
+        if (col + cw > limit) {
+          // Ensure progress even if a single wide glyph exceeds a tiny limit.
+          if (idx === 0) idx += ch.length;
+          break;
+        }
+        if (ch === " ") {
+          lastSpaceIdx = idx;
+          lastSpaceCol = col;
+        }
+        col += cw;
+        idx += ch.length;
+      }
       // Avoid a runt line when the first chunk has nowhere good to break.
-      if (cut < Math.min(20, Math.max(1, limit >> 1))) cut = limit;
+      const cut = lastSpaceIdx >= 0 && lastSpaceCol >= minWordBreakCol ? lastSpaceIdx : idx;
       out.push(indent + rest.slice(0, cut));
       rest = rest.slice(cut).replace(/^ +/, "");
     }

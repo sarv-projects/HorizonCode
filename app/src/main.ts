@@ -29,32 +29,8 @@ import type { ProviderFailureCode, RunBudget, Runtime, RuntimeOptions } from "./
 import * as core from "./core";
 import type { PermissionMode } from "./core/permission-mode";
 import { describeMode, parsePermissionMode, permissionModeError } from "./core/permission-mode";
-import {
-  doctorExitCode,
-  doctorFixSuggestion,
-  doctorPublication,
-  realDoctorEnv,
-  renderDoctor,
-  renderDoctorJson,
-  runDoctor,
-} from "./core/doctor";
-import { createServer } from "./core/server";
 import { liveStdin } from "./core/stdin-live";
-import { AcpAgent, parseAcpLine } from "./core/acp-agent";
 import { createRuntime } from "./core/index";
-import {
-  defaultH2HTasks,
-  h2hLiveEnabled,
-  h2hPublication,
-  runHeadToHeadBench,
-  writeH2HReport,
-} from "./core/head-to-head-bench";
-import {
-  buildVerificationArtifact,
-  screenshotEntry,
-  writeVerificationArtifact,
-} from "./core/verification-artifact";
-import { captureBrowserScreenshot } from "./core/browser-cdp";
 import { needsOnboarding, onboardingNoticeLines } from "./tui/interactive";
 import { hasSeenOnboarding, markOnboardingSeen } from "./core/onboarding-state";
 import {
@@ -101,28 +77,9 @@ import {
 import { scrubEnv } from "./tools/helpers";
 import { admitSpendLedgerWrite, SpendLedger } from "./core/spend-ledger";
 import { makeProvider } from "./core/providers";
-import { buildShowPromptsRequest, renderShowPrompts, showPromptsPublication } from "./core/show-prompts";
-import { buildShowRepoMapResult, showRepoMapPublication } from "./core/show-repo-map";
-import {
-  appendAttributionToMessage,
-  resolveCommitAttribution,
-  type AttributionCell,
-  type CommitAttribution,
-} from "./core/commit-attribution";
-import {
-  commitCommand,
-  commitMessageModels,
-  commitPrompt,
-  formatCommitModelFallbackNotices,
-  generateCommitMessageWithModelFallback,
-  latestCommitConversationExcerpt,
-  resolveCommitWeakModelFor,
-  stagedDiff,
-  withReceiptTrailer,
-} from "./core/commit";
+import type { AttributionCell, CommitAttribution } from "./core/commit-attribution";
 import { windowForModel } from "./core/output-budget";
 import { resolveCommandForMessage } from "./core/commands";
-import { cleanSuggestedCommand, suggestPrompt } from "./core/suggest";
 import { validateWorktreeName } from "./core/worktree";
 import { resolveWorktreeAcquire, worktreePoolMaxFromEnv } from "./core/worktree-pool";
 import {
@@ -145,25 +102,8 @@ import {
   effectReconcilePublication,
   renderEffectReconcile,
 } from "./core/effect-cli";
-import { inspectReceiptShow, receiptShowPublication, renderReceiptShow } from "./core/receipt-cli";
-import {
-  exportSessionCli,
-  forkSessionCli,
-  formatSessionList,
-  listSessionsPage,
-  renderSessionList,
-  sessionForkPublication,
-  sessionListPublication,
-  sessionExportPublication,
-} from "./core/session-cli";
-import {
-  buildSessionVerifyReportAsync,
-  renderSessionVerify,
-  sessionVerifyAutoEmitLine,
-  sessionVerifyExitCode,
-  sessionVerifyPublication,
-} from "./core/session-verify-cli";
 import { loadTaskBoard } from "./core/task-board";
+import { stateRoot } from "./core/paths";
 
 function loadPackageVersion(): string {
   try {
@@ -199,6 +139,8 @@ const HELP = [
   "  hzcode session verify <id>  receipt chain + reconcile probe (read-only; exit 3 on failure)",
   "  hzcode effect reconcile [--session <id>] [--probe]  observe-only reconcile report (no writes)",
   "  hzcode receipt show <id>            read-only receipt inspector + local chain verify (R172 reduced)",
+  "  hzcode web [--port <n>] [--workspace <path>]  local read-only receipt/diff/timeline web viewer (127.0.0.1)",
+  "  hzcode share [sessionId] [--out <file>] [--workspace <path>]  export offline shareable dark-mode HTML replay",
   "  --worktree <name>    create a git worktree beside the repo and start there (not OS sandbox)",
   "  --workspace <path>   folder to work in (default: the current folder)",
   "  --provider <name>    provider override (e.g. openai, anthropic, gemini, ollama, mock)",
@@ -486,7 +428,7 @@ type CoreModule = {
  * before the chat-first arg handling, so no existing flag behaviour changes.
  */
 async function runServe(opts: CliOptions, workspace: string): Promise<number> {
-  const server = createServer({
+  const server = (await import("./core/server")).createServer({
     workspace,
     // Live worker-backed reader: Bun batches pipe stdin until EOF (stdin-live.ts).
     input: liveStdin(),
@@ -573,7 +515,7 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
     await Promise.all(entries.map((rt) => rt.close().catch(() => undefined)));
   };
 
-  const agent = new AcpAgent({
+  const agent = new (await import("./core/acp-agent")).AcpAgent({
     onNotification: (notification) => {
       process.stdout.write(`${JSON.stringify(notification)}\n`);
     },
@@ -631,7 +573,7 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
   const processAcpLine = async (line: string): Promise<void> => {
     let raw: unknown | null;
     try {
-      raw = parseAcpLine(line);
+      raw = (await import("./core/acp-agent")).parseAcpLine(line);
     } catch (err) {
       process.stdout.write(
         `${JSON.stringify({
@@ -694,6 +636,7 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
 
 /** `hzcode h2h` — reproducible head-to-head bench scaffold (ruling 644). */
 export async function runH2hCommand(args: string[]): Promise<number> {
+  const { defaultH2HTasks, h2hLiveEnabled, h2hPublication, runHeadToHeadBench, writeH2HReport } = await import("./core/head-to-head-bench");
   let live = h2hLiveEnabled(process.env);
   let tasks = 25;
   let workspace = process.cwd();
@@ -748,6 +691,7 @@ export async function runH2hCommand(args: string[]): Promise<number> {
 
 /** `hzcode verify-artifact` — build a Verification Artifact (ruling 643). */
 export async function runVerifyArtifactCommand(args: string[]): Promise<number> {
+  const { buildVerificationArtifact, screenshotEntry, writeVerificationArtifact } = await import("./core/verification-artifact");
   let goal = "";
   let plan = "";
   let diff = "";
@@ -803,7 +747,7 @@ export async function runVerifyArtifactCommand(args: string[]): Promise<number> 
   }
   const screenshots = [];
   if (browserUrl !== undefined) {
-    const shot = await captureBrowserScreenshot({ workspace, navigateUrl: browserUrl });
+    const shot = await (await import("./core/browser-cdp")).captureBrowserScreenshot({ workspace, navigateUrl: browserUrl });
     if (shot.ok === false) {
       process.stderr.write(`hzcode verify-artifact: browser capture failed: ${shot.error}\n`);
       return 1;
@@ -883,7 +827,7 @@ export function runTasksCommand(args: string[]): number {
 }
 
 /** `hzcode doctor [--json] [--workspace <path>]`: diagnose only, exit 1 on any FAIL. */
-function runDoctorCommand(args: string[]): number {
+async function runDoctorCommand(args: string[]): Promise<number> {
   let json = false;
   let fixCheck: string | undefined;
   let allowUntrusted = false;
@@ -918,6 +862,15 @@ function runDoctorCommand(args: string[]): number {
       return 2;
     }
   }
+  const {
+    doctorExitCode,
+    doctorFixSuggestion,
+    doctorPublication,
+    realDoctorEnv,
+    renderDoctor,
+    renderDoctorJson,
+    runDoctor,
+  } = await import("./core/doctor");
   const env = realDoctorEnv(path.resolve(workspace), process.env, { allowUntrusted });
   const checks = runDoctor(env);
   const liveCache = env.env.HZ_LIVE_CACHE;
@@ -1016,7 +969,7 @@ function runEffectCommand(args: string[]): number {
   }
 }
 
-function runReceiptCommand(args: string[]): number {
+async function runReceiptCommand(args: string[]): Promise<number> {
   if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
     process.stdout.write("usage: hzcode receipt show <receiptId> [--workspace <path>]\n");
     return args.length === 0 ? 2 : 0;
@@ -1048,6 +1001,7 @@ function runReceiptCommand(args: string[]): number {
     return 2;
   }
   try {
+    const { inspectReceiptShow, receiptShowPublication } = await import("./core/receipt-cli");
     const shown = inspectReceiptShow(workspace, receiptId);
     process.stdout.write(`${shown.text}\n`);
     for (const block of receiptShowPublication({ found: true, chainOk: shown.chainOk })) {
@@ -1095,6 +1049,7 @@ async function runSessionCommand(args: string[]): Promise<number> {
     return 2;
   }
   if (verb === "list") {
+    const { formatSessionList, listSessionsPage, sessionListPublication } = await import("./core/session-cli");
     const page = listSessionsPage(workspace);
     process.stdout.write(`${formatSessionList(page.rows)}\n`);
     for (const block of sessionListPublication({ listed: page.rows.length, limit: page.limit })) {
@@ -1124,6 +1079,7 @@ async function runSessionCommand(args: string[]): Promise<number> {
       }
     }
     try {
+      const { exportSessionCli, sessionExportPublication } = await import("./core/session-cli");
       const result = await exportSessionCli(workspace, sessionId, { out });
       process.stdout.write(
         `exported ${result.messageCount} message(s), ${result.checkpointCount} checkpoint(s)` +
@@ -1148,6 +1104,13 @@ async function runSessionCommand(args: string[]): Promise<number> {
       return 2;
     }
     try {
+      const {
+        buildSessionVerifyReportAsync,
+        renderSessionVerify,
+        sessionVerifyAutoEmitLine,
+        sessionVerifyExitCode,
+        sessionVerifyPublication,
+      } = await import("./core/session-verify-cli");
       const report = await buildSessionVerifyReportAsync(workspace, sessionId);
       const autoEmitLine = await sessionVerifyAutoEmitLine(report);
       process.stdout.write(
@@ -1182,6 +1145,7 @@ async function runSessionCommand(args: string[]): Promise<number> {
       }
     }
     try {
+      const { forkSessionCli } = await import("./core/session-cli");
       const child = forkSessionCli(workspace, parentId, { at });
       process.stdout.write(`forked ${parentId} → ${child.childId} (${child.title}) at message ${child.messageIndex}\n`);
       return 0;
@@ -1351,7 +1315,12 @@ export async function runLoginCommand(args: string[]): Promise<number> {
     }
   }
   if (entry === undefined) {
-    process.stderr.write(`hzcode login: unknown provider id ${JSON.stringify(provider)} in user config providers[]\n`);
+    const { findWizardProvider, runAuthWizard } = await import("./tui/onboarding-wizard");
+    if (findWizardProvider(provider) && Boolean(process.stdin.isTTY)) {
+      const res = await runAuthWizard({ providerId: provider });
+      return res.configured ? 0 : 1;
+    }
+    process.stderr.write(`hzcode login: unknown provider id ${JSON.stringify(provider)} in user config providers[] (tip: run /connect inside hzcode or hzcode login in a TTY)\n`);
     return 1;
   }
   if (device) {
@@ -1640,6 +1609,7 @@ async function runSuggestCommand(args: string[]): Promise<number> {
     ui.runtime = runtime;
     installApprovalHandler(ui);
     installAskUserHandler(ui);
+    const { cleanSuggestedCommand, suggestPrompt } = await import("./core/suggest");
     const res = await runtime.send(suggestPrompt(request), { onEvent: () => {} });
     const line = cleanSuggestedCommand(res.text);
     if (res.aborted || line === "") {
@@ -1659,6 +1629,18 @@ async function runSuggestCommand(args: string[]): Promise<number> {
 
 /** `hzcode commit [--preview] [--receipt] [--attribute-*] [--workspace <path>] [context...]` (T-16). */
 async function runCommitCommand(rawArgs: string[]): Promise<number> {
+  const { appendAttributionToMessage, resolveCommitAttribution } = await import("./core/commit-attribution");
+  const {
+    commitCommand,
+    commitMessageModels,
+    commitPrompt,
+    formatCommitModelFallbackNotices,
+    generateCommitMessageWithModelFallback,
+    latestCommitConversationExcerpt,
+    resolveCommitWeakModelFor,
+    stagedDiff,
+    withReceiptTrailer,
+  } = await import("./core/commit");
   let attribution: CommitAttribution;
   let args: string[];
   let conflicts: AttributionCell[] = [];
@@ -1847,7 +1829,124 @@ async function runReviewForkWorkerEntry(jobPath: string): Promise<number> {
   return 0;
 }
 
-async function main(): Promise<number> {
+/** `hzcode web [--port <n>] [--workspace <dir>]` — local read-only 127.0.0.1 viewer. */
+async function runWebCommand(args: string[]): Promise<number> {
+  let port = 3847;
+  let workspace = process.cwd();
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i] ?? "");
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(
+        "usage: hzcode web [--port <n>] [--workspace <dir>]\n" +
+          "  starts a read-only local receipt/diff/timeline viewer bound strictly to 127.0.0.1\n",
+      );
+      return 0;
+    } else if (arg === "--port" || arg.startsWith("--port=")) {
+      const raw = arg.includes("=") ? arg.slice("--port=".length) : args[i + 1];
+      const parsed = raw !== undefined ? Number(raw) : Number.NaN;
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        process.stderr.write("hzcode web: --port must be an integer between 0 and 65535\n");
+        return 2;
+      }
+      if (!arg.includes("=")) i += 1;
+      port = parsed;
+    } else if (arg === "--workspace" || arg.startsWith("--workspace=")) {
+      const value = arg.includes("=") ? arg.slice("--workspace=".length) : args[i + 1];
+      if (value === undefined || value === "" || (!arg.includes("=") && String(value).startsWith("-"))) {
+        process.stderr.write("hzcode web: --workspace needs a folder\n");
+        return 2;
+      }
+      if (!arg.includes("=")) i += 1;
+      workspace = path.resolve(value);
+    } else {
+      process.stderr.write(`hzcode web: unknown argument ${arg}\nusage: hzcode web [--port <n>] [--workspace <dir>]\n`);
+      return 2;
+    }
+  }
+  workspace = path.resolve(workspace);
+  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
+    process.stderr.write(`hzcode web: not a folder: ${workspace}\n`);
+    return 2;
+  }
+  const handle = (await import("./core/web-viewer")).startWebViewer({ workspace, port });
+  process.stdout.write(`hzcode web viewer listening on ${handle.url} (127.0.0.1 only, read-only; Ctrl+C to stop)\n`);
+  await new Promise<void>((resolve) => {
+    const onStop = () => {
+      process.off("SIGINT", onStop);
+      process.off("SIGTERM", onStop);
+      resolve();
+    };
+    process.on("SIGINT", onStop);
+    process.on("SIGTERM", onStop);
+  });
+  handle.close();
+  return 0;
+}
+
+/** `hzcode share [sessionId] [--out <file>] [--workspace <dir>]` — offline HTML replay export. */
+async function runShareCommand(args: string[]): Promise<number> {
+  let sessionId: string | undefined;
+  let outPath: string | undefined;
+  let workspace = process.cwd();
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i] ?? "");
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(
+        "usage: hzcode share [sessionId] [--out <file>] [--workspace <dir>]\n" +
+          "  exports a sanitized, offline-viewable dark-mode HTML session replay\n",
+      );
+      return 0;
+    } else if (arg === "--out" || arg === "-o" || arg.startsWith("--out=")) {
+      const value = arg.includes("=") ? arg.slice("--out=".length) : args[i + 1];
+      if (value === undefined || value === "" || (!arg.includes("=") && String(value).startsWith("-"))) {
+        process.stderr.write("hzcode share: --out needs a file path\n");
+        return 2;
+      }
+      if (!arg.includes("=")) i += 1;
+      outPath = path.resolve(value);
+    } else if (arg === "--workspace" || arg.startsWith("--workspace=")) {
+      const value = arg.includes("=") ? arg.slice("--workspace=".length) : args[i + 1];
+      if (value === undefined || value === "" || (!arg.includes("=") && String(value).startsWith("-"))) {
+        process.stderr.write("hzcode share: --workspace needs a folder\n");
+        return 2;
+      }
+      if (!arg.includes("=")) i += 1;
+      workspace = path.resolve(value);
+    } else if (arg.startsWith("-")) {
+      process.stderr.write(
+        `hzcode share: unknown argument ${arg}\nusage: hzcode share [sessionId] [--out <file>] [--workspace <dir>]\n`,
+      );
+      return 2;
+    } else if (sessionId === undefined) {
+      sessionId = arg;
+    } else {
+      process.stderr.write(
+        `hzcode share: unexpected argument ${arg}\nusage: hzcode share [sessionId] [--out <file>] [--workspace <dir>]\n`,
+      );
+      return 2;
+    }
+  }
+  workspace = path.resolve(workspace);
+  if (!fs.existsSync(workspace) || !fs.statSync(workspace).isDirectory()) {
+    process.stderr.write(`hzcode share: not a folder: ${workspace}\n`);
+    return 2;
+  }
+  try {
+    const preview = (await import("./core/session-replay")).exportSessionReplayHtml({ workspace, sessionId });
+    const targetFile = outPath ?? path.join(stateRoot(workspace), "exports", `replay-${preview.sessionId}.html`);
+    fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+    fs.writeFileSync(targetFile, preview.html, "utf8");
+    process.stdout.write(
+      `exported session replay (${preview.turnCount} turns, ${preview.receiptCount} receipts) → ${targetFile}\n`,
+    );
+    return 0;
+  } catch (err) {
+    process.stderr.write(`hzcode share: ${errorMessage(err)}\n`);
+    return 1;
+  }
+}
+
+export async function main(): Promise<number> {
   // G-1: the hidden detached-worker subcommand is dispatched before every other
   // path (including the user-env trust check) — it is an internal, file-driven
   // worker, never a user-facing command.
@@ -1883,7 +1982,9 @@ async function main(): Promise<number> {
 
   // Subcommand dispatch happens before the chat-first arg parse so no existing
   // flag behaviour changes: `serve` is additive, everything else is unchanged.
-  const rawArgs = process.argv.slice(2);
+  const wantsStudio =
+    process.argv.includes("--studio") || process.env.HZ_TUI_MODE?.trim().toLowerCase() === "studio";
+  const rawArgs = process.argv.slice(2).filter((a) => a !== "--studio");
   if (rawArgs[0] === "commit") return runCommitCommand(rawArgs.slice(1));
   if (rawArgs[0] === "suggest") return runSuggestCommand(rawArgs.slice(1));
   if (rawArgs[0] === "models") return runModelsCommand(rawArgs.slice(1));
@@ -1896,6 +1997,35 @@ async function main(): Promise<number> {
   if (rawArgs[0] === "receipt") return runReceiptCommand(rawArgs.slice(1));
   if (rawArgs[0] === "effect") return runEffectCommand(rawArgs.slice(1));
   if (rawArgs[0] === "session") return await runSessionCommand(rawArgs.slice(1));
+  if (rawArgs[0] === "daemon") {
+    const { startDaemonServer } = await import("./core/daemon-server");
+    const dArgs = rawArgs.slice(1);
+    let port = 4096;
+    let host = "127.0.0.1";
+    for (let i = 0; i < dArgs.length; i += 1) {
+      if (dArgs[i] === "--port" && dArgs[i + 1]) {
+        const parsed = Number(dArgs[(i += 1)]);
+        if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 65535) port = parsed;
+      } else if (dArgs[i] === "--host" && dArgs[i + 1]) {
+        host = dArgs[(i += 1)]!;
+      }
+    }
+    const handle = startDaemonServer({ port, host, version: VERSION, workspace: process.cwd() });
+    process.stdout.write(
+      `hzcode daemon listening on ${handle.url} (ws: ${handle.wsUrl})\nAuthorization: Bearer ${handle.token}\n`,
+    );
+    await new Promise<void>((resolve) => {
+      process.once("SIGINT", () => {
+        handle.stop();
+        resolve();
+      });
+      process.once("SIGTERM", () => {
+        handle.stop();
+        resolve();
+      });
+    });
+    return 0;
+  }
   if (rawArgs[0] === "serve") {
     const serveOpts = parseArgs(rawArgs.slice(1));
     if (serveOpts.errors.length > 0) {
@@ -1941,8 +2071,10 @@ async function main(): Promise<number> {
   }
   if (rawArgs[0] === "h2h") return await runH2hCommand(rawArgs.slice(1));
   if (rawArgs[0] === "verify-artifact") return await runVerifyArtifactCommand(rawArgs.slice(1));
+  if (rawArgs[0] === "web") return await runWebCommand(rawArgs.slice(1));
+  if (rawArgs[0] === "share") return await runShareCommand(rawArgs.slice(1));
 
-  const opts = parseArgs(process.argv.slice(2));
+  const opts = parseArgs(rawArgs);
 
   if (opts.errors.length > 0) {
     for (const message of opts.errors) process.stderr.write(`hzcode: ${message}\n`);
@@ -1998,6 +2130,7 @@ async function main(): Promise<number> {
   }
 
   if (opts.showPrompts) {
+    const { buildShowPromptsRequest, renderShowPrompts, showPromptsPublication } = await import("./core/show-prompts");
     const config = cliConfig(workspace, opts);
     const request = buildShowPromptsRequest({ workspace, config, model: config.model });
     process.stdout.write(renderShowPrompts(request));
@@ -2010,6 +2143,7 @@ async function main(): Promise<number> {
   }
 
   if (opts.showRepoMap) {
+    const { buildShowRepoMapResult, showRepoMapPublication } = await import("./core/show-repo-map");
     const shown = buildShowRepoMapResult({ workspace });
     process.stdout.write(shown.text);
     // H-7 (ruling 618): emit contracted empty/budget/chars after the map body.
@@ -2169,6 +2303,10 @@ async function main(): Promise<number> {
           opts.continueSession || (opts.initialMessage !== undefined && opts.initialMessage.trim() !== ""),
         onboardingNotice,
       };
+      if (wantsStudio) {
+        const { runStudioTui } = await import("./tui/studio-tui");
+        return signals.resolveExitCode(await runStudioTui(runtime, { version: VERSION, workspace }));
+      }
       if (isFullscreenChatMode(screenMode)) {
         return signals.resolveExitCode(await runFullscreenExperimentalChat(interactiveOpts));
       }

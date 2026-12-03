@@ -9,6 +9,8 @@
 export interface CellStyle {
   fg?: number;
   bg?: number;
+  fgSgr?: string;
+  bgSgr?: string;
   bold?: boolean;
   dim?: boolean;
 }
@@ -43,16 +45,97 @@ function cellsEqual(a: Cell, b: Cell): boolean {
   return a.ch === b.ch && styleKey(a.style) === styleKey(b.style);
 }
 
-/** Build a buffer from plain text lines (no ANSI), padded with spaces. */
+function applySgrParams(prev: CellStyle | undefined, raw: string): CellStyle | undefined {
+  if (raw === "" || raw === "0") return undefined;
+  const tokens = raw.split(";");
+  let next: CellStyle | undefined = prev ? { ...prev } : {};
+  for (let i = 0; i < tokens.length; i += 1) {
+    const n = Number(tokens[i]);
+    if (!Number.isFinite(n)) continue;
+    if (n === 0) {
+      next = undefined;
+      continue;
+    }
+    if (!next) next = {};
+    if (n === 1) next.bold = true;
+    else if (n === 2) next.dim = true;
+    else if (n === 22) {
+      delete next.bold;
+      delete next.dim;
+    } else if (n >= 30 && n <= 37) {
+      next.fg = n - 30;
+      delete next.fgSgr;
+    } else if (n === 39) {
+      delete next.fg;
+      delete next.fgSgr;
+    } else if (n >= 40 && n <= 47) {
+      next.bg = n - 40;
+      delete next.bgSgr;
+    } else if (n === 49) {
+      delete next.bg;
+      delete next.bgSgr;
+    } else if (n >= 90 && n <= 97) {
+      next.fgSgr = String(n);
+      delete next.fg;
+    } else if (n >= 100 && n <= 107) {
+      next.bgSgr = String(n);
+      delete next.bg;
+    } else if (n === 38 && tokens[i + 1] === "5" && tokens[i + 2] !== undefined) {
+      next.fgSgr = `38;5;${tokens[i + 2]}`;
+      delete next.fg;
+      i += 2;
+    } else if (n === 38 && tokens[i + 1] === "2" && tokens[i + 4] !== undefined) {
+      next.fgSgr = `38;2;${tokens[i + 2]};${tokens[i + 3]};${tokens[i + 4]}`;
+      delete next.fg;
+      i += 4;
+    } else if (n === 48 && tokens[i + 1] === "5" && tokens[i + 2] !== undefined) {
+      next.bgSgr = `48;5;${tokens[i + 2]}`;
+      delete next.bg;
+      i += 2;
+    } else if (n === 48 && tokens[i + 1] === "2" && tokens[i + 4] !== undefined) {
+      next.bgSgr = `48;2;${tokens[i + 2]};${tokens[i + 3]};${tokens[i + 4]}`;
+      delete next.bg;
+      i += 4;
+    }
+  }
+  if (!next || Object.keys(next).length === 0) return undefined;
+  return next;
+}
+
+/** Build a buffer from plain or safe-SGR styled text lines, padded with spaces. */
 export function bufferFromLines(lines: readonly string[], width: number, height?: number): CellBuffer {
   const w = Math.max(1, Math.floor(width));
   const h = Math.max(1, height ?? lines.length);
   const cells: Cell[] = [];
   for (let row = 0; row < h; row += 1) {
     const line = row < lines.length ? String(lines[row] ?? "") : "";
-    for (let col = 0; col < w; col += 1) {
-      const ch = col < line.length ? line[col]! : " ";
-      cells.push({ ch });
+    if (!line.includes("\u001b[")) {
+      for (let col = 0; col < w; col += 1) {
+        const ch = col < line.length ? line[col]! : " ";
+        cells.push({ ch });
+      }
+      continue;
+    }
+    let col = 0;
+    let idx = 0;
+    let active: CellStyle | undefined;
+    while (idx < line.length && col < w) {
+      if (line[idx] === "\u001b" && line[idx + 1] === "[") {
+        const m = /^\u001b\[([0-9;]*)m/.exec(line.slice(idx));
+        if (m) {
+          active = applySgrParams(active, m[1] ?? "");
+          idx += m[0].length;
+          continue;
+        }
+      }
+      const ch = line[idx]!;
+      cells.push(active ? { ch, style: { ...active } } : { ch });
+      col += 1;
+      idx += 1;
+    }
+    while (col < w) {
+      cells.push({ ch: " " });
+      col += 1;
     }
   }
   return { width: w, height: h, cells };
@@ -80,16 +163,17 @@ export function diffBuffers(prev: CellBuffer | null, next: CellBuffer): DiffRun[
         }
         let end = col;
         let text = "";
-        let style: CellStyle | undefined;
+        const startStyle = c.style;
+        const startKey = styleKey(startStyle);
         while (end < next.width) {
           const cur = cellAt(next, row, end);
           if (cur.ch === " " && cur.style === undefined) break;
-          if (style === undefined && cur.style !== undefined) style = cur.style;
+          if (styleKey(cur.style) !== startKey) break;
           text += cur.ch;
           end += 1;
         }
         runs.push({ kind: "goto", row, col });
-        runs.push({ kind: "set", row, col, text, style });
+        runs.push({ kind: "set", row, col, text, style: startStyle });
         col = end;
       }
     }
@@ -111,11 +195,13 @@ export function diffBuffers(prev: CellBuffer | null, next: CellBuffer): DiffRun[
 
 function sgr(style: CellStyle | undefined): string {
   if (style === undefined) return "\u001b[0m";
-  const parts: number[] = [];
+  const parts: (number | string)[] = [];
   if (style.bold) parts.push(1);
   if (style.dim) parts.push(2);
-  if (typeof style.fg === "number") parts.push(30 + (style.fg % 8));
-  if (typeof style.bg === "number") parts.push(40 + (style.bg % 8));
+  if (style.fgSgr) parts.push(style.fgSgr);
+  else if (typeof style.fg === "number") parts.push(30 + (style.fg % 8));
+  if (style.bgSgr) parts.push(style.bgSgr);
+  else if (typeof style.bg === "number") parts.push(40 + (style.bg % 8));
   if (parts.length === 0) return "";
   return `\u001b[${parts.join(";")}m`;
 }

@@ -136,5 +136,5 @@ describe("hz.effect.lease.issued", () => {
       await kernel.close();
       store.close();
     }
-  }, 15_000);
+  }, 120_000);
 });

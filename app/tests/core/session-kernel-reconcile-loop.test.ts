@@ -69,6 +69,57 @@ describe("session↔kernel reconcile in runTurn", () => {
     }
   });
 
+  test("HZ_SESSION_KERNEL_RECONCILE_STRICT=1 fails the run on unpaired tool.call", async () => {
+    const prev = process.env.HZ_SESSION_KERNEL_RECONCILE_STRICT;
+    process.env.HZ_SESSION_KERNEL_RECONCILE_STRICT = "1";
+    const store = new SessionStore(workspace);
+    const session = store.createSession("sk-strict");
+    const sid = session.id;
+    const kernel = new KernelClient({ workspace, stateDir: kernelStateDir(workspace) });
+    const stream = streamFor(sid);
+    await kernel.appendEvent(stream, {
+      id: newId(),
+      ts: nowIso(),
+      stream,
+      type: EventTypes.toolCall,
+      actor: { kind: "tool", id: "read" },
+      payload: { id: "orphan-strict", name: "read" },
+    });
+    const errors: string[] = [];
+    const deps: LoopDeps = {
+      workspace,
+      sessionId: sid,
+      model: "m",
+      provider: {
+        name: "scripted",
+        async *stream() {
+          yield { type: "text", text: "hi" };
+          yield { type: "done", stopReason: "end" };
+        },
+      },
+      kernel,
+      store,
+      signal: new AbortController().signal,
+      callbacks: {
+        onEvent: (ev) => {
+          if (ev.type === "error") errors.push(ev.message);
+        },
+      },
+      sessionLeases: [],
+      approve: async () => true,
+    };
+    try {
+      const result = await runTurn(deps, "hello");
+      expect(result.exit.terminal).toBe("failed");
+      expect(errors.some((m) => m.includes("HZ_SESSION_KERNEL_RECONCILE_STRICT=1"))).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.HZ_SESSION_KERNEL_RECONCILE_STRICT;
+      else process.env.HZ_SESSION_KERNEL_RECONCILE_STRICT = prev;
+      await kernel.close();
+      store.close();
+    }
+  });
+
   test("stays silent when tool.call pairs with receipt", async () => {
     writeFileSync(path.join(workspace, "a.txt"), "x\n");
     const store = new SessionStore(workspace);

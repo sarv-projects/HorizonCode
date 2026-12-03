@@ -98,6 +98,27 @@ describe("effectHostMcpInvokeMutatingRefusal (ruling 721)", () => {
     }
   });
 
+  test("HZ_EFFECT_HOST_KERNEL_EXTENDED=1 does not restore ambient mutating mcp.invoke (977)", () => {
+    const snap = snapshotEnv();
+    try {
+      clearMcpTools();
+      registerMcpTools("echo", [{ name: "note", inputSchema: { type: "object" } }]);
+      registerMcpTools("echo", [{ name: "echo", inputSchema: { type: "object" }, readOnlyHint: true }]);
+      const mutating = "mcp__echo__note";
+      const readOnly = "mcp__echo__echo";
+      for (const mode of ["require", "default", "1"] as const) {
+        setEnv({ HZ_EFFECT_HOST_KERNEL: mode, HZ_EFFECT_HOST_KERNEL_EXTENDED: "1" });
+        expect(effectHostMcpInvokeMutatingRefusal(mutating)).toBeDefined();
+        if (mode === "default" || mode === "1") {
+          expect(effectHostMcpInvokeAmbientRefusal(readOnly)).toContain("read-only mcp.invoke");
+        }
+      }
+    } finally {
+      clearMcpTools();
+      restoreEnv(snap);
+    }
+  });
+
   test("unregistered mcp__ name treated as mutating (conservative)", () => {
     const snap = snapshotEnv();
     try {

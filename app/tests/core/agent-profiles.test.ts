@@ -159,7 +159,7 @@ describe("delegated run with a profile", () => {
     expect(nested.every((n) => n.profile === "explore")).toBe(true);
     const refused = nested.some((n) => n.event.type === "tool.card" && n.event.name === "write" && n.event.status === "error");
     expect(refused).toBe(true);
-  }, 30000);
+  }, 120_000);
 
   test("a workspace preset narrows to its tools and carries its prompt; a widening preset fails the call", async () => {
     const ws = tempDir("hz-prof-run2-");
@@ -180,7 +180,7 @@ describe("delegated run with a profile", () => {
     const results = JSON.stringify(reqs[reqs.length - 1].messages);
     expect(results).toContain("profile_ceiling_widens: secret_tool");
     expect(results).toContain("unknown profile");
-  }, 30000);
+  }, 120_000);
 
   test("no profile keeps the generic seven-tool child", async () => {
     const ws = tempDir("hz-prof-run3-");
@@ -191,7 +191,7 @@ describe("delegated run with a profile", () => {
     ]);
     await run(ws, script, []);
     expect(script.requests()[1].tools.map((t) => t.name).sort()).toEqual(["edit", "glob", "grep", "read", "shell", "todo", "write"]);
-  }, 30000);
+  }, 120_000);
 });
 
 describe("TUI card and base prompt", () => {

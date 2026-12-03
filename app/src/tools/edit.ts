@@ -1015,6 +1015,11 @@ async function executeVerifiedSelection(args: Record<string, unknown>, ctx: Tool
 }
 
 export const editTool: Tool = {
+  guardAction(args, workspace) {
+    const p = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
+    return p ? { kind: "fs.write", target: p.startsWith("/") ? p : `${workspace}/${p}` } : undefined;
+  },
+
   name: "edit",
   description:
     "Replace a string in a file: exact match, then relative-indent, three-way-merge and line-patch repair rungs (each only when unambiguous). All occurrences or the first only. Alternatively, address whole lines by the anchors read returns with anchors:true (start_anchor, optional end_anchor) instead of old.",

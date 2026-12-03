@@ -114,6 +114,10 @@ pub fn serve_forever(
 ) -> i32 {
     // Keep the exclusive lease alive for the entire accept loop.
     let _lease = supervisor_lease;
+    // Mark socket transport active BEFORE binding so any same-UID local peer
+    // cannot mint permissions (`guard.lease`/`guard.grant`/etc.) without a
+    // launch-bound control secret.
+    kernel.set_socket_serve(true);
     if let Some(parent) = socket_path.parent() {
         if let Err(e) = fs::create_dir_all(parent) {
             eprintln!(
@@ -377,5 +381,46 @@ mod tests {
         drop(p2);
         drop(p3);
         assert_eq!(active.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn socket_serve_refuses_unbound_mint_without_control_secret() {
+        let state = scratch("unbound-mint");
+        let sock = state.join("hzk.sock");
+        let kernel = Arc::new(Kernel::new_with_anchor(&state, AnchorConfig::default()));
+        let sock2 = sock.clone();
+        let state2 = state.clone();
+        let k2 = Arc::clone(&kernel);
+        let lease = SupervisorLease::try_acquire(&state).expect("supervisor lease");
+        let _handle = std::thread::spawn(move || {
+            serve_forever(&sock2, &state2, k2, lease, Arc::new(Mutex::new(())))
+        });
+        for _ in 0..3000 {
+            if state.join("hzk.socket").exists() && sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut client = UnixStream::connect(&sock).expect("connect");
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("timeout");
+        let mut reader = BufReader::new(client.try_clone().expect("clone"));
+
+        // Unbound socket peer must be refused on guard.lease and guard.grant.
+        for (id, method) in [(1, "guard.lease"), (2, "guard.grant")] {
+            let req = format!(
+                "{{\"id\":{id},\"method\":\"{method}\",\"params\":{{\"kind\":\"fs.write\",\"pattern\":\"*\",\"ttlMs\":60000}}}}\n"
+            );
+            client.write_all(req.as_bytes()).expect("write");
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("read");
+            assert!(
+                line.contains("HZ_PRECONDITION_FAILED"),
+                "{method} must fail closed on unbound socket: {line}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&state);
     }
 }

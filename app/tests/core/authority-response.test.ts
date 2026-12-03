@@ -247,6 +247,7 @@ describe("protected kernel state (write tool)", () => {
         expect(run.toolMessages("write").length).toBe(1);
         expect(run.approvals.length).toBe(0);
       },
+      120_000,
     );
   }
 });

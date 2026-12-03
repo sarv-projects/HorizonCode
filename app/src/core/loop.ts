@@ -68,7 +68,8 @@ import { memoryDbPath, memoryDbPathForBank, memorySearchReadTargets } from "./me
 import { previewQuirks } from "./providers/quirks";
 import { enrichUsageCost, estimateStepCostUsd, usageCostEventFields } from "./usage-cost";
 import { checkUsageInvariant, formatUsageInvariantNotice } from "./providers/usage-invariant";
-import { loadConfig } from "./config";
+import { defaultConfigPath, loadConfig } from "./config";
+import { homedir } from "node:os";
 import { createPostEditDiagnosticsNotice } from "./post-edit-diagnostics";
 import { admitSpendLedgerWrite, SpendLedger, SpendLimitError, spendLimitMicroFromEnv } from "./spend-ledger";
 import { negotiateReasoningEffort } from "./catalog/accepts-settings";
@@ -92,7 +93,9 @@ import {
   toolResultDigest,
 } from "./effect-evidence";
 import {
+  EFFECT_HOST_KERNEL_EXTENDED_HOOKS_ROUTED_NOTICE,
   effectHostHooksSuppressedNotice,
+  effectHostKernelExtendedHooksEnabled,
   effectHostKernelRequirePreflight,
   effectHostKernelRequireRefusal,
   effectHostNoAmbientFallbackRefusal,
@@ -126,6 +129,8 @@ import {
   tryKernelApplyPatchRoute,
   tryKernelAstEditRoute,
   tryKernelEditRoute,
+  tryKernelHookExecRoute,
+  tryKernelMcpInvokeRoute,
   tryKernelShellRoute,
   tryKernelUndoRoute,
   tryKernelWriteRoute,
@@ -151,7 +156,10 @@ import {
 } from "./compaction-context-window";
 import { appendCompactionRecord, type CompactionTrigger } from "./compaction-journal";
 import { freezeStablePrefix, ProviderHistorySync, resolveHistorySyncGate } from "./sync-messages";
-import { sessionKernelReconcileNotice } from "./session-kernel-reconcile";
+import {
+  sessionKernelReconcileNotice,
+  sessionKernelReconcileStrictEnabled,
+} from "./session-kernel-reconcile";
 // The project-memory hierarchy (docs/10 R121-R123): discovery, caps, skip
 // refusal and rendering live in instructions.ts; the loop only carries it.
 import {
@@ -185,7 +193,11 @@ import { stageWrite, unifiedDiff } from "./plan";
 import { computeTurnDiff } from "./turn-diff";
 import { liveEntries } from "../tools/change-journal";
 // The MCP tool registry (docs/09 §4.7): mcp__ tools admit as `mcp.invoke`.
-import { mcpAdmissionFor } from "./mcp/registry";
+import {
+  EFFECT_HOST_KERNEL_MCP_METADATA_ADMITTED_LIVE_EXECUTE_OPEN_NOTICE,
+  EFFECT_HOST_KERNEL_MCP_STDIO_EXECUTED_NOTICE,
+} from "./effect-host-mcp-invoke";
+import { isMcpToolName, mcpAdmissionFor } from "./mcp/registry";
 // Hooks v1 (docs/15 H2–H4 reduced form): pre/post tool middleware that can
 // only narrow — a pre deny sinks into the standard tool-result shape, a post
 // failure is a notice (see hooks.ts for the named differences from HookV1).
@@ -197,6 +209,7 @@ import {
   runPreToolHooks,
   type HookContextFragment,
   type HooksConfig,
+  type KernelHookExec,
 } from "./hooks";
 import { hooksLoadOptions } from "./trust";
 import {
@@ -299,8 +312,10 @@ import { deterministicClassifier, guardianLine, guardianModeFromEnv, proposedFro
 import { blobSpillEnabled, putBlobForWorkspace } from "./blobs";
 import { realpathish, spillDir as workspaceSpillDir, workspaceStateDir } from "./paths";
 import type { SessionStore } from "./session";
-import { drainFormattedWithRows, formatInterjection, type InterjectionBuffer } from "./interjection";
+import { drainFormattedWithRows, formatInterjection, formatSystemInterruptSteer, type InterjectionBuffer } from "./interjection";
 import { interjectionLiveSteeringQueue, LiveSteeringChannel } from "./live-steering";
+import { cooperativeStop, type ToolRun } from "./cooperative-stop";
+import { drainSteering, pendingSteeringCount } from "./steering-drain";
 import { backgroundSteerNotice } from "./shell-auto-background";
 import { recordHookAuditLine } from "./hook-handoff-capture";
 
@@ -681,6 +696,8 @@ function firstApplyPatchPath(input: string): string | undefined {
  * (`admissionFor`).
  */
 export function guardActionFor(name: string, args: Record<string, unknown>, workspace: string): GuardAction | undefined {
+  const toolOwned = getTool(name)?.guardAction?.(args, workspace);
+  if (toolOwned !== undefined) return toolOwned;
   const resolved = (value: string): string => path.resolve(workspace, value);
   // MCP tools are dynamic: their admission comes from the registry that defines
   // them (`mcp.invoke`, target `<serverId>:<toolName>`), never from the static
@@ -986,6 +1003,8 @@ function debugLaunchSpawnAction(args: Record<string, unknown>, workspace: string
  * dual admission / `debug.launch` alias).
  */
 export function admissionFor(name: string, args: Record<string, unknown>, workspace: string): ToolAdmission | undefined {
+  const toolOwned = getTool(name)?.admit?.(args, workspace);
+  if (toolOwned !== undefined) return toolOwned;
   const action = guardActionFor(name, args, workspace);
   if (action !== undefined) {
     if (name === "debug" && argString(args, "op") === "launch") {
@@ -1663,6 +1682,160 @@ export function hookSpawnAdmission(gate: GuardGate) {
   };
 }
 
+/** Resolve configured MCP stdio launch for a server id (user+workspace config). */
+export function mcpServerLaunchSpec(
+  serverId: string,
+  workspace: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { command: string[]; env?: Record<string, string>; cwd?: string } | undefined {
+  const home = (env.HOME ?? "").trim() || homedir();
+  const cfg = loadConfig(env, defaultConfigPath(home), workspace);
+  const server = cfg.mcp?.servers?.find((s) => s.id === serverId);
+  if (server === undefined || typeof server.command !== "string" || server.command.trim() === "") {
+    return undefined;
+  }
+  const command = [server.command, ...(Array.isArray(server.args) ? server.args.map(String) : [])];
+  if (command.some((part) => part.trim() === "")) return undefined;
+  const childEnv =
+    server.env !== undefined &&
+    typeof server.env === "object" &&
+    !Array.isArray(server.env) &&
+    Object.entries(server.env).every(([k, v]) => typeof k === "string" && typeof v === "string")
+      ? Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, String(v)]))
+      : undefined;
+  const cwd = typeof server.cwd === "string" && server.cwd.trim() !== "" ? server.cwd.trim() : undefined;
+  return {
+    command,
+    ...(childEnv && Object.keys(childEnv).length > 0 ? { env: childEnv } : {}),
+    ...(cwd ? { cwd } : {}),
+  };
+}
+
+/** @deprecated Prefer mcpServerLaunchSpec — command-only helper kept for call sites. */
+export function mcpServerCommandArgv(
+  serverId: string,
+  workspace: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] | undefined {
+  return mcpServerLaunchSpec(serverId, workspace, env)?.command;
+}
+
+export type KernelMcpRefuseRoute =
+  | { kind: "stdio-executed"; output: string }
+  | { kind: "metadata-admitted"; notice: string };
+
+/**
+ * P0-1 / rulings 985, 986, and 987: under EXTENDED, route an MCP tool via
+ * kernel OwnerLog on the EffectHost refuse path. When user/workspace config
+ * names a stdio `command` for the server, live tools/call (986); otherwise
+ * metadata-admit only (985). Never restores ambient Bun MCP (977).
+ */
+export async function tryKernelMcpOnEffectHostRefuse(
+  deps: { kernel: KernelClient; workspace: string; sessionId: string },
+  toolName: string,
+  args: Record<string, unknown>,
+  effectId: string,
+): Promise<KernelMcpRefuseRoute | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  if (!isMcpToolName(toolName)) return undefined;
+  const admission = mcpAdmissionFor(toolName);
+  if (admission === undefined) return undefined;
+  const sep = admission.target.indexOf(":");
+  if (sep < 1) return undefined;
+  const serverId = admission.target.slice(0, sep);
+  const mcpTool = admission.target.slice(sep + 1);
+  if (!serverId || !mcpTool) return undefined;
+  if ((await deps.kernel.start()) !== "trusted") return undefined;
+  const launch = mcpServerLaunchSpec(serverId, deps.workspace);
+  const routed = await tryKernelMcpInvokeRoute(
+    deps.kernel,
+    deps.workspace,
+    effectId,
+    {
+      serverId,
+      toolName: mcpTool,
+      args,
+      ...(launch?.command ? { command: launch.command } : {}),
+      ...(launch?.env ? { env: launch.env } : {}),
+      ...(launch?.cwd ? { cwd: launch.cwd } : {}),
+    },
+    { sessionId: deps.sessionId, admittedByLoop: true },
+  );
+  if (routed === undefined || !routed.result.ok) return undefined;
+  if (launch?.command && routed.result.output.includes("stdio-executed")) {
+    return {
+      kind: "stdio-executed",
+      output: `${EFFECT_HOST_KERNEL_MCP_STDIO_EXECUTED_NOTICE}\n${routed.result.output}`,
+    };
+  }
+  return {
+    kind: "metadata-admitted",
+    notice: EFFECT_HOST_KERNEL_MCP_METADATA_ADMITTED_LIVE_EXECUTE_OPEN_NOTICE,
+  };
+}
+
+/**
+ * P0-1 / ruling **985**: metadata-admit notice fragment (no live execute).
+ * Prefer `tryKernelMcpOnEffectHostRefuse` for the full EXTENDED route (**987**).
+ */
+export async function maybeKernelMcpMetadataAdmitOnRefuse(
+  deps: { kernel: KernelClient; workspace: string; sessionId: string },
+  toolName: string,
+  args: Record<string, unknown>,
+  effectId: string,
+): Promise<string | undefined> {
+  const routed = await tryKernelMcpOnEffectHostRefuse(deps, toolName, args, effectId);
+  if (routed?.kind === "metadata-admitted") return routed.notice;
+  return undefined;
+}
+
+/**
+ * P0-1 / ruling **984**: hooks.json under EffectHost + EXTENDED runs through
+ * kernel `hook.exec` with the JSON-line stdin payload. Fail-closed when the
+ * kernel is untrusted or the route is undefined — never ambient Bun.
+ */
+export function makeKernelHookExec(deps: {
+  kernel: KernelClient;
+  workspace: string;
+  sessionId: string;
+}): KernelHookExec {
+  let seq = 0;
+  return async ({ hook, inputLine }) => {
+    if ((await deps.kernel.start()) !== "trusted") {
+      return {
+        kind: "failure",
+        error: "kernel hook.exec unavailable (Rust kernel not trusted; ambient Bun hooks stay suppressed)",
+      };
+    }
+    seq += 1;
+    const routed = await tryKernelHookExecRoute(
+      deps.kernel,
+      deps.workspace,
+      `hook-${hook.point}-${hook.index}-${seq}`,
+      {
+        argv: [hook.command, ...hook.args],
+        point: hook.point,
+        index: hook.index,
+        stdin: inputLine,
+      },
+      { sessionId: deps.sessionId, admittedByLoop: true },
+    );
+    if (routed === undefined) {
+      return {
+        kind: "failure",
+        error: "kernel hook.exec skipped (EXTENDED unset or invalid argv/stdin; ambient Bun hooks stay suppressed)",
+      };
+    }
+    if (!routed.result.ok) {
+      return {
+        kind: "failure",
+        error: routed.result.error ?? routed.result.output ?? "kernel hook.exec refused",
+      };
+    }
+    return { kind: "ok", stdout: routed.result.output };
+  };
+}
+
 /* --------------------- NF-073: the budget ceiling --------------------- */
 
 export type BudgetStop = "steps" | "tokens" | "wall_clock";
@@ -1938,6 +2111,12 @@ export interface LoopDeps {
   interjection?: InterjectionBuffer;
   /** EffectHost precursor ledger for this run (allow → execute → observe). */
   effectHost?: EffectHost;
+  /**
+   * P0-1 / ruling **984**: when EffectHost-on + EXTENDED restores hooks.json,
+   * the loop installs a kernel `hook.exec` runner here (stdin JSON-line). Absent
+   * under ambient Bun or when hooks remain suppressed.
+   */
+  kernelHookExec?: KernelHookExec;
   /** NF-071 durable admission row for the current user turn (when set). */
   admissionId?: string;
   /**
@@ -1952,7 +2131,41 @@ export interface LoopDeps {
 /** Drain pending interjections into the transcript at a safe step boundary. */
 export function drainInterjectionsAtSafePoint(deps: LoopDeps, faults: RunFaults): boolean {
   const buffer = deps.interjection;
-  if (buffer === undefined || buffer.isEmpty()) return false;
+  if (buffer === undefined || buffer.isEmpty()) {
+    try {
+      if (deps.store?.db && pendingSteeringCount(deps.store.db, deps.sessionId) > 0) {
+        if (deps.signal?.aborted) return false;
+        const durableRows = drainSteering(deps.store.db, deps.sessionId);
+        let durableDelivered = false;
+        for (const d of durableRows) {
+          const modelText =
+            d.framing === "interrupt" ? formatSystemInterruptSteer(d.text) : formatInterjection(d.text);
+          try {
+            deps.store.appendMessage(deps.sessionId, { role: "user", content: modelText });
+            durableDelivered = true;
+            emit(deps.callbacks, { type: "interjection.admitted", text: d.text });
+          } catch (err) {
+            faults.noteTranscript("interjection", err);
+            break;
+          }
+        }
+        if (durableDelivered) {
+          emit(deps.callbacks, {
+            type: "notice",
+            message:
+              backgroundSteerNotice() ??
+              (durableRows.length === 1
+                ? "mid-turn steer: delivered your message at a step boundary"
+                : `mid-turn steer: delivered ${durableRows.length} messages at a step boundary`),
+          });
+        }
+        return durableDelivered;
+      }
+    } catch {
+      /* best-effort durable steering drain; ignore when DB/table is absent */
+    }
+    return false;
+  }
   const drained = drainFormattedWithRows(buffer);
   if (drained.length === 0) return false;
   let delivered = false;
@@ -1972,6 +2185,13 @@ export function drainInterjectionsAtSafePoint(deps: LoopDeps, faults: RunFaults)
     }
   }
   if (delivered) {
+    try {
+      if (deps.store?.db && pendingSteeringCount(deps.store.db, deps.sessionId) > 0) {
+        drainSteering(deps.store.db, deps.sessionId);
+      }
+    } catch {
+      /* best-effort durable queue sync */
+    }
     // C-7 / 490: a steer racing an auto-backgrounded command is admitted here,
     // at the next step boundary, with a notice that says the process is still
     // running. backgroundSteerNotice never signals/kills the child.
@@ -2920,6 +3140,38 @@ async function executeTool(
   }
   const tool = getTool(call.name);
   if (!tool || (deps.toolFilter !== undefined && !deps.toolFilter(call.name))) {
+    // P0-1 / ruling **985**: under EffectHost-on, MCP spawn is refused so tools
+    // often never register — prefer the EffectHost honesty refuse (+ optional
+    // EXTENDED metadata-admit) over a bare "unknown tool" miss.
+    if (isMcpToolName(call.name)) {
+      const mcpRefuse =
+        effectHostKernelRequirePreflight(call.name, parsed.args) ??
+        effectHostNoAmbientToolPreflight(call.name);
+      if (mcpRefuse !== undefined) {
+        const mcpRoute = await tryKernelMcpOnEffectHostRefuse(
+          deps,
+          call.name,
+          parsed.args,
+          effectId,
+        );
+        if (mcpRoute?.kind === "stdio-executed") {
+          deps.effectHost?.recordExecute(
+            effectId,
+            effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+          );
+          return { result: { ok: true, output: mcpRoute.output }, expected: true };
+        }
+        const output =
+          mcpRoute?.kind === "metadata-admitted"
+            ? `${mcpRefuse} ${mcpRoute.notice}`
+            : mcpRefuse;
+        deps.effectHost?.recordExecute(
+          effectId,
+          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+        );
+        return { result: { ok: false, output, error: output }, expected: true };
+      }
+    }
     return { result: { ok: false, output: `Unknown tool: ${call.name}`, error: `unknown tool "${call.name}"` } };
   }
   // Research §1.6 (defense in depth): a Hidden tool never appears in specs, and
@@ -3018,12 +3270,25 @@ async function executeTool(
   // before Guard ask and pre-tool hooks (hooks must not side-effect a dead path).
   const requirePreflight = effectHostKernelRequirePreflight(call.name, parsed.args);
   if (requirePreflight !== undefined) {
+    // Rulings **985**/**987**: EXTENDED may metadata-admit or stdio-execute MCP.
+    const mcpRoute = await tryKernelMcpOnEffectHostRefuse(deps, call.name, parsed.args, effectId);
+    if (mcpRoute?.kind === "stdio-executed") {
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+      );
+      return { result: { ok: true, output: mcpRoute.output }, expected: true };
+    }
+    const output =
+      mcpRoute?.kind === "metadata-admitted"
+        ? `${requirePreflight} ${mcpRoute.notice}`
+        : requirePreflight;
     deps.effectHost?.recordExecute(
       effectId,
       effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
     );
     return {
-      result: { ok: false, output: requirePreflight, error: requirePreflight },
+      result: { ok: false, output, error: output },
       expected: true,
     };
   }
@@ -3031,12 +3296,24 @@ async function executeTool(
   // P0-1 / ruling 653: under =default/=1, refuse never-routable tools before Guard.
   const noAmbientTool = effectHostNoAmbientToolPreflight(call.name);
   if (noAmbientTool !== undefined) {
+    const mcpRoute = await tryKernelMcpOnEffectHostRefuse(deps, call.name, parsed.args, effectId);
+    if (mcpRoute?.kind === "stdio-executed") {
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+      );
+      return { result: { ok: true, output: mcpRoute.output }, expected: true };
+    }
+    const output =
+      mcpRoute?.kind === "metadata-admitted"
+        ? `${noAmbientTool} ${mcpRoute.notice}`
+        : noAmbientTool;
     deps.effectHost?.recordExecute(
       effectId,
       effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
     );
     return {
-      result: { ok: false, output: noAmbientTool, error: noAmbientTool },
+      result: { ok: false, output, error: output },
       expected: true,
     };
   }
@@ -3354,6 +3631,7 @@ async function executeTool(
     onNotice: (message) => emit(deps.callbacks, { type: "notice", message }),
     onEvent: (type, payload) => void logEvent(deps, faults, type, payload, { kind: "system", id: "hz-hook" }),
     admit: hookSpawnAdmission(gate),
+    kernelExec: deps.kernelHookExec,
   });
   if (hookDecision.decision === "deny") {
     const denied = `DENIED by hook: ${hookDecision.reason}`;
@@ -3662,6 +3940,7 @@ async function issueToolReceipt(
   effectId: string,
   kernelRouteObserve?: KernelExecutePostimageObserve,
   childEffectIds?: readonly string[],
+  staged?: boolean,
 ): Promise<{ receiptId: string; receiptSeq: number } | undefined> {
   try {
     const postimageMissing = assessPostimageMissingAtObserve(call.name, parsed.args, deps.workspace, result.ok);
@@ -3892,6 +4171,7 @@ async function runToolCall(
     executed =
       prefetched !== undefined
         ? (() => {
+            deps.effectHost?.recordAllow(effectId, { leaseId: undefined });
             deps.effectHost?.recordExecute(
               effectId,
               effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: prefetched.ok }),
@@ -4108,6 +4388,7 @@ async function runToolCall(
       onNotice: (message) => emit(deps.callbacks, { type: "notice", message }),
       admit: hookSpawnAdmission(gate),
       onEvent: (type, payload) => void logEvent(deps, faults, type, payload, { kind: "system", id: "hz-hook" }),
+      kernelExec: deps.kernelHookExec,
     });
     for (const fragment of postFragments) hookFragments.push(fragment);
   }
@@ -4152,6 +4433,7 @@ async function runToolCall(
       effectId,
       executed.kernelRouteObserve,
       executed.childEffectIds,
+      executed.staged,
     );
     emit(deps.callbacks, {
       type: "tool.card",
@@ -4195,6 +4477,7 @@ async function runToolCall(
     effectId,
     executed.kernelRouteObserve,
     executed.childEffectIds,
+    executed.staged,
   );
 
   emit(deps.callbacks, {
@@ -4418,10 +4701,20 @@ export async function runTurn(
           emit(deps.callbacks, { type: "notice", message }),
         ),
       );
-    // P0-1 / rulings 651+666: whenever EffectHost is on, Bun hook spawns are ambient — suppress.
+    // P0-1 / rulings 651+666+976: whenever EffectHost is on, ambient Bun hook
+    // spawns are suppressed. Ruling **984**: EXTENDED restores hooks.json via
+    // kernel hook.exec + stdin (never ambient Bun).
     const hooksSuppressed = effectHostRequireSuppressHooks(loadedHooks);
-    const hooks = hooksSuppressed.hooks;
-    if (hooksSuppressed.suppressed) {
+    let hooks = hooksSuppressed.hooks;
+    if (
+      hooksSuppressed.suppressed &&
+      effectHostKernelExtendedHooksEnabled() &&
+      loadedHooks.state === "ready"
+    ) {
+      hooks = loadedHooks;
+      deps.kernelHookExec = makeKernelHookExec(deps);
+      emit(deps.callbacks, { type: "notice", message: EFFECT_HOST_KERNEL_EXTENDED_HOOKS_ROUTED_NOTICE });
+    } else if (hooksSuppressed.suppressed) {
       emit(deps.callbacks, { type: "notice", message: effectHostHooksSuppressedNotice() });
     }
     // H9 (docs/15 §2.4): observation-hook context notes gathered this run,
@@ -4452,6 +4745,7 @@ export async function runTurn(
         onNotice: (message) => emit(deps.callbacks, { type: "notice", message }),
         onEvent: (type, payload) => void logEvent(deps, faults, type, payload, { kind: "system", id: "hz-hook" }),
         admit: hookSpawnAdmission(gate),
+        kernelExec: deps.kernelHookExec,
       });
       for (const fragment of fragments) hookFragments.push(fragment);
     };
@@ -5182,59 +5476,95 @@ export async function runTurn(
       const stepOutcomeParts: { name: string; fingerprint: string }[] = [];
       const answeredCallIds = new Set<string>();
       let permissionDeclined = false;
-      const batchFifo = await runClassedToolBatchFifo(turn.toolCalls, {
-        signal: deps.signal,
-        runCall: async (call) => {
-          const outcome = await runToolCall(
-            deps,
-            gate,
-            call,
-            faults,
-            evidence,
-            hooks,
-            hookFragments,
-            lazy,
-            (formatError) => {
-            const mistakeLeft = mistakes.remaining - 1;
-            return formatError ? Math.min(mistakeLeft, MAX_CONSECUTIVE_FORMAT_ERRORS - consecutiveFormatErrors - 1) : mistakeLeft;
-            },
-            speculationLane,
-          );
-          answeredCallIds.add(call.id);
-          appendedTokens += outcome.tokens;
-          if (outcome.fingerprint !== "") {
-            stepOutcomeParts.push({ name: call.name, fingerprint: outcome.fingerprint });
-          }
-          // A plan-mode staged call changed nothing: not a failure. A
-          // call whose arguments did not parse is a FORMAT error, counted
-          // by the format cap / `invalid_tool_call` axis below — not a
-          // `tool_execution_failed` mistake, so it is excluded here to
-          // avoid double-counting the same batch on both axes.
-          if (!outcome.staged && !(outcome.expected && !outcome.ok) && parseCall(call).error === undefined) {
-            toolOk.set(call.id, outcome.ok);
-          }
-        },
-        onCallError: (call, err) => {
-          if (err instanceof TranscriptAppendError) {
-            // The tool's effect already happened while its result is not
-            // in the transcript: stop at this boundary instead of
-            // replaying a history that no longer matches what ran. The
-            // fault (named for the run by faults.failureMessage at the
-            // end) is already recorded and noticed in runToolCall.
-            return "fatal";
-          }
-          if (isPermissionDeclinedError(err)) {
-            // runToolCall already appended the declined tool result row,
-            // issued the receipt, and emitted the final error tool.card.
-            answeredCallIds.add(call.id);
-            permissionDeclined = true;
-            emit(deps.callbacks, { type: "notice", message: `permission declined for ${call.name}` });
-            return "fatal";
-          }
-          emit(deps.callbacks, { type: "notice", message: `tool ${call.name} failed unexpectedly: ${errorMessage(err)}` });
-          return undefined;
-        },
-      });
+      const activeToolRuns = new Set<ToolRun>();
+      let stopPromise: Promise<unknown> | undefined;
+      const onBatchAbort = (): void => {
+        if (activeToolRuns.size > 0 && stopPromise === undefined) {
+          stopPromise = cooperativeStop([...activeToolRuns]);
+        }
+      };
+      deps.signal.addEventListener("abort", onBatchAbort, { once: true });
+      let batchFifo: Awaited<ReturnType<typeof runClassedToolBatchFifo>>;
+      try {
+        batchFifo = await runClassedToolBatchFifo(turn.toolCalls, {
+          signal: deps.signal,
+          runCall: async (call) => {
+            let resolveSettle!: () => void;
+            const settlePromise = new Promise<void>((resolve) => {
+              resolveSettle = resolve;
+            });
+            let cancelled = false;
+            const runHandle: ToolRun = {
+              triggerCancel: () => {
+                cancelled = true;
+                return true;
+              },
+              settle: () => settlePromise,
+              interrupt: () => {
+                aborted = true;
+              },
+            };
+            activeToolRuns.add(runHandle);
+            try {
+              const outcome = await runToolCall(
+                deps,
+                gate,
+                call,
+                faults,
+                evidence,
+                hooks,
+                hookFragments,
+                lazy,
+                (formatError) => {
+                  const mistakeLeft = mistakes.remaining - 1;
+                  return formatError ? Math.min(mistakeLeft, MAX_CONSECUTIVE_FORMAT_ERRORS - consecutiveFormatErrors - 1) : mistakeLeft;
+                },
+                speculationLane,
+              );
+              answeredCallIds.add(call.id);
+              appendedTokens += outcome.tokens;
+              if (outcome.fingerprint !== "") {
+                stepOutcomeParts.push({ name: call.name, fingerprint: outcome.fingerprint });
+              }
+              // A plan-mode staged call changed nothing: not a failure. A
+              // call whose arguments did not parse is a FORMAT error, counted
+              // by the format cap / `invalid_tool_call` axis below — not a
+              // `tool_execution_failed` mistake, so it is excluded here to
+              // avoid double-counting the same batch on both axes.
+              if (!outcome.staged && !(outcome.expected && !outcome.ok) && parseCall(call).error === undefined) {
+                toolOk.set(call.id, outcome.ok);
+              }
+              if (cancelled) aborted = true;
+            } finally {
+              activeToolRuns.delete(runHandle);
+              resolveSettle();
+            }
+          },
+          onCallError: (call, err) => {
+            if (err instanceof TranscriptAppendError) {
+              // The tool's effect already happened while its result is not
+              // in the transcript: stop at this boundary instead of
+              // replaying a history that no longer matches what ran. The
+              // fault (named for the run by faults.failureMessage at the
+              // end) is already recorded and noticed in runToolCall.
+              return "fatal";
+            }
+            if (isPermissionDeclinedError(err)) {
+              // runToolCall already appended the declined tool result row,
+              // issued the receipt, and emitted the final error tool.card.
+              answeredCallIds.add(call.id);
+              permissionDeclined = true;
+              emit(deps.callbacks, { type: "notice", message: `permission declined for ${call.name}` });
+              return "fatal";
+            }
+            emit(deps.callbacks, { type: "notice", message: `tool ${call.name} failed unexpectedly: ${errorMessage(err)}` });
+            return undefined;
+          },
+        });
+      } finally {
+        deps.signal.removeEventListener("abort", onBatchAbort);
+        if (stopPromise !== undefined) await stopPromise;
+      }
       if (permissionDeclined) {
         // Ensure any remaining unexecuted calls in this batch also receive a
         // declined tool result row so SQLite never holds an unpaired tool_call.
@@ -5313,12 +5643,16 @@ export async function runTurn(
       }
 
       if (fatal) {
+        compactionHold?.clear();
         exit = permissionDeclined
-          ? ({ terminal: "denied", detail: "user_declined" } as unknown as RunExit)
+          ? { terminal: "denied", detail: "user_declined" }
           : { terminal: "failed", detail: "internal_error" };
         break;
       }
-      if (aborted) break;
+      if (aborted) {
+        compactionHold?.clear();
+        break;
+      }
 
       if (compactionHold) {
         const elided = elidedPrefixForCompaction(deps.store.history(deps.sessionId), historyLimit);
@@ -5514,6 +5848,23 @@ export async function runTurn(
   // failure message names each count and its first underlying error. The exit
   // detail stays the machine-readable `internal_error` (RunExit's closed
   // vocabulary); the message is where the count and the error are named.
+  // Session↔kernel unpaired ledger: notice always; fail the run only under
+  // HZ_SESSION_KERNEL_RECONCILE_STRICT=1 (ruling **972**). Checked before the
+  // fault demotion so a strict unpaired ledger cannot report `succeeded`.
+  const reconcileMsg = sessionKernelReconcileNotice(deps.workspace, deps.sessionId);
+  if (reconcileMsg !== undefined) {
+    emit(deps.callbacks, { type: "notice", message: reconcileMsg });
+    if (sessionKernelReconcileStrictEnabled(process.env) && exit.terminal === "succeeded") {
+      exit = { terminal: "failed", detail: "internal_error" };
+      emit(deps.callbacks, {
+        type: "error",
+        message: `${reconcileMsg} (HZ_SESSION_KERNEL_RECONCILE_STRICT=1)`,
+      });
+    }
+  }
+  const blockLatch = latchEffectReconcileBlock(deps.workspace, deps.sessionId, deps.effectHost);
+  if (blockLatch !== undefined) emit(deps.callbacks, { type: "notice", message: blockLatch });
+
   const failure = faults.failureMessage();
   if (failure !== undefined) {
     if (exit.terminal === "succeeded") exit = { terminal: "failed", detail: "internal_error" };
@@ -5587,7 +5938,6 @@ export async function runTurn(
     onNotice: (message) => emit(deps.callbacks, { type: "notice", message }),
     env: process.env,
   });
-  maybeEmitSessionKernelReconcile(deps);
   try {
     await logEvent(
       deps,
@@ -5606,7 +5956,7 @@ export async function runTurn(
   return { text, aborted: Boolean(aborted || deps.signal?.aborted), exit };
 }
 
-/** Session↔kernel pairing check at batch/turn boundaries; never fails the run. */
+/** Mid-batch pairing notice only — end-of-turn owns strict fail-closed (ruling **972**). */
 function maybeEmitSessionKernelReconcile(deps: LoopDeps): void {
   const msg = sessionKernelReconcileNotice(deps.workspace, deps.sessionId);
   if (msg !== undefined) emit(deps.callbacks, { type: "notice", message: msg });

@@ -11,6 +11,8 @@
  * lines and decides how to echo the result.
  */
 
+import { visibleWidth } from "./style";
+
 export const PASTE_ON = "\u001b[?2004h";
 export const PASTE_OFF = "\u001b[?2004l";
 /** After paste-end, finalize a single-line paste without waiting for Enter (docs/13 D18). */
@@ -122,7 +124,7 @@ export function echoedRows(rawLines: readonly string[], promptWidth: number, col
   const cols = Math.max(1, columns);
   let rows = 0;
   rawLines.forEach((l, i) => {
-    const width = (i === 0 ? promptWidth : 0) + l.length;
+    const width = (i === 0 ? promptWidth : 0) + visibleWidth(l);
     rows += Math.max(1, Math.ceil(width / cols));
   });
   return rows;

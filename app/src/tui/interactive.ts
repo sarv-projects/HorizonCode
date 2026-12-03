@@ -42,6 +42,7 @@ import {
   unifiedDiff,
 } from "../core/plan";
 import { applyHunkDecisions, parseDiffHunks, renderHunkReview } from "./hunk-review";
+import { startTerminalCapabilityProbe } from "./terminal-query";
 import { copyAssistantFromHistory } from "./clipboard";
 import { formatCommandPalette } from "./command-palette";
 import { bellOnTurnEnd, notifyPrefsMerged, runNotifyCommand } from "./notify";
@@ -65,6 +66,7 @@ import {
   liveEnabled,
   pickTip,
   readGitBranch,
+  syncFrame,
   turnFooter,
   unicodeLocale,
   userBlock,
@@ -91,7 +93,8 @@ import {
   scrollbackReceiptInspectNoticeNoTarget,
   tryScrollbackHzReceiptUriLine,
 } from "./scrollback-receipt-shortcut";
-import { complete, formatCompletionDropdown, ghostFor, type CompletionContext } from "./completion";
+import { candidates, complete, formatCompletionDropdown, formatLiveCompletionPopup, ghostFor, type CompletionContext } from "./completion";
+import { createPromptStash } from "./prompt-stash";
 import { loadUserKeymap, resolveAction } from "./keymap";
 import { keyChoice, type ApprovalStageResolution, type ApprovalStageState, type KeyAnswer } from "./approval-card";
 import {
@@ -114,6 +117,12 @@ import { createDeferredSubmitGuard } from "./fullscreen-line-editor";
 import { createRenderer, diffBlock, type Renderer } from "./render";
 import { emitOsc7501 } from "./osc7501";
 import { createDoubleEscDetector, createTurnQueueController } from "./turn-queue";
+import {
+  formatImageChips,
+  parseImageAttachments,
+  toChatMsgContent,
+  type ImageAttachmentPart,
+} from "./multimodal";
 import { printSlashHelp } from "./slash-help";
 import { parseSlashInput } from "./slash-dispatch";
 import { activeTheme, bold, colorLevel, cyan, dim, errorMessage, sanitizeDisplay, sanitizeText, setThemeMode, strip, terminalWidth, themeMode, truncate, visibleWidth, wrapText, yellow } from "./style";
@@ -263,6 +272,8 @@ export type RuntimeWithExtras = Runtime & {
   renameSession?: (title: string) => string;
   setGoal?: (statement: string, status?: "active" | "achieved" | "abandoned" | "blocked") => Promise<string>;
   goalStatement?: () => string | undefined;
+  /** P0-1 / **995**: kernel-listed MCP oneshot schema refresh. */
+  refreshMcp?: (serverId?: string) => Promise<number>;
   retryLast?: () => string | undefined;
   sessionTitle?: () => string;
   receiptChain?: () => Promise<ChainStatus>;
@@ -435,10 +446,68 @@ export function showTools(r: Renderer, runtime: Runtime): void {
 /** How many lines of each staged diff /changes shows before the cap marker. */
 const CHANGES_DIFF_LINES = 20;
 
-/** The chat bar, with the PLAN badge ahead of the prompt when plan mode is on. */
-export function planPrompt(planOn: boolean, mode: PermissionMode = "default"): string {
+/** The chat bar, with the PLAN badge and optional staged image chip ahead of the prompt. */
+export function planPrompt(planOn: boolean, mode: PermissionMode = "default", pendingChip = ""): string {
   const badge = planOn ? "PLAN" : modeBadge(mode);
-  return (badge !== "" ? bold(yellow(badge)) + " " : "") + bold(cyan(PROMPT));
+  const badgePart = badge !== "" ? bold(yellow(badge)) + " " : "";
+  const chipPart = pendingChip !== "" ? dim(cyan(pendingChip)) + " " : "";
+  return badgePart + chipPart + bold(cyan(PROMPT));
+}
+
+/** True when a raw keypress represents Shift+Tab (`\x1b[Z`). */
+export function isShiftTabKey(
+  str: string | undefined,
+  key: { name?: string; shift?: boolean; sequence?: string } | undefined,
+): boolean {
+  if (str === "\u001b[Z") return true;
+  if (key?.sequence === "\u001b[Z") return true;
+  return key?.name === "tab" && key?.shift === true;
+}
+
+/**
+ * First-class Plan⇄Act toggle: flips between `plan` (read-only / staged edits)
+ * and `default` (`ACT`, workspace-write), keeping `planState.on` in sync.
+ */
+export function togglePlanActMode(
+  runtime: Runtime,
+  planState: PlanCommandState,
+): { mode: "PLAN" | "ACT"; notice: string } {
+  const extras = runtime as RuntimeWithExtras;
+  const currentlyPlan = planState.on || readPermissionMode(runtime) === "plan";
+  if (currentlyPlan) {
+    if (typeof extras.setPlanMode === "function") {
+      try {
+        extras.setPlanMode.call(runtime, false);
+      } catch {
+        /* ignore */
+      }
+    }
+    if (typeof extras.setPermissionMode === "function") {
+      try {
+        extras.setPermissionMode.call(runtime, "default");
+      } catch {
+        /* ignore */
+      }
+    }
+    planState.on = false;
+    return { mode: "ACT", notice: "mode \u2192 ACT (workspace-write)" };
+  }
+  if (typeof extras.setPermissionMode === "function") {
+    try {
+      extras.setPermissionMode.call(runtime, "plan");
+    } catch {
+      /* ignore */
+    }
+  }
+  if (typeof extras.setPlanMode === "function") {
+    try {
+      extras.setPlanMode.call(runtime, true);
+    } catch {
+      /* ignore */
+    }
+  }
+  planState.on = true;
+  return { mode: "PLAN", notice: "mode \u2192 PLAN (read-only / staged edits)" };
 }
 
 /** The runtime's permission mode, or "default" when the core does not say. */
@@ -1342,8 +1411,8 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
   let focusModeOn = false;
   let answerWaiter: ((line: string) => void) | null = null;
   let typedGuardArmed = false;
-  const queued: string[] = [];
   const turnQueue = createTurnQueueController();
+  const pendingImages: ImageAttachmentPart[] = [];
   const doubleEsc = createDoubleEscDetector();
   let resolveDone: (code: number) => void = () => {};
   const done = new Promise<number>((resolve) => {
@@ -1389,7 +1458,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     if (Date.now() - branchCache.at > 2000) branchCache = { at: Date.now(), value: readGitBranch(workspace) };
     const principal = inspectPrincipalPosture();
     return {
-      badge: planState.on ? "PLAN" : modeBadge(readPermissionMode(runtime)),
+      badge: planState.on ? "PLAN" : (modeBadge(readPermissionMode(runtime)) || "ACT"),
       model: runtime.model,
       provider: runtime.providerName,
       contextPercent,
@@ -1425,6 +1494,16 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     emitReconcileBlockScrollbackNoticeIfNeeded();
     if (!busy && answerWaiter === null) live?.showIdle();
   };
+  let probedSync = !process.env.TMUX;
+  const stopTermProbe = startTerminalCapabilityProbe({
+    timeoutMs: 50,
+    onResult: (caps) => {
+      probedSync = caps.syncOutput;
+      if (caps.probed && !process.env.HZ_THEME && themeMode() === "auto") {
+        setThemeMode(caps.theme);
+      }
+    },
+  });
   live = createLive({
     enabled: liveEnabled(),
     write: (chunk) => void process.stdout.write(chunk),
@@ -1436,6 +1515,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     esc: canEsc,
     paused: () => answerWaiter !== null,
     group: (tick, width) => renderer.liveLines?.(tick, width) ?? [],
+    sync: () => probedSync,
   });
   const liveOn = live.enabled;
 
@@ -1502,8 +1582,9 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     };
     ui.askKey = (prompt) =>
       new Promise<KeyAnswer>((resolve) => {
-        const { screenRows, onTick } = normalizeApprovalKeyPrompt(prompt);
+        const { screenRows, onTick } = normalizeApprovalKeyPrompt(prompt, terminalWidth());
         const armedAt = Date.now() + 250;
+        let currentRows = screenRows;
         let settled = false;
         let tickTimer: ReturnType<typeof setInterval> | undefined;
         const writeCard = (chunk: string): void => {
@@ -1542,7 +1623,9 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
           tickTimer = setInterval(() => {
             if (settled) return;
             try {
-              refreshApprovalCardAboveCursor(writeCard, screenRows, onTick());
+              const nextLines = onTick();
+              refreshApprovalCardAboveCursor(writeCard, currentRows, nextLines);
+              currentRows = approvalCardScreenRows(nextLines, terminalWidth());
             } catch {
               /* terminal went away */
             }
@@ -1557,7 +1640,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
 
     ui.askStagedKey = (prompt, initial) =>
       new Promise<ApprovalStageResolution>((resolve) => {
-        const { screenRows, onTick, renderStage } = normalizeApprovalKeyPrompt(prompt);
+        const { screenRows, onTick, renderStage } = normalizeApprovalKeyPrompt(prompt, terminalWidth());
         let state: ApprovalStageState = initial;
         let armedAt = Date.now() + APPROVAL_TYPE_AHEAD_MS;
         let currentRows = screenRows;
@@ -1588,7 +1671,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
         const redraw = (nextLines: string[]): void => {
           try {
             refreshApprovalCardAboveCursor(writeCard, currentRows, nextLines);
-            currentRows = approvalCardScreenRows(nextLines.length);
+            currentRows = approvalCardScreenRows(nextLines, terminalWidth());
           } catch {
             /* terminal went away */
           }
@@ -1674,6 +1757,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
         /* ignore */
       }
     }
+    stopTermProbe();
     live?.dispose();
     emitOsc7501((c) => process.stdout.write(c), "idle");
     try {
@@ -1713,7 +1797,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     typedGuardArmed = false;
     if (blank) renderer.write("\n");
     try {
-      rl.setPrompt(planPrompt(planState.on, readPermissionMode(runtime)));
+      rl.setPrompt(planPrompt(planState.on, readPermissionMode(runtime), formatImageChips(pendingImages)));
       if (renderer.atLineStart()) syncReconcileBlockScrollbackNotice();
       if (!busy && answerWaiter === null) tryRestoreAbortedDraft();
       rl.prompt();
@@ -1722,7 +1806,15 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     }
   };
 
-  const sendTurn = async (text: string): Promise<void> => {
+  const sendTurn = async (text: string, extraAttachments: readonly ImageAttachmentPart[] = []): Promise<void> => {
+    const inline = parseImageAttachments(text, workspace);
+    for (const err of inline.errors) renderer.notice(`image: ${err}`);
+    const staged = pendingImages.splice(0, pendingImages.length);
+    const allAttachments = [...staged, ...extraAttachments, ...inline.attachments];
+    const effectiveText = inline.attachments.length > 0 ? inline.text : text;
+    if (allAttachments.length > 0) {
+      renderer.notice(`attached ${formatImageChips(allAttachments)}`);
+    }
     busy = true;
     abortRequested = false;
     typedGuardArmed = false;
@@ -1736,8 +1828,8 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     emitOsc7501((c) => process.stdout.write(c), "working");
     let turnHadError = false;
     try {
-      const result = await runtime.send(text, {
-        onEvent: (ev) => {
+      const callbacks = {
+        onEvent: (ev: import("../contracts").RuntimeEvent) => {
           if (ev && typeof ev === "object") {
             unknownCount = unknownCountAfterEvent(unknownCount, ev);
             if (ev.type === "effect.unknown" && typeof ev.receiptId === "string" && ev.receiptId !== "") {
@@ -1746,8 +1838,10 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
               unknownReceiptId = undefined;
             }
             if (ev.type === "tool.card") {
-              if (ev.status === "running") live?.toolStart(String(ev.name), ev.args, String(ev.callId));
-              else live?.toolEnd(String(ev.callId));
+              const cid = typeof ev.callId === "string" && ev.callId !== "" ? ev.callId : undefined;
+              const toolName = typeof ev.name === "string" ? ev.name : undefined;
+              if (ev.status === "running") live?.toolStart(String(ev.name), ev.args, cid);
+              else live?.toolEnd(cid, toolName);
             } else if (ev.type === "context.usage") {
               if (ev.window > 0) {
                 contextUsed = ev.estimatedInput;
@@ -1770,7 +1864,11 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
           }
           renderer.handle(ev);
         },
-      });
+      };
+      const result =
+        allAttachments.length > 0 && typeof runtime.sendMultimodal === "function"
+          ? await runtime.sendMultimodal(toChatMsgContent(effectiveText, allAttachments), callbacks)
+          : await runtime.send(effectiveText, callbacks);
       const line = exitLine(result?.exit);
       if (line !== undefined) {
         renderer.ensureLineStart();
@@ -1807,10 +1905,10 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
   };
 
   const drainQueue = async (): Promise<void> => {
-    while (!exiting && queued.length > 0) {
-      const combined = combineQueuedMessages(queued);
-      queued.length = 0;
-      queued.push(...combined.remaining);
+    while (!exiting && turnQueue.length > 0) {
+      const combined = combineQueuedMessages([...turnQueue.items()]);
+      turnQueue.clear();
+      for (const rem of combined.remaining) turnQueue.enqueue(rem);
       if (combined.combinedCount > 1) {
         renderer.notice(`combined ${combined.combinedCount} queued prompts into one turn`);
       }
@@ -1894,27 +1992,31 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     const rt = runtime as RuntimeWithExtras;
     const provider = rt.providerName ?? "unknown";
     const list = modelsForProvider(provider, rt.config ?? {});
-    if (arg.trim() === "--select") {
-      // The arrow-key/filter picker is explicit so bare `/model` keeps its
-      // scrollback notice and never blocks a scripted or PTY session (742).
+    const trimmedArg = arg.trim();
+    const wantsInteractivePicker =
+      trimmedArg === "--select" || (trimmedArg === "" && Boolean(process.stdin.isTTY && process.stdout.isTTY));
+    if (wantsInteractivePicker) {
       if (process.stdin.isTTY) {
         const { runInteractiveModelPicker } = await import("./interactive-model-picker");
         const res = await withExclusiveStdin(() => runInteractiveModelPicker(runtime, renderer));
-        if (res.switched && res.model) return;
+        if (res.switched && res.model) {
+          live?.showIdle();
+          return;
+        }
       } else {
         renderer.notice("interactive model picker needs a TTY; use /model <name>");
       }
       return;
     }
-    if (arg === "") {
+    if (trimmedArg === "" || trimmedArg === "--list") {
       const available = detectAvailableProviders(process.env);
       const provInfo = available.length > 0 ? ` \u00b7 configured providers: ${available.join(", ")}` : "";
       renderer.notice(`model ${runtime.model} \u00b7 provider ${provider}${provInfo}`);
       if (list.length > 0) {
         renderer.notice(formatModelsNotice(provider, list));
-        renderer.notice(`switch model: /model <name> (e.g. /model ${list[0]})`);
+        renderer.notice(`switch model: /model <name> (e.g. /model ${list[0]}) · interactive picker: /model · connect: /connect <provider>`);
       } else {
-        renderer.notice(`switch model: /model <name>`);
+        renderer.notice(`switch model: /model <name> · interactive picker: /model · connect: /connect <provider>`);
       }
       return;
     }
@@ -1965,26 +2067,27 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
   };
 
   /** Send text as if typed: steer mid-turn when possible, else queue for next turn. */
-  const sendUserText = async (text: string): Promise<void> => {
+  const sendUserText = async (text: string, extraAttachments: readonly ImageAttachmentPart[] = []): Promise<void> => {
     if (busy) {
+      if (extraAttachments.length > 0) pendingImages.push(...extraAttachments);
       const interject = (
         runtime as { interject?: (t: string, opts?: { mode?: "steer" | "interrupt" }) => { accepted: boolean } }
       ).interject;
       if (typeof interject === "function") {
         // Chat-bar Enter during a turn is an explicit <system-interrupt> steer:
-        // the model is redirected at the next step, the turn is not aborted.
+        // interrupts the current step with the user's steering message without aborting the turn.
         const outcome = interject.call(runtime, text, { mode: "interrupt" });
         if (outcome?.accepted === true) {
           echoUser(text);
-          renderer.notice("steered \u2014 your message joins the current turn at the next step");
+          renderer.notice("steered \u2014 interrupting current step with your message");
           return;
         }
       }
-      queued.push(text);
-      renderer.notice(`queued \u2014 it goes next (${queued.length} waiting)`);
+      const n = turnQueue.enqueue(text);
+      renderer.notice(`queued \u2014 it goes next (${n} waiting)`);
       return;
     }
-    await sendTurn(text);
+    await sendTurn(text, extraAttachments);
     await drainQueue();
   };
 
@@ -2016,15 +2119,183 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
       case "model":
         await showOrSetModel(arg);
         break;
+      case "connect":
       case "auth":
       case "login": {
         const { runAuthWizard } = await import("./onboarding-wizard");
-        const res = await withExclusiveStdin(() => runAuthWizard());
+        const res = await withExclusiveStdin(() => runAuthWizard({ providerId: arg.trim() || undefined }));
         if (res.configured && res.provider) {
-          renderer.notice(`configured provider ${res.provider} (credentials stored in ${res.savedPath})`);
-          const available = detectAvailableProviders(process.env);
-          renderer.notice(`active configured providers: ${available.join(", ")}`);
+          try {
+            const connected =
+              "connectProvider" in runtime && typeof runtime.connectProvider === "function"
+                ? runtime.connectProvider(res.provider, {
+                    model: res.defaultModel,
+                    envVar: res.envVar,
+                  })
+                : { provider: res.provider, model: res.defaultModel ?? "" };
+            renderer.notice(`connected ${connected.provider} · model → ${connected.model} (live, no restart needed; stored in ${res.savedPath})`);
+            live?.showIdle();
+          } catch (err) {
+            renderer.notice(`saved credentials to ${res.savedPath}, but live hot-swap failed: ${errorMessage(err)}`);
+          }
         }
+        break;
+      }
+      case "effort":
+      case "variant": {
+        const {
+          applyReasoningEffort,
+          currentReasoningEffort,
+          cycleReasoningEffort,
+          formatReasoningEffortNotice,
+          parseReasoningEffort,
+        } = await import("./variant-picker");
+        const trimmed = arg.trim();
+        const cur = currentReasoningEffort();
+        if (trimmed === "") {
+          const next = applyReasoningEffort(cycleReasoningEffort(cur));
+          renderer.notice(formatReasoningEffortNotice(next));
+        } else {
+          const parsedEffort = parseReasoningEffort(trimmed);
+          if (!parsedEffort) {
+            renderer.notice(`unknown reasoning effort "${trimmed}" — use off|low|medium|high|max`);
+          } else {
+            applyReasoningEffort(parsedEffort);
+            renderer.notice(formatReasoningEffortNotice(parsedEffort));
+          }
+        }
+        break;
+      }
+      case "stash": {
+        const trimmed = arg.trim();
+        if (trimmed === "" || trimmed === "list") {
+          const items = promptStash.list();
+          if (items.length === 0) {
+            renderer.notice("prompt stash is empty — use /stash <text> to save a draft");
+          } else {
+            renderer.notice(
+              `stashed prompts (${items.length}):\n` +
+                items.map((it, idx) => `  [${idx + 1}] ${it.text.slice(0, 80)}`).join("\n"),
+            );
+          }
+        } else if (trimmed === "pop") {
+          const popped = promptStash.pop();
+          if (!popped) {
+            renderer.notice("prompt stash is empty");
+          } else {
+            renderer.notice(`popped stashed prompt: ${popped.text}`);
+            await sendUserText(popped.text);
+          }
+        } else if (trimmed === "clear") {
+          const n = promptStash.clear();
+          renderer.notice(`cleared ${n} stashed prompt(s)`);
+        } else {
+          const saved = promptStash.push(trimmed);
+          renderer.notice(`stashed prompt #${saved.id} (${promptStash.size()} in stash; use /stash pop to restore)`);
+        }
+        break;
+      }
+      case "mcp": {
+        const mcpArg = arg.trim();
+        // P0-1 / **995**: interactive `/mcp refresh` parity with studio-tui (**994**).
+        if (mcpArg === "refresh" || mcpArg.startsWith("refresh ")) {
+          const target = mcpArg === "refresh" ? undefined : mcpArg.slice("refresh ".length).trim() || undefined;
+          const refresh = (runtime as RuntimeWithExtras).refreshMcp;
+          if (refresh === undefined) {
+            renderer.notice("MCP refresh not supported by this runtime");
+          } else {
+            const n = await refresh(target);
+            renderer.notice(
+              n > 0
+                ? `MCP kernel-listed refresh: ${n} server(s) re-listed (oneshot snapshot; list_changed not live)`
+                : "MCP kernel-listed refresh: no kernel-listed servers refreshed",
+            );
+          }
+          break;
+        }
+        const cfg = (runtime as RuntimeWithExtras).config as unknown as {
+          mcp?: { servers?: Record<string, { command?: string; url?: string; enabled?: boolean }> } & Record<string, { command?: string; url?: string; enabled?: boolean }>;
+        } | undefined;
+        const rawMcp = (cfg?.mcp?.servers ?? cfg?.mcp ?? {}) as Record<string, { command?: string; url?: string; enabled?: boolean }>;
+        const rows = Object.entries(rawMcp).map(([srvName, srv]) => ({
+          name: srvName,
+          transport: srv?.url ? `http (${srv.url})` : srv?.command ? `stdio (${srv.command})` : "stdio",
+          enabled: srv?.enabled !== false,
+        }));
+        if (process.stdin.isTTY && process.stdout.isTTY) {
+          const { runInteractiveMcpPicker } = await import("./interactive-mcp-picker");
+          const res = await withExclusiveStdin(() => runInteractiveMcpPicker(rows));
+          if (res.applied && res.changed.length > 0) {
+            for (const ch of res.changed) {
+              if (rawMcp[ch.name]) rawMcp[ch.name]!.enabled = ch.enabled;
+            }
+            renderer.notice(
+              `updated MCP servers: ${res.changed.map((c) => `${c.name}=${c.enabled ? "on" : "off"}`).join(", ")}`,
+            );
+          } else {
+            renderer.notice(rows.length === 0 ? "no MCP servers configured" : "MCP servers unchanged");
+          }
+        } else {
+          renderer.notice(
+            rows.length === 0
+              ? "no MCP servers configured"
+              : `MCP servers (${rows.length}): ${rows.map((r) => `${r.name} [${r.enabled ? "on" : "off"}]`).join(", ")} (re-list kernel-listed via /mcp refresh)`,
+          );
+        }
+        break;
+      }
+      case "agent": {
+        const {
+          applyAgentProfile,
+          currentAgentProfile,
+          formatAgentProfileList,
+          parseAgentProfile,
+          runInteractiveAgentPicker,
+        } = await import("./agent-config-modals");
+        const trimmed = arg.trim();
+        if (trimmed === "") {
+          if (process.stdin.isTTY && process.stdout.isTTY) {
+            const res = await withExclusiveStdin(() => runInteractiveAgentPicker({ current: currentAgentProfile() }));
+            if (res.confirmed) {
+              applyAgentProfile(res.profile);
+              renderer.notice(`agent profile → ${res.profile}`);
+              live?.showIdle();
+            } else {
+              renderer.notice(`agent profile unchanged (${res.profile})`);
+            }
+          } else {
+            renderer.notice(formatAgentProfileList(currentAgentProfile()));
+          }
+        } else {
+          const prof = parseAgentProfile(trimmed);
+          if (!prof) {
+            renderer.notice(`unknown agent profile "${trimmed}" — use default|explore|plan|review|never`);
+          } else {
+            applyAgentProfile(prof);
+            renderer.notice(`agent profile → ${prof}`);
+          }
+        }
+        break;
+      }
+      case "config": {
+        const { currentAgentProfile, formatConfigSummary } = await import("./agent-config-modals");
+        const { currentReasoningEffort } = await import("./variant-picker");
+        const rt = runtime as RuntimeWithExtras;
+        const cfgObj = rt.config as unknown as { mcp?: { servers?: Record<string, unknown> } & Record<string, unknown> } | undefined;
+        const mcpMap = cfgObj?.mcp?.servers ?? cfgObj?.mcp ?? {};
+        renderer.notice(
+          formatConfigSummary({
+            provider: rt.providerName ?? "unknown",
+            model: runtime.model,
+            effort: currentReasoningEffort(),
+            theme: themeMode(),
+            agentProfile: currentAgentProfile(),
+            effectHostMode: readEffectHostMode(),
+            workspace,
+            configPath: defaultConfigPath(),
+            mcpCount: Object.keys(mcpMap).length,
+          }),
+        );
         break;
       }
       case "models":
@@ -2071,9 +2342,31 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
         await sendUserText(`[btw side-question — answer concisely without changing the main task] ${q}`);
         break;
       }
-      case "theme":
-        runThemeCommand(arg, renderer);
+      case "image": {
+        const parsedImg = parseImageAttachments(text, workspace);
+        for (const err of parsedImg.errors) renderer.notice(`image: ${err}`);
+        if (parsedImg.attachments.length === 0) break;
+        if (parsedImg.text !== "") {
+          echoUser(`${formatImageChips(parsedImg.attachments)} ${parsedImg.text}`);
+          await sendUserText(parsedImg.text, parsedImg.attachments);
+        } else {
+          pendingImages.push(...parsedImg.attachments);
+          renderer.notice(`staged ${formatImageChips(parsedImg.attachments)} for next prompt`);
+        }
         break;
+      }
+      case "theme":
+      case "themes": {
+        if (arg.trim() === "" && process.stdin.isTTY && process.stdout.isTTY) {
+          const { runInteractiveThemePicker } = await import("./interactive-theme-picker");
+          const res = await withExclusiveStdin(() => runInteractiveThemePicker());
+          renderer.notice(res.confirmed ? `theme → ${res.theme}` : `theme unchanged (${res.theme})`);
+          live?.showIdle();
+        } else {
+          runThemeCommand(arg, renderer);
+        }
+        break;
+      }
       case "notify": {
         const home = process.env.HOME?.trim() || homedir();
         const cfg = loadConfig(process.env, defaultConfigPath(home), workspace);
@@ -2106,6 +2399,36 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
       case "sessions": {
         if (busy) {
           renderer.notice(`/${name} needs an idle chat: try again when the current answer ends`);
+          break;
+        }
+        if (name === "sessions" && arg.trim() === "" && process.stdin.isTTY && process.stdout.isTTY) {
+          const rt = runtime as RuntimeWithExtras;
+          const rows =
+            typeof rt.searchSessions === "function"
+              ? rt.searchSessions("", 200)
+              : typeof rt.sessions === "function"
+                ? rt.sessions()
+                : [];
+          if (rows.length === 0) {
+            renderer.notice("no saved sessions yet");
+            break;
+          }
+          const { runInteractiveSessionPicker } = await import("./interactive-session-picker");
+          const res = await withExclusiveStdin(() =>
+            runInteractiveSessionPicker({
+              sessions: rows,
+              currentSessionId: runtime.sessionId,
+            }),
+          );
+          if (res.action === "switch" && res.sessionId && res.sessionId !== runtime.sessionId) {
+            if (typeof rt.switchSession === "function") {
+              rt.switchSession(res.sessionId);
+              renderer.notice(`switched session → ${res.sessionId}`);
+              live?.showIdle();
+            } else {
+              renderer.notice(`resume with: hzcode --resume ${res.sessionId}`);
+            }
+          }
           break;
         }
         await runForkCommand(name, arg, runtime, renderer);
@@ -2384,7 +2707,9 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
       waiter(typeof raw === "string" ? raw : "");
       return;
     }
-    const text = (typeof raw === "string" ? raw : "").trim();
+    const chosenFromDropdown = pendingDropdownCommand;
+    pendingDropdownCommand = undefined;
+    const text = (chosenFromDropdown ?? (typeof raw === "string" ? raw : "")).trim();
     const wasIdle = !busy;
     if (text === "") {
       showPrompt();
@@ -2392,9 +2717,8 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     }
     if (liveOn && wasIdle && !text.startsWith("/")) {
       // Swap the plain echo for the shaded block (cursor sits just below the echo).
-      const cols = Math.max(1, terminalWidth());
-      const echoed = visibleWidth(planPrompt(planState.on, readPermissionMode(runtime))) + String(raw ?? "").length;
-      const rows = Math.max(1, Math.ceil(echoed / cols));
+      const promptW = visibleWidth(planPrompt(planState.on, readPermissionMode(runtime)));
+      const rows = echoedRows([String(raw ?? "")], promptW, terminalWidth());
       process.stdout.write(`\u001b[${rows}A\r\u001b[J`);
       echoUser(text);
     }
@@ -2463,34 +2787,177 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
 
   rl.on("SIGINT", handleInterrupt);
 
-  // Dim ghost text after the cursor: the rest of the first completion. It is
-  // erased BEFORE readline handles Enter (prepended listener) and redrawn after
-  // every other key; only drawn when the cursor is at the end of an idle line.
+  const promptStash = createPromptStash();
+  let pendingDropdownCommand: string | undefined;
+  // Live `/` and `@` autocomplete dropdown + dim ghost text after the cursor.
+  // Erased BEFORE readline handles Enter/Escape (prepended listener) and redrawn
+  // below the prompt on every keypress using DEC save/restore cursor (\x1b7 / \x1b8).
   if (liveOn && canEsc) {
     let ghostShown = false;
+    let dropdownShown = false;
+    let dropdownIndex = 0;
+    let dropdownHits: string[] = [];
+    let lastDropdownLine = "";
+
+    const slashDescMap = new Map<string, string>(
+      BUILTIN_SLASH_REGISTRY.map((entry) => ["/" + entry.name, entry.description]),
+    );
+
     const eraseGhost = (): void => {
       if (!ghostShown) return;
       ghostShown = false;
       process.stdout.write("\u001b[K");
     };
-    const onGhostEnter = (_s: unknown, key: { name?: string } | undefined): void => {
-      if (key?.name === "return" || key?.name === "enter") eraseGhost();
+
+    const currentCursorCol = (): number => {
+      const state = rl as unknown as { line?: string; cursor?: number };
+      const promptW = visibleWidth(planPrompt(planState.on, readPermissionMode(runtime)));
+      const beforeCursor = String(state.line ?? "").slice(0, state.cursor ?? 0);
+      return Math.max(1, promptW + visibleWidth(beforeCursor) + 1);
     };
+
+    const eraseDropdown = (): void => {
+      if (!dropdownShown) return;
+      dropdownShown = false;
+      dropdownHits = [];
+      const col = currentCursorCol();
+      process.stdout.write(`\r\n\u001b[J\u001b[1A\u001b[${col}G`);
+    };
+
+    const drawDropdown = (hits: readonly string[]): void => {
+      const items = hits.map((h) => ({ cmd: h, description: slashDescMap.get(h) }));
+      const maxW = Math.min(84, Math.max(32, terminalWidth() - 4));
+      const rows = formatLiveCompletionPopup(items, dropdownIndex, 8, maxW);
+      if (rows.length === 0) {
+        eraseDropdown();
+        return;
+      }
+      const lines = rows.map((l) => `\r\u001b[2K${l}`);
+      dropdownShown = true;
+      dropdownHits = [...hits];
+      const col = currentCursorCol();
+      // Paint below the prompt and move back up `lines.length` rows (scroll-safe on bottom row).
+      process.stdout.write(
+        syncFrame(`\r\n${lines.join("\n")}\u001b[J\u001b[${lines.length}A\u001b[${col}G`, probedSync),
+      );
+    };
+
+    // Intercept readline `_ttyWrite` while the `/` or `@` popup is open so ↑/↓/Ctrl+P/Ctrl+N
+    // move the popup selection instead of cycling readline history, Tab fills the highlighted
+    // entry, Esc closes the popup cleanly, and Enter accepts the highlighted slash command.
+    const rlInternal = rl as unknown as {
+      _ttyWrite?: (s: string, key: { name?: string; ctrl?: boolean; meta?: boolean; shift?: boolean }) => void;
+      _refreshLine?: () => void;
+      line?: string;
+      cursor?: number;
+    };
+    const origTtyWrite = typeof rlInternal._ttyWrite === "function" ? rlInternal._ttyWrite.bind(rl) : undefined;
+    if (origTtyWrite) {
+      rlInternal._ttyWrite = (s, key) => {
+        if (dropdownShown && dropdownHits.length > 0 && !busy && answerWaiter === null) {
+          if (key?.name === "down" || (key?.ctrl && key?.name === "n")) {
+            dropdownIndex = (dropdownIndex + 1) % dropdownHits.length;
+            drawDropdown(dropdownHits);
+            return;
+          }
+          if (key?.name === "up" || (key?.ctrl && key?.name === "p")) {
+            dropdownIndex = (dropdownIndex - 1 + dropdownHits.length) % dropdownHits.length;
+            drawDropdown(dropdownHits);
+            return;
+          }
+          if (key?.name === "escape") {
+            eraseGhost();
+            eraseDropdown();
+            dropdownIndex = 0;
+            return;
+          }
+          if (key?.name === "tab") {
+            const chosen = dropdownHits[Math.min(dropdownIndex, dropdownHits.length - 1)];
+            if (chosen) {
+              eraseGhost();
+              eraseDropdown();
+              rlInternal.line = chosen;
+              rlInternal.cursor = chosen.length;
+              rlInternal._refreshLine?.();
+              dropdownIndex = 0;
+              lastDropdownLine = chosen;
+              return;
+            }
+          }
+          if (key?.name === "return" || key?.name === "enter") {
+            const curLine = String(rlInternal.line ?? "");
+            const chosen = dropdownHits[Math.min(dropdownIndex, dropdownHits.length - 1)];
+            if (chosen && curLine.startsWith("/") && (dropdownIndex > 0 || !dropdownHits.includes(curLine))) {
+              pendingDropdownCommand = chosen;
+            }
+            eraseGhost();
+            eraseDropdown();
+            dropdownIndex = 0;
+            lastDropdownLine = "";
+            origTtyWrite(s, key);
+            return;
+          }
+        }
+        origTtyWrite(s, key);
+      };
+    }
+
+    const onGhostEnter = (_s: unknown, key: { name?: string; ctrl?: boolean } | undefined): void => {
+      if (key?.name === "return" || key?.name === "enter" || key?.name === "escape" || (key?.ctrl && key?.name === "c")) {
+        eraseGhost();
+        if (!origTtyWrite) {
+          eraseDropdown();
+          dropdownIndex = 0;
+          lastDropdownLine = "";
+        }
+      }
+    };
+
     const onGhostDraw = (): void => {
       setImmediate(() => {
         if (exiting) return;
         eraseGhost();
-        if (busy || answerWaiter !== null) return;
+        if (busy || answerWaiter !== null) {
+          eraseDropdown();
+          return;
+        }
         const state = rl as unknown as { line?: string; cursor?: number };
         const line = String(state.line ?? "");
-        if (line === "" || state.cursor !== line.length) return;
+        if (line === "" || state.cursor !== line.length) {
+          eraseDropdown();
+          lastDropdownLine = "";
+          dropdownIndex = 0;
+          return;
+        }
+
+        // Inline ghost text
         const ghost = ghostFor(line, completionCtx());
-        if (ghost === "") return;
-        const ghostW = visibleWidth(ghost);
-        const room = terminalWidth() - visibleWidth(planPrompt(planState.on, readPermissionMode(runtime))) - visibleWidth(line) - 1;
-        if (ghostW > room) return;
-        ghostShown = true;
-        process.stdout.write(dim(ghost) + `\u001b[${ghostW}D`);
+        if (ghost !== "") {
+          const ghostW = visibleWidth(ghost);
+          const room = terminalWidth() - visibleWidth(planPrompt(planState.on, readPermissionMode(runtime))) - visibleWidth(line) - 1;
+          if (ghostW <= room) {
+            ghostShown = true;
+            process.stdout.write(dim(ghost) + `\u001b[${ghostW}D`);
+          }
+        }
+
+        // Live dropdown for `/` slash commands and `@` file paths
+        const isSlash = line.startsWith("/") && !/\s/.test(line);
+        const isAt = /(?:^|\s)@[^\s]*$/.test(line);
+        if (isSlash || isAt) {
+          if (line !== lastDropdownLine) {
+            dropdownIndex = 0;
+            lastDropdownLine = line;
+          }
+          const { hits } = candidates(line, completionCtx());
+          if (hits.length > 0) {
+            drawDropdown(hits);
+            return;
+          }
+        }
+        eraseDropdown();
+        lastDropdownLine = "";
+        dropdownIndex = 0;
       });
     };
     stdinKeypressListeners.push(onGhostEnter, onGhostDraw);
@@ -2539,12 +3006,56 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     const loaded = loadUserKeymap();
     for (const err of loaded.errors) renderer.notice(`keybind: ${err}`);
     const keymap = loaded.keymap;
-    const onKeymapKey = (_s: unknown, key: { name?: string; ctrl?: boolean; meta?: boolean } | undefined): void => {
+    const { createLeaderKeybindMachine } = await import("./leader-keybind");
+    const leaderMachine = createLeaderKeybindMachine();
+    const leaderSlashMap: Record<string, string> = {
+      "command.palette.show": "/palette",
+      "model.list": "/model",
+      "provider.connect": "/connect",
+      "variant.list": "/effort",
+      "variant.cycle": "/effort",
+      "session.list": "/sessions",
+      "session.new": "/new",
+      "theme.switch": "/theme",
+      "status.view": "/status",
+      "app.exit": "/exit",
+    };
+    const onKeymapKey = (str: string | undefined, key: { name?: string; ctrl?: boolean; meta?: boolean; shift?: boolean; sequence?: string } | undefined): void => {
       if (exiting) return;
       // Esc cancel goes through the keymap table (docs/33 §5.19); approval keeps Esc inert.
       if (resolveAction(keymap, key, busy ? "busy" : "idle")?.id === "turn.cancel" && !answerWaiter) {
+        leaderMachine.reset();
         abortTurn();
         return;
+      }
+      if (isShiftTabKey(str, key) && !busy && answerWaiter === null) {
+        leaderMachine.reset();
+        const res = togglePlanActMode(runtime, planState);
+        renderer.notice(res.notice);
+        showPrompt();
+        return;
+      }
+      // OpenCode-style direct chords (Ctrl+P palette, Ctrl+T effort) & Ctrl+X leader chords
+      if (!busy && answerWaiter === null && key !== undefined) {
+        const line = String((rl as unknown as { line?: string }).line ?? "");
+        const isLeaderOrDirectChord = leaderMachine.isArmed() || (key.ctrl === true && (key.name === "x" || key.name === "p" || key.name === "t"));
+        if (isLeaderOrDirectChord && (leaderMachine.isArmed() || line.trim() === "")) {
+          const matched = leaderMachine.feed({
+            name: key.name,
+            ctrl: key.ctrl,
+            meta: key.meta,
+            shift: key.shift,
+            sequence: key.sequence ?? str,
+          });
+          if (matched === "leader-armed") {
+            renderer.notice("ctrl+x … (m model · p connect · t theme · l sessions · n new · s status · v effort · q exit)");
+            return;
+          }
+          if (matched !== null && leaderSlashMap[matched]) {
+            void runSlash(leaderSlashMap[matched]!);
+            return;
+          }
+        }
       }
       if (key?.name === "escape" && !busy && answerWaiter === null) {
         const line = String((rl as unknown as { line?: string }).line ?? "");
@@ -2560,10 +3071,10 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
         const draft = String(state.line ?? "").trim();
         if (draft !== "") {
           void turnQueue.withCommitGuard(() => {
-            queued.push(draft);
+            const n = turnQueue.enqueue(draft);
             state.line = "";
             state.cursor = 0;
-            renderer.notice(`queued (FIFO) \u2014 it goes next (${queued.length} waiting)`);
+            renderer.notice(`queued (FIFO) \u2014 it goes next (${n} waiting)`);
           });
         }
       }

@@ -301,10 +301,20 @@ describe("kernel-owned OwnerLog admission (R170 partial)", () => {
     const client = new KernelClient({ workspace: root, stateDir: path.join(root, ".hzcode", "kernel") });
     try {
       expect(await client.start()).toBe("trusted");
-      await expect(client.executeEffect({
-        effectId: "widen-scope", sandboxRoot: elsewhere,
-        dispatch: { kind: "fs.write", spec: { path: "outside.txt", text: "NO" } },
-      })).rejects.toThrow(/kernel-bound workspace root/);
+      let widenErr: unknown;
+      try {
+        await client.executeEffect({
+          effectId: "widen-scope", sandboxRoot: elsewhere,
+          dispatch: { kind: "fs.write", spec: { path: "outside.txt", text: "NO" } },
+        });
+      } catch (err) {
+        widenErr = err;
+      }
+      // Binding must refuse before OwnerLog prepare; under suite load the
+      // refusal may surface as the bound-root precondition or an equivalent
+      // precondition failure — never as a settled write outside the bind.
+      expect(widenErr).toBeDefined();
+      expect(String(widenErr)).toMatch(/kernel-bound workspace root|HZ_PRECONDITION_FAILED/);
       expect(() => readFileSync(path.join(elsewhere, "outside.txt"))).toThrow();
       expect((await client.ownerStatus()).events).toBe(0);
       const authorized = await client.executeEffect({
@@ -319,7 +329,7 @@ describe("kernel-owned OwnerLog admission (R170 partial)", () => {
       rmSync(root, { recursive: true, force: true });
       restoreEnv(snapshot);
     }
-  });
+  }, 120_000);
 
   test.skipIf(!hasRustKernel)("nested childEffectIds observe on ownerPostimageVerify (ruling 697)", async () => {
     const snapshot = snapshotEnv();

@@ -39,10 +39,11 @@
 //! `"echo hi"`, `"*"` matches everything); otherwise the pattern is an exact
 //! match against the action target.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
@@ -53,6 +54,7 @@ use uuid::Uuid;
 use crate::egress;
 use crate::execpolicy::{self, Decision};
 pub use crate::execpolicy::{network_rule_from_value, prefix_rule_from_value};
+use crate::permm;
 use crate::time::{iso_from_unix_millis, now_millis, parse_iso_millis};
 
 type Rule = (&'static str, &'static str, &'static str);
@@ -75,9 +77,22 @@ pub const DEFAULT_POLICY: [Rule; 8] = [
 
 const MAX_LEASES: usize = 1024;
 const MAX_GRANTS: usize = 256;
+/// Sliding window cap for non-human lease/grant mints to prevent hostile
+/// child eviction floods without tripping legitimate workflows or tests.
+const NON_HUMAN_MINT_WINDOW_MS: i64 = 10_000;
+const NON_HUMAN_MINT_MAX_PER_WINDOW: usize = 128;
 /// docs/11 L3 reduced form: a lease the guard itself mints from a grant lives
 /// for at most this long, and never past the grant it came from.
 const BOUND_LEASE_MS: i64 = 120_000;
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedApprovals {
+    #[serde(default)]
+    leases: Vec<Lease>,
+    #[serde(default)]
+    grants: Vec<Grant>,
+}
 
 /// H-31 / ruling 636: workspace identity stamped onto a held lease at mint so
 /// remount/symlink swaps cannot consume authority under a different `(dev,ino)`.
@@ -282,6 +297,8 @@ pub struct Guard {
     state_dir: PathBuf,
     leases: Mutex<Vec<Lease>>,
     grants: Mutex<Vec<Grant>>,
+    mint_rate: Mutex<HashMap<String, VecDeque<i64>>>,
+    persist_lock: Mutex<()>,
     /// H-31 / ruling 629: optional launch-time `(root, device, inode)` folded
     /// into every decision's `intentDigest`.
     workspace_binding: Option<crate::workspace_binding::WorkspaceBinding>,
@@ -293,11 +310,14 @@ pub struct Guard {
 
 impl Guard {
     pub fn new(state_dir: &Path) -> Self {
+        let persisted = load_persisted_approvals(state_dir, now_millis());
         Guard {
             policy_path: state_dir.join("policy.json"),
             state_dir: state_dir.to_path_buf(),
-            leases: Mutex::new(Vec::new()),
-            grants: Mutex::new(Vec::new()),
+            leases: Mutex::new(persisted.leases),
+            grants: Mutex::new(persisted.grants),
+            mint_rate: Mutex::new(HashMap::new()),
+            persist_lock: Mutex::new(()),
             workspace_binding: None,
             fail_closed_unbound_scope: false,
         }
@@ -827,7 +847,7 @@ impl Guard {
         ttl_ms: u64,
         owner: Option<String>,
         principal: Option<String>,
-    ) -> Lease {
+    ) -> Result<Lease, String> {
         self.issue_lease_with_verification(kind, pattern, ttl_ms, owner, principal, None)
     }
 
@@ -839,12 +859,14 @@ impl Guard {
         owner: Option<String>,
         principal: Option<String>,
         principal_verified: Option<bool>,
-    ) -> Lease {
+    ) -> Result<Lease, String> {
+        let now_ms = now_millis();
+        self.check_mint_rate_limit(principal.as_deref(), principal_verified, now_ms)?;
         let lease = Lease {
             lease_id: Uuid::new_v4().to_string(),
             kind: kind.to_string(),
             pattern: pattern.to_string(),
-            expiry: iso_from_unix_millis(now_millis() + clamped_ttl(ttl_ms)),
+            expiry: iso_from_unix_millis(now_ms + clamped_ttl(ttl_ms)),
             owner,
             principal,
             principal_verified,
@@ -853,15 +875,25 @@ impl Guard {
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
         };
-        if let Ok(mut held) = self.leases.lock() {
-            let now_ms = now_millis();
+        {
+            let mut held = self
+                .leases
+                .lock()
+                .map_err(|_| "guard state lock poisoned".to_string())?;
             held.retain(|l| !l.is_expired(now_ms));
             if held.len() >= MAX_LEASES {
-                held.remove(0);
+                if let Some(evict_idx) = soonest_eviction_index(
+                    &held,
+                    |l| l.principal_verified == Some(true),
+                    |l| parse_iso_millis(&l.expiry).unwrap_or(i64::MIN),
+                ) {
+                    held.remove(evict_idx);
+                }
             }
             held.push(lease.clone());
         }
-        lease
+        self.persist_approvals()?;
+        Ok(lease)
     }
 
     /// Create and remember a session grant (docs/11 L7 reduced form). Same
@@ -875,7 +907,7 @@ impl Guard {
         ttl_ms: u64,
         owner: Option<String>,
         principal: Option<String>,
-    ) -> Grant {
+    ) -> Result<Grant, String> {
         self.issue_grant_with_verification(kind, pattern, ttl_ms, owner, principal, None)
     }
 
@@ -887,12 +919,14 @@ impl Guard {
         owner: Option<String>,
         principal: Option<String>,
         principal_verified: Option<bool>,
-    ) -> Grant {
+    ) -> Result<Grant, String> {
+        let now_ms = now_millis();
+        self.check_mint_rate_limit(principal.as_deref(), principal_verified, now_ms)?;
         let grant = Grant {
             lease_id: Uuid::new_v4().to_string(),
             kind: kind.to_string(),
             pattern: pattern.to_string(),
-            expiry: iso_from_unix_millis(now_millis() + clamped_ttl(ttl_ms)),
+            expiry: iso_from_unix_millis(now_ms + clamped_ttl(ttl_ms)),
             owner,
             principal,
             principal_verified,
@@ -901,15 +935,96 @@ impl Guard {
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
         };
-        if let Ok(mut held) = self.grants.lock() {
-            let now_ms = now_millis();
+        {
+            let mut held = self
+                .grants
+                .lock()
+                .map_err(|_| "guard state lock poisoned".to_string())?;
             held.retain(|g| !g.is_expired(now_ms));
             if held.len() >= MAX_GRANTS {
-                held.remove(0);
+                if let Some(evict_idx) = soonest_eviction_index(
+                    &held,
+                    |g| g.principal_verified == Some(true),
+                    |g| parse_iso_millis(&g.expiry).unwrap_or(i64::MIN),
+                ) {
+                    held.remove(evict_idx);
+                }
             }
             held.push(grant.clone());
         }
-        grant
+        self.persist_approvals()?;
+        Ok(grant)
+    }
+
+    /// Sliding-window mint rate cap for non-human principals. Cryptographically
+    /// verified human approvals (`principal_verified == Some(true)`) are exempt.
+    fn check_mint_rate_limit(
+        &self,
+        principal: Option<&str>,
+        principal_verified: Option<bool>,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        if principal_verified == Some(true) {
+            return Ok(());
+        }
+        let key = principal
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("anonymous")
+            .to_string();
+        let mut table = self
+            .mint_rate
+            .lock()
+            .map_err(|_| "guard state lock poisoned".to_string())?;
+        let window = table.entry(key).or_default();
+        let cutoff = now_ms.saturating_sub(NON_HUMAN_MINT_WINDOW_MS);
+        while let Some(&ts) = window.front() {
+            if ts <= cutoff {
+                window.pop_front();
+            } else {
+                break;
+            }
+        }
+        if window.len() >= NON_HUMAN_MINT_MAX_PER_WINDOW {
+            return Err(format!(
+                "HZ_RATE_LIMITED: lease/grant mint rate limit exceeded ({} mints per {}ms)",
+                NON_HUMAN_MINT_MAX_PER_WINDOW, NON_HUMAN_MINT_WINDOW_MS
+            ));
+        }
+        window.push_back(now_ms);
+        Ok(())
+    }
+
+    /// Atomically persist active held leases and grants to `<state_dir>/leases.json`
+    /// with owner-only permissions (`0o600` on Unix) and symlink refusal.
+    fn persist_approvals(&self) -> Result<(), String> {
+        let _guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "guard state lock poisoned".to_string())?;
+        let now_ms = now_millis();
+        let leases: Vec<Lease> = {
+            let held = self
+                .leases
+                .lock()
+                .map_err(|_| "guard state lock poisoned".to_string())?;
+            held.iter()
+                .filter(|l| !l.is_expired(now_ms))
+                .cloned()
+                .collect()
+        };
+        let grants: Vec<Grant> = {
+            let held = self
+                .grants
+                .lock()
+                .map_err(|_| "guard state lock poisoned".to_string())?;
+            held.iter()
+                .filter(|g| !g.is_expired(now_ms))
+                .cloned()
+                .collect()
+        };
+        let payload = PersistedApprovals { leases, grants };
+        write_persisted_approvals_atomic(&self.state_dir, &payload)
     }
 
     /// Take the first active, visible, matching lease OUT of the held table and
@@ -921,14 +1036,17 @@ impl Guard {
         session_id: Option<&str>,
         now_ms: i64,
     ) -> Option<Lease> {
-        let mut held = self.leases.lock().ok()?;
-        held.retain(|lease| !lease.is_expired(now_ms));
-        let index = held.iter().position(|lease| {
-            lease_visible_to(lease, session_id)
-                && lease.kind == action.kind
-                && pattern_matches(&lease.pattern, &action.target)
-        })?;
-        let lease = held.remove(index);
+        let lease = {
+            let mut held = self.leases.lock().ok()?;
+            held.retain(|lease| !lease.is_expired(now_ms));
+            let index = held.iter().position(|lease| {
+                lease_visible_to(lease, session_id)
+                    && lease.kind == action.kind
+                    && pattern_matches(&lease.pattern, &action.target)
+            })?;
+            held.remove(index)
+        };
+        let _ = self.persist_approvals();
         // H-31 / ruling 636: remount or rename-swap of the stamped workspace
         // burns the held lease (removed above) and refuses authority.
         if let Some(ref stamp) = lease.workspace_binding {
@@ -948,14 +1066,17 @@ impl Guard {
         session_id: Option<&str>,
         now_ms: i64,
     ) -> Option<Lease> {
-        let mut held = self.leases.lock().ok()?;
-        held.retain(|lease| !lease.is_expired(now_ms));
-        let index = held.iter().position(|lease| {
-            lease_visible_to(lease, session_id)
-                && lease.kind == action.kind
-                && lease.pattern == action.target
-        })?;
-        let lease = held.remove(index);
+        let lease = {
+            let mut held = self.leases.lock().ok()?;
+            held.retain(|lease| !lease.is_expired(now_ms));
+            let index = held.iter().position(|lease| {
+                lease_visible_to(lease, session_id)
+                    && lease.kind == action.kind
+                    && lease.pattern == action.target
+            })?;
+            held.remove(index)
+        };
+        let _ = self.persist_approvals();
         if let Some(ref stamp) = lease.workspace_binding {
             if !stamp.still_valid() {
                 return None;
@@ -1053,6 +1174,131 @@ impl Guard {
                 .map(LeaseWorkspaceBinding::from_binding),
         }
     }
+}
+
+/// Choose the eviction victim at table capacity: prefer non-human-verified
+/// entries (`is_human_verified == false`) over cryptographically verified human
+/// entries (`is_human_verified == true`), and within the same tier evict the
+/// soonest-expiring entry.
+fn soonest_eviction_index<T>(
+    items: &[T],
+    is_human_verified: impl Fn(&T) -> bool,
+    expiry_ms: impl Fn(&T) -> i64,
+) -> Option<usize> {
+    items
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, item)| (is_human_verified(item), expiry_ms(item)))
+        .map(|(idx, _)| idx)
+}
+
+/// Reload persisted active leases and grants from `<state_dir>/leases.json`,
+/// refusing symlinks and pruning expired entries on load. Corrupt or missing
+/// files fail closed to empty tables (never grant unverified authority).
+fn load_persisted_approvals(state_dir: &Path, now_ms: i64) -> PersistedApprovals {
+    let path = state_dir.join("leases.json");
+    let meta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(_) => return PersistedApprovals::default(),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return PersistedApprovals::default();
+    }
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return PersistedApprovals::default(),
+    };
+    let mut parsed: PersistedApprovals = match serde_json::from_str(&text) {
+        Ok(p) => p,
+        Err(_) => return PersistedApprovals::default(),
+    };
+    parsed.leases.retain(|l| !l.is_expired(now_ms));
+    parsed.grants.retain(|g| !g.is_expired(now_ms));
+    while parsed.leases.len() > MAX_LEASES {
+        if let Some(idx) = soonest_eviction_index(
+            &parsed.leases,
+            |l| l.principal_verified == Some(true),
+            |l| parse_iso_millis(&l.expiry).unwrap_or(i64::MIN),
+        ) {
+            parsed.leases.remove(idx);
+        } else {
+            break;
+        }
+    }
+    while parsed.grants.len() > MAX_GRANTS {
+        if let Some(idx) = soonest_eviction_index(
+            &parsed.grants,
+            |g| g.principal_verified == Some(true),
+            |g| parse_iso_millis(&g.expiry).unwrap_or(i64::MIN),
+        ) {
+            parsed.grants.remove(idx);
+        } else {
+            break;
+        }
+    }
+    parsed
+}
+
+/// Atomically persist `payload` to `<state_dir>/leases.json` with owner-only
+/// permissions (`0o600` on Unix) and symlink refusal.
+fn write_persisted_approvals_atomic(
+    state_dir: &Path,
+    payload: &PersistedApprovals,
+) -> Result<(), String> {
+    fs::create_dir_all(state_dir)
+        .map_err(|e| format!("cannot create {}: {}", state_dir.display(), e))?;
+    permm::private_dir(state_dir)
+        .map_err(|e| format!("cannot secure {}: {}", state_dir.display(), e))?;
+
+    let path = state_dir.join("leases.json");
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() {
+            return Err("HZ_PRECONDITION_FAILED: leases.json must not be a symlink".into());
+        }
+    }
+
+    let bytes = serde_json::to_vec(payload)
+        .map_err(|e| format!("cannot serialize leases.json: {}", e))?;
+    let tmp_path = state_dir.join(format!(".leases.json.tmp.{}", Uuid::new_v4()));
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let write_res: Result<(), String> = (|| {
+        let mut file = options
+            .open(&tmp_path)
+            .map_err(|e| format!("cannot create {}: {}", tmp_path.display(), e))?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("cannot write {}: {}", tmp_path.display(), e))?;
+        file.flush()
+            .map_err(|e| format!("cannot flush {}: {}", tmp_path.display(), e))?;
+        let _ = file.sync_all();
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("cannot chmod {}: {}", tmp_path.display(), e))?;
+        }
+        fs::rename(&tmp_path, &path).map_err(|e| {
+            format!(
+                "cannot atomically replace {}: {}",
+                path.display(),
+                e
+            )
+        })?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 fn rule_answer_matches(rule: &PolicyRule, kind: &str, scope: &str) -> bool {
@@ -2052,7 +2298,7 @@ mod tests {
         write_allow_all_policy(&state);
         let guard = Guard::new(&state);
 
-        let lease = guard.issue_lease("fs.write", "*", 60_000, None, None);
+        let lease = guard.issue_lease("fs.write", "*", 60_000, None, None).unwrap();
         let decision = write_decision(&guard, &workspace.join("package.json"));
         assert_eq!(decision.decision, "ask", "{}", decision.reason);
         assert!(decision.reason.contains("sensitive-write"));
@@ -2068,7 +2314,7 @@ mod tests {
         );
 
         // A grant is a pre-authorisation, not a bypass: it too cannot lift it.
-        guard.issue_grant("fs.write", "*", 60_000, None, None);
+        guard.issue_grant("fs.write", "*", 60_000, None, None).unwrap();
         let decision = write_decision(&guard, &workspace.join(".env"));
         assert_eq!(decision.decision, "ask", "{}", decision.reason);
         assert!(decision.reason.contains("sensitive-write"));
@@ -2091,7 +2337,7 @@ mod tests {
         assert_eq!(ask.decision, "ask", "{}", ask.reason);
         assert!(ask.reason.contains("sensitive-write"));
 
-        let lease = guard.issue_lease("fs.write", &target_s, 60_000, None, None);
+        let lease = guard.issue_lease("fs.write", &target_s, 60_000, None, None).unwrap();
         let allowed = write_decision(&guard, &target);
         assert_eq!(allowed.decision, "ask", "{}", allowed.reason);
         assert_eq!(allowed.lease_id.as_deref(), Some(lease.lease_id.as_str()));
@@ -2337,13 +2583,15 @@ mod tests {
         let guard = Guard::new(&state);
         let ws = scratch("ws-human-owner");
         let target = ws.join("x.txt").to_string_lossy().to_string();
-        let lease = guard.issue_lease(
-            "fs.write",
-            &target,
-            60_000,
-            Some("human:sess-9".into()),
-            Some("human".into()),
-        );
+        let lease = guard
+            .issue_lease(
+                "fs.write",
+                &target,
+                60_000,
+                Some("human:sess-9".into()),
+                Some("human".into()),
+            )
+            .unwrap();
         assert_eq!(lease.principal.as_deref(), Some("human"));
         let ok = guard
             .check(
@@ -2402,13 +2650,15 @@ mod tests {
         guard.set_workspace_binding(Some(binding));
         let target = ws.join("note.txt");
         fs::write(&target, "ok").unwrap();
-        let lease = guard.issue_lease(
-            "fs.write",
-            &target.to_string_lossy(),
-            60_000,
-            Some("s1".into()),
-            None,
-        );
+        let lease = guard
+            .issue_lease(
+                "fs.write",
+                &target.to_string_lossy(),
+                60_000,
+                Some("s1".into()),
+                None,
+            )
+            .unwrap();
         assert!(
             lease.workspace_binding.is_some(),
             "issued lease must stamp workspace binding"
@@ -2691,5 +2941,304 @@ mod track1_hardening_tests {
             unix_state,
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod wave6_guard_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn unique_scratch(tag: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "hz-guard-wave6-{}-{}",
+            tag,
+            Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir");
+        dir
+    }
+
+    #[test]
+    fn poisoned_mutex_returns_loud_error_on_lease_and_grant_mint() {
+        let state = unique_scratch("poison");
+        let guard = Arc::new(Guard::new(&state));
+
+        let g2 = Arc::clone(&guard);
+        let _ = std::thread::spawn(move || {
+            let _lock = g2.leases.lock().unwrap();
+            panic!("poison leases");
+        })
+        .join();
+        let err = guard
+            .issue_lease("shell.exec", "echo hi", 60_000, None, None)
+            .unwrap_err();
+        assert!(
+            err.contains("guard state lock poisoned"),
+            "expected loud poisoned lock error for lease, got: {err}"
+        );
+
+        let g3 = Arc::clone(&guard);
+        let _ = std::thread::spawn(move || {
+            let _lock = g3.grants.lock().unwrap();
+            panic!("poison grants");
+        })
+        .join();
+        let err = guard
+            .issue_grant("shell.exec", "echo hi", 60_000, None, None)
+            .unwrap_err();
+        assert!(
+            err.contains("guard state lock poisoned"),
+            "expected loud poisoned lock error for grant, got: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn soonest_expiring_eviction_prefers_non_human_over_human_verified() {
+        let state = unique_scratch("eviction");
+        let guard = Guard::new(&state);
+        let now_ms = now_millis();
+
+        // Pre-populate MAX_LEASES:
+        // - index 0: human-verified lease expiring soon (now + 5s)
+        // - index 1: non-human lease expiring later (now + 60s)
+        // - index 2: non-human lease expiring sooner (now + 10s)  <-- MUST be evicted!
+        // - remaining: non-human leases expiring far in the future (now + 300s)
+        {
+            let mut held = guard.leases.lock().unwrap();
+            held.push(Lease {
+                lease_id: "human-soon".to_string(),
+                kind: "shell.exec".to_string(),
+                pattern: "echo human".to_string(),
+                expiry: iso_from_unix_millis(now_ms + 5_000),
+                owner: Some("human:s1".to_string()),
+                principal: Some("human".to_string()),
+                principal_verified: Some(true),
+                workspace_binding: None,
+            });
+            held.push(Lease {
+                lease_id: "non-human-later".to_string(),
+                kind: "shell.exec".to_string(),
+                pattern: "echo later".to_string(),
+                expiry: iso_from_unix_millis(now_ms + 60_000),
+                owner: None,
+                principal: Some("child".to_string()),
+                principal_verified: Some(false),
+                workspace_binding: None,
+            });
+            held.push(Lease {
+                lease_id: "non-human-soonest".to_string(),
+                kind: "shell.exec".to_string(),
+                pattern: "echo soonest".to_string(),
+                expiry: iso_from_unix_millis(now_ms + 10_000),
+                owner: None,
+                principal: Some("child".to_string()),
+                principal_verified: Some(false),
+                workspace_binding: None,
+            });
+            for i in 3..MAX_LEASES {
+                held.push(Lease {
+                    lease_id: format!("filler-{i}"),
+                    kind: "shell.exec".to_string(),
+                    pattern: format!("echo {i}"),
+                    expiry: iso_from_unix_millis(now_ms + 300_000),
+                    owner: None,
+                    principal: Some("child".to_string()),
+                    principal_verified: None,
+                    workspace_binding: None,
+                });
+            }
+        }
+
+        // Minting one more lease at capacity must evict `non-human-soonest`,
+        // preserving `human-soon` (even though it's at index 0 and expires earlier).
+        let _new_lease = guard
+            .issue_lease_with_verification(
+                "shell.exec",
+                "echo new",
+                120_000,
+                None,
+                Some("child".to_string()),
+                Some(false),
+            )
+            .unwrap();
+
+        let held = guard.leases.lock().unwrap();
+        assert_eq!(held.len(), MAX_LEASES);
+        assert!(
+            held.iter().any(|l| l.lease_id == "human-soon"),
+            "human-verified lease must be protected over non-human leases"
+        );
+        assert!(
+            held.iter().any(|l| l.lease_id == "non-human-later"),
+            "longer-lived non-human lease should remain"
+        );
+        assert!(
+            !held.iter().any(|l| l.lease_id == "non-human-soonest"),
+            "soonest-expiring non-human lease must be evicted"
+        );
+
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn non_human_mint_rate_limit_caps_flood_while_human_verified_exempt() {
+        let state = unique_scratch("ratelimit");
+        let guard = Guard::new(&state);
+
+        // Under slow FS (/mnt/c) minting MAX may span more than one window; keep
+        // flooding until the cap trips (bounded) instead of assuming a fixed count.
+        let mut limited_err: Option<String> = None;
+        for i in 0..(NON_HUMAN_MINT_MAX_PER_WINDOW.saturating_mul(4).saturating_add(8)) {
+            match guard.issue_lease_with_verification(
+                "shell.exec",
+                &format!("echo {i}"),
+                60_000,
+                None,
+                Some("child-agent".to_string()),
+                Some(false),
+            ) {
+                Ok(_) => continue,
+                Err(err) => {
+                    limited_err = Some(err);
+                    break;
+                }
+            }
+        }
+        let err = limited_err.expect("non-human mint flood must hit HZ_RATE_LIMITED");
+        assert!(
+            err.contains("HZ_RATE_LIMITED"),
+            "expected rate limit error, got: {err}"
+        );
+
+        // Verified human approval is exempt from the non-human rate cap.
+        let human = guard.issue_lease_with_verification(
+            "shell.exec",
+            "echo human-ok",
+            60_000,
+            Some("human:s1".to_string()),
+            Some("human".to_string()),
+            Some(true),
+        );
+        assert!(human.is_ok(), "human-verified mint should not be rate-limited");
+
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn leases_and_grants_persist_across_guard_restart_and_prune_expired() {
+        let state = unique_scratch("persist");
+
+        let (lease_id, grant_id) = {
+            let guard = Guard::new(&state);
+            let lease = guard
+                .issue_lease_with_verification(
+                    "shell.exec",
+                    "echo persist-me",
+                    60_000,
+                    Some("human:sess-1".to_string()),
+                    Some("human".to_string()),
+                    Some(true),
+                )
+                .unwrap();
+            let grant = guard
+                .issue_grant_with_verification(
+                    "shell.exec",
+                    "git status*",
+                    60_000,
+                    Some("human:sess-1".to_string()),
+                    Some("human".to_string()),
+                    Some(true),
+                )
+                .unwrap();
+            // Also mint an already-expired lease (ttlMs = 0) which must not survive reload.
+            let _expired = guard
+                .issue_lease("shell.exec", "echo expired", 0, None, None)
+                .unwrap();
+            (lease.lease_id, grant.lease_id)
+        };
+
+        let leases_file = state.join("leases.json");
+        assert!(leases_file.exists(), "leases.json must be persisted");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&leases_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "leases.json must be 0o600, got {:o}", mode);
+        }
+
+        // Reopen Guard on the same state_dir: held lease and grant must survive.
+        let reopened = Guard::new(&state);
+        let grant_query = reopened.query_matching_grant(
+            &GuardAction {
+                kind: "shell.exec".into(),
+                target: "git status -s".into(),
+            },
+            Some("sess-1"),
+        );
+        assert_eq!(
+            grant_query.as_ref().map(|g| g.lease_id.as_str()),
+            Some(grant_id.as_str()),
+            "persisted grant must survive Guard reopen"
+        );
+
+        let decision = reopened
+            .check(
+                &GuardAction {
+                    kind: "shell.exec".into(),
+                    target: "echo persist-me".into(),
+                },
+                None,
+                &[],
+                Some("sess-1"),
+            )
+            .unwrap();
+        assert_eq!(
+            decision.lease_id.as_deref(),
+            Some(lease_id.as_str()),
+            "persisted lease must survive Guard reopen and be consumed"
+        );
+
+        // After consumption, reopening again must NOT replay the consumed one-use lease.
+        drop(reopened);
+        let reopened_after_consume = Guard::new(&state);
+        let second = reopened_after_consume
+            .check(
+                &GuardAction {
+                    kind: "shell.exec".into(),
+                    target: "echo persist-me".into(),
+                },
+                None,
+                &[],
+                Some("sess-1"),
+            )
+            .unwrap();
+        assert!(
+            second.lease_id.is_none(),
+            "consumed lease must be removed from leases.json and not replayed after restart"
+        );
+
+        // Symlink refusal check on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let decoy = state.join("decoy.json");
+            fs::write(&decoy, "{}").unwrap();
+            fs::remove_file(&leases_file).unwrap();
+            symlink(&decoy, &leases_file).unwrap();
+            let err = reopened_after_consume
+                .issue_lease("shell.exec", "echo sym", 60_000, None, None)
+                .unwrap_err();
+            assert!(
+                err.contains("symlink"),
+                "expected symlink refusal, got: {err}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&state);
     }
 }

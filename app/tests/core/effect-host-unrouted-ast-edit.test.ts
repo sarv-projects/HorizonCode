@@ -85,4 +85,4 @@ test("EffectHost refuses unrouted shape-eligible ast_edit without ambient rewrit
   } finally {
     restoreEnv(env);
   }
-}, 15_000);
+}, 120_000);

@@ -17,7 +17,7 @@ describe("opt-in no-ambient-fallback gate (P0-1 reduction)", () => {
   test("refuses unrouted mutations under default/=1 only with the flag set", () => {
     const snap = snapshotEnv();
     try {
-      setEnv({ HZ_EFFECT_HOST_KERNEL: "default", HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "1" });
+      setEnv({ HZ_EFFECT_HOST_KERNEL: "default", HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "1", HZ_CODEMODE_EFFECT_HOST: "0" });
       for (const tool of ["write", "edit", "shell", "apply_patch", "ast_edit", "undo"]) {
         expect(effectHostNoAmbientFallbackRefusal(tool, false)).toContain("ambient");
         expect(effectHostNoAmbientFallbackRefusal(tool, true)).toBeUndefined();
@@ -70,7 +70,7 @@ describe("effectHostKernelRequirePreflight (ruling 649)", () => {
   test("refuses ambient tools under require but defers eligible write", () => {
     const snap = snapshotEnv();
     try {
-      setEnv({ HZ_EFFECT_HOST_KERNEL: "require" });
+      setEnv({ HZ_EFFECT_HOST_KERNEL: "require", HZ_CODEMODE_EFFECT_HOST: "0" });
       // undo is kernel-routed (**650**) — preflight must not refuse it early.
       expect(effectHostKernelRequirePreflight("undo", {})).toBeUndefined();
       expect(effectHostKernelRequirePreflight("read", { path: "a.txt" })).toBeUndefined();
@@ -153,7 +153,7 @@ describe("effectHostKernelRequireRefusal", () => {
   test("require refuses unclassified built-in and MCP effect paths by default", () => {
     const snap = snapshotEnv();
     try {
-      setEnv({ HZ_EFFECT_HOST_KERNEL: "require", HZ_TODO_DURABLE: "" });
+      setEnv({ HZ_EFFECT_HOST_KERNEL: "require", HZ_TODO_DURABLE: "", HZ_CODEMODE_EFFECT_HOST: "0" });
       for (const tool of [
         "shell_session", "code_mode", "preview", "agent",
         "debug", "lsp", "lint", "handoff_create",

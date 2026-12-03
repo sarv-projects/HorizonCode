@@ -282,6 +282,8 @@ export type KernelMutationRouteOutcome = {
   journalRecordFailed?: boolean;
   /** Fresh one-use lease minted for EffectHost transfer (shell admittedByLoop). */
   issuedLease?: { leaseId: string; kind: string; target: string; expiresAt: string };
+  /** Raw kernel mcp.invoke `result` (tools/list or tools/call) when present (989). */
+  mcpResult?: unknown;
 };
 
 function workspaceRelPath(workspace: string, rawPath: string): string | undefined {
@@ -1493,3 +1495,270 @@ export async function tryKernelShellRoute(
     return refusedKernelRoute(error, true);
   }
 }
+
+/** Max stdin bytes mirrored from kernel `HOOK_EXEC_STDIN_MAX` (**984**). */
+export const KERNEL_HOOK_EXEC_STDIN_MAX = 64 * 1024;
+
+/**
+ * P0-1 / rulings **982** + **984**: opt-in product helper for kernel `hook.exec`
+ * when `HZ_EFFECT_HOST_KERNEL_EXTENDED=1`. Optional `stdin` feeds the hooks.json
+ * JSON-line protocol. Ambient Bun hook spawns stay suppressed under EffectHost-on
+ * (**976**); the loop may restore hooks.json only via this kernel route (**984**).
+ */
+export async function tryKernelHookExecRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: {
+    argv: string[];
+    point?: string;
+    index?: number;
+    cwd?: string;
+    /** UTF-8 stdin for hooks.json JSON-line protocol (**984**). */
+    stdin?: string;
+  },
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelMutationRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  if (!Array.isArray(args.argv) || args.argv.length === 0) return undefined;
+  if (typeof args.stdin === "string" && args.stdin.length > KERNEL_HOOK_EXEC_STDIN_MAX) {
+    return undefined;
+  }
+  const spec: Record<string, unknown> = { argv: args.argv };
+  if (typeof args.point === "string" && args.point !== "") spec.point = args.point;
+  if (typeof args.index === "number" && Number.isFinite(args.index)) spec.index = args.index;
+  if (typeof args.stdin === "string") spec.stdin = args.stdin;
+  if (typeof args.cwd === "string" && args.cwd !== "") {
+    const cwdRel = workspaceRelPath(workspace, args.cwd);
+    if (cwdRel === undefined) return undefined;
+    if (cwdRel !== ".") spec.cwd = cwdRel;
+  }
+  try {
+    // hook.exec reuses shell.exec Guard kind under OwnerLog; transfer a one-use
+    // lease when the loop already admitted the spawn (**909** / **982**).
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (approval?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("shell.exec", args.argv.join(" "), 60_000, approval.sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "shell.exec",
+        target: args.argv.join(" "),
+        expiresAt: permit.expiry,
+      };
+    }
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
+      dispatch: { kind: "hook.exec", spec },
+    });
+    const exit = result.exitCode ?? -1;
+    const stdout = typeof result.stdout === "string" ? result.stdout : "";
+    const stderr = typeof result.stderr === "string" ? result.stderr : "";
+    // Prefer raw stdout for hooks.json parsers; fall back to combined body for
+    // argv-only probes (**982**).
+    const body =
+      typeof args.stdin === "string"
+        ? stdout
+        : [stdout.replace(/\n+$/, ""), stderr.replace(/\n+$/, "")].filter((part) => part !== "").join("\n");
+    const okOutput =
+      body !== ""
+        ? body
+        : `${KERNEL_ROUTE_TAG} exit ${exit} (kernel hook.exec argv; stdout digest ${result.stdoutDigest ?? "?"})`;
+    const settled = outcomeFromExecuteResult(
+      result,
+      okOutput,
+      `${KERNEL_ROUTE_TAG} kernel hook.exec ${result.verdict}`,
+      { journalSkipped: true },
+    );
+    // Hooks protocol: non-zero exit is a failure even when OwnerLog settled.
+    if (settled.result.ok && exit !== 0) {
+      const message = `${KERNEL_ROUTE_TAG} kernel hook.exec exited ${exit}${stderr ? `: ${stderr.slice(0, 512)}` : ""}`;
+      return {
+        ...settled,
+        result: { ok: false, output: message, error: message },
+        ...(issuedLease !== undefined ? { issuedLease } : {}),
+      };
+    }
+    return {
+      ...settled,
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+
+/** Flatten MCP tools/call `result` into model-visible text (**986**). */
+function formatMcpToolsCallResultText(result: unknown): string {
+  if (result === null || result === undefined) return "";
+  if (typeof result === "string") return result;
+  if (typeof result !== "object" || Array.isArray(result)) {
+    try {
+      return JSON.stringify(result);
+    } catch {
+      return String(result);
+    }
+  }
+  const content = (result as { content?: unknown }).content;
+  if (Array.isArray(content)) {
+    const texts: string[] = [];
+    for (const part of content) {
+      if (part !== null && typeof part === "object" && !Array.isArray(part)) {
+        const text = (part as { text?: unknown }).text;
+        if (typeof text === "string") texts.push(text);
+      }
+    }
+    if (texts.length > 0) return texts.join("\n");
+  }
+  try {
+    return JSON.stringify(result);
+  } catch {
+    return String(result);
+  }
+}
+
+/**
+ * P0-1 / rulings 983 and 986: opt-in product helper for kernel `mcp.invoke`
+ * when `HZ_EFFECT_HOST_KERNEL_EXTENDED=1`. Without `command`, metadata-admits
+ * serverId/toolName/args only (983). With non-empty `command`, reduced live
+ * stdio initialize+tools/call under the sandbox (986). Never restores ambient
+ * Bun MCP spawn/invoke (977); never claims shell-net `enforced`.
+ */
+export async function tryKernelMcpInvokeRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: {
+    serverId: string;
+    toolName: string;
+    args?: Record<string, unknown>;
+    /** Optional MCP stdio argv for live tools/call (986). */
+    command?: string[];
+    /** Optional child env overlay (988). */
+    env?: Record<string, string>;
+    /** Optional cwd under sandboxRoot (988). */
+    cwd?: string;
+    /** When true with command, kernel runs tools/list instead of tools/call (989). */
+    listOnly?: boolean;
+    /** Keep MCP stdio child for reuse under EXTENDED (996). */
+    persist?: boolean;
+    /** Tear down a persisted kernel MCP session (996). */
+    disconnect?: boolean;
+  },
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelMutationRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const listOnly = args.listOnly === true;
+  const disconnect = args.disconnect === true;
+  if (!args.serverId.trim()) return undefined;
+  if (!disconnect && !listOnly && !args.toolName.trim()) return undefined;
+  const toolName = disconnect
+    ? args.toolName.trim() !== ""
+      ? args.toolName.trim()
+      : "*disconnect*"
+    : listOnly
+      ? args.toolName.trim() !== ""
+        ? args.toolName.trim()
+        : "*list*"
+      : args.toolName.trim();
+  const persist = args.persist === true;
+  const command =
+    Array.isArray(args.command) &&
+    args.command.length > 0 &&
+    args.command.every((c) => typeof c === "string" && c.trim() !== "")
+      ? args.command.map((c) => String(c))
+      : undefined;
+  const env =
+    args.env !== undefined &&
+    typeof args.env === "object" &&
+    !Array.isArray(args.env) &&
+    Object.entries(args.env).every(
+      ([k, v]) => typeof k === "string" && k.trim() !== "" && typeof v === "string",
+    )
+      ? Object.fromEntries(Object.entries(args.env).map(([k, v]) => [k, String(v)]))
+      : undefined;
+  const cwd = typeof args.cwd === "string" && args.cwd.trim() !== "" ? args.cwd.trim() : undefined;
+  const target = `${args.serverId}:${toolName}`;
+  try {
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (approval?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("mcp.invoke", target, 60_000, approval.sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "mcp.invoke",
+        target,
+        expiresAt: permit.expiry,
+      };
+    }
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
+      dispatch: {
+        kind: "mcp.invoke",
+        spec: {
+          serverId: args.serverId,
+          toolName,
+          args: args.args ?? {},
+          ...(listOnly ? { listOnly: true } : {}),
+          ...(persist ? { persist: true } : {}),
+          ...(disconnect ? { disconnect: true } : {}),
+          ...(command ? { command } : {}),
+          ...(env ? { env } : {}),
+          ...(cwd ? { cwd } : {}),
+        },
+      },
+    });
+    const resultRecord = result as {
+      resultDigest?: unknown;
+      admission?: unknown;
+      result?: unknown;
+      reused?: unknown;
+      persisted?: unknown;
+    };
+    const digest = typeof resultRecord.resultDigest === "string" ? String(resultRecord.resultDigest) : "?";
+    const admission =
+      typeof resultRecord.admission === "string"
+        ? String(resultRecord.admission)
+        : disconnect
+          ? "stdio-disconnected"
+          : command
+            ? listOnly
+              ? "stdio-listed"
+              : "stdio-executed"
+            : "metadata";
+    const modeLabel =
+      admission === "stdio-listed"
+        ? "stdio-listed"
+        : admission === "stdio-executed"
+          ? "stdio-executed"
+          : admission === "stdio-disconnected"
+            ? "stdio-disconnected"
+            : "metadata-admitted";
+    const reuseTag =
+      resultRecord.reused === true ? "; reused" : resultRecord.persisted === true ? "; persisted" : "";
+    const header = `${KERNEL_ROUTE_TAG} kernel mcp.invoke ${modeLabel}${reuseTag} (${args.serverId}/${toolName}; digest ${digest})`;
+    const body =
+      admission === "stdio-executed" || admission === "stdio-listed"
+        ? formatMcpToolsCallResultText(resultRecord.result)
+        : undefined;
+    const okOutput = body !== undefined && body !== "" ? `${header}\n${body}` : header;
+    return {
+      ...outcomeFromExecuteResult(result, okOutput, `${KERNEL_ROUTE_TAG} kernel mcp.invoke ${result.verdict}`, {
+        journalSkipped: true,
+      }),
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+      ...(resultRecord.result !== undefined ? { mcpResult: resultRecord.result } : {}),
+    };
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+

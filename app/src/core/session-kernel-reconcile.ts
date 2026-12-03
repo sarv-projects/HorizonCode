@@ -201,6 +201,17 @@ export function sessionKernelReconcileNotice(workspace: string, sessionId: strin
   }
 }
 
+/**
+ * Opt-in fail-closed for unpaired session↔kernel tool ledgers (ruling **972**).
+ * Default remains notice-only so existing turns stay green; set
+ * `HZ_SESSION_KERNEL_RECONCILE_STRICT=1` to demote the run to `failed`.
+ */
+export function sessionKernelReconcileStrictEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.HZ_SESSION_KERNEL_RECONCILE_STRICT === "1";
+}
+
 export interface SessionKernelDoctorSummary {
   /** Session streams with a tool.call row in the log. */
   scanned: number;

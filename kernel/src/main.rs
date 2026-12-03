@@ -25,12 +25,15 @@ mod egress_tls_peek;
 mod egress_tls_terminate;
 mod eventlog;
 mod execpolicy;
+mod fast_repo_map;
+mod fast_search;
 mod fs_delta_observe;
 mod guard;
 mod host_supervisor_lease;
 mod human_principal;
 mod jsonl_append;
 mod os_file_lock;
+mod parity_spec;
 mod peer_auth;
 mod permm;
 mod protocol;
@@ -89,6 +92,10 @@ fn run() -> i32 {
                 return 0;
             }
             "--selftest" => selftest = true,
+            "--emit-parity-spec" => {
+                println!("{}", parity_spec::emit_parity_spec_json());
+                return 0;
+            }
             "--control-fd" => {
                 i += 1;
                 control_fd = match args.get(i).and_then(|raw| raw.parse::<u32>().ok()) {

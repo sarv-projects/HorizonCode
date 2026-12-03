@@ -116,6 +116,11 @@ function isUtf8(buf: Uint8Array): boolean {
 }
 
 export const writeTool: Tool = {
+  guardAction(args, workspace) {
+    const p = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
+    return p ? { kind: "fs.write", target: path.resolve(workspace, p) } : undefined;
+  },
+
   name: "write",
   description: "Create or overwrite a file, creating parent directories as needed.",
   parameters: {

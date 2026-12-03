@@ -5,6 +5,9 @@ import {
   applyEffectHostKernelSandboxDefault,
   applyEffectHostKernelTrustedDefault,
   applyEffectHostKernelTrustedRequire,
+  applyR170SqliteBarrierFromEffectHostRequire,
+  applyR172KeyedFromEffectHostRequire,
+  applyNoAmbientFallbackFromEffectHostRequire,
   parseEffectHostKernelConfig,
   sandboxWrapActiveForEffectHost,
 } from "../../src/core/effect-host-runtime";
@@ -73,20 +76,15 @@ describe("effect-host-runtime (ruling 340)", () => {
   });
 });
 
-describe("effect-host-runtime trusted require (ruling 540)", () => {
-  test("applyEffectHostKernelTrustedRequire sets require when Linux + trusted + env unset", () => {
+describe("effect-host-runtime trusted require (ruling 540 / 971)", () => {
+  test("applyEffectHostKernelTrustedRequire sets require when trusted + env unset on every platform", () => {
     const env: Record<string, string | undefined> = {};
     const res = applyEffectHostKernelTrustedRequire(env, true);
-    if (process.platform === "linux") {
-      expect(res.applied).toBe("trusted-require");
-      expect(env.HZ_EFFECT_HOST_KERNEL).toBe("require");
-      expect(res.mode).toBe("require");
-      expect(res.notice).toContain("trusted");
-      expect(res.notice).toContain("not full EffectHost");
-    } else {
-      expect(res.applied).toBeUndefined();
-      expect(env.HZ_EFFECT_HOST_KERNEL).toBeUndefined();
-    }
+    expect(res.applied).toBe("trusted-require");
+    expect(env.HZ_EFFECT_HOST_KERNEL).toBe("require");
+    expect(res.mode).toBe("require");
+    expect(res.notice).toContain("trusted");
+    expect(res.notice).toContain("not full EffectHost");
   });
 
   test("trusted require preserves explicit env and skips when untrusted", () => {
@@ -101,6 +99,67 @@ describe("effect-host-runtime trusted require (ruling 540)", () => {
     expect(applyEffectHostKernelTrustedRequire(off, true).applied).toBeUndefined();
   });
 
+  test("require defaults HZ_R170_SQLITE_BARRIER=1 when unset; preserves =0", () => {
+    const env: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: "require" };
+    const res = applyR170SqliteBarrierFromEffectHostRequire(env);
+    expect(res.applied).toBe(true);
+    expect(env.HZ_R170_SQLITE_BARRIER).toBe("1");
+    expect(res.notice).toContain("HZ_R170_SQLITE_BARRIER=1");
+
+    const off: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "require",
+      HZ_R170_SQLITE_BARRIER: "0",
+    };
+    expect(applyR170SqliteBarrierFromEffectHostRequire(off).applied).toBeUndefined();
+    expect(off.HZ_R170_SQLITE_BARRIER).toBe("0");
+
+    const notRequire: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: "default" };
+    expect(applyR170SqliteBarrierFromEffectHostRequire(notRequire).applied).toBeUndefined();
+  });
+
+  test("EffectHost-on defaults HZ_R172_REQUIRE_KEYED=1 when unset; preserves =0 (974/981)", () => {
+    for (const mode of ["require", "default", "1"] as const) {
+      const env: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: mode };
+      const res = applyR172KeyedFromEffectHostRequire(env);
+      expect(res.applied).toBe(true);
+      expect(env.HZ_R172_REQUIRE_KEYED).toBe("1");
+      expect(res.notice).toContain("HZ_R172_REQUIRE_KEYED=1");
+      expect(res.notice).toContain("EffectHost-on");
+    }
+
+    const off: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "default",
+      HZ_R172_REQUIRE_KEYED: "0",
+    };
+    expect(applyR172KeyedFromEffectHostRequire(off).applied).toBeUndefined();
+    expect(off.HZ_R172_REQUIRE_KEYED).toBe("0");
+
+    const hostOff: Record<string, string | undefined> = {};
+    expect(applyR172KeyedFromEffectHostRequire(hostOff).applied).toBeUndefined();
+  });
+
+
+  test("EffectHost-on defaults HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1 when unset; preserves =0 (975/978)", () => {
+    for (const mode of ["require", "default", "1"] as const) {
+      const env: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: mode };
+      const res = applyNoAmbientFallbackFromEffectHostRequire(env);
+      expect(res.applied).toBe(true);
+      expect(env.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK).toBe("1");
+      expect(res.notice).toContain("HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1");
+      expect(res.notice).toContain("EffectHost-on");
+    }
+
+    const off: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "default",
+      HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "0",
+    };
+    expect(applyNoAmbientFallbackFromEffectHostRequire(off).applied).toBeUndefined();
+    expect(off.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK).toBe("0");
+
+    const hostOff: Record<string, string | undefined> = {};
+    expect(applyNoAmbientFallbackFromEffectHostRequire(hostOff).applied).toBeUndefined();
+  });
+
   test("trusted require wins over sandbox-default when both would apply", () => {
     const snap = snapshotEnv();
     try {
@@ -109,11 +168,9 @@ describe("effect-host-runtime trusted require (ruling 540)", () => {
       delete env.HZ_EFFECT_HOST_KERNEL;
       const trusted = applyEffectHostKernelTrustedRequire(env, true);
       const sandbox = applyEffectHostKernelSandboxDefault(env, false);
-      if (process.platform === "linux") {
-        expect(trusted.applied).toBe("trusted-require");
-        expect(env.HZ_EFFECT_HOST_KERNEL).toBe("require");
-        expect(sandbox.applied).toBeUndefined();
-      }
+      expect(trusted.applied).toBe("trusted-require");
+      expect(env.HZ_EFFECT_HOST_KERNEL).toBe("require");
+      expect(sandbox.applied).toBeUndefined();
     } finally {
       restoreEnv(snap);
     }

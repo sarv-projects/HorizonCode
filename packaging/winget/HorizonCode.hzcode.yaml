@@ -1,0 +1,10 @@
+PackageIdentifier: HorizonCode.hzcode
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: HorizonCode
+PackageName: HorizonCode (hzcode)
+ShortDescription: Trust-kernel terminal coding agent with cryptographic receipts and diff review
+PackageUrl: https://github.com/sarv-projects/HorizonCode
+ManifestType: singleton
+ManifestVersion: 1.6.0
+# Populate Installers[] with signed release archive SHA-256 on first tagged release.

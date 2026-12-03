@@ -589,6 +589,11 @@ function spillRawBeforeCap(ctx: ToolContext, modelText: string, raw: string, min
 }
 
 export const shellTool: Tool = {
+  guardAction(args) {
+    const cmd = typeof args.command === "string" ? args.command : typeof args.cmd === "string" ? args.cmd : "";
+    return cmd ? { kind: "shell.exec", target: cmd } : undefined;
+  },
+
   name: "shell",
   description: "Run a bash command in the workspace and return its combined output and exit code.",
   parameters: {

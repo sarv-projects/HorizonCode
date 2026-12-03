@@ -4,39 +4,50 @@
 //! `seq` (last+1, starting at 1), `prevHash` (last event's hash, `null` for the
 //! first event) and `hash` (canonical-JSON sha256 over all other envelope fields).
 //!
-//! Concurrent appends are serialized with an exclusive lockfile
-//! (`<stream>.jsonl.lock`, `create_new`), with stale-lock takeover after 30s so a
-//! crashed process cannot wedge the log.
+//! Concurrent appends are serialized with a never-unlinked exclusive OS file
+//! lock (`<stream>.jsonl.lock` via `ExclusiveOsFileLock::acquire`), eliminating
+//! age-based stale-takeover double-write windows across processes; the OS
+//! releases the lock automatically on drop or process exit/crash.
 //!
 //! Every append also refreshes `<stream>.jsonl.head`: the seq and digest of the
-//! last record, written atomically (temp file + rename). `verify` compares the
-//! chain against that anchor, so tail truncation — invisible to a bare chain
-//! walk — is detected. The digest is sha256 of the record's canonical preimage;
-//! when a key is configured (`HZ_ANCHOR_KEY` hex), it is instead
-//! HMAC-SHA256(key, preimage) and a legacy (unkeyed) anchor fails closed unless
-//! `HZ_ACCEPT_LEGACY_ANCHORS=1` explicitly accepts it. The residual (an actor who
-//! can rewrite the log can also delete or rewrite the anchor) is recorded in
-//! docs/28 §4, narrowed by the keyed mode.
+//! last record, written atomically (temp file + rename). Append-time checks
+//! verify the tail record + `.head` anchor on every append and periodically
+//! re-verify a rotating embedded interior checkpoint (every 64 appends) to catch
+//! in-place interior edits without O(N) per-append scans. Full-chain interior
+//! tamper detection across every record (`seq` continuity, `prevHash` links,
+//! recomputed canonical SHA-256 hashes, and `.head` anchor) is performed by
+//! `log.verify` (`verify_chain`).
+//!
+//! The anchor digest is sha256 of the record's canonical preimage; when a key
+//! is configured (`HZ_ANCHOR_KEY` hex), it is instead HMAC-SHA256(key, preimage)
+//! and a legacy (unkeyed) anchor fails closed unless `HZ_ACCEPT_LEGACY_ANCHORS=1`
+//! explicitly accepts it. The residual (an actor who can rewrite the log can
+//! also delete or rewrite the anchor) is recorded in docs/28 §4, narrowed by
+//! the keyed mode.
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::thread::sleep;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use crate::canon::{hash_envelope, is_hash};
+use crate::os_file_lock::ExclusiveOsFileLock;
 use crate::permm;
 use crate::time::now_iso;
 
 pub const STREAM_FILE_SUFFIX: &str = ".jsonl";
-const LOCK_STALE_AFTER: Duration = Duration::from_secs(30);
-const LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
 const LOCK_MAX_WAIT: Duration = Duration::from_secs(5);
+/// Record and verify a rotating interior checkpoint every N appends on the warm
+/// tail-cache path so in-place interior tampering is surfaced periodically in
+/// O(1) without regressing append throughput. Full-chain interior verification
+/// remains the responsibility of `log.verify` (`verify_chain`).
+const INTERIOR_CHECKPOINT_INTERVAL: u64 = 64;
+const MAX_EMBEDDED_CHECKPOINTS: usize = 32;
 
 /* -------------------------------- anchors -------------------------------- */
 
@@ -660,11 +671,20 @@ pub fn tail_of(path: &Path) -> Result<(u64, Option<String>, Option<Value>), Stri
         // preserves byte length within the same mtime tick leaves both equal.
         // Re-read only the cached last-record region and confirm it still
         // matches before trusting the cached tail; otherwise drop and rescan.
+        // On every INTERIOR_CHECKPOINT_INTERVAL-th append, also verify a
+        // rotating embedded interior checkpoint in O(1) so in-place interior
+        // tampering is surfaced during warm-cache appends without regressing
+        // throughput. Full-chain interior verification remains in `log.verify`.
         if entry.len == len && entry.mtime == mtime {
             if cached_tail_still_on_disk(path, &entry) {
+                verify_periodic_interior_checkpoint(path, &entry)?;
                 return Ok((entry.seq, entry.hash.clone(), entry.record.clone()));
             }
             cache_drop(path);
+        } else if meta.is_some() && entry.len == len {
+            // Same byte length with a newer mtime can indicate an in-place
+            // rewrite; run the rotating interior checkpoint check before rescan.
+            verify_periodic_interior_checkpoint(path, &entry)?;
         }
         // The file grew: read only the new bytes; the delta must chain.
         if meta.is_some() && entry.len < len {
@@ -681,6 +701,19 @@ pub fn tail_of(path: &Path) -> Result<(u64, Option<String>, Option<Value>), Stri
     Ok((entry.seq, entry.hash, entry.record))
 }
 
+/// Embedded checkpoint of one interior chain record, storing its byte range
+/// and canonical content digest so warm-cache appends can re-verify a rotating
+/// interior sample in O(1) without scanning the entire file.
+#[derive(Clone)]
+struct InteriorCheckpoint {
+    offset: u64,
+    len: u64,
+    seq: u64,
+    hash: String,
+    prev_hash: Option<String>,
+    content_digest: String,
+}
+
 /// One chain file's tail as of `len`/`mtime`; `line_end` is the offset just
 /// past the last complete (`\n`-terminated) line — where a delta starts.
 #[derive(Clone)]
@@ -691,6 +724,103 @@ struct TailCacheEntry {
     seq: u64,
     hash: Option<String>,
     record: Option<Value>,
+    checkpoints: Vec<InteriorCheckpoint>,
+}
+
+fn maybe_record_checkpoint(
+    checkpoints: &mut Vec<InteriorCheckpoint>,
+    offset: u64,
+    len: u64,
+    record: &Value,
+) {
+    let Some(seq) = record.get("seq").and_then(|v| v.as_u64()) else {
+        return;
+    };
+    if seq != 1 && seq % INTERIOR_CHECKPOINT_INTERVAL != 0 {
+        return;
+    }
+    let Some(hash) = record.get("hash").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let prev_hash = record
+        .get("prevHash")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let cp = InteriorCheckpoint {
+        offset,
+        len,
+        seq,
+        hash: hash.to_string(),
+        prev_hash,
+        content_digest: hash_envelope(record),
+    };
+    if let Some(existing) = checkpoints.iter_mut().find(|c| c.seq == seq) {
+        *existing = cp;
+        return;
+    }
+    if checkpoints.len() < MAX_EMBEDDED_CHECKPOINTS {
+        checkpoints.push(cp);
+    } else {
+        // Keep index 0 (seq 1 genesis checkpoint) pinned; rotate remaining slots.
+        let slot = 1 + (((seq / INTERIOR_CHECKPOINT_INTERVAL) as usize)
+            % (MAX_EMBEDDED_CHECKPOINTS - 1));
+        checkpoints[slot] = cp;
+    }
+}
+
+fn verify_interior_checkpoint(path: &Path, cp: &InteriorCheckpoint) -> bool {
+    if cp.len == 0 {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    if file.seek(SeekFrom::Start(cp.offset)).is_err() {
+        return false;
+    }
+    let mut buf = vec![0u8; cp.len as usize];
+    if file.read_exact(&mut buf).is_err() {
+        return false;
+    }
+    let Ok(text) = String::from_utf8(buf) else {
+        return false;
+    };
+    let Some(body) = text.strip_suffix('\n') else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return false;
+    };
+    let seq = value.get("seq").and_then(|v| v.as_u64());
+    let hash = value.get("hash").and_then(|v| v.as_str());
+    let prev_hash = value.get("prevHash").and_then(|v| v.as_str());
+    seq == Some(cp.seq)
+        && hash == Some(cp.hash.as_str())
+        && prev_hash == cp.prev_hash.as_deref()
+        && hash_envelope(&value) == cp.content_digest
+}
+
+fn verify_periodic_interior_checkpoint(
+    path: &Path,
+    entry: &TailCacheEntry,
+) -> Result<(), String> {
+    if entry.seq <= 1
+        || entry.seq % INTERIOR_CHECKPOINT_INTERVAL != 0
+        || entry.checkpoints.is_empty()
+    {
+        return Ok(());
+    }
+    let idx = ((entry.seq / INTERIOR_CHECKPOINT_INTERVAL) as usize - 1) % entry.checkpoints.len();
+    let cp = &entry.checkpoints[idx];
+    if !verify_interior_checkpoint(path, cp) {
+        cache_drop(path);
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: interior chain checkpoint mismatch at seq {} in {}; run log.verify for full-chain audit",
+            cp.seq,
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn tail_cache() -> &'static Mutex<HashMap<PathBuf, TailCacheEntry>> {
@@ -724,25 +854,34 @@ pub fn note_appended(path: &Path, record: &Value) {
         cache_drop(path);
         return;
     };
-    let ended_at_line_boundary = cache_get(path)
+    let prev = cache_get(path);
+    let ended_at_line_boundary = prev
+        .as_ref()
         .map(|entry| entry.len == entry.line_end)
         .unwrap_or(false);
     if !ended_at_line_boundary {
         cache_drop(path);
         return;
     }
+    let prev_line_end = prev.as_ref().map(|e| e.line_end).unwrap_or(0);
+    let mut checkpoints = prev.map(|e| e.checkpoints).unwrap_or_default();
+    let new_len = meta.len();
+    if new_len > prev_line_end {
+        maybe_record_checkpoint(&mut checkpoints, prev_line_end, new_len - prev_line_end, record);
+    }
     cache_put(
         path,
         TailCacheEntry {
-            len: meta.len(),
+            len: new_len,
             mtime: meta.modified().ok(),
-            line_end: meta.len(),
+            line_end: new_len,
             seq: record.get("seq").and_then(|v| v.as_u64()).unwrap_or(0),
             hash: record
                 .get("hash")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
             record: Some(record.clone()),
+            checkpoints,
         },
     );
 }
@@ -762,12 +901,13 @@ fn full_tail_scan(
             seq: 0,
             hash: None,
             record: None,
+            checkpoints: Vec::new(),
         });
     }
     let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
     let text =
         String::from_utf8(bytes).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
-    let (seq, hash, record) = tail_from_text(&text);
+    let (seq, hash, record, checkpoints) = tail_from_text(&text);
     let line_end = match text.rfind('\n') {
         Some(index) => index as u64 + 1,
         None => 0,
@@ -779,19 +919,35 @@ fn full_tail_scan(
         seq,
         hash,
         record,
+        checkpoints,
     })
 }
 
 /// The last well-formed record of a full chain text: exact port of the old
-/// per-append walk (`seq >= last_seq` means a later same-seq record wins).
-fn tail_from_text(text: &str) -> (u64, Option<String>, Option<Value>) {
+/// per-append walk (`seq >= last_seq` means a later same-seq record wins),
+/// also populating embedded interior checkpoints in the same single pass.
+fn tail_from_text(text: &str) -> (u64, Option<String>, Option<Value>, Vec<InteriorCheckpoint>) {
     let mut last_seq = 0u64;
     let mut last_hash = None;
     let mut last_record = None;
-    for line in text.split('\n') {
-        let Ok(value) = serde_json::from_str::<Value>(line) else {
+    let mut checkpoints = Vec::new();
+    let mut offset = 0u64;
+    for line in text.split_inclusive('\n') {
+        let complete = line.ends_with('\n');
+        let line_len = line.len() as u64;
+        let line_start = offset;
+        offset += line_len;
+        let body = if complete {
+            &line[..line.len() - 1]
+        } else {
+            line
+        };
+        let Ok(value) = serde_json::from_str::<Value>(body) else {
             continue;
         };
+        if complete {
+            maybe_record_checkpoint(&mut checkpoints, line_start, line_len, &value);
+        }
         if let Some(seq) = value.get("seq").and_then(|v| v.as_u64()) {
             if seq >= last_seq {
                 last_seq = seq;
@@ -803,7 +959,7 @@ fn tail_from_text(text: &str) -> (u64, Option<String>, Option<Value>) {
             }
         }
     }
-    (last_seq, last_hash, last_record)
+    (last_seq, last_hash, last_record, checkpoints)
 }
 
 /// Extend a cached tail by reading only `[entry.line_end, len)`. Returns `None`
@@ -828,20 +984,23 @@ fn extend_tail_from_delta(
     let mut seq = entry.seq;
     let mut hash = entry.hash.clone();
     let mut record = entry.record.clone();
+    let mut checkpoints = entry.checkpoints.clone();
     let mut first = true;
     let mut delta_line_end = 0u64;
     let mut offset = 0u64;
     for line in text.split_inclusive('\n') {
         let complete = line.ends_with('\n');
+        let line_start = offset;
+        let line_len = line.len() as u64;
         let body = if complete {
             &line[..line.len() - 1]
         } else {
             line
         };
         if complete {
-            delta_line_end = offset + line.len() as u64;
+            delta_line_end = offset + line_len;
         }
-        offset += line.len() as u64;
+        offset += line_len;
         if body.is_empty() {
             continue; // blank separators are not records
         }
@@ -869,6 +1028,14 @@ fn extend_tail_from_delta(
             }
             first = false;
         }
+        if complete {
+            maybe_record_checkpoint(
+                &mut checkpoints,
+                entry.line_end + line_start,
+                line_len,
+                &value,
+            );
+        }
         if value_seq >= seq {
             seq = value_seq;
             hash = value
@@ -885,6 +1052,7 @@ fn extend_tail_from_delta(
         seq,
         hash,
         record,
+        checkpoints,
     })
 }
 
@@ -976,66 +1144,18 @@ fn append_line(path: &Path, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Exclusive lockfile holding `<path>.lock`; removed on drop.
+/// Exclusive OS file lock holding `<path>.lock` via `ExclusiveOsFileLock`.
+/// Never unlinked on drop; the OS releases the lock automatically on drop or
+/// process exit/crash, eliminating age-based stale-takeover double-write windows.
 pub struct LockFile {
-    path: PathBuf,
+    _lock: ExclusiveOsFileLock,
 }
 
 impl LockFile {
     pub fn acquire(target: &Path) -> Result<LockFile, String> {
         let lock_path = PathBuf::from(format!("{}.lock", target.display()));
-        let started = SystemTime::now();
-        loop {
-            match {
-                let mut options = OpenOptions::new();
-                options.write(true).create_new(true);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    options.mode(0o600);
-                }
-                options.open(&lock_path)
-            } {
-                Ok(mut file) => {
-                    let _ = write!(file, "{}", std::process::id());
-                    let _ = file.flush();
-                    return Ok(LockFile { path: lock_path });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if is_stale(&lock_path) {
-                        let _ = fs::remove_file(&lock_path);
-                        continue;
-                    }
-                    let waited = SystemTime::now()
-                        .duration_since(started)
-                        .unwrap_or_default();
-                    if waited >= LOCK_MAX_WAIT {
-                        return Err(format!(
-                            "timed out waiting for lock {}",
-                            lock_path.display()
-                        ));
-                    }
-                    sleep(LOCK_RETRY_DELAY);
-                }
-                Err(e) => return Err(format!("cannot create lock {}: {}", lock_path.display(), e)),
-            }
-        }
-    }
-}
-
-impl Drop for LockFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-fn is_stale(lock_path: &Path) -> bool {
-    match fs::metadata(lock_path).and_then(|m| m.modified()) {
-        Ok(modified) => SystemTime::now()
-            .duration_since(modified)
-            .map(|age| age > LOCK_STALE_AFTER)
-            .unwrap_or(false),
-        Err(_) => false,
+        let lock = ExclusiveOsFileLock::acquire(&lock_path, LOCK_MAX_WAIT)?;
+        Ok(LockFile { _lock: lock })
     }
 }
 
@@ -1159,6 +1279,48 @@ mod tests {
             )
             .expect_err("a rewritten tail must not be extended");
         assert!(err.contains("anchor"), "unexpected refusal: {}", err);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Periodic embedded interior checkpoints must catch an in-place interior
+    /// tamper (same byte length, untouched tail & anchor) on the warm-cache
+    /// append path without needing an O(N) scan on every append.
+    #[test]
+    fn warm_cache_periodic_checkpoint_detects_interior_tamper() {
+        let dir = scratch("cache-interior-checkpoint");
+        let log = EventLog::new_with_anchor(&dir, AnchorConfig::default());
+        let stream = "session:cache-interior-checkpoint";
+        for i in 0..INTERIOR_CHECKPOINT_INTERVAL {
+            log.append(
+                stream,
+                &json!({ "type": "message.delta", "payload": { "msg": format!("val-{i:04}") } }),
+            )
+            .expect("append");
+        }
+        let path = log.stream_path(stream).expect("stream path");
+        let text = fs::read_to_string(&path).expect("read chain");
+        let mut lines: Vec<String> = text.lines().map(|line| line.to_string()).collect();
+        // Tamper with seq 1 payload in-place with identical byte length, leaving
+        // the tail record and `.head` anchor completely untouched.
+        let orig_len = lines[0].len();
+        lines[0] = lines[0].replacen("val-0000", "tampered", 1);
+        assert_eq!(lines[0].len(), orig_len);
+        fs::write(&path, format!("{}\n", lines.join("\n"))).expect("tamper interior");
+
+        let err = log
+            .append(
+                stream,
+                &json!({ "type": "message.delta", "payload": { "msg": "after" } }),
+            )
+            .expect_err("interior checkpoint tamper must refuse append");
+        assert!(
+            err.contains("interior chain checkpoint mismatch"),
+            "unexpected refusal: {err}"
+        );
+        // Full log.verify also catches the interior tamper at seq 1.
+        let report = log.verify(stream).expect("verify");
+        assert!(!report.ok);
+        assert_eq!(report.broken_at, Some(1));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -90,7 +90,18 @@ export const globTool: Tool = {
       // Why the walk stopped, if it did: an incomplete scan reported as a complete
       // file list is worse than a slow one (audit finding 8).
       let stoppedBy: "scanned" | "collected" | undefined;
-      try {
+      let usedRustFastPath = false;
+      if (ctx.kernelFastGlob && !pattern.includes("{") && !pattern.includes("!")) {
+        const fast = await ctx.kernelFastGlob({ root, pattern, maxResults: MAX_COLLECT });
+        if (fast) {
+          usedRustFastPath = true;
+          for (const rel of fast.matches) {
+            if (!skipPath(rel)) found.push(rel);
+          }
+          if (fast.truncated) stoppedBy = "collected";
+        }
+      }
+      if (!usedRustFastPath) try {
         const scan = glob.scanSync({ cwd: root, onlyFiles: true, dot: false, followSymlinks: false });
         for (const rel of scan) {
           if (++scanned > MAX_SCANNED) {

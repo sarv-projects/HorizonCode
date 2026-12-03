@@ -36,9 +36,19 @@ import type { ApprovalRequest, GuardAction, GuardDecision } from "../../contract
 import { canonicalJson, sha256Hex } from "../canon";
 import { parseMcpServer, type McpConfig, type McpServerConfig } from "../config";
 import { effectHostMcpAmbientSpawnRefusal } from "../effect-host-posture";
+import { tryKernelMcpInvokeRoute } from "../effect-kernel-mutation-route";
 import { guardEffectivelyAllows } from "../guard-g1-wire";
+import type { KernelClient } from "../kernel";
 import { kernelStateDir } from "../owned-spawn";
-import { McpClient, type McpClientOptions } from "./client";
+import {
+  McpClient,
+  McpProtocolError,
+  McpTransportError,
+  normalizeCallResult,
+  parseToolsList,
+  type McpClientOptions,
+  type McpToolCaller,
+} from "./client";
 import { clearMcpTools, registerMcpTools } from "./registry";
 /** What a manager needs from its host session. */
 export interface McpManagerHooks {
@@ -47,6 +57,8 @@ export interface McpManagerHooks {
   /** When set, an present but untrusted workspace `mcp.json` emits a notice (v1 does not load it). */
   trustedWorkspaceHooks?: readonly string[];
   home?: string;
+  /** Trusted kernel for EXTENDED listOnly schema register without ambient spawn (990). */
+  kernel?: KernelClient;
   /** The host's guard (the session's GuardGate, or the kernel client directly). */
   guard: (action: GuardAction) => Promise<GuardDecision>;
   /** The host's approval handler; `action` names what is being approved. */
@@ -97,6 +109,62 @@ export function mcpSpawnAction(server: McpServerConfig): GuardAction {
   return { kind: "spawn", target: `mcp ${server.id} ${programDigest}` };
 }
 
+/**
+ * P0-1 / ruling **991**: McpToolCaller that oneshots kernel mcp.invoke
+ * (tools/call) under EXTENDED — no ambient Bun child. Used when schemas were
+ * registered via kernel listOnly (**990**).
+ */
+export function makeKernelMcpOneshotCaller(args: {
+  kernel: KernelClient;
+  workspace: string;
+  sessionId: string;
+  serverId: string;
+  command: string[];
+  env?: Record<string, string>;
+  cwd?: string;
+}): McpToolCaller {
+  return {
+    async callTool(name, toolArgs) {
+      if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") {
+        throw new McpTransportError(
+          args.serverId,
+          `kernel oneshot MCP caller requires HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (${args.serverId}:${name})`,
+        );
+      }
+      const effectId = `mcp-oneshot-${args.serverId}-${name}-${Date.now().toString(36)}`;
+      const routed = await tryKernelMcpInvokeRoute(
+        args.kernel,
+        args.workspace,
+        effectId,
+        {
+          serverId: args.serverId,
+          toolName: name,
+          args: toolArgs ?? {},
+          command: args.command,
+          persist: true,
+          ...(args.env !== undefined ? { env: args.env } : {}),
+          ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
+        },
+        { sessionId: args.sessionId, admittedByLoop: true },
+      );
+      if (routed === undefined) {
+        throw new McpTransportError(
+          args.serverId,
+          `kernel mcp.invoke oneshot unavailable for ${args.serverId}:${name}`,
+        );
+      }
+      if (!routed.result.ok) {
+        throw new McpTransportError(
+          args.serverId,
+          routed.result.error ?? routed.result.output ?? `kernel mcp.invoke failed for ${args.serverId}:${name}`,
+        );
+      }
+      if (routed.mcpResult !== undefined) return normalizeCallResult(routed.mcpResult);
+      return { isError: false, text: routed.result.output, raw: routed.result.output };
+    },
+  };
+}
+
 export class McpManager {
   private readonly servers = new Map<string, ServerRecord>();
   private readonly opts: McpManagerOptions;
@@ -139,31 +207,20 @@ export class McpManager {
     return this;
   }
 
-  private async connectServer(server: McpServerConfig, hooks: McpManagerHooks): Promise<void> {
-    const record: ServerRecord = { config: server, client: undefined, state: "failed", reason: undefined, tools: 0 };
-    this.servers.set(server.id, record);
-
-    const spawnRefusal = effectHostMcpAmbientSpawnRefusal(server.id);
-    if (spawnRefusal !== undefined) {
-      record.reason = spawnRefusal;
-      hooks.onNotice(`mcp: server ${server.id} not started — ${spawnRefusal}`);
-      return;
-    }
-
-    // 1. The spawn admission, before any process exists.
+  /**
+   * Admit the MCP spawn target via the host guard/approval. Returns an error
+   * reason when the server must not start; undefined when admitted.
+   */
+  private async admitSpawn(server: McpServerConfig, hooks: McpManagerHooks): Promise<string | undefined> {
     const action = mcpSpawnAction(server);
     let decision: GuardDecision;
     try {
       decision = await hooks.guard(action);
     } catch (err) {
-      record.reason = `guard unavailable (${err instanceof Error ? err.message : String(err)})`;
-      hooks.onNotice(`mcp: server ${server.id} not started — ${record.reason}`);
-      return;
+      return `guard unavailable (${err instanceof Error ? err.message : String(err)})`;
     }
     if (decision.decision === "deny") {
-      record.reason = `DENIED by policy (${decision.reason ?? action.kind})`;
-      hooks.onNotice(`mcp: server ${server.id} not started — ${record.reason}`);
-      return;
+      return `DENIED by policy (${decision.reason ?? action.kind})`;
     }
     if (decision.decision === "ask" && !guardEffectivelyAllows(decision)) {
       let approved = false;
@@ -175,11 +232,137 @@ export class McpManager {
       } catch {
         approved = false;
       }
-      if (!approved) {
-        record.reason = "DECLINED by the user";
-        hooks.onNotice(`mcp: server ${server.id} not started — ${record.reason}`);
-        return;
+      if (!approved) return "DECLINED by the user";
+    }
+    return undefined;
+  }
+
+  /**
+   * P0-1 / ruling **990**: under EffectHost ambient MCP spawn refuse + EXTENDED,
+   * oneshot kernel tools/list and register schemas with no ambient Bun client.
+   * Execute stays on the loop refuse-path kernel oneshot (**987**).
+   */
+  private async tryKernelListRegister(
+    server: McpServerConfig,
+    hooks: McpManagerHooks,
+    record: ServerRecord,
+    spawnRefusal: string,
+  ): Promise<boolean> {
+    if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return false;
+    const kernel = hooks.kernel;
+    if (kernel === undefined) return false;
+    try {
+      if ((await kernel.start()) !== "trusted") return false;
+    } catch {
+      return false;
+    }
+
+    const admitFail = await this.admitSpawn(server, hooks);
+    if (admitFail !== undefined) {
+      record.reason = admitFail;
+      hooks.onNotice(`mcp: server ${server.id} not started — ${admitFail}`);
+      return true;
+    }
+
+    const command = [server.command, ...(Array.isArray(server.args) ? server.args.map(String) : [])];
+    if (command.some((part) => part.trim() === "")) {
+      record.reason = spawnRefusal;
+      hooks.onNotice(`mcp: server ${server.id} not started — ${spawnRefusal}`);
+      return true;
+    }
+
+    const listEffectId = `mcp-list-${server.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const routed = await tryKernelMcpInvokeRoute(
+      kernel,
+      hooks.workspace,
+      listEffectId,
+      {
+        serverId: server.id,
+        toolName: "*list*",
+        listOnly: true,
+        persist: true,
+        command,
+        ...(server.env !== undefined ? { env: server.env } : {}),
+        ...(typeof server.cwd === "string" && server.cwd.trim() !== "" ? { cwd: server.cwd.trim() } : {}),
+      },
+      { sessionId: hooks.sessionId, admittedByLoop: true },
+    );
+    if (routed === undefined || !routed.result.ok || routed.mcpResult === undefined) {
+      // Refresh must not clobber a prior successful kernel-listed snapshot.
+      if (record.state === "connected" && record.tools > 0 && (record.reason?.includes("kernel-listed") ?? false)) {
+        hooks.onNotice(
+          `mcp: server ${server.id} kernel list refresh failed — keeping prior oneshot snapshot`,
+        );
+        return false;
       }
+      record.reason = `${spawnRefusal}; kernel listOnly unavailable`;
+      hooks.onNotice(`mcp: server ${server.id} not started — ${record.reason}`);
+      return true;
+    }
+
+    let tools;
+    try {
+      tools = parseToolsList(routed.mcpResult, server.id);
+    } catch (err) {
+      const detail =
+        err instanceof McpProtocolError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      record.reason = `${spawnRefusal}; kernel list parse failed (${detail})`;
+      hooks.onNotice(`mcp: server ${server.id} not started — ${record.reason}`);
+      return true;
+    }
+
+    const caller = makeKernelMcpOneshotCaller({
+      kernel,
+      workspace: hooks.workspace,
+      sessionId: hooks.sessionId,
+      serverId: server.id,
+      command,
+      ...(server.env !== undefined ? { env: server.env } : {}),
+      ...(typeof server.cwd === "string" && server.cwd.trim() !== ""
+        ? { cwd: server.cwd.trim() }
+        : {}),
+    });
+    registerMcpTools(server.id, tools, caller, {
+      kernelOneshot: true,
+      ...(this.opts.piiDetokenizeAllowlist
+        ? { piiDetokenizeAllowlist: this.opts.piiDetokenizeAllowlist }
+        : {}),
+    });
+    record.state = "connected";
+    // Kernel-persisted stdio session (**996**) — still no live list_changed push.
+    record.reason = `kernel-listed persisted (no ambient spawn; no list_changed push; ${spawnRefusal})`;
+    record.tools = tools.length;
+    hooks.onNotice(
+      `mcp: server ${server.id} kernel-listed (${tools.length} tool(s); ambient spawn refused; persisted stdio session — list_changed push not live)`,
+    );
+    if (tools.length === 0) {
+      hooks.onNotice(`mcp: server ${server.id} listed no callable tools`);
+    }
+    return true;
+  }
+
+  private async connectServer(server: McpServerConfig, hooks: McpManagerHooks): Promise<void> {
+    const record: ServerRecord = { config: server, client: undefined, state: "failed", reason: undefined, tools: 0 };
+    this.servers.set(server.id, record);
+
+    const spawnRefusal = effectHostMcpAmbientSpawnRefusal(server.id);
+    if (spawnRefusal !== undefined) {
+      if (await this.tryKernelListRegister(server, hooks, record, spawnRefusal)) return;
+      record.reason = spawnRefusal;
+      hooks.onNotice(`mcp: server ${server.id} not started — ${spawnRefusal}`);
+      return;
+    }
+
+    // 1. The spawn admission, before any process exists.
+    const admitFail = await this.admitSpawn(server, hooks);
+    if (admitFail !== undefined) {
+      record.reason = admitFail;
+      hooks.onNotice(`mcp: server ${server.id} not started — ${admitFail}`);
+      return;
     }
 
     // 2. The client. Its tool list is the registry's only source of tools:
@@ -279,15 +462,58 @@ export class McpManager {
   }
 
   /**
+   * P0-1 / ruling **992**: re-run kernel listOnly for a kernel-listed server
+   * (oneshot snapshot refresh). Not a live list_changed subscription — ambient
+   * Bun stay refused. Returns false when the server is not kernel-listed or
+   * refresh could not run.
+   */
+  async refreshKernelListed(serverId: string): Promise<boolean> {
+    const hooks = this.hooks;
+    if (hooks === undefined) return false;
+    const record = this.servers.get(serverId);
+    if (record === undefined) return false;
+    if (record.client !== undefined) return false;
+    if (record.state !== "connected" || record.reason === undefined || !record.reason.includes("kernel-listed")) {
+      return false;
+    }
+    const spawnRefusal = effectHostMcpAmbientSpawnRefusal(record.config.id);
+    if (spawnRefusal === undefined) return false;
+    const handled = await this.tryKernelListRegister(record.config, hooks, record, spawnRefusal);
+    if (!handled) return false;
+    return record.state === "connected" && (record.reason?.includes("kernel-listed") ?? false);
+  }
+
+  /**
    * Reap every child and unregister every tool this manager registered.
    * Idempotent; safe to call from a runtime's close().
    */
   async stop(): Promise<void> {
+    const hooks = this.hooks;
     const records = [...this.servers.values()];
     const stops: Array<Promise<void>> = [];
     for (const record of records) {
       record.state = "stopped";
       if (record.client !== undefined) stops.push(record.client.stop());
+      // 996: disconnect any kernel-persisted MCP stdio session for this server.
+      if (
+        hooks?.kernel !== undefined &&
+        (record.reason?.includes("kernel-listed") ?? false) &&
+        (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1"
+      ) {
+        stops.push(
+          tryKernelMcpInvokeRoute(
+            hooks.kernel,
+            hooks.workspace,
+            `mcp-disconnect-${record.config.id}-${Date.now().toString(36)}`,
+            {
+              serverId: record.config.id,
+              toolName: "*disconnect*",
+              disconnect: true,
+            },
+            { sessionId: hooks.sessionId, admittedByLoop: true },
+          ).then(() => undefined),
+        );
+      }
       clearMcpTools(record.config.id);
     }
     await Promise.all(stops.map((promise) => promise.catch(() => undefined)));

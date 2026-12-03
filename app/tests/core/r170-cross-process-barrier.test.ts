@@ -127,7 +127,7 @@ describe("R170 reconcile.gate client method", () => {
 });
 
 describe("Code Mode + EffectHost seam (HZ_CODEMODE_EFFECT_HOST)", () => {
-  test("effectHostNoAmbientToolPreflight refuses code_mode by default and admits when HZ_CODEMODE_EFFECT_HOST=1", () => {
+  test("effectHostNoAmbientToolPreflight refuses code_mode by default; admits when HZ_CODEMODE_EFFECT_HOST=1", () => {
     delete process.env.HZ_CODEMODE_EFFECT_HOST;
 
     const refusedDefault = effectHostNoAmbientToolPreflight("code_mode", {
@@ -136,36 +136,30 @@ describe("Code Mode + EffectHost seam (HZ_CODEMODE_EFFECT_HOST)", () => {
     expect(refusedDefault).toBeDefined();
     expect(refusedDefault).toContain("code_mode");
 
-    const refusedOptIn = effectHostNoAmbientToolPreflight("code_mode", {
-      HZ_EFFECT_HOST_KERNEL: "1",
-    });
-    expect(refusedOptIn).toBeDefined();
-    expect(refusedOptIn).toContain("code_mode");
-
-    const admittedDefault = effectHostNoAmbientToolPreflight("code_mode", {
+    const refusedOptOut = effectHostNoAmbientToolPreflight("code_mode", {
       HZ_EFFECT_HOST_KERNEL: "default",
-      HZ_CODEMODE_EFFECT_HOST: "1",
+      HZ_CODEMODE_EFFECT_HOST: "0",
     });
-    expect(admittedDefault).toBeUndefined();
+    expect(refusedOptOut).toBeDefined();
+    expect(refusedOptOut).toContain("code_mode");
 
-    const admittedOptIn = effectHostNoAmbientToolPreflight("code_mode", {
+    const admittedExplicit = effectHostNoAmbientToolPreflight("code_mode", {
       HZ_EFFECT_HOST_KERNEL: "1",
       HZ_CODEMODE_EFFECT_HOST: "1",
     });
-    expect(admittedOptIn).toBeUndefined();
+    expect(admittedExplicit).toBeUndefined();
   });
 
-  test("effectHostKernelRequirePreflight and effectHostKernelRequireRefusal refuse code_mode by default and admit when HZ_CODEMODE_EFFECT_HOST=1", () => {
+  test("effectHostKernelRequirePreflight and effectHostKernelRequireRefusal refuse code_mode by default; admit when HZ_CODEMODE_EFFECT_HOST=1", () => {
     process.env.HZ_EFFECT_HOST_KERNEL = "require";
     delete process.env.HZ_CODEMODE_EFFECT_HOST;
 
-    const preflightRefused = effectHostKernelRequirePreflight("code_mode", {});
-    expect(preflightRefused).toBeDefined();
-    expect(preflightRefused).toContain("code_mode");
-
-    const postflightRefused = effectHostKernelRequireRefusal("code_mode", {}, false);
-    expect(postflightRefused).toBeDefined();
-    expect(postflightRefused).toContain("code_mode");
+    const preflightDefault = effectHostKernelRequirePreflight("code_mode", {});
+    expect(preflightDefault).toBeDefined();
+    expect(preflightDefault).toContain("code_mode");
+    const postflightDefault = effectHostKernelRequireRefusal("code_mode", {}, false);
+    expect(postflightDefault).toBeDefined();
+    expect(postflightDefault).toContain("code_mode");
 
     process.env.HZ_CODEMODE_EFFECT_HOST = "1";
     expect(effectHostKernelRequirePreflight("code_mode", {})).toBeUndefined();

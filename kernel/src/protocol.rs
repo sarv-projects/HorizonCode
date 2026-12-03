@@ -6,7 +6,7 @@
 //! Malformed lines answer with `"id": null` and the kernel never exits on bad input.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -44,6 +44,9 @@ pub struct Kernel {
     supervisor_epoch: AtomicU64,
     /// H-30 / 709: running image digest after `--socket` bind (unset on stdio-only).
     supervisor_binary_sha: Mutex<Option<String>>,
+    /// True once Unix-domain socket serve is active; closes the unbound
+    /// same-UID peer mint surface when no control secret is bound.
+    socket_serve: AtomicBool,
     /// Group G: construction time for the loopback `doctor.statusz` uptime
     /// counter (content-free, no egress/sandbox enforcement claim).
     started_ms: i64,
@@ -91,8 +94,19 @@ impl Kernel {
             effect_hermetic: Mutex::new(effect_host::HermeticEffectLedger::default()),
             supervisor_epoch: AtomicU64::new(0),
             supervisor_binary_sha: Mutex::new(None),
+            socket_serve: AtomicBool::new(false),
             started_ms: crate::time::now_millis(),
         }
+    }
+
+    /// Record whether Unix-domain socket serve is active.
+    #[cfg(unix)]
+    pub fn set_socket_serve(&self, active: bool) {
+        self.socket_serve.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_socket_serve(&self) -> bool {
+        self.socket_serve.load(Ordering::SeqCst)
     }
 
     /// Record the detach supervisor epoch after `hzk.epoch` advances (ruling 634).
@@ -106,11 +120,17 @@ impl Kernel {
 
     /// Running image digest after `--socket` bind (H-30 partial; unset on stdio-only).
     pub fn set_supervisor_binary_sha(&self, sha: Option<String>) {
-        *self.supervisor_binary_sha.lock().unwrap() = sha;
+        *self
+            .supervisor_binary_sha
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = sha;
     }
 
     pub fn supervisor_binary_sha(&self) -> Option<String> {
-        self.supervisor_binary_sha.lock().unwrap().clone()
+        self.supervisor_binary_sha
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Never panics: any bad input becomes an `error` response.
@@ -132,10 +152,11 @@ impl Kernel {
         }
     }
 
-    /// A workspace-bound kernel must not become an unauthenticated approval
-    /// mint merely because its launcher omitted the control pipe. Independent
-    /// standalone kernels without a product workspace retain the documented
-    /// legacy compatibility mode; product instances require the parent pipe.
+    /// A workspace-bound or Unix-socket-served kernel must not become an
+    /// unauthenticated approval mint merely because its launcher omitted the
+    /// control pipe. Independent standalone stdio kernels without a product
+    /// workspace retain the documented legacy compatibility mode; product
+    /// instances and Unix socket servers require the parent control secret.
     fn authorize_parent_control(&self, params: &Value) -> Result<(), String> {
         if self.workspace_root.is_some() && self.control_secret.is_none() {
             return Err(
@@ -143,9 +164,10 @@ impl Kernel {
                     .into(),
             );
         }
-        crate::control_auth::authorize_mint(
+        crate::control_auth::authorize_mint_for_transport(
             self.control_secret.as_deref(),
             params.get("approvalProof").and_then(Value::as_str),
+            self.is_socket_serve(),
         )
     }
 
@@ -280,6 +302,77 @@ impl Kernel {
             // Group G: bounded, content-free loopback diagnostic status. Read-only
             // like ping. Projects only counts — never unresolvedIds or effect detail —
             // and makes NO claim that egress/sandbox is `enforced`.
+            "fs.glob" => {
+                let root_str = params
+                    .get("root")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "HZ_INVALID_PARAMS: fs.glob requires root".to_string())?;
+                let pattern = params.get("pattern").and_then(Value::as_str).unwrap_or("**/*");
+                let max_results = params.get("maxResults").and_then(Value::as_u64).map(|n| n as usize);
+                crate::fast_search::run_glob(Path::new(root_str), pattern, max_results)
+            }
+            "fs.grep" => {
+                let root_str = params
+                    .get("root")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "HZ_INVALID_PARAMS: fs.grep requires root".to_string())?;
+                let query = params
+                    .get("query")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "HZ_INVALID_PARAMS: fs.grep requires query".to_string())?;
+                let file_glob = params.get("glob").and_then(Value::as_str);
+                let case_sensitive = params.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false);
+                let max_results = params.get("maxResults").and_then(Value::as_u64).map(|n| n as usize);
+                crate::fast_search::run_grep(Path::new(root_str), query, file_glob, case_sensitive, max_results)
+            }
+            "repo.map" => {
+                let root_str = params
+                    .get("root")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "HZ_INVALID_PARAMS: repo.map requires root".to_string())?;
+                let max_files = params.get("maxFiles").and_then(Value::as_u64).map(|n| n as usize);
+                let max_symbols = params.get("maxSymbols").and_then(Value::as_u64).map(|n| n as usize);
+                crate::fast_repo_map::run_repo_map(Path::new(root_str), max_files, max_symbols)
+            }
+
+            "fs.edit_ladder" => {
+                let content = params
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "HZ_INVALID_PARAMS: fs.edit_ladder requires content".to_string())?;
+                let old_str = params
+                    .get("oldString")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "HZ_INVALID_PARAMS: fs.edit_ladder requires oldString".to_string())?;
+                let new_str = params.get("newString").and_then(Value::as_str).unwrap_or("");
+                match crate::effect_host_edit_repair::resolve_kernel_fs_edit_old_string(content, old_str) {
+                    Ok(ok) => {
+                        let replacement = crate::effect_host_edit_repair::render_fs_edit_replacement(
+                            new_str,
+                            &ok,
+                            content,
+                        );
+                        Ok(json!({
+                            "matched": true,
+                            "start": ok.start,
+                            "end": ok.end,
+                            "replacement": replacement,
+                            "engine": "rust-kernel"
+                        }))
+                    }
+                    Err(crate::effect_host_edit_repair::EditResolveFail::Ambiguous) => Ok(json!({
+                        "matched": false,
+                        "reason": "ambiguous",
+                        "engine": "rust-kernel"
+                    })),
+                    Err(crate::effect_host_edit_repair::EditResolveFail::NotFound) => Ok(json!({
+                        "matched": false,
+                        "reason": "not_found",
+                        "engine": "rust-kernel"
+                    })),
+                }
+            }
+
             "doctor.statusz" => {
                 let uptime_ms = (crate::time::now_millis() - self.started_ms).max(0);
                 let owner = effect_owner::status(&self.events, self.guard.state_dir())?;
@@ -390,8 +483,10 @@ impl Kernel {
                     return Err(guard::unknown_kind_refusal(&kind));
                 }
                 let pattern = string_param(params, "pattern")?;
-                let ttl_ms = number_param(params, "ttlMs")
-                    .ok_or_else(|| "guard.lease.ttlMs must be a number".to_string())?;
+                let ttl_ms = number_param(params, "ttlMs").ok_or_else(|| {
+                    "HZ_INVALID_PARAMS: guard.lease.ttlMs must be a non-negative integer"
+                        .to_string()
+                })?;
                 // Additive: a client that supplies sessionId mints a lease owned
                 // by that session; one that does not mints a legacy owner-less
                 // lease, which stays globally consultable (documented legacy).
@@ -408,7 +503,7 @@ impl Kernel {
                     owner,
                     principal,
                     principal_verified,
-                );
+                )?;
                 serde_json::to_value(lease).map_err(|e| format!("cannot serialize lease: {}", e))
             }
 
@@ -424,8 +519,10 @@ impl Kernel {
                     return Err(guard::unknown_kind_refusal(&kind));
                 }
                 let pattern = string_param(params, "pattern")?;
-                let ttl_ms = number_param(params, "ttlMs")
-                    .ok_or_else(|| "guard.grant.ttlMs must be a number".to_string())?;
+                let ttl_ms = number_param(params, "ttlMs").ok_or_else(|| {
+                    "HZ_INVALID_PARAMS: guard.grant.ttlMs must be a non-negative integer"
+                        .to_string()
+                })?;
                 let (owner, principal, principal_verified) = self.verify_and_resolve_mint_principal(
                     params,
                     &kind,
@@ -439,7 +536,7 @@ impl Kernel {
                     owner,
                     principal,
                     principal_verified,
-                );
+                )?;
                 serde_json::to_value(grant).map_err(|e| format!("cannot serialize grant: {}", e))
             }
 
@@ -758,7 +855,7 @@ fn number_param(params: &Value, key: &str) -> Option<u64> {
     value.as_u64().or_else(|| {
         value
             .as_f64()
-            .filter(|f| f.is_finite() && *f >= 0.0)
+            .filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0 && *f <= (u64::MAX as f64))
             .map(|f| f as u64)
     })
 }
@@ -803,5 +900,76 @@ fn lease_list(value: Option<&Value>) -> Result<Vec<Lease>, String> {
             })
             .collect(),
         Some(_) => Err("guard.check.leases must be an array".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod wave6_protocol_tests {
+    use super::*;
+    use std::env;
+    use std::fs;
+    use std::sync::Arc;
+
+    #[test]
+    fn fractional_ttl_ms_rejected_fail_closed() {
+        let dir = env::temp_dir().join(format!("hz-proto-ttl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let kernel = Kernel::new_with_anchor(&dir, AnchorConfig::default());
+
+        let res_lease = kernel.handle(&json!({
+            "id": 1,
+            "method": "guard.lease",
+            "params": { "kind": "shell.exec", "pattern": "echo hi", "ttlMs": 1.9 }
+        }));
+        let err_lease = res_lease["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            err_lease.contains("HZ_INVALID_PARAMS") && err_lease.contains("ttlMs"),
+            "expected typed invalid-params error for fractional guard.lease ttlMs, got {res_lease}"
+        );
+
+        let res_grant = kernel.handle(&json!({
+            "id": 2,
+            "method": "guard.grant",
+            "params": { "kind": "shell.exec", "pattern": "echo hi", "ttlMs": 2.5 }
+        }));
+        let err_grant = res_grant["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            err_grant.contains("HZ_INVALID_PARAMS") && err_grant.contains("ttlMs"),
+            "expected typed invalid-params error for fractional guard.grant ttlMs, got {res_grant}"
+        );
+
+        // Whole float (e.g. 60000.0) and integer (60000) still succeed.
+        let res_whole = kernel.handle(&json!({
+            "id": 3,
+            "method": "guard.lease",
+            "params": { "kind": "shell.exec", "pattern": "echo ok", "ttlMs": 60000.0 }
+        }));
+        assert!(res_whole.get("result").is_some(), "expected whole float ttlMs to succeed: {res_whole}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poisoned_supervisor_binary_sha_mutex_never_panics_ping() {
+        let dir = env::temp_dir().join(format!("hz-proto-poison-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let kernel = Arc::new(Kernel::new_with_anchor(&dir, AnchorConfig::default()));
+        kernel.set_supervisor_binary_sha(Some("abc123".to_string()));
+
+        let k2 = Arc::clone(&kernel);
+        let _ = std::thread::spawn(move || {
+            let _guard = k2.supervisor_binary_sha.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+
+        let ping = kernel.handle(&json!({ "id": 1, "method": "ping", "params": {} }));
+        assert_eq!(ping["result"]["supervisorBinarySha256"], json!("abc123"));
+        kernel.set_supervisor_binary_sha(Some("def456".to_string()));
+        assert_eq!(kernel.supervisor_binary_sha().as_deref(), Some("def456"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,7 @@
 /**
  * P0-1 / ruling **721** — mutating `mcp.invoke` honesty under EffectHost-on.
+ * Ruling **985**: under EXTENDED the product loop may metadata-admit via
+ * `tryKernelMcpInvokeRoute` before refusing ambient Bun execute.
  */
 
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
@@ -15,10 +17,21 @@ const EFFECT_HOST_KERNEL_REQUIRE_NOTICE =
 export const EFFECT_HOST_KERNEL_MCP_INVOKE_MUTATING_REFUSED_NOTICE =
   "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL on: refused — mutating mcp.invoke is not kernel OwnerLog-admitted";
 
+/** Appended after a metadata-admit under EXTENDED (**985**) when no MCP argv is wired. */
+export const EFFECT_HOST_KERNEL_MCP_METADATA_ADMITTED_LIVE_EXECUTE_OPEN_NOTICE =
+  "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL_EXTENDED=1: mcp.invoke metadata-admitted in OwnerLog — live MCP execute remains OPEN (ambient Bun stay suppressed)";
+
+/** Prefix when EXTENDED live-executes mcp.invoke via kernel stdio (986 and 987). */
+export const EFFECT_HOST_KERNEL_MCP_STDIO_EXECUTED_NOTICE =
+  "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL_EXTENDED=1: mcp.invoke stdio-executed in OwnerLog (ambient Bun stay suppressed)";
+
 /**
- * Refuse mutating `mcp.invoke` when EffectHost is on — no kernel OwnerLog prepare/execute
- * route yet. Read-only MCP (`readOnlyHint === true`) is not refused here (under `=require`
- * read-only MCP is still refused as an ambient never-routable tool via **649**).
+ * Refuse mutating `mcp.invoke` when EffectHost is on — no product OwnerLog
+ * live execute route yet. Opt-in `HZ_EFFECT_HOST_KERNEL_EXTENDED=1` enables a
+ * kernel metadata-admitted digest only (rulings 983 and 985) and must not
+ * restore ambient Bun MCP (ruling 977). Read-only MCP (`readOnlyHint === true`)
+ * is not refused here (under `=require` read-only MCP is still refused as an
+ * ambient never-routable tool via ruling 649).
  */
 export function effectHostMcpInvokeMutatingRefusal(
   toolName: string,
@@ -28,6 +41,7 @@ export function effectHostMcpInvokeMutatingRefusal(
   if (mode === "off") return undefined;
   if (!isMcpToolName(toolName)) return undefined;
   if (mcpToolClaimsReadOnly(toolName)) return undefined;
+  // EXTENDED=1 is intentionally ignored here (**977**).
   if (mode === "require") {
     return (
       `${EFFECT_HOST_KERNEL_REQUIRE_NOTICE} ` +

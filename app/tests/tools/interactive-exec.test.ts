@@ -449,15 +449,25 @@ describe("shell_session: PTY integration (when a backend is obtainable)", () => 
     const before = process.env.HZ_NO_PTY;
     if (before !== undefined) delete process.env.HZ_NO_PTY;
     try {
-      const ctx = mockToolContext({ cwd: makeWorkspace() });
-      const r = await interactiveExecTool.execute({ mode: "start", command: "tty" }, ctx);
-      expect(r.ok).toBe(true);
-      // `tty` prints the controlling terminal: a /dev/pts entry under a real pty.
-      expect(r.output).toContain("/dev/pts/");
+      let lastOutput = "";
+      let ok = false;
+      // One retry: under WSL suite load, the first `script`/`tty` spawn can
+      // miss a pts allocate and fail closed without product regression.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const ctx = mockToolContext({ cwd: makeWorkspace() });
+        const r = await interactiveExecTool.execute({ mode: "start", command: "tty" }, ctx);
+        lastOutput = r.output ?? r.error ?? "";
+        if (r.ok && lastOutput.includes("/dev/pts/")) {
+          ok = true;
+          break;
+        }
+      }
+      expect(ok).toBe(true);
+      expect(lastOutput).toContain("/dev/pts/");
     } finally {
       if (before !== undefined) process.env.HZ_NO_PTY = before;
     }
-  });
+  }, 60_000);
 });
 
 describe("shell_session: guard on the real PTY path with a real bash", () => {

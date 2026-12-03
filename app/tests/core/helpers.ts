@@ -22,11 +22,32 @@ import { canonicalJson, sha256Hex } from "../../src/contracts";
 export const repoRoot = path.resolve(import.meta.dir, "../../..");
 
 /** The Rust kernel build used by the trusted tests: release, then debug. */
+function kernelCandidateDigest(candidate: string): string | undefined {
+  try {
+    return new Bun.CryptoHasher("sha256").update(readFileSync(candidate)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+const pinnedKernelDigest = (() => {
+  try {
+    return readFileSync(path.join(repoRoot, "app", "kernel.sha256"), "utf8").trim().split(/\s+/)[0];
+  } catch {
+    return undefined;
+  }
+})();
+const kernelCandidates = [
+  path.join(repoRoot, "kernel", "target", "release", "hz-kernel"),
+  path.join(repoRoot, "kernel", "target", "debug", "hz-kernel"),
+];
 export const rustKernelPath =
-  [
-    path.join(repoRoot, "kernel", "target", "release", "hz-kernel"),
-    path.join(repoRoot, "kernel", "target", "debug", "hz-kernel"),
-  ].find((candidate) => existsSync(candidate)) ?? path.join(repoRoot, "kernel", "target", "release", "hz-kernel");
+  kernelCandidates.find(
+    (candidate) =>
+      existsSync(candidate) &&
+      (pinnedKernelDigest === undefined || kernelCandidateDigest(candidate) === pinnedKernelDigest),
+  ) ??
+  kernelCandidates.find((candidate) => existsSync(candidate)) ??
+  path.join(repoRoot, "kernel", "target", "release", "hz-kernel");
 export const hasRustKernel = existsSync(rustKernelPath);
 
 /** Version declared by kernel/Cargo.toml — the kernel's own answer to ping. */
@@ -57,6 +78,7 @@ export const ENV_KEYS = [
   // EffectHost tests modify these process-global toggles. An incomplete
   // snapshot previously leaked require mode into later rewind/tool suites.
   "HZ_EFFECT_HOST_KERNEL",
+  "HZ_EFFECT_HOST_KERNEL_EXTENDED",
   "HZ_EFFECT_HOST_EDIT_REPAIR",
   "HZ_EFFECT_HOST_MCP_READONLY_STRICT",
   "HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK",

@@ -41,6 +41,27 @@ export function markdownTranscriptEnabled(
 }
 
 /**
+ * Per-event streaming mirror opt-in. SQLite is the single write-ahead source
+ * of truth during a turn; Markdown is derived once at turn-end (or on demand
+ * via `projectMarkdownTranscriptFromSession`) unless `HZ_MARKDOWN_TRANSCRIPT_STREAM=1`.
+ */
+export function markdownTranscriptStreamEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return env.HZ_MARKDOWN_TRANSCRIPT_STREAM === "1";
+}
+
+/** Derive a Markdown transcript projection directly from SQLite session history on demand. */
+export function projectMarkdownTranscriptFromSession(opts: {
+  workspace: string;
+  sessionId: string;
+  history: readonly ChatMsg[];
+  meta?: Omit<MarkdownTranscriptMeta, "sessionId">;
+}): SyncMarkdownTranscriptResult {
+  return syncMarkdownTranscript(opts);
+}
+
+/**
  * Current sync/append cursor (number of `## role` sections already mirrored)
  * for a workspace/session. Seeds from the on-disk section count on first use —
  * the same restart-safe seed `syncMarkdownTranscript` uses — so a caller that

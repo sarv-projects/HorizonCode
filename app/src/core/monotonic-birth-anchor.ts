@@ -13,8 +13,8 @@
  *   - clocks diverged, identity  -> re-anchored (safe to adopt a new baseline)
  *     still stable
  *
- * It is an unwired surface: adopting the verdict into `verifyIdentity` is a
- * later slice and must preserve the existing fail-closed pid-reuse refusal.
+ * Wired into `verifyIdentity` in `worker-identity.ts` while preserving the
+ * existing fail-closed pid-reuse refusal when no birth anchor is present.
  */
 
 export type MonotonicAnchorVerdict = "same-birth" | "re-anchored" | "refuse";

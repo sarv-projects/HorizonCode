@@ -29,6 +29,7 @@ import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSy
 import * as os from "node:os";
 import * as path from "node:path";
 import { skillsDir as resolveWorkspaceSkillsDir, userSkillsDir } from "./paths";
+import { stripInvisibleUnicode } from "./distill-sanitize";
 import { digestWorkspaceSkills, resolveWorkspaceProjectSkillsTrust, type WorkspaceTrustOptions } from "./trust";
 
 export interface Skill {
@@ -304,14 +305,11 @@ export const loadSkills = listSkills;
 export const VERIFIED_SKILL_NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /**
- * Strip invisible Unicode tag characters (`U+E0000–U+E007F`) and bidi/zero-width
+ * Strip invisible Unicode tag characters (`U+E0000`–`U+E007F`) and bidi/zero-width
  * control characters that could conceal injected instructions inside saved skills.
  */
 function stripSkillInvisibleUnicode(text: string): string {
-  if (typeof text !== "string" || text === "") return "";
-  return text
-    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\uFEFF]/g, "");
+  return stripInvisibleUnicode(text);
 }
 
 function assertNoSymlink(target: string): void {

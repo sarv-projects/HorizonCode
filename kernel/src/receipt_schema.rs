@@ -3,14 +3,15 @@
 //! sidecar-bearing receipts; legacy rows remain readable but unbound.
 use serde_json::{json, Value};
 
-const BINDINGS: &[&str] = &[
+pub const BINDINGS: &[&str] = &[
     "effectId",
     "postimageDigest",
     "postimagePath",
+    "postimageRows",
     "childEffectIds",
     "parentReceiptId",
 ];
-const V1_FIELDS: &[&str] = &[
+pub const V1_FIELDS: &[&str] = &[
     "id",
     "seq",
     "ts",
@@ -90,6 +91,31 @@ pub fn check_version(record: &Value) -> Result<bool, String> {
             return Err("HZ_PRECONDITION_FAILED: receipt v2 parentReceiptId invalid".into());
         }
     }
+    if let Some(rows_val) = record.get("postimageRows") {
+        let rows = rows_val.as_array().ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: receipt v2 postimageRows invalid".to_string()
+        })?;
+        if rows.is_empty() || rows.len() > 64 {
+            return Err("HZ_PRECONDITION_FAILED: receipt v2 postimageRows invalid".into());
+        }
+        for row in rows {
+            let obj = row.as_object().ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: receipt v2 postimageRows invalid".to_string()
+            })?;
+            let path_ok = obj
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let digest_ok = obj
+                .get("digest")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            let state_ok = obj.get("state").and_then(Value::as_str) == Some("present");
+            if !path_ok || !digest_ok || !state_ok {
+                return Err("HZ_PRECONDITION_FAILED: receipt v2 postimageRows invalid".into());
+            }
+        }
+    }
     Ok(true)
 }
 
@@ -144,6 +170,57 @@ mod tests {
         receipt["parentReceiptId"] = json!("rcp_forged");
         assert_ne!(hash(&receipt).unwrap(), parent_hash);
         receipt["parentReceiptId"] = json!("");
+        assert!(hash(&receipt).is_err());
+    }
+
+    #[test]
+    fn v2_postimage_rows_binds_into_hash_and_validates_shape() {
+        let mut receipt = json!({
+            "id": "r2",
+            "seq": 2,
+            "ts": "2026-11-26T00:00:00Z",
+            "action": "tool.execute",
+            "tool": "write",
+            "argsDigest": "a",
+            "resultDigest": "b",
+            "prevHash": "prev",
+            "postimageRows": [
+                { "path": "src/main.rs", "digest": "deadbeef", "state": "present" }
+            ]
+        });
+        assert!(issue_v2(&receipt).unwrap());
+        receipt["schemaVersion"] = json!(2);
+        let h1 = hash(&receipt).unwrap();
+
+        // Tampering with postimageRows must change the hash.
+        receipt["postimageRows"] = json!([
+            { "path": "src/main.rs", "digest": "cafebabe", "state": "present" }
+        ]);
+        let h2 = hash(&receipt).unwrap();
+        assert_ne!(h1, h2);
+
+        // Invalid shapes must fail closed.
+        receipt["postimageRows"] = json!([]);
+        assert!(hash(&receipt).is_err());
+
+        receipt["postimageRows"] = json!([
+            { "path": "", "digest": "deadbeef", "state": "present" }
+        ]);
+        assert!(hash(&receipt).is_err());
+
+        receipt["postimageRows"] = json!([
+            { "path": "src/main.rs", "digest": "deadbeef", "state": "absent" }
+        ]);
+        assert!(hash(&receipt).is_err());
+
+        receipt["postimageRows"] = json!("not-an-array");
+        assert!(hash(&receipt).is_err());
+
+        // Exceeding 64-row cap must fail closed.
+        let too_many: Vec<Value> = (0..65)
+            .map(|i| json!({ "path": format!("f{i}.txt"), "digest": "abc", "state": "present" }))
+            .collect();
+        receipt["postimageRows"] = Value::Array(too_many);
         assert!(hash(&receipt).is_err());
     }
 }

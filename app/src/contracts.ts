@@ -588,6 +588,12 @@ export interface ToolContext {
   signal: AbortSignal;
   guard(action: GuardAction): Promise<GuardDecision>;
   approve(req: ApprovalRequest, action?: GuardAction): Promise<boolean>;
+    /** Optional Rust-kernel fast glob RPC when kernelMode === 'trusted'. */
+  kernelFastGlob?: (params: { root: string; pattern?: string; maxResults?: number }) => Promise<{ matches: string[]; count: number; truncated: boolean } | undefined>;
+  /** Optional Rust-kernel fast grep RPC when kernelMode === 'trusted'. */
+  /** Optional Rust-kernel edit-repair ladder RPC when kernelMode === 'trusted'. */
+  kernelEditRepair?: (params: { content: string; oldString: string; newString?: string }) => Promise<{ matched: boolean; start?: number; end?: number; replacement?: string; reason?: string } | undefined>;
+  kernelFastGrep?: (params: { root: string; query: string; glob?: string; caseSensitive?: boolean; maxResults?: number }) => Promise<{ matches: Array<{ path: string; line: number; text: string }>; count: number; truncated: boolean } | undefined>;
   receipt(rec: ReceiptInput): Promise<Receipt>;
   /**
    * Model context window in tokens, used by the repo-map no-files budget cap
@@ -682,6 +688,10 @@ export interface Tool {
    * Only meaningful for exposure === "deferred".
    */
   searchInfo?: { keywords: string[] };
+    /** Optional single-source GuardAction builder owned by the tool definition. */
+  guardAction?(args: Record<string, unknown>, workspace: string): GuardAction | undefined;
+  /** Optional single-source admission hook owned by the tool definition. */
+  admit?(args: Record<string, unknown>, workspace: string): { kind: "guard"; action: GuardAction; also?: GuardAction[] } | { kind: "session-state" } | undefined;
   execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>;
 }
 
@@ -1162,13 +1172,27 @@ export interface RunExit {
     // Ruling 639: Engineering Brain pre-flight viability gate hard-stop.
     | "engineering_viability"
     // Ruling 640: adversarial critic P0 hard-stop after mutations.
-    | "engineering_critic";
+    | "engineering_critic"
+    // User explicitly declined a tool approval prompt.
+    | "user_declined";
 }
 
 /* --------------------------- Kernel protocol --------------------------- */
 
 /** Request/response shapes per method; kernel and TS fallback must match. */
 export interface KernelRequestMap {
+  "fs.glob": {
+    params: { root: string; pattern?: string; maxResults?: number };
+    result: { matches: string[]; count: number; truncated: boolean; engine: string };
+  };
+  "fs.edit_ladder": {
+    params: { content: string; oldString: string; newString?: string };
+    result: { matched: boolean; start?: number; end?: number; replacement?: string; reason?: string; engine: string };
+  };
+  "fs.grep": {
+    params: { root: string; query: string; glob?: string; caseSensitive?: boolean; maxResults?: number };
+    result: { matches: Array<{ path: string; line: number; text: string }>; count: number; filesScanned: number; truncated: boolean; engine: string };
+  };
   ping: {
     params: Record<string, never>;
     result: {

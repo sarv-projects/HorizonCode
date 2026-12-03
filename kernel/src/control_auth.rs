@@ -324,7 +324,25 @@ fn validate_secret(value: &str) -> Result<(), String> {
 /// before minting or widening permissions. Unbound standalone kernels remain
 /// legacy-compatible and explicitly do NOT provide authenticated approvals.
 pub fn authorize_mint(bound: Option<&str>, supplied: Option<&str>) -> Result<(), String> {
+    authorize_mint_for_transport(bound, supplied, false)
+}
+
+/// Like `authorize_mint`, but when `require_bound` is `true` (e.g. Unix domain
+/// socket serve where any same-UID local peer can connect), refuses unbound
+/// permission-minting RPCs (`guard.lease`, `guard.grant`, etc.) instead of
+/// falling back to legacy single-parent stdio compatibility.
+pub fn authorize_mint_for_transport(
+    bound: Option<&str>,
+    supplied: Option<&str>,
+    require_bound: bool,
+) -> Result<(), String> {
     let Some(expected) = bound else {
+        if require_bound {
+            return Err(
+                "HZ_PRECONDITION_FAILED: unbound Unix socket kernel lacks private parent control channel; permission mint refused"
+                    .into(),
+            );
+        }
         return Ok(());
     };
     let Some(candidate) = supplied else {
@@ -360,6 +378,16 @@ mod tests {
         assert!(authorize_mint(Some(&secret), Some(&"a".repeat(63))).is_err());
         // Standalone legacy mode is not falsely represented as authenticated.
         assert!(authorize_mint(None, None).is_ok());
+    }
+
+    #[test]
+    fn socket_transport_refuses_unbound_mint_without_control_secret() {
+        let secret = "a".repeat(64);
+        let err = authorize_mint_for_transport(None, None, true)
+            .expect_err("unbound socket mint must be refused");
+        assert!(err.contains("HZ_PRECONDITION_FAILED"), "{err}");
+        assert!(authorize_mint_for_transport(Some(&secret), Some(&secret), true).is_ok());
+        assert!(authorize_mint_for_transport(Some(&secret), None, true).is_err());
     }
 
     #[cfg(unix)]

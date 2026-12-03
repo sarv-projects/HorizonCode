@@ -16,4 +16,5 @@ while [[ -L "$SOURCE" ]]; do
 done
 ROOT="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
 BUN="$(command -v bun || echo "$HOME/.bun/bin/bun")"
-exec "$BUN" --no-env-file run "$ROOT/app/src/main.ts" "$@"
+export HZ_TUI_MODE="${HZ_TUI_MODE:-studio}"
+exec "$BUN" --no-env-file run "$ROOT/app/src/cli.ts" "$@"

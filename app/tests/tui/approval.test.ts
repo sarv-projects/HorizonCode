@@ -20,8 +20,15 @@ import { createRenderer } from "../../src/tui/render";
 
 let footnoteWorkspace = "";
 afterEach(() => {
-  if (footnoteWorkspace) rmSync(footnoteWorkspace, { recursive: true, force: true });
+  const dir = footnoteWorkspace;
   footnoteWorkspace = "";
+  if (dir) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    } catch {
+      /* Windows handle release race */
+    }
+  }
   __resetSessionGrantClockForTests();
 });
 

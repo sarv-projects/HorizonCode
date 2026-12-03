@@ -14,7 +14,8 @@ import {
 } from "./cards";
 import { richDiff } from "./diff";
 import { createMarkdownStream, type MarkdownStream } from "./markdown";
-import { formatDuration, pulseGlyph, spinnerFrame, toolVerb, unicodeLocale } from "./live";
+import { formatDuration, pulseGlyph, spinnerFrame, toolVerb, unicodeLocale, userBlock } from "./live";
+export { userBlock };
 import { formatUnknownEffectAnnouncement, screenReaderMode } from "./a11y";
 import { formatUnknownEffectNotice } from "./unknown-chip";
 import {
@@ -241,7 +242,14 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
   };
   const mdPush = (text: string): void => {
     clearMdTimer();
-    if (!md) md = createMarkdownStream({ width: Math.max(20, terminalWidth() - 1), level: opts.level ?? colorLevel(), unicode: opts.unicode ?? unicodeLocale() });
+    if (!md) {
+      md = createMarkdownStream({
+        width: Math.max(20, terminalWidth() - 1),
+        level: opts.level ?? colorLevel(),
+        unicode: opts.unicode ?? unicodeLocale(),
+        healPartial: true,
+      });
+    }
     const out = md.push(text);
     if (out !== "") write(out);
     mdTimer = setTimeout(releasePartial, 150);

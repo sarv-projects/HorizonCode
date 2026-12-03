@@ -59,6 +59,17 @@ export function fullscreenRichTranscriptEnabled(
   return liveOn({ isTTY: true });
 }
 
+/** Strip unsafe control / non-SGR escape sequences while keeping safe SGR (`\x1b[...m`) spans. */
+const NON_SGR_ESCAPE_RE =
+  /\u001b\[(?![0-9;]*m)[0-9:;<=>?]*[ -\/]*[@-~]|\u009b[0-9:;<=>?]*[ -\/]*[@-~]|\u001b\][^\u0007\u001b\u009c]*(?:\u0007|\u001b\\|\u009c)?|\u001b[PX^_][\s\S]*?(?:\u001b\\|\u009c|$)|\u001b[@-Z\\-_]/g;
+
+export function sanitizeKeepSgr(chunk: string): string {
+  return String(chunk ?? "")
+    .replace(/\r/g, "")
+    .replace(NON_SGR_ESCAPE_RE, "")
+    .replace(/[\u0000-\u0008\u000b-\u001a\u001c-\u001f\u007f\u0080-\u009f]/g, "");
+}
+
 /** Append one renderer write chunk as transcript lines (ANSI stripped for the grid). */
 export function pushTranscriptChunks(transcript: string[], chunk: string): void {
   const plain = strip(sanitizeText(chunk.replace(/\r/g, "")));
@@ -67,6 +78,24 @@ export function pushTranscriptChunks(transcript: string[], chunk: string): void 
   for (let i = 0; i < parts.length; i += 1) {
     const part = parts[i] ?? "";
     if (i === 0 && transcript.length > 0 && !plain.startsWith("\n") && !chunk.startsWith("\n")) {
+      transcript[transcript.length - 1] = (transcript[transcript.length - 1] ?? "") + part;
+    } else {
+      transcript.push(part);
+    }
+  }
+}
+
+/**
+ * Append one renderer write chunk while preserving safe SGR (`\x1b[...m`) spans
+ * produced by our own renderer (never strips our own SGR styles).
+ */
+export function pushStyledTranscriptChunks(transcript: string[], chunk: string): void {
+  const safe = sanitizeKeepSgr(chunk);
+  if (safe === "") return;
+  const parts = safe.split("\n");
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? "";
+    if (i === 0 && transcript.length > 0 && !safe.startsWith("\n") && !chunk.startsWith("\n")) {
       transcript[transcript.length - 1] = (transcript[transcript.length - 1] ?? "") + part;
     } else {
       transcript.push(part);

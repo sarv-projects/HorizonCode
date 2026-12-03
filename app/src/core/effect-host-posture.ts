@@ -6,6 +6,8 @@ import {
   classifyShellKernelRouteMiss,
   editArgsEligibleForKernelRoute,
   effectHostKernelMode,
+  effectHostNoAmbientCompoundShellRefusal,
+  effectHostNoAmbientShapeIneligibleMutationRefusal,
   shellArgsEligibleForKernelRoute,
   shellKernelRouteMissRequireDetail,
   writeArgsEligibleForKernelRoute,
@@ -77,14 +79,19 @@ export function effectHostNoAmbientFallbackEnabled(
   return env.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK === "1" || env.HZ_EFFECT_HOST_STRICT === "1";
 }
 
-/** Opt-in Code Mode + EffectHost seam: inner `tools.call` RPCs route through EffectHost. */
+/**
+ * Opt-in Code Mode + EffectHost seam (release **971**): default OFF so
+ * `code_mode` stays never-routable under EffectHost-on. Set
+ * `HZ_CODEMODE_EFFECT_HOST=1` to admit code_mode through the ambient/require
+ * gates (inner `tools.call` RPCs still go through EffectHost when admitted).
+ */
 export function codeModeEffectHostEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  if ("HZ_CODEMODE_EFFECT_HOST" in env) {
-    return env.HZ_CODEMODE_EFFECT_HOST === "1";
-  }
-  return process.env.HZ_CODEMODE_EFFECT_HOST === "1";
+  const raw = ("HZ_CODEMODE_EFFECT_HOST" in env
+    ? env.HZ_CODEMODE_EFFECT_HOST
+    : process.env.HZ_CODEMODE_EFFECT_HOST)?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes";
 }
 
 export function effectHostNoAmbientFallbackRefusal(
@@ -116,7 +123,7 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
     "read-only mcp.invoke refused under =default/=1 (**956**; HZ_EFFECT_HOST_MCP_READONLY_STRICT=0 does not restore ambient invoke)";
   const fallbackPosture = effectHostNoAmbientFallbackEnabled(env)
     ? "unrouted mutations refuse instead of Bun-fallback (HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1)"
-    : "kernel-unavailable mutations can still reach Bun under =default/=1 when the route returns no outcome (opt in with HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1)";
+    : "kernel-unavailable mutations can still reach Bun when the route returns no outcome (createRuntime defaults HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1 under EffectHost-on — **978**; set =0 to opt out)";
   const covered =
     "kernel `effect.execute` covers eligible workspace `write` (path+content), `edit` (exact old→new, no anchors), " +
     "argv-only `shell` (no shell metachar/interpreter), one-step Add/exact-Update/Delete/exact-Move `apply_patch`, " +
@@ -126,7 +133,7 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
     ? `kernel fs.edit + apply_patch projection: trim/newline + fs.edit relative-indent replacement rebase (**345**), reindented trim three-way and unique anchored line-patch (**347**) + trimEnd + per-line trim + per-line unicode-fold line-windows (**335**/**337**/**339**) + apply_patch trimEnd + per-line trim (3-way merge) + relative-indent + unicode-fold + unique line-patch anchors + unique dominant score (≥0.97, Δ0.08) + unique max-score Levenshtein (≥0.66) when \`HZ_EFFECT_HOST_EDIT_REPAIR=1\`; ${APPLY_PATCH_FIRST_HIT_RESIDUAL}`
     : `kernel repair + apply_patch trim/indent/fold/Levenshtein rungs off unless \`HZ_EFFECT_HOST_EDIT_REPAIR=1\`; fuzz-needed patches stay Bun-owned at kernel route; ${APPLY_PATCH_FIRST_HIT_RESIDUAL}`;
   const shellResidual =
-    "shell: argv-only simple commands may kernel-route via hz-sandbox-exec when helper resolves (**675**); `HZ_SANDBOX_REQUIRE=1`/`HZ_SHELL_EXEC_REQUIRE_WRAP=1` refuse bare kernel argv when helper missing (**732** — doctor `kernel.shell.exec`); compound/interpreter/metachar refused when EffectHost on (**652**); `timeoutMs` shell refused under `=default`/`=1` (**957**); an unrouted simple shell and a thrown kernel error are final under `=default`/`=1` (**958**); reduced OwnerLog postimages `rm`/`rm -f`/`touch`/`mkdir -p`/`cp`/`mv` (**669**/**686**/**961**); `arbitrary_fs`, `likely_net`, and `unknown` argv refused before spawn (**967**/**968**); reduced shell paths that resolve outside the sandbox, including a symlink, are refused before spawn (**969**); reduced `cp` is copied in-kernel with `O_NOFOLLOW` so a destination swapped to a symlink after the preflight is not followed (**970**); `mv`/`install`/`touch`/`rm` still spawn; never shell-net enforced";
+    "shell: argv-only simple commands may kernel-route via hz-sandbox-exec when helper resolves (**675**); `HZ_SANDBOX_REQUIRE=1`/`HZ_SHELL_EXEC_REQUIRE_WRAP=1` refuse bare kernel argv when helper missing (**732** — doctor `kernel.shell.exec`); compound/interpreter/metachar refused when EffectHost on (**652**); `timeoutMs` shell refused under `=default`/`=1` (**957**); an unrouted simple shell and a thrown kernel error are final under `=default`/`=1` (**958**); reduced OwnerLog postimages `rm`/`rm -f`/`touch`/`mkdir -p`/`cp`/`mv` (**669**/**686**/**961**); `arbitrary_fs`, `likely_net`, and `unknown` argv refused before spawn (**967**/**968**); reduced shell paths that resolve outside the sandbox, including a symlink, are refused before spawn (**969**); reduced `cp`/`touch`/`rm`/`mv`/`install`/`mkdir`/`mkdir -p`/`rmdir`/`truncate` run in-kernel when `HZ_EFFECT_HOST_IN_KERNEL_FS` is default-on (**970**/**971**); `HZ_EFFECT_HOST_KERNEL_EXTENDED` refuse-by-default for mcp.invoke/hook.exec (**971**); never shell-net enforced";
   const multiChunkResidual =
     "apply_patch residual: a same-file exact multi-hunk Update can collapse into ONE preimage-pinned atomic kernel fs.write (ruling **353**); " +
     "multi-file exact Add/Update/Move/Delete plans route via reduced kernel `fs.batch` under one OwnerLog lock (rulings 539, 548, 552, 553, 630, 631 — not full patch parity); " +
@@ -136,7 +143,7 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
   const shapeMutationResidual =
     "write/edit/apply_patch/ast_edit: shape-ineligible args refused when EffectHost is on (`=1`/`=default`/`=require`) — no ambient Bun fallback (**667**/**937**); untrusted write/edit/apply_patch refused under `=default`/`=1` (**953**); Bun-only fuzz with a trusted kernel still Bun under non-require";
   const ambientResidual =
-    "ambient residual: never-routable tools (`code_mode`, preview, agent, shell_session, …) refused when EffectHost is on (`=1`/`=default`/`=require`) before Guard (**649**/**653**); mutating `mcp.invoke` refused under EffectHost-on — not kernel OwnerLog-admitted (**721**); read-only mcp.invoke refused under `=default`/`=1` even if HZ_EFFECT_HOST_MCP_READONLY_STRICT=0 (**956**; still not OwnerLog-admitted); MCP stdio server spawn/reconnect refused under EffectHost-on (**702**); `undo` kernel-routes (**650**); user hooks suppressed whenever EffectHost is on (**651**/**666**); compound/interpreter shell refused when EffectHost is on (**652**); mixed-score first-hit fuzz refused under require (**687**); hooks not kernel-OwnerLog-admitted";
+    "ambient residual: never-routable tools (`code_mode`, preview, agent, shell_session, …) refused when EffectHost is on (`=1`/`=default`/`=require`) before Guard (**649**/**653**); mutating `mcp.invoke` refused under EffectHost-on ambient Bun (**721**/**977**; EXTENDED metadata-admit **983**/**985** or config-argv stdio execute **986**/**987** via `tryKernelMcpOnEffectHostRefuse` with env/cwd forward **988**, tools/list oneshot **989**, McpManager kernel listOnly schema register **990** + oneshot caller **991** + persistent stdio session **996** — ambient Bun stay suppressed); read-only mcp.invoke refused under `=default`/`=1` even if HZ_EFFECT_HOST_MCP_READONLY_STRICT=0 (**956**); MCP stdio server spawn/reconnect refused under EffectHost-on (**702**/**977**); `undo` kernel-routes (**650**); user hooks suppressed whenever EffectHost is on (**651**/**666**/**976** — ambient Bun; EXTENDED + stdin kernel-routes hooks.json via `tryKernelHookExecRoute` **982**/**984**); compound/interpreter shell refused when EffectHost is on (**652**); mixed-score first-hit fuzz refused under require (**687**); universal P0-1 still OPEN";
   const astResidual =
     "ast_edit residual: shape-ineligible args refuse under `=default`/`=1` (**937**); variadic `$$$` kernel-routes only when rewriteMatches unique-projects to one old→new; " +
     "unrouted shape-eligible ast_edit (projection miss or kernel-unavailable unique/multi plan) refuses under `=default`/`=1` (**945**/**952**) — no ambient Bun rewrite; " +
@@ -244,11 +251,11 @@ export const EFFECT_HOST_KERNEL_REQUIRE_NOTICE =
 
 /** Notice when user hooks are skipped under `=require` (ruling **651**). */
 export const EFFECT_HOST_KERNEL_REQUIRE_HOOKS_SUPPRESSED_NOTICE =
-  "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL=require: user hooks suppressed — Bun hook spawns are ambient until kernel-routed";
+  "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL=require: user hooks suppressed — Bun hook spawns are ambient until kernel-routed (tryKernelHookExecRoute under EXTENDED with stdin can run hooks.json — not ambient Bun)";
 
 /** Notice when user hooks are skipped under `=default`/`=1` (ruling **666**). */
 export const EFFECT_HOST_KERNEL_ON_HOOKS_SUPPRESSED_NOTICE =
-  "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL on: user hooks suppressed — Bun hook spawns are ambient until kernel-routed";
+  "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL on: user hooks suppressed — Bun hook spawns are ambient until kernel-routed (tryKernelHookExecRoute under EXTENDED with stdin can run hooks.json — not ambient Bun)";
 
 export const EFFECT_HOST_KERNEL_NO_AMBIENT_TOOL_NOTICE =
   "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL on: refused — no kernel EffectHost route";
@@ -260,7 +267,8 @@ export const EFFECT_HOST_KERNEL_MCP_SPAWN_REFUSED_NOTICE =
 /**
  * Fail-closed MCP server child spawn when EffectHost kernel spine is active
  * (`=1` / `=default` / `=require`). Mutating tool invokes are refused (**721**);
- * this closes ambient `spawnOwned` connect/reconnect paths.
+ * this closes ambient `spawnOwned` connect/reconnect paths. Opt-in
+ * `HZ_EFFECT_HOST_KERNEL_EXTENDED=1` must not re-enable ambient MCP spawn (**977**).
  */
 export function effectHostMcpAmbientSpawnRefusal(
   serverId: string,
@@ -268,6 +276,7 @@ export function effectHostMcpAmbientSpawnRefusal(
 ): string | undefined {
   const mode = effectHostKernelMode(env);
   if (mode === "off") return undefined;
+  // EXTENDED=1 is intentionally ignored here (**977**).
   return `${EFFECT_HOST_KERNEL_MCP_SPAWN_REFUSED_NOTICE} (mcp server ${serverId})`;
 }
 
@@ -302,9 +311,11 @@ export function effectHostNoAmbientToolPreflight(
 }
 
 /**
- * P0-1 / rulings **651** + **666**: whenever EffectHost is on (`=require`,
- * `=default`, or `=1`), do not spawn user hooks (deciding or observation).
- * Bun hook children are ambient until a kernel route exists.
+ * P0-1 / rulings **651** + **666** + **976**: whenever EffectHost is on
+ * (`=require`, `=default`, or `=1`), do not spawn user hooks via ambient Bun.
+ * Opt-in `HZ_EFFECT_HOST_KERNEL_EXTENDED=1` must **not** lift this suppress
+ * (**976**). The loop may restore hooks.json separately via kernel
+ * `hook.exec` + stdin (**984**) without re-enabling ambient Bun.
  * Returns `{state:"none"}` when suppression applies.
  */
 export function effectHostRequireSuppressHooks<T extends { state: string }>(
@@ -316,8 +327,22 @@ export function effectHostRequireSuppressHooks<T extends { state: string }>(
     return { hooks, suppressed: false };
   }
   if (hooks.state === "none") return { hooks, suppressed: false };
+  // EXTENDED=1 is intentionally ignored here (**976**) — ambient Bun stays off.
   return { hooks: { state: "none" }, suppressed: true };
 }
+
+/** True when EffectHost-on + EXTENDED=1 may kernel-route hooks.json (**984**). */
+export function effectHostKernelExtendedHooksEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const mode = effectHostKernelMode(env);
+  if (mode !== "require" && mode !== "default" && mode !== "opt-in") return false;
+  return (env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1";
+}
+
+export const EFFECT_HOST_KERNEL_EXTENDED_HOOKS_ROUTED_NOTICE =
+  "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL_EXTENDED=1: hooks.json runs via kernel hook.exec (stdin JSON-line) — ambient Bun hook spawns stay suppressed";
+
 
 /** Notice string for the active EffectHost mode after hooks suppress. */
 export function effectHostHooksSuppressedNotice(
@@ -465,4 +490,24 @@ export function effectHostKernelRequireRefusal(
     return `${EFFECT_HOST_KERNEL_REQUIRE_NOTICE} (kernel undo route unavailable)`;
   }
   return undefined;
+}
+
+/**
+ * UI/CLI mutations that bypass `runTurn` must obey the same EffectHost ambient
+ * spine as the loop (release **971**). `kernelRouted` is always false here —
+ * these paths are not wired to `effect.execute`.
+ */
+export function effectHostUiCliMutationRefusal(
+  tool: string,
+  args: Record<string, unknown>,
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  return (
+    effectHostKernelRequirePreflight(tool, args) ??
+    effectHostNoAmbientToolPreflight(tool, env) ??
+    effectHostNoAmbientShapeIneligibleMutationRefusal(tool, args, false, env) ??
+    effectHostNoAmbientCompoundShellRefusal(tool, args, false, env) ??
+    effectHostNoAmbientFallbackRefusal(tool, false, env) ??
+    effectHostKernelRequireRefusal(tool, args, false)
+  );
 }

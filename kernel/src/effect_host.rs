@@ -17,10 +17,10 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::process::{Child, Command, Stdio};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -192,6 +192,8 @@ mod stream_reread_tests {
     #[test]
     fn hook_exec_is_refused_by_name_not_as_an_unknown_kind() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("HZ_EFFECT_HOST_KERNEL_EXTENDED").ok();
+        std::env::set_var("HZ_EFFECT_HOST_KERNEL_EXTENDED", "0");
         let mut ledger = HermeticEffectLedger::default();
         let err = execute_params(
             &json!({
@@ -201,6 +203,10 @@ mod stream_reread_tests {
             &mut ledger,
         )
         .expect_err("hook.exec must be refused");
+        match prev {
+            Some(v) => std::env::set_var("HZ_EFFECT_HOST_KERNEL_EXTENDED", v),
+            None => std::env::remove_var("HZ_EFFECT_HOST_KERNEL_EXTENDED"),
+        }
         assert!(err.contains("hook.exec"), "{err}");
         assert!(err.contains("909"), "{err}");
         assert!(!err.contains("is unknown"), "{err}");
@@ -209,6 +215,8 @@ mod stream_reread_tests {
     #[test]
     fn mcp_invoke_is_refused_by_name_not_as_an_unknown_kind() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("HZ_EFFECT_HOST_KERNEL_EXTENDED").ok();
+        std::env::set_var("HZ_EFFECT_HOST_KERNEL_EXTENDED", "0");
         let mut ledger = HermeticEffectLedger::default();
         let err = execute_params(
             &json!({
@@ -218,9 +226,35 @@ mod stream_reread_tests {
             &mut ledger,
         )
         .expect_err("mcp.invoke must be refused");
+        match prev {
+            Some(v) => std::env::set_var("HZ_EFFECT_HOST_KERNEL_EXTENDED", v),
+            None => std::env::remove_var("HZ_EFFECT_HOST_KERNEL_EXTENDED"),
+        }
         assert!(err.contains("mcp.invoke"), "{err}");
         assert!(err.contains("OwnerLog"), "{err}");
         assert!(!err.contains("is unknown"), "{err}");
+    }
+
+    #[test]
+    fn kernel_extended_defaults_off_when_env_unset() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("HZ_EFFECT_HOST_KERNEL_EXTENDED").ok();
+        std::env::remove_var("HZ_EFFECT_HOST_KERNEL_EXTENDED");
+        assert!(!kernel_extended_enabled(), "EXTENDED must refuse-by-default");
+        let mut ledger = HermeticEffectLedger::default();
+        let err = execute_params(
+            &json!({
+                "effectId": "eff-mcp-default",
+                "dispatch": { "kind": "mcp.invoke", "spec": { "serverId": "s", "toolName": "t" } }
+            }),
+            &mut ledger,
+        )
+        .expect_err("mcp.invoke must refuse when EXTENDED unset");
+        match prev {
+            Some(v) => std::env::set_var("HZ_EFFECT_HOST_KERNEL_EXTENDED", v),
+            None => std::env::remove_var("HZ_EFFECT_HOST_KERNEL_EXTENDED"),
+        }
+        assert!(err.contains("mcp.invoke"), "{err}");
     }
 
     #[test]
@@ -229,6 +263,12 @@ mod stream_reread_tests {
         let again = reread_captured_stream(bytes).expect("temp round trip");
         assert_eq!(again, bytes);
     }
+}
+
+/// True when `hook.exec` can wrap through `hz-sandbox-exec` (**984**).
+/// OwnerLog skips the unconfined SAFE-program refuse when this is true.
+pub fn hook_exec_sandbox_wrap_available() -> bool {
+    !shell_exec_wrap_disabled() && crate::sandbox::resolve_sandbox_exec_binary().is_some()
 }
 
 fn shell_exec_wrap_disabled() -> bool {
@@ -260,6 +300,8 @@ struct SpawnSpec {
     args: Vec<String>,
     cwd: PathBuf,
     env: Vec<(String, String)>,
+    /// Optional stdin bytes (hook.exec JSON-line protocol; **984**). Absent ⇒ null stdin.
+    stdin: Option<Vec<u8>>,
 }
 
 struct HardenedProcessOutput {
@@ -316,6 +358,7 @@ fn shell_exec_spawn(
                 ("HOME".to_string(), cwd.to_string_lossy().into_owned()),
                 ("LANG".to_string(), "C.UTF-8".to_string()),
             ],
+            stdin: None,
         };
         return Ok((spec, false, wrap_reason(false), None));
     }
@@ -342,6 +385,7 @@ fn shell_exec_spawn(
             ),
             ("HZ_SANDBOX_CHILD_NET".to_string(), child_net.clone()),
         ],
+        stdin: None,
     };
     Ok((spec, true, wrap_reason(true), Some(exec_display)))
 }
@@ -958,7 +1002,7 @@ fn read_pipe_capped<R: std::io::Read>(mut pipe: R, cap: usize) -> (Vec<u8>, bool
 #[cfg(unix)]
 mod unix_proc {
     use super::*;
-    use std::io::{self, Read};
+    use std::io::{self, Read, Write};
     use std::os::unix::io::{AsRawFd, FromRawFd};
     use std::os::unix::process::CommandExt;
 
@@ -1266,7 +1310,11 @@ mod unix_proc {
             for (k, v) in &spec.env {
                 cmd.env(k, v);
             }
-            cmd.stdin(Stdio::null());
+            if spec.stdin.is_some() {
+                cmd.stdin(Stdio::piped());
+            } else {
+                cmd.stdin(Stdio::null());
+            }
             cmd.stdout(Stdio::piped());
             cmd.stderr(Stdio::piped());
             unsafe {
@@ -1284,6 +1332,31 @@ mod unix_proc {
         };
 
         let pid = child.id() as libc::pid_t;
+        if let Some(ref bytes) = spec.stdin {
+            match child.stdin.take() {
+                Some(mut stdin) => {
+                    // Hooks may ignore stdin (e.g. `bash -c 'printf …'`). If the
+                    // child exits before consuming the pipe, write_all returns
+                    // BrokenPipe — treat that as non-fatal and continue observe.
+                    if let Err(e) = stdin.write_all(bytes) {
+                        if e.kind() != std::io::ErrorKind::BrokenPipe {
+                            kill_process_group_while_zombie(pid);
+                            reap_pid(pid);
+                            return Err(format!(
+                                "HZ_PRECONDITION_FAILED: {label} stdin write failed: {e}"
+                            ));
+                        }
+                    }
+                    // Drop closes the pipe so a still-running child sees EOF.
+                    drop(stdin);
+                }
+                None => {
+                    kill_process_group_while_zombie(pid);
+                    reap_pid(pid);
+                    return Err(format!("HZ_PRECONDITION_FAILED: {label} missing stdin pipe"));
+                }
+            }
+        }
         let stdout_pipe = child.stdout.take().ok_or_else(|| {
             kill_process_group_while_zombie(pid);
             reap_pid(pid);
@@ -1574,6 +1647,22 @@ mod win_proc {
         })
     }
 
+    /// Child inherits the read end; parent keeps a non-inheritable write end (**984**).
+    fn create_stdin_pipe_pair() -> io::Result<(OwnedHandle, OwnedHandle)> {
+        let sa = inheritable_sa();
+        let mut read_h: HANDLE = null_mut();
+        let mut write_h: HANDLE = null_mut();
+        if unsafe { CreatePipe(&mut read_h, &mut write_h, &sa, 64 * 1024) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let read = owned_handle(read_h)?;
+        let write = owned_handle(write_h)?;
+        if unsafe { SetHandleInformation(write.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((read, write))
+    }
+
     fn wide_os(value: &OsStr) -> io::Result<Vec<u16>> {
         let mut w: Vec<u16> = value.encode_wide().collect();
         if w.contains(&0) {
@@ -1828,14 +1917,19 @@ mod win_proc {
     pub(super) fn spawn_in_job(
         spec: &SpawnSpec,
     ) -> io::Result<(SpawnedWinProcess, std::fs::File, std::fs::File)> {
-        let stdin = null_stdin_handle()?;
+        let (stdin_child, stdin_parent_write) = if spec.stdin.is_some() {
+            let (read, write) = create_stdin_pipe_pair()?;
+            (read, Some(write))
+        } else {
+            (null_stdin_handle()?, None)
+        };
         let (stdout_read, stdout_write) = create_pipe_pair()?;
         let (stderr_read, stderr_write) = create_pipe_pair()?;
         let job = Job::new().ok();
 
         let (process, job) = match create_process_once(
             spec,
-            &stdin,
+            &stdin_child,
             &stdout_write,
             &stderr_write,
             job.as_ref(),
@@ -1845,15 +1939,21 @@ mod win_proc {
                 if job.is_some() && err.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) =>
             {
                 let process =
-                    create_process_once(spec, &stdin, &stdout_write, &stderr_write, None)?;
+                    create_process_once(spec, &stdin_child, &stdout_write, &stderr_write, None)?;
                 (process, None)
             }
             Err(err) => return Err(err),
         };
         // Drop parent copies of child stdio ends so EOF arrives on child exit.
-        drop(stdin);
+        drop(stdin_child);
         drop(stdout_write);
         drop(stderr_write);
+        if let (Some(bytes), Some(write_h)) = (spec.stdin.as_ref(), stdin_parent_write) {
+            use std::io::Write;
+            let mut file = std::fs::File::from(write_h);
+            file.write_all(bytes)?;
+            drop(file);
+        }
 
         Ok((
             SpawnedWinProcess { process, job },
@@ -1983,7 +2083,14 @@ fn apply_reduced_shell_test_swap() {
         .clone();
     if let Some((dest, target)) = swap {
         let _ = std::fs::remove_file(&dest);
-        std::os::unix::fs::symlink(&target, &dest).expect("test symlink swap");
+        let _ = std::fs::remove_dir(&dest);
+        if let Err(e) = std::os::unix::fs::symlink(&target, &dest) {
+            // Parallel reduced-shell tests share one swap slot; a raced
+            // AlreadyExists after a successful peer swap is acceptable.
+            if e.kind() != std::io::ErrorKind::AlreadyExists {
+                panic!("test symlink swap: {e}");
+            }
+        }
     }
 }
 
@@ -2204,21 +2311,24 @@ const FS_DELTA_MAX_FILES: usize = 10_000;
 const FS_DELTA_MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 fn in_kernel_fs_enabled() -> bool {
-    std::env::var("HZ_EFFECT_HOST_IN_KERNEL_FS")
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false)
+    std::env::var("HZ_EFFECT_HOST_IN_KERNEL_FS").map(|v| v.trim() != "0").unwrap_or(true)
 }
 
 fn fs_delta_observe_enabled() -> bool {
-    std::env::var("HZ_EFFECT_HOST_FS_DELTA")
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false)
+    std::env::var("HZ_EFFECT_HOST_FS_DELTA").map(|v| v.trim() != "0").unwrap_or(true)
 }
 
 pub fn kernel_extended_enabled() -> bool {
-    std::env::var("HZ_EFFECT_HOST_KERNEL_EXTENDED")
-        .map(|v| v.trim() == "1")
-        .unwrap_or(false)
+    // Refuse-by-default (rulings 914/918): mcp.invoke / hook.exec stay named
+    // refusals unless the operator opts in with =1. Default-on previously
+    // metadata-settled MCP without execution and spawned hooks — release hole.
+    match std::env::var("HZ_EFFECT_HOST_KERNEL_EXTENDED") {
+        Ok(v) => {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes")
+        }
+        Err(_) => false,
+    }
 }
 
 fn rel_to_workspace(workspace: &Path, cwd: &Path, raw_path: &str) -> Result<PathBuf, String> {
@@ -2323,6 +2433,49 @@ pub fn try_execute_in_kernel_fs_op(
             Ok(Some((
                 receipt,
                 "kernel install via fs_delta_observe::in_kernel_install (O_NOFOLLOW); install was not spawned",
+            )))
+        }
+        ShellFsMutateShape::Rmdir => {
+            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let receipt = crate::fs_delta_observe::in_kernel_rmdir(workspace, &rel)
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel rmdir via fs_delta_observe::in_kernel_rmdir; rmdir was not spawned",
+            )))
+        }
+        ShellFsMutateShape::Mkdir => {
+            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let receipt = crate::fs_delta_observe::in_kernel_mkdir(workspace, &rel, false)
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel mkdir via fs_delta_observe::in_kernel_mkdir; mkdir was not spawned",
+            )))
+        }
+        ShellFsMutateShape::MkdirParents => {
+            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let receipt = crate::fs_delta_observe::in_kernel_mkdir(workspace, &rel, true)
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel mkdir -p via fs_delta_observe::in_kernel_mkdir; mkdir was not spawned",
+            )))
+        }
+        ShellFsMutateShape::Truncate => {
+            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let size = if argv.len() == 4 && argv[1] == "-s" {
+                argv[2]
+                    .parse::<u64>()
+                    .map_err(|_| "HZ_PRECONDITION_FAILED: truncate -s size is not a u64".to_string())?
+            } else {
+                0
+            };
+            let receipt = crate::fs_delta_observe::in_kernel_truncate(workspace, &rel, size)
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel truncate via fs_delta_observe::in_kernel_truncate; truncate was not spawned",
             )))
         }
         _ => Ok(None),
@@ -3750,6 +3903,7 @@ fn replay_readonly_shell_for_observation(argv: &[String], cwd: &Path) -> Result<
         args: argv[1..].to_vec(),
         cwd: cwd.to_path_buf(),
         env: vec![("PATH".to_string(), shell_exec_path())],
+        stdin: None,
     };
     let out = run_hardened_process(
         &spec,
@@ -3908,9 +4062,459 @@ fn finish_fs_postimage_mutation_json(
     Ok(out)
 }
 
-/// P0-1 opt-in (`HZ_EFFECT_HOST_KERNEL_EXTENDED=1`): metadata-admitted OwnerLog
-/// settlement for `mcp.invoke`. Validates `serverId` and `toolName` and produces
-/// a deterministic canonical metadata digest without executing ambient Bun code.
+/// True when `program` can exec under hz-sandbox-exec Landlock grants used for
+/// mcp.invoke (**986**): sandbox root or system prefixes `/usr|/bin|/sbin|/lib*`.
+fn mcp_program_landlock_executable(program: &Path, sandbox_root: &Path) -> bool {
+    let resolved = crate::guard::lexical_resolve(program).unwrap_or_else(|| program.to_path_buf());
+    if resolved.starts_with(sandbox_root) {
+        return true;
+    }
+    for prefix in ["/usr", "/bin", "/sbin", "/lib", "/lib64"] {
+        if resolved.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Optional one-shot MCP server argv (`dispatch.spec.command`) for live
+/// stdio `tools/call` under EXTENDED (**986**). Absent ⇒ metadata-admit only.
+fn mcp_command_from_spec(
+    spec: &serde_json::Map<String, Value>,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(raw) = spec.get("command") else {
+        return Ok(None);
+    };
+    let arr = raw.as_array().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke command must be a string array"
+            .to_string()
+    })?;
+    if arr.is_empty() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke command must be non-empty"
+                .to_string(),
+        );
+    }
+    let mut argv = Vec::with_capacity(arr.len());
+    for (i, item) in arr.iter().enumerate() {
+        let s = item.as_str().ok_or_else(|| {
+            format!("HZ_PRECONDITION_FAILED: effect.execute mcp.invoke command[{i}] must be a string")
+        })?;
+        if s.is_empty() {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke command[{i}] must be non-empty"
+            ));
+        }
+        if s.bytes().any(|b| b == b'\0' || b == b'\n' || b == b'\r') {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke command[{i}] must not contain control characters"
+            ));
+        }
+        argv.push(s.to_string());
+    }
+    Ok(Some(argv))
+}
+
+fn mcp_write_line(stdin: &mut impl Write, line: &str) -> Result<(), String> {
+    // Hooks that ignore stdin may close the pipe; treat BrokenPipe as non-fatal.
+    match stdin.write_all(line.as_bytes()) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => return Ok(()),
+        Err(e) => {
+            return Err(format!("HZ_PRECONDITION_FAILED: mcp.invoke stdin write failed: {e}"))
+        }
+    }
+    match stdin.flush() {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(format!("HZ_PRECONDITION_FAILED: mcp.invoke stdin flush failed: {e}")),
+    }
+}
+
+fn mcp_read_json_line(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    deadline: Instant,
+) -> Result<Value, String> {
+    loop {
+        if Instant::now() >= deadline {
+            return Err(
+                "HZ_PRECONDITION_FAILED: mcp.invoke timed out waiting for JSON-RPC response"
+                    .to_string(),
+            );
+        }
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: mcp.invoke child closed stdout before response"
+                        .to_string(),
+                );
+            }
+            Ok(_) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                return serde_json::from_str(trimmed).map_err(|e| {
+                    format!(
+                        "HZ_PRECONDITION_FAILED: mcp.invoke response is not JSON: {e}"
+                    )
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: mcp.invoke stdout read failed: {e}"
+                ));
+            }
+        }
+    }
+}
+
+fn mcp_kill_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// P0-1 / ruling **996**: reduced in-kernel MCP stdio keep-alive under EXTENDED.
+/// Not a live `list_changed` push subscription — sessions are oneshot-RPC reusable
+/// children keyed by serverId + argv/cwd digest. Ambient Bun stay refused.
+struct McpPersistentSession {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    reader: BufReader<std::process::ChildStdout>,
+    next_id: u64,
+    argv_key: String,
+}
+
+static MCP_PERSISTENT_SESSIONS: LazyLock<Mutex<HashMap<String, McpPersistentSession>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn mcp_argv_session_key(argv: &[String], cwd: &Path) -> String {
+    crate::canon::canonical_json(&json!({
+        "argv": argv,
+        "cwd": cwd.to_string_lossy(),
+    }))
+}
+
+fn mcp_session_drop(server_id: &str) -> bool {
+    let mut map = match MCP_PERSISTENT_SESSIONS.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    if let Some(mut session) = map.remove(server_id) {
+        mcp_kill_child(&mut session.child);
+        true
+    } else {
+        false
+    }
+}
+
+fn mcp_session_rpc(
+    session: &mut McpPersistentSession,
+    tool_name: &str,
+    args: &Value,
+    timeout: Duration,
+    list_only: bool,
+) -> Result<(Value, String), String> {
+    let deadline = Instant::now() + timeout;
+    let id = session.next_id;
+    session.next_id = session.next_id.saturating_add(1);
+    let call_req = if list_only {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/list",
+            "params": {}
+        })
+    } else {
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": args,
+            }
+        })
+    };
+    let method_label = if list_only { "tools/list" } else { "tools/call" };
+    mcp_write_line(&mut session.stdin, &format!("{call_req}\n"))?;
+    let call_resp = mcp_read_json_line(&mut session.reader, deadline)?;
+    if let Some(err) = call_resp.get("error") {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: mcp.invoke {method_label} error: {err}"
+        ));
+    }
+    let result = call_resp.get("result").cloned().ok_or_else(|| {
+        format!("HZ_PRECONDITION_FAILED: mcp.invoke {method_label} missing result")
+    })?;
+    let result_text = crate::canon::canonical_json(&result);
+    Ok((result, result_text))
+}
+
+const MCP_INVOKE_ENV_MAX_ENTRIES: usize = 32;
+const MCP_INVOKE_ENV_MAX_KEY: usize = 128;
+const MCP_INVOKE_ENV_MAX_VAL: usize = 4 * 1024;
+
+/// Optional extra env from `dispatch.spec.env` (**988**). Rejects control chars
+/// and oversized maps; never restores ambient Bun MCP.
+fn mcp_env_from_spec(
+    spec: &serde_json::Map<String, Value>,
+) -> Result<Vec<(String, String)>, String> {
+    let Some(raw) = spec.get("env") else {
+        return Ok(Vec::new());
+    };
+    let obj = raw.as_object().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke env must be an object".to_string()
+    })?;
+    if obj.len() > MCP_INVOKE_ENV_MAX_ENTRIES {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke env exceeds {MCP_INVOKE_ENV_MAX_ENTRIES} entries"
+        ));
+    }
+    let mut out = Vec::with_capacity(obj.len());
+    for (key, value) in obj {
+        if key.is_empty() || key.len() > MCP_INVOKE_ENV_MAX_KEY {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke env key length invalid".to_string(),
+            );
+        }
+        if key.bytes().any(|b| b == b'\0' || b == b'=' || b == b'\n' || b == b'\r') {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke env key must not contain control characters"
+                    .to_string(),
+            );
+        }
+        let val = value.as_str().ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke env.{key} must be a string"
+            )
+        })?;
+        if val.len() > MCP_INVOKE_ENV_MAX_VAL {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke env.{key} exceeds {MCP_INVOKE_ENV_MAX_VAL} bytes"
+            ));
+        }
+        if val.bytes().any(|b| b == b'\0') {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke env.{key} must not contain NUL"
+            ));
+        }
+        out.push((key.clone(), val.to_string()));
+    }
+    Ok(out)
+}
+
+/// Optional cwd relative/absolute under sandboxRoot (`dispatch.spec.cwd`, **988**).
+fn mcp_cwd_from_spec(
+    spec: &serde_json::Map<String, Value>,
+    sandbox_root: &Path,
+    default_cwd: &Path,
+) -> Result<PathBuf, String> {
+    let Some(raw) = spec.get("cwd") else {
+        return Ok(default_cwd.to_path_buf());
+    };
+    let rel = raw.as_str().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke cwd must be a string".to_string()
+    })?;
+    if rel.trim().is_empty() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke cwd must be non-empty".to_string(),
+        );
+    }
+    if rel.bytes().any(|b| b == b'\0') {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke cwd must not contain NUL".to_string(),
+        );
+    }
+    let candidate = candidate_read_path(sandbox_root, rel);
+    if !crate::guard::path_contained_in(sandbox_root, &candidate) {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke cwd must resolve inside sandboxRoot"
+                .to_string(),
+        );
+    }
+    crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke cwd could not be resolved".to_string()
+    })
+}
+
+/// Reduced live MCP stdio session: initialize → initialized → tools/call
+/// (**986**/**988**) or tools/list when `list_only` (**989**). When `persist`
+/// is true (**996**), keep the child for reuse instead of killing it.
+fn mcp_stdio_tools_call(
+    argv: &[String],
+    cwd: &Path,
+    tool_name: &str,
+    args: &Value,
+    timeout: Duration,
+    sandbox_root: Option<&Path>,
+    extra_env: &[(String, String)],
+    list_only: bool,
+    persist: bool,
+) -> Result<(Value, String, Option<McpPersistentSession>), String> {
+    let mut cmd = Command::new(&argv[0]);
+    if argv.len() > 1 {
+        cmd.args(&argv[1..]);
+    }
+    cmd.current_dir(cwd);
+    cmd.env_clear();
+    cmd.env("PATH", shell_exec_path());
+    cmd.env("HOME", cwd.to_string_lossy().as_ref());
+    cmd.env("LANG", "C.UTF-8");
+    for (k, v) in extra_env {
+        // Config env may override PATH/HOME/LANG; sandbox FS vars still win below.
+        cmd.env(k, v);
+    }
+    if let Some(root) = sandbox_root {
+        let (child_net, _) = crate::sandbox::resolve_child_net(
+            std::env::var("HZ_SANDBOX_CHILD_NET").ok().as_deref(),
+            crate::sandbox::host_is_wsl(),
+        );
+        cmd.env("HZ_SANDBOX_FS_ROOT", root.to_string_lossy().as_ref());
+        cmd.env("HZ_SANDBOX_FS_MODE", "workspace-write");
+        cmd.env("HZ_SANDBOX_CHILD_NET", child_net);
+    }
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: mcp.invoke spawn failed: {e}"))?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        mcp_kill_child(&mut child);
+        "HZ_PRECONDITION_FAILED: mcp.invoke child missing stdout".to_string()
+    })?;
+    let mut stderr = child.stderr.take();
+    let mut reader = BufReader::new(stdout);
+    let deadline = Instant::now() + timeout;
+
+    let mcp_fail = |child: &mut Child, stderr: &mut Option<std::process::ChildStderr>, msg: String| {
+        let mut detail = msg;
+        if let Some(err) = stderr.as_mut() {
+            let mut buf = String::new();
+            let _ = err.read_to_string(&mut buf);
+            let trimmed = buf.trim();
+            if !trimmed.is_empty() {
+                let clip: String = trimmed.chars().take(512).collect();
+                detail = format!("{detail}; stderr={clip}");
+            }
+        }
+        mcp_kill_child(child);
+        detail
+    };
+
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "hz-kernel", "version": "0.1.0" }
+        }
+    });
+    let mut stdin = child.stdin.take().ok_or_else(|| {
+        mcp_kill_child(&mut child);
+        "HZ_PRECONDITION_FAILED: mcp.invoke child missing stdin".to_string()
+    })?;
+    if let Err(e) = mcp_write_line(&mut stdin, &format!("{init_req}\n")) {
+        drop(stdin);
+        return Err(mcp_fail(&mut child, &mut stderr, e));
+    }
+    let init_resp = match mcp_read_json_line(&mut reader, deadline) {
+        Ok(v) => v,
+        Err(e) => {
+            drop(stdin);
+            return Err(mcp_fail(&mut child, &mut stderr, e));
+        }
+    };
+    if init_resp.get("error").is_some() {
+        drop(stdin);
+        return Err(mcp_fail(
+            &mut child,
+            &mut stderr,
+            format!("HZ_PRECONDITION_FAILED: mcp.invoke initialize error: {init_resp}"),
+        ));
+    }
+
+    let initialized = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+        "params": {}
+    });
+    if let Err(e) = mcp_write_line(&mut stdin, &format!("{initialized}\n")) {
+        drop(stdin);
+        return Err(mcp_fail(&mut child, &mut stderr, e));
+    }
+
+    let call_req = if list_only {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {}
+        })
+    } else {
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": tool_name,
+                "arguments": args,
+            }
+        })
+    };
+    let method_label = if list_only { "tools/list" } else { "tools/call" };
+    if let Err(e) = mcp_write_line(&mut stdin, &format!("{call_req}\n")) {
+        drop(stdin);
+        return Err(mcp_fail(&mut child, &mut stderr, e));
+    }
+    let call_resp = match mcp_read_json_line(&mut reader, deadline) {
+        Ok(v) => v,
+        Err(e) => {
+            drop(stdin);
+            return Err(mcp_fail(&mut child, &mut stderr, e));
+        }
+    };
+
+    if let Some(err) = call_resp.get("error") {
+        drop(stdin);
+        mcp_kill_child(&mut child);
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: mcp.invoke {method_label} error: {err}"
+        ));
+    }
+    let Some(result) = call_resp.get("result").cloned() else {
+        drop(stdin);
+        mcp_kill_child(&mut child);
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: mcp.invoke {method_label} missing result"
+        ));
+    };
+    let result_text = crate::canon::canonical_json(&result);
+    if persist {
+        let session = McpPersistentSession {
+            child,
+            stdin,
+            reader,
+            next_id: 3,
+            argv_key: mcp_argv_session_key(argv, cwd),
+        };
+        Ok((result, result_text, Some(session)))
+    } else {
+        drop(stdin);
+        mcp_kill_child(&mut child);
+        Ok((result, result_text, None))
+    }
+}
+
+/// P0-1 opt-in (`HZ_EFFECT_HOST_KERNEL_EXTENDED=1`): `mcp.invoke` OwnerLog
+/// settlement. Without `spec.command`, metadata-admit only (**983**). With
+/// `spec.command`, reduced live stdio initialize+tools/call under the sandbox
+/// root (**986**) — never claims shell-net `enforced`.
 fn execute_mcp_invoke(
     params: &Value,
     ledger: &mut HermeticEffectLedger,
@@ -3926,14 +4530,234 @@ fn execute_mcp_invoke(
         .ok_or_else(|| {
             "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke requires non-empty dispatch.spec.serverId".to_string()
         })?;
-    let tool_name = spec
-        .get("toolName")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .ok_or_else(|| {
-            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke requires non-empty dispatch.spec.toolName".to_string()
-        })?;
+    let list_only = spec
+        .get("listOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tool_name = if list_only {
+        spec.get("toolName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("*list*")
+    } else {
+        spec.get("toolName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke requires non-empty dispatch.spec.toolName".to_string()
+            })?
+    };
     let args = spec.get("args").cloned().unwrap_or_else(|| json!({}));
+    let command = mcp_command_from_spec(spec)?;
+    let extra_env = mcp_env_from_spec(spec)?;
+    let persist = spec.get("persist").and_then(Value::as_bool).unwrap_or(false);
+    let disconnect = spec
+        .get("disconnect")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if disconnect {
+        let dropped = mcp_session_drop(server_id);
+        let phases = ledger.record_hermetic(effect_id);
+        let verdict = reconcile(
+            &phases,
+            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+            Some(true),
+            None,
+            None,
+        );
+        return Ok(json!({
+            "verdict": verdict.as_str(),
+            "effectId": effect_id,
+            "phases": ["allow", "execute", "observe"],
+            "kind": "mcp.invoke",
+            "admission": "stdio-disconnected",
+            "serverId": server_id,
+            "toolName": tool_name,
+            "disconnected": dropped,
+            "resultDigestStable": true,
+        }));
+    }
+
+    // Reuse a persisted session when present (**996**). Command optional on reuse.
+    {
+        let mut map = match MCP_PERSISTENT_SESSIONS.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if let Some(mut session) = map.remove(server_id) {
+            let mut reuse = true;
+            if let Some(argv) = command.as_ref() {
+                let sandbox_root = string_param(params, "sandboxRoot")?;
+                let root = Path::new(&sandbox_root);
+                let resolved_root = crate::guard::lexical_resolve(root).ok_or_else(|| {
+                    mcp_kill_child(&mut session.child);
+                    "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke sandboxRoot could not be resolved"
+                        .to_string()
+                })?;
+                let resolved_cwd = match mcp_cwd_from_spec(spec, root, &resolved_root) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        mcp_kill_child(&mut session.child);
+                        return Err(e);
+                    }
+                };
+                let key = mcp_argv_session_key(argv, &resolved_cwd);
+                if key != session.argv_key {
+                    mcp_kill_child(&mut session.child);
+                    reuse = false;
+                }
+            }
+            if reuse {
+                match mcp_session_rpc(
+                    &mut session,
+                    tool_name,
+                    &args,
+                    shell_exec_timeout(),
+                    list_only,
+                ) {
+                    Ok((result_json, result_text)) => {
+                        map.insert(server_id.to_string(), session);
+                        let digest =
+                            crate::canon::hex_encode(&Sha256::digest(result_text.as_bytes()));
+                        let phases = ledger.record_hermetic(effect_id);
+                        let verdict = reconcile(
+                            &phases,
+                            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+                            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+                            Some(true),
+                            None,
+                            None,
+                        );
+                        let admission = if list_only {
+                            "stdio-listed"
+                        } else {
+                            "stdio-executed"
+                        };
+                        return Ok(json!({
+                            "verdict": verdict.as_str(),
+                            "effectId": effect_id,
+                            "phases": ["allow", "execute", "observe"],
+                            "kind": "mcp.invoke",
+                            "admission": admission,
+                            "serverId": server_id,
+                            "toolName": tool_name,
+                            "listOnly": list_only,
+                            "persisted": true,
+                            "reused": true,
+                            "result": result_json,
+                            "resultDigest": digest,
+                            "resultDigestStable": true,
+                        }));
+                    }
+                    Err(e) => {
+                        mcp_kill_child(&mut session.child);
+                        return Err(e);
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(argv) = command {
+        let sandbox_root = string_param(params, "sandboxRoot")?;
+        let root = Path::new(&sandbox_root);
+        let resolved_root = crate::guard::lexical_resolve(root).ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke sandboxRoot could not be resolved"
+                .to_string()
+        })?;
+        let resolved_cwd = mcp_cwd_from_spec(spec, root, &resolved_root)?;
+        if argv[0].contains('\0') {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke command program must not contain NUL"
+                    .to_string(),
+            );
+        }
+        let side_effect = crate::effect_evidence::classify_shell_argv_side_effect(&argv);
+        if matches!(
+            side_effect,
+            crate::effect_evidence::ShellSideEffectClass::LikelyNet
+        ) {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke refuses unobserved {} command before spawn (never shell-net enforced)",
+                crate::effect_evidence::shell_side_effect_class_label(side_effect)
+            ));
+        }
+        // Prefer hz-sandbox-exec wrap when the program is under the sandbox or
+        // Landlock system prefixes (/usr,/bin,…). User-local interpreters
+        // (e.g. ~/.bun/bin/bun) cannot exec under those grants — run
+        // unconfined with stream observation only (never shell-net enforced).
+        let program_path = Path::new(&argv[0]);
+        let wrap_ok = hook_exec_sandbox_wrap_available()
+            && mcp_program_landlock_executable(program_path, &resolved_root);
+        let (spawn_argv, sandbox_wrapped, sandbox_env_root) = if wrap_ok {
+            let binary = crate::sandbox::resolve_sandbox_exec_binary().ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: mcp.invoke sandbox wrap resolved then vanished"
+                    .to_string()
+            })?;
+            let mut wrapped = Vec::with_capacity(argv.len() + 1);
+            wrapped.push(binary.to_string_lossy().into_owned());
+            wrapped.push("--".to_string());
+            wrapped.extend(argv.iter().cloned());
+            (wrapped, true, Some(resolved_root.as_path()))
+        } else {
+            (argv.clone(), false, None)
+        };
+        // Replace any prior session for this server before a fresh spawn.
+        let _ = mcp_session_drop(server_id);
+        let (result_json, result_text, maybe_session) = mcp_stdio_tools_call(
+            &spawn_argv,
+            &resolved_cwd,
+            tool_name,
+            &args,
+            shell_exec_timeout(),
+            sandbox_env_root,
+            &extra_env,
+            list_only,
+            persist,
+        )?;
+        let kept = maybe_session.is_some();
+        if let Some(session) = maybe_session {
+            let mut map = match MCP_PERSISTENT_SESSIONS.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            map.insert(server_id.to_string(), session);
+        }
+        let digest = crate::canon::hex_encode(&Sha256::digest(result_text.as_bytes()));
+        let phases = ledger.record_hermetic(effect_id);
+        let verdict = reconcile(
+            &phases,
+            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+            Some(true),
+            None,
+            None,
+        );
+        let admission = if list_only {
+            "stdio-listed"
+        } else {
+            "stdio-executed"
+        };
+        return Ok(json!({
+            "verdict": verdict.as_str(),
+            "effectId": effect_id,
+            "phases": ["allow", "execute", "observe"],
+            "kind": "mcp.invoke",
+            "admission": admission,
+            "serverId": server_id,
+            "toolName": tool_name,
+            "listOnly": list_only,
+            "persisted": kept,
+            "reused": false,
+            "result": result_json,
+            "resultDigest": digest,
+            "resultDigestStable": true,
+            "sandboxExecWrapped": sandbox_wrapped,
+        }));
+    }
+
     let canonical = crate::canon::canonical_json(&json!({
         "kind": "mcp.invoke",
         "serverId": server_id,
@@ -3963,9 +4787,35 @@ fn execute_mcp_invoke(
     }))
 }
 
+/// Max stdin bytes for `hook.exec` (hooks.json JSON-line protocol; **984**).
+const HOOK_EXEC_STDIN_MAX: usize = 64 * 1024;
+
+/// Optional UTF-8 stdin from `dispatch.spec.stdin` (**984**).
+fn hook_stdin_from_spec(params: &Value) -> Result<Option<Vec<u8>>, String> {
+    let spec = dispatch_spec(params)?;
+    let Some(raw) = spec.get("stdin") else {
+        return Ok(None);
+    };
+    let Some(text) = raw.as_str() else {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute hook.exec stdin must be a UTF-8 string"
+                .to_string(),
+        );
+    };
+    if text.len() > HOOK_EXEC_STDIN_MAX {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute hook.exec stdin exceeds {HOOK_EXEC_STDIN_MAX} bytes"
+        ));
+    }
+    Ok(Some(text.as_bytes().to_vec()))
+}
+
 /// P0-1 opt-in (`HZ_EFFECT_HOST_KERNEL_EXTENDED=1`): sandboxed `hook.exec`
 /// routed through `shell_exec_spawn` (`hz-sandbox-exec`) + `run_hardened_process`
-/// with independent stream double-observation.
+/// with independent stream double-observation. Optional `spec.stdin` feeds the
+/// hooks.json JSON-line protocol (**984**). Likely-net argv still refused;
+/// ArbitraryFs/Unknown are allowed under sandbox (stream observation only —
+/// never claims FS postimages or shell-net `enforced`).
 fn execute_hook_exec(
     params: &Value,
     ledger: &mut HermeticEffectLedger,
@@ -3975,6 +4825,7 @@ fn execute_hook_exec(
     let spec_obj = dispatch_spec(params)?;
     let argv = shell_argv_from_spec(params)?;
     let cwd_raw = shell_cwd_from_spec(params)?;
+    let stdin_bytes = hook_stdin_from_spec(params)?;
     let root = Path::new(&sandbox_root);
     let resolved_cwd = match cwd_raw {
         None => crate::guard::lexical_resolve(root).ok_or_else(|| {
@@ -4002,19 +4853,21 @@ fn execute_hook_exec(
         );
     }
     let side_effect = crate::effect_evidence::classify_shell_argv_side_effect(&argv);
+    // Hooks are Guard-admitted spawn actions under hz-sandbox-exec. Stream-only
+    // and sandboxed ArbitraryFs/Unknown (bash/node/path scripts) are admitted;
+    // LikelyNet still refused — never shell-net enforced (**984**).
     if matches!(
         side_effect,
-        crate::effect_evidence::ShellSideEffectClass::ArbitraryFs
-            | crate::effect_evidence::ShellSideEffectClass::LikelyNet
-            | crate::effect_evidence::ShellSideEffectClass::Unknown
+        crate::effect_evidence::ShellSideEffectClass::LikelyNet
     ) {
         return Err(format!(
             "HZ_PRECONDITION_FAILED: effect.execute hook.exec refuses unobserved {} argv before spawn (never shell-net enforced)",
             crate::effect_evidence::shell_side_effect_class_label(side_effect)
         ));
     }
-    let (spawn_spec, sandbox_wrapped, sandbox_wrap_reason, sandbox_exec_path) =
+    let (mut spawn_spec, sandbox_wrapped, sandbox_wrap_reason, sandbox_exec_path) =
         shell_exec_spawn(&argv, root, &resolved_cwd)?;
+    spawn_spec.stdin = stdin_bytes;
     let proc_out = run_hardened_process(
         &spawn_spec,
         shell_exec_timeout(),
@@ -5707,6 +6560,7 @@ mod process_hardening_tests {
                         args: vec!["-c".to_string(), format!("printf 'worker-{idx}'")],
                         cwd,
                         env: vec![("PATH".to_string(), shell_exec_path())],
+                        stdin: None,
                     };
                     let out = run_hardened_process(
                         &spec,
@@ -5792,6 +6646,7 @@ mod process_hardening_tests {
             ],
             cwd: std::env::temp_dir(),
             env: vec![("PATH".to_string(), shell_exec_path())],
+            stdin: None,
         };
         let started = Instant::now();
         let out = run_hardened_process(
@@ -5833,6 +6688,7 @@ mod process_hardening_tests {
             ],
             cwd: std::env::temp_dir(),
             env: windows_test_env(),
+            stdin: None,
         };
         let (mut spawned, _stdout, _stderr) =
             win_proc::spawn_in_job(&spec).expect("spawn_in_job must succeed");
@@ -5876,6 +6732,7 @@ mod process_hardening_tests {
             ],
             cwd: std::env::temp_dir(),
             env: windows_test_env(),
+            stdin: None,
         };
         let out = run_hardened_process(
             &spec,
@@ -5939,6 +6796,33 @@ mod wave_c_track_c1_tests {
                 None => std::env::remove_var(self.key),
             }
         }
+    }
+
+    fn which_bun_for_tests() -> String {
+        if let Ok(p) = std::env::var("BUN_BIN") {
+            if !p.is_empty() && Path::new(&p).is_file() {
+                return p;
+            }
+        }
+        for candidate in [
+            "/home/sarvesh/.bun/bin/bun",
+            "/usr/local/bin/bun",
+            "/usr/bin/bun",
+        ] {
+            if Path::new(candidate).is_file() {
+                return candidate.to_string();
+            }
+        }
+        // Fall back to PATH lookup.
+        if let Ok(output) = Command::new("sh").args(["-c", "command -v bun"]).output() {
+            if output.status.success() {
+                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                if !path.is_empty() {
+                    return path;
+                }
+            }
+        }
+        panic!("bun not found for mcp-echo-server fixture test (set BUN_BIN)");
     }
 
     #[test]
@@ -6096,6 +6980,265 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    fn kernel_extended_mcp_invoke_stdio_executes_echo_fixture() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+
+        let bun = which_bun_for_tests();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-echo-server.ts");
+        assert!(
+            fixture.is_file(),
+            "mcp-echo-server fixture missing: {}",
+            fixture.display()
+        );
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-stdio-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let out = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-stdio",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "echo",
+                        "toolName": "echo",
+                        "args": { "text": "kernel-live-ok" },
+                        "command": [bun, fixture.to_string_lossy().into_owned()]
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("opt-in mcp.invoke stdio execute must succeed");
+
+        assert_eq!(out["verdict"], json!("settled"));
+        assert_eq!(out["admission"], json!("stdio-executed"));
+        assert_eq!(out["toolName"], json!("echo"));
+        let result_text = out["result"].to_string();
+        assert!(
+            result_text.contains("kernel-live-ok"),
+            "stdio result must echo text: {out}"
+        );
+        assert_eq!(
+            out["resultDigest"].as_str().map(|s| s.len()),
+            Some(64),
+            "resultDigest must be 64-char sha256 hex"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_mcp_invoke_stdio_forwards_env_and_cwd() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+
+        let bun = which_bun_for_tests();
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-env-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let nested = sandbox.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let server = nested.join("mcp-env-echo-server.js");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-env-echo-server.js");
+        assert!(
+            fixture.is_file(),
+            "mcp-env-echo-server fixture missing: {}",
+            fixture.display()
+        );
+        std::fs::copy(&fixture, &server).unwrap();
+
+        let mut ledger = HermeticEffectLedger::default();
+        let out = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-env",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "env",
+                        "toolName": "ping",
+                        "args": {},
+                        "command": [bun, server.to_string_lossy().into_owned()],
+                        "cwd": "nested",
+                        "env": { "HZ_MCP_MARK": "mark-ok" }
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("mcp.invoke with env+cwd must succeed");
+
+        assert_eq!(out["verdict"], json!("settled"));
+        assert_eq!(out["admission"], json!("stdio-executed"));
+        let result_text = out["result"].to_string();
+        assert!(
+            result_text.contains("mark-ok"),
+            "env must reach child: {out}"
+        );
+        assert!(
+            result_text.contains("nested")
+                || result_text.contains(&nested.to_string_lossy().replace('\\', "\\\\")),
+            "cwd must be nested sandbox path: {out}"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_mcp_invoke_stdio_lists_tools() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+
+        let bun = which_bun_for_tests();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-echo-server.ts");
+        assert!(fixture.is_file(), "mcp-echo-server fixture missing");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-list-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let out = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-list",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "echo",
+                        "listOnly": true,
+                        "command": [bun, fixture.to_string_lossy().into_owned()]
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("opt-in mcp.invoke listOnly must succeed");
+
+        assert_eq!(out["verdict"], json!("settled"));
+        assert_eq!(out["admission"], json!("stdio-listed"));
+        assert_eq!(out["listOnly"], json!(true));
+        let tools = out["result"]["tools"]
+            .as_array()
+            .expect("tools/list result.tools array");
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str))
+            .collect();
+        assert!(
+            names.contains(&"echo"),
+            "listed tools must include echo: {out}"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_mcp_invoke_persist_reuses_session() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let _ = mcp_session_drop("echo-persist");
+
+        let bun = which_bun_for_tests();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-echo-server.ts");
+        assert!(fixture.is_file(), "mcp-echo-server fixture missing");
+        let command = json!([bun, fixture.to_string_lossy().into_owned()]);
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-persist-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let listed = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-persist-list",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "echo-persist",
+                        "listOnly": true,
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("persist listOnly must succeed");
+        assert_eq!(listed["admission"], json!("stdio-listed"));
+        assert_eq!(listed["persisted"], json!(true));
+        assert_eq!(listed["reused"], json!(false));
+
+        let called = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-persist-call",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "echo-persist",
+                        "toolName": "echo",
+                        "args": { "text": "persist-ok" },
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("reused tools/call must succeed");
+        assert_eq!(called["admission"], json!("stdio-executed"));
+        assert_eq!(called["reused"], json!(true));
+        assert_eq!(called["persisted"], json!(true));
+        let result_text = called["result"].to_string();
+        assert!(
+            result_text.contains("persist-ok"),
+            "reused call must echo text: {called}"
+        );
+
+        let gone = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-persist-disconnect",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "echo-persist",
+                        "toolName": "*disconnect*",
+                        "disconnect": true
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("disconnect must succeed");
+        assert_eq!(gone["admission"], json!("stdio-disconnected"));
+        assert_eq!(gone["disconnected"], json!(true));
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
     fn kernel_extended_admits_hook_exec_sandboxed() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -6134,6 +7277,97 @@ mod wave_c_track_c1_tests {
         assert!(
             out["stdout"].as_str().unwrap_or("").contains("hook-ok"),
             "stdout must contain hook-ok: {out}"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_hook_exec_feeds_stdin_json_line() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-hook-stdin-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        // cat echoes stdin — proves JSON-line payload reaches the child (**984**).
+        let out = execute_params(
+            &json!({
+                "effectId": "eff-c1-hook-stdin",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "hook.exec",
+                    "spec": {
+                        "point": "preTool",
+                        "index": 0,
+                        "argv": ["cat"],
+                        "stdin": "{\"decision\":\"allow\"}\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("opt-in hook.exec with stdin must succeed");
+
+        assert_eq!(out["verdict"], json!("settled"));
+        assert_eq!(out["exitCode"], json!(0));
+        assert!(
+            out["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("\"decision\":\"allow\""),
+            "stdout must echo stdin JSON: {out}"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_hook_exec_allows_sandboxed_bash_argv() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-hook-bash-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        // bash is ArbitraryFs under shell.exec classification; hook.exec admits
+        // it under sandbox with stream observation only (**984**).
+        let out = execute_params(
+            &json!({
+                "effectId": "eff-c1-hook-bash",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "hook.exec",
+                    "spec": {
+                        "point": "preTool",
+                        "index": 0,
+                        "argv": ["bash", "-c", "printf '%s\\n' '{\"decision\":\"allow\"}'"],
+                        "stdin": "{\"event\":\"tool.pre\"}\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("sandboxed bash hook.exec must succeed");
+
+        assert_eq!(out["verdict"], json!("settled"));
+        assert_eq!(out["exitCode"], json!(0));
+        assert!(
+            out["stdout"]
+                .as_str()
+                .unwrap_or("")
+                .contains("\"decision\":\"allow\""),
+            "stdout must contain allow decision: {out}"
         );
 
         let _ = std::fs::remove_dir_all(&sandbox);

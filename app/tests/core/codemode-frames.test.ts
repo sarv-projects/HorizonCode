@@ -431,10 +431,13 @@ describe("code_mode frame boundary", () => {
       {
         code: [
           "const hex = (s) => /^[0-9a-f]{64}$/.test(s);",
+          // Host agents may inject unrelated 64-hex secrets (e.g. CURSOR_ASKPASS_SECRET);
+          // only frame/codemode-shaped names are in scope for this leak check.
+          "const frameish = Object.entries(process.env).filter(([k]) => /FRAME|CODEMODE/i.test(k));",
           "return {",
           `  envKey: process.env.${FRAME_KEY_ENV} === undefined ? "gone" : "present",`,
           "  frameKeyNames: Object.keys(process.env).filter((k) => /FRAME_KEY/i.test(k)),",
-          "  hexInEnv: Object.values(process.env).some(hex),",
+          "  hexInFrameishEnv: frameish.some(([, v]) => hex(v)),",
           "  hexInArgv: process.argv.some(hex),",
           "};",
         ].join("\n"),
@@ -446,7 +449,7 @@ describe("code_mode frame boundary", () => {
     const resultJson = sections(result.output).result;
     expect(resultJson).toContain('"envKey":"gone"');
     expect(resultJson).toContain('"frameKeyNames":[]');
-    expect(resultJson).toContain('"hexInEnv":false');
+    expect(resultJson).toContain('"hexInFrameishEnv":false');
     expect(resultJson).toContain('"hexInArgv":false');
     // ...and the parent never puts the key on itself, so no scrub-based spawn
     // downstream can inherit it either.

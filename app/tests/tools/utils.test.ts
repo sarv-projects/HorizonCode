@@ -64,6 +64,28 @@ describe("scrubEnv", () => {
       }
     }
   });
+
+  test("strips the whole GIT_CONFIG_* injection family (not only KEY_*)", () => {
+    const keys = ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG"];
+    const saved: Record<string, string | undefined> = {};
+    for (const k of keys) saved[k] = process.env[k];
+    process.env.GIT_CONFIG_COUNT = "1";
+    process.env.GIT_CONFIG_KEY_0 = "core.quotePath";
+    process.env.GIT_CONFIG_VALUE_0 = "false";
+    process.env.GIT_CONFIG_PARAMETERS = "'core.pager=cat'";
+    process.env.GIT_CONFIG = "/tmp/hostile.gitconfig";
+    try {
+      const env = scrubEnv();
+      for (const k of keys) expect(env[k]).toBeUndefined();
+      // Taming default still lands; NOSYSTEM is a caller add-on, not scrubbed.
+      expect(env.GIT_PAGER).toBe("cat");
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
+    }
+  });
 });
 
 describe("isBinary", () => {

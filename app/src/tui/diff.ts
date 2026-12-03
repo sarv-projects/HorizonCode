@@ -394,10 +394,24 @@ export function richDiffLines(diff: string, opts: RichDiffOptions = {}): string[
 
 /** The capped view: at most `cap` rows then a dim `… N more lines` footer. */
 export function richDiff(diff: string, opts: RichDiffOptions = {}): string[] {
-  const all = richDiffLines(diff, opts);
-  if (opts.expandCap === true) return all;
+  if (typeof diff !== "string" || diff.trim() === "") return [];
+  if (opts.expandCap === true) return richDiffLines(diff, opts);
   const cap = opts.cap ?? RICH_DIFF_LINE_CAP;
-  if (all.length <= cap) return all;
+  const plan = createVirtualDiffChunks(diff, { expandContext: opts.expandContext });
+  if (plan.totalRows === 0) return [];
   const u = opts.unicode !== false;
+  if (plan.virtualized) {
+    // Only materialize the visible leading chunk(s) instead of rendering 3,000+ rows.
+    const win = renderVirtualDiffWindow(plan, {
+      ...opts,
+      scrollTop: 0,
+      viewportHeight: Math.max(1, cap),
+      overscan: 0,
+    });
+    if (plan.totalRows <= cap) return win.lines.slice(0, cap);
+    return [...win.lines.slice(0, cap), "  " + dim(`${u ? "\u2026" : "..."} ${plan.totalRows - cap} more lines`)];
+  }
+  const all = richDiffLines(diff, opts);
+  if (all.length <= cap) return all;
   return [...all.slice(0, cap), "  " + dim(`${u ? "\u2026" : "..."} ${all.length - cap} more lines`)];
 }

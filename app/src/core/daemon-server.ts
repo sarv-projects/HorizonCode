@@ -1,0 +1,507 @@
+/**
+ * daemon-server.ts — Unified Multi-Client HTTP/WS Agent Daemon (Waves 29 & 32)
+ *
+ * Adapted from OpenCode's `packages/server/src/routes.ts` & `handlers/*` and
+ * Codex's `app-server-daemon`:
+ *   - Loopback-only (`127.0.0.1`) HTTP + WebSocket server with constant-time Bearer auth.
+ *   - Full multi-client surface: `/health`, `/config`, `/models`, `/sessions` (CRUD + rename),
+ *     `/sessions/:id/messages`, `/vcs/status`, `/fs/list`, `/fs/read` (strict workspace containment
+ *     + `.env` refusal), `/mcp`, `/skills`, `/usage`, `/worktrees`, `/permissions`, and `/ws`.
+ */
+
+import { spawnSync } from "node:child_process";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { CURATED_MODELS } from "../tui/interactive-model-picker";
+import { readGitBranch } from "../tui/live";
+import { currentAgentProfile } from "../tui/agent-config-modals";
+import { currentReasoningEffort } from "../tui/variant-picker";
+
+export interface DaemonMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant" | "system";
+  readonly text: string;
+  readonly createdAt: string;
+}
+
+export interface DaemonSession {
+  readonly id: string;
+  title: string;
+  workspace: string;
+  readonly createdAt: string;
+  readonly messages: DaemonMessage[];
+}
+
+export interface DaemonMcpServer {
+  name: string;
+  transport: string;
+  enabled: boolean;
+}
+
+export interface DaemonPermissionRequest {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly action: string;
+  readonly resource: string;
+  status: "pending" | "allow" | "deny";
+  readonly createdAt: string;
+}
+
+export interface DaemonServerOptions {
+  /** Port to listen on (0 picks an ephemeral free port). */
+  port?: number;
+  /** Hostname (defaults to 127.0.0.1; loopback-only by default). */
+  host?: string;
+  /** Optional explicit bearer token; generated randomly (64-hex) when omitted. */
+  token?: string;
+  /** Version string advertised on `/health`. */
+  version?: string;
+  /** Default workspace path for newly created sessions and `/fs` / `/vcs` routes. */
+  workspace?: string;
+  /** Optional initial MCP server list. */
+  mcpServers?: readonly DaemonMcpServer[];
+  /** Optional handler to run a real model turn when a user posts a message. */
+  onSend?: (session: DaemonSession, text: string) => Promise<string>;
+}
+
+export interface DaemonServerHandle {
+  readonly url: string;
+  readonly wsUrl: string;
+  readonly port: number;
+  readonly token: string;
+  enqueuePermission(req: { sessionId: string; action: string; resource: string }): DaemonPermissionRequest;
+  broadcast(event: Record<string, unknown>, sessionId?: string): void;
+  stop(): void;
+}
+
+interface WsClientData {
+  sessionId?: string;
+}
+
+const FS_SKIP_DIRS = new Set([".git", "node_modules", ".hz", ".hzcode"]);
+const FS_MAX_READ_BYTES = 256 * 1024;
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8" },
+  });
+}
+
+function resolveContainedPath(workspaceRoot: string, rel: string): string | null {
+  const root = path.resolve(workspaceRoot);
+  const target = path.resolve(root, rel || ".");
+  if (target !== root && !target.startsWith(root + path.sep)) return null;
+  const base = path.basename(target).toLowerCase();
+  // Never expose workspace .env files over HTTP
+  if (base === ".env" || base.startsWith(".env.")) return null;
+  return target;
+}
+
+function listWorkspaceSkills(workspaceRoot: string): Array<{ name: string; path: string }> {
+  const out: Array<{ name: string; path: string }> = [];
+  for (const dirRel of [".hz/skills", "skills"]) {
+    const dir = path.join(workspaceRoot, dirRel);
+    if (!fs.existsSync(dir)) continue;
+    try {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) {
+          const skillMd = path.join(dir, entry.name, "SKILL.md");
+          if (fs.existsSync(skillMd)) {
+            out.push({ name: entry.name, path: path.relative(workspaceRoot, skillMd).replace(/\\/g, "/") });
+          }
+        } else if (entry.name.endsWith(".md")) {
+          out.push({
+            name: entry.name.replace(/\.md$/i, ""),
+            path: path.relative(workspaceRoot, path.join(dir, entry.name)).replace(/\\/g, "/"),
+          });
+        }
+      }
+    } catch {
+      /* unreadable skills dir */
+    }
+  }
+  return out;
+}
+
+export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerHandle {
+  const host = opts.host ?? "127.0.0.1";
+  const token = opts.token && opts.token.trim() !== "" ? opts.token.trim() : crypto.randomBytes(32).toString("hex");
+  const version = opts.version ?? "0.1.0";
+  const defaultWorkspace = path.resolve(opts.workspace ?? process.cwd());
+
+  const sessions = new Map<string, DaemonSession>();
+  const mcpServers = new Map<string, DaemonMcpServer>(
+    (opts.mcpServers ?? []).map((s) => [s.name, { ...s }]),
+  );
+  const permissions = new Map<string, DaemonPermissionRequest>();
+  const sockets = new Set<{ send(data: string): unknown; data?: WsClientData }>();
+  let totalMessages = 0;
+
+  const isAuthorized = (req: Request, url: URL): boolean => {
+    const hdr = req.headers.get("authorization") ?? "";
+    if (hdr.startsWith("Bearer ")) {
+      const presented = hdr.slice(7).trim();
+      if (timingSafeEqualStr(presented, token)) return true;
+    }
+    const qTok = url.searchParams.get("token");
+    if (typeof qTok === "string" && qTok !== "" && timingSafeEqualStr(qTok, token)) {
+      return true;
+    }
+    return false;
+  };
+
+  const broadcast = (event: Record<string, unknown>, sessionId?: string): void => {
+    const payload = JSON.stringify({ ...event, ...(sessionId ? { sessionId } : {}), ts: new Date().toISOString() });
+    for (const ws of sockets) {
+      if (sessionId && ws.data?.sessionId && ws.data.sessionId !== sessionId) continue;
+      try {
+        ws.send(payload);
+      } catch {
+        sockets.delete(ws);
+      }
+    }
+  };
+
+  const enqueuePermission = (input: { sessionId: string; action: string; resource: string }): DaemonPermissionRequest => {
+    const req: DaemonPermissionRequest = {
+      id: `perm_${crypto.randomBytes(6).toString("hex")}`,
+      sessionId: input.sessionId,
+      action: input.action,
+      resource: input.resource,
+      status: "pending",
+      createdAt: new Date().toISOString(),
+    };
+    permissions.set(req.id, req);
+    broadcast({ type: "permission.requested", permission: req }, input.sessionId);
+    return req;
+  };
+
+  const server = Bun.serve<WsClientData>({
+    hostname: host,
+    port: opts.port ?? 0,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      const pathname = url.pathname;
+
+      // Public liveness probe
+      if (req.method === "GET" && pathname === "/health") {
+        return jsonResponse({
+          ok: true,
+          mode: "daemon",
+          version,
+          sessionCount: sessions.size,
+        });
+      }
+
+      if (!isAuthorized(req, url)) {
+        return jsonResponse({ error: "unauthorized" }, 401);
+      }
+
+      // WebSocket upgrade for live multi-client event stream
+      if (pathname === "/ws") {
+        const sessionId = url.searchParams.get("sessionId") ?? undefined;
+        if (srv.upgrade(req, { data: { sessionId } })) {
+          return undefined as unknown as Response;
+        }
+        return jsonResponse({ error: "websocket upgrade failed" }, 400);
+      }
+
+      // GET /config
+      if (req.method === "GET" && pathname === "/config") {
+        return jsonResponse({
+          version,
+          workspace: defaultWorkspace,
+          agentProfile: currentAgentProfile(),
+          effort: currentReasoningEffort(),
+          sessionCount: sessions.size,
+          mcpCount: mcpServers.size,
+        });
+      }
+
+      // GET /models
+      if (req.method === "GET" && pathname === "/models") {
+        return jsonResponse({
+          models: CURATED_MODELS.map((m) => ({
+            id: m.id,
+            name: m.name,
+            provider: m.provider,
+            providerName: m.providerName,
+            supportsThinking: Boolean(m.supportsThinking),
+          })),
+        });
+      }
+
+      // GET /vcs/status
+      if (req.method === "GET" && pathname === "/vcs/status") {
+        const branch = readGitBranch(defaultWorkspace) ?? null;
+        const res = spawnSync("git", ["status", "--porcelain"], {
+          cwd: defaultWorkspace,
+          encoding: "utf8",
+          timeout: 3000,
+        });
+        const files =
+          res.status === 0
+            ? String(res.stdout ?? "")
+                .split(/\r?\n/)
+                .filter((l) => l.trim() !== "")
+                .slice(0, 200)
+            : [];
+        return jsonResponse({ branch, dirty: files.length > 0, files });
+      }
+
+      // GET /worktrees
+      if (req.method === "GET" && pathname === "/worktrees") {
+        const res = spawnSync("git", ["worktree", "list", "--porcelain"], {
+          cwd: defaultWorkspace,
+          encoding: "utf8",
+          timeout: 3000,
+        });
+        const worktrees: Array<{ path: string; branch?: string }> = [];
+        if (res.status === 0) {
+          let cur: { path: string; branch?: string } | undefined;
+          for (const line of String(res.stdout ?? "").split(/\r?\n/)) {
+            if (line.startsWith("worktree ")) {
+              if (cur) worktrees.push(cur);
+              cur = { path: line.slice(9).trim() };
+            } else if (line.startsWith("branch ") && cur) {
+              cur.branch = line.slice(7).trim().replace(/^refs\/heads\//, "");
+            }
+          }
+          if (cur) worktrees.push(cur);
+        }
+        return jsonResponse({ worktrees });
+      }
+
+      // GET /fs/list?path=<rel>
+      if (req.method === "GET" && pathname === "/fs/list") {
+        const rel = url.searchParams.get("path") ?? ".";
+        const target = resolveContainedPath(defaultWorkspace, rel);
+        if (!target) return jsonResponse({ error: "path outside workspace or restricted" }, 403);
+        try {
+          const entries = fs
+            .readdirSync(target, { withFileTypes: true })
+            .filter((e) => !(e.isDirectory() && FS_SKIP_DIRS.has(e.name)) && !e.name.startsWith(".env"))
+            .slice(0, 200)
+            .map((e) => ({ name: e.name, type: e.isDirectory() ? "dir" : "file" }));
+          return jsonResponse({ path: rel, entries });
+        } catch {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+      }
+
+      // GET /fs/read?path=<rel>
+      if (req.method === "GET" && pathname === "/fs/read") {
+        const rel = url.searchParams.get("path") ?? "";
+        if (rel.trim() === "") return jsonResponse({ error: "path is required" }, 400);
+        const target = resolveContainedPath(defaultWorkspace, rel);
+        if (!target) return jsonResponse({ error: "path outside workspace or restricted" }, 403);
+        try {
+          const stat = fs.statSync(target);
+          if (!stat.isFile()) return jsonResponse({ error: "not a file" }, 400);
+          if (stat.size > FS_MAX_READ_BYTES) return jsonResponse({ error: "file exceeds 256 KiB cap" }, 413);
+          const content = fs.readFileSync(target, "utf8");
+          return jsonResponse({ path: rel, size: stat.size, content });
+        } catch {
+          return jsonResponse({ error: "not found" }, 404);
+        }
+      }
+
+      // GET /mcp & POST /mcp/:name/toggle
+      if (req.method === "GET" && pathname === "/mcp") {
+        return jsonResponse({ servers: Array.from(mcpServers.values()) });
+      }
+      const mcpToggleMatch = /^\/mcp\/([^/]+)\/toggle$/.exec(pathname);
+      if (req.method === "POST" && mcpToggleMatch) {
+        const name = decodeURIComponent(mcpToggleMatch[1]!);
+        const srvObj = mcpServers.get(name);
+        if (!srvObj) return jsonResponse({ error: "mcp server not found" }, 404);
+        srvObj.enabled = !srvObj.enabled;
+        broadcast({ type: "mcp.updated", server: srvObj });
+        return jsonResponse({ server: srvObj });
+      }
+
+      // GET /skills
+      if (req.method === "GET" && pathname === "/skills") {
+        return jsonResponse({ skills: listWorkspaceSkills(defaultWorkspace) });
+      }
+
+      // GET /usage
+      if (req.method === "GET" && pathname === "/usage") {
+        return jsonResponse({
+          sessionCount: sessions.size,
+          totalMessages,
+          pendingPermissions: Array.from(permissions.values()).filter((p) => p.status === "pending").length,
+        });
+      }
+
+      // GET /permissions & POST /permissions/:id/respond
+      if (req.method === "GET" && pathname === "/permissions") {
+        return jsonResponse({ permissions: Array.from(permissions.values()) });
+      }
+      const permMatch = /^\/permissions\/([^/]+)\/respond$/.exec(pathname);
+      if (req.method === "POST" && permMatch) {
+        const id = decodeURIComponent(permMatch[1]!);
+        const entry = permissions.get(id);
+        if (!entry) return jsonResponse({ error: "permission request not found" }, 404);
+        let body: { decision?: string } = {};
+        try {
+          body = (await req.json()) as { decision?: string };
+        } catch {
+          return jsonResponse({ error: "invalid json" }, 400);
+        }
+        if (body.decision !== "allow" && body.decision !== "deny") {
+          return jsonResponse({ error: "decision must be 'allow' or 'deny'" }, 400);
+        }
+        entry.status = body.decision;
+        broadcast({ type: "permission.resolved", permission: entry }, entry.sessionId);
+        return jsonResponse({ permission: entry });
+      }
+
+      // GET /sessions
+      if (req.method === "GET" && pathname === "/sessions") {
+        const list = Array.from(sessions.values()).map((s) => ({
+          id: s.id,
+          title: s.title,
+          workspace: s.workspace,
+          createdAt: s.createdAt,
+          messageCount: s.messages.length,
+        }));
+        return jsonResponse({ sessions: list });
+      }
+
+      // POST /sessions
+      if (req.method === "POST" && pathname === "/sessions") {
+        let body: { title?: string; workspace?: string } = {};
+        try {
+          body = (await req.json()) as { title?: string; workspace?: string };
+        } catch {
+          /* empty body is fine */
+        }
+        const id = `sess_${crypto.randomBytes(6).toString("hex")}`;
+        const session: DaemonSession = {
+          id,
+          title: (body.title ?? "Untitled session").trim().slice(0, 120) || "Untitled session",
+          workspace: body.workspace?.trim() || defaultWorkspace,
+          createdAt: new Date().toISOString(),
+          messages: [],
+        };
+        sessions.set(id, session);
+        broadcast({ type: "session.created", session: { id: session.id, title: session.title } }, id);
+        return jsonResponse({ session }, 201);
+      }
+
+      // /sessions/:id (GET, PATCH rename, DELETE) and /sessions/:id/messages (POST)
+      const sessMatch = /^\/sessions\/([^/]+)(\/messages)?$/.exec(pathname);
+      if (sessMatch) {
+        const id = decodeURIComponent(sessMatch[1]!);
+        const isMessages = sessMatch[2] === "/messages";
+        const session = sessions.get(id);
+        if (!session) return jsonResponse({ error: "session not found" }, 404);
+
+        if (!isMessages && req.method === "GET") {
+          return jsonResponse({ session });
+        }
+
+        if (!isMessages && req.method === "PATCH") {
+          let body: { title?: string } = {};
+          try {
+            body = (await req.json()) as { title?: string };
+          } catch {
+            return jsonResponse({ error: "invalid json" }, 400);
+          }
+          const nextTitle = (body.title ?? "").trim().slice(0, 120);
+          if (nextTitle === "") return jsonResponse({ error: "title is required" }, 400);
+          session.title = nextTitle;
+          broadcast({ type: "session.renamed", id, title: nextTitle }, id);
+          return jsonResponse({ session });
+        }
+
+        if (!isMessages && req.method === "DELETE") {
+          sessions.delete(id);
+          broadcast({ type: "session.deleted", id }, id);
+          return jsonResponse({ deleted: true, id });
+        }
+
+        if (isMessages && req.method === "POST") {
+          let body: { text?: string } = {};
+          try {
+            body = (await req.json()) as { text?: string };
+          } catch {
+            return jsonResponse({ error: "invalid json" }, 400);
+          }
+          const text = (body.text ?? "").trim();
+          if (text === "") return jsonResponse({ error: "text is required" }, 400);
+
+          const userMsg: DaemonMessage = {
+            id: `msg_${crypto.randomBytes(6).toString("hex")}`,
+            role: "user",
+            text,
+            createdAt: new Date().toISOString(),
+          };
+          session.messages.push(userMsg);
+          totalMessages += 1;
+          broadcast({ type: "message.created", message: userMsg }, id);
+
+          if (opts.onSend) {
+            const replyText = await opts.onSend(session, text);
+            const assistantMsg: DaemonMessage = {
+              id: `msg_${crypto.randomBytes(6).toString("hex")}`,
+              role: "assistant",
+              text: replyText,
+              createdAt: new Date().toISOString(),
+            };
+            session.messages.push(assistantMsg);
+            totalMessages += 1;
+            broadcast({ type: "message.created", message: assistantMsg }, id);
+            return jsonResponse({ userMessage: userMsg, assistantMessage: assistantMsg }, 201);
+          }
+          return jsonResponse({ userMessage: userMsg }, 201);
+        }
+      }
+
+      return jsonResponse({ error: "not found" }, 404);
+    },
+    websocket: {
+      open(ws) {
+        sockets.add(ws);
+        ws.send(JSON.stringify({ type: "daemon.connected", version, ts: new Date().toISOString() }));
+      },
+      message(ws, raw) {
+        try {
+          const parsed = JSON.parse(String(raw)) as { type?: string };
+          if (parsed.type === "ping") {
+            ws.send(JSON.stringify({ type: "pong", ts: new Date().toISOString() }));
+          }
+        } catch {
+          /* ignore malformed client ping */
+        }
+      },
+      close(ws) {
+        sockets.delete(ws);
+      },
+    },
+  });
+
+  const actualPort = server.port ?? opts.port ?? 0;
+  return {
+    url: `http://${host}:${actualPort}`,
+    wsUrl: `ws://${host}:${actualPort}/ws`,
+    port: actualPort,
+    token,
+    enqueuePermission,
+    broadcast,
+    stop() {
+      sockets.clear();
+      server.stop(true);
+    },
+  };
+}

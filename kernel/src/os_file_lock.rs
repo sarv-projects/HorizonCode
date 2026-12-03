@@ -7,6 +7,7 @@
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Held exclusive OS file lock. Dropping unlocks (process exit also releases).
 /// `Debug` is implemented manually because Windows OVERLAPPED is not Debug.
@@ -30,22 +31,52 @@ impl ExclusiveOsFileLock {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let file = open_lock_file(path)?;
-        Self::try_lock(file)
+        let file = open_lock_file(path).map_err(|_| ())?;
+        Self::try_lock(file).map_err(|_| ())
+    }
+
+    /// Open `path` (creating parent dirs) and acquire an exclusive OS file lock,
+    /// retrying until `max_wait` elapses. The lockfile is NEVER unlinked; on
+    /// drop or process exit/crash, the OS kernel releases the lock automatically
+    /// without any age-based stale-takeover race window.
+    pub fn acquire(path: &Path, max_wait: Duration) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create lock dir {}: {}", parent.display(), e))?;
+        }
+        let mut file = open_lock_file(path)
+            .map_err(|e| format!("cannot open lock {}: {}", path.display(), e))?;
+        let started = Instant::now();
+        let retry_delay = Duration::from_millis(5);
+        loop {
+            match Self::try_lock(file) {
+                Ok(lock) => {
+                    let _ = lock.write_pid(std::process::id());
+                    return Ok(lock);
+                }
+                Err(returned_file) => {
+                    if started.elapsed() >= max_wait {
+                        return Err(format!("timed out waiting for lock {}", path.display()));
+                    }
+                    file = returned_file;
+                    std::thread::sleep(retry_delay);
+                }
+            }
+        }
     }
 
     #[cfg(unix)]
-    fn try_lock(file: File) -> Result<Self, ()> {
+    fn try_lock(file: File) -> Result<Self, File> {
         use std::os::fd::AsRawFd;
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
-            return Err(());
+            return Err(file);
         }
         Ok(Self { file })
     }
 
     #[cfg(windows)]
-    fn try_lock(file: File) -> Result<Self, ()> {
+    fn try_lock(file: File) -> Result<Self, File> {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::HANDLE;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -65,14 +96,14 @@ impl ExclusiveOsFileLock {
             )
         };
         if ok == 0 {
-            return Err(());
+            return Err(file);
         }
         Ok(Self { file, overlapped })
     }
 
     #[cfg(not(any(unix, windows)))]
-    fn try_lock(_file: File) -> Result<Self, ()> {
-        Err(())
+    fn try_lock(file: File) -> Result<Self, File> {
+        Err(file)
     }
 
     pub fn file(&self) -> &File {
@@ -113,7 +144,7 @@ impl Drop for ExclusiveOsFileLock {
     }
 }
 
-fn open_lock_file(path: &Path) -> Result<File, ()> {
+fn open_lock_file(path: &Path) -> std::io::Result<File> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -122,7 +153,7 @@ fn open_lock_file(path: &Path) -> Result<File, ()> {
         opts.mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
-    opts.open(path).map_err(|_| ())
+    opts.open(path)
 }
 
 #[cfg(test)]

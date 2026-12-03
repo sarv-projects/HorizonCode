@@ -5,6 +5,7 @@
  */
 
 import { bufferFromLines, diffBuffers, encodeDiffRuns, type CellBuffer, type CellStyle } from "./cellbuffer";
+import { charWidth, visibleWidth } from "./style";
 
 export const FULLSCREEN_INPUT_PROMPT = "> ";
 
@@ -50,13 +51,63 @@ export function fullscreenLayoutRows(totalHeight: number): FullscreenLayoutRows 
   return { statusRow, transcriptStart, transcriptRows, inputRow };
 }
 
-/** Hard-wrap plain text into fixed-width rows (UTF-16 code units; wide glyphs residual). */
+/**
+ * Hard-wrap text into fixed-width rows by terminal display columns (wide CJK/emoji safe),
+ * preserving safe SGR (`\x1b[...m`) spans without ever splitting an escape sequence.
+ */
 export function wrapPlainLine(line: string, width: number): string[] {
   const w = Math.max(1, Math.floor(width));
   const text = String(line ?? "");
   if (text === "") return [""];
+  if (!text.includes("\u001b[")) {
+    const out: string[] = [];
+    let cur = "";
+    let col = 0;
+    for (const ch of text) {
+      const cw = charWidth(ch.codePointAt(0) ?? 0);
+      if (col + cw > w && cur !== "") {
+        out.push(cur);
+        cur = ch;
+        col = cw;
+      } else {
+        cur += ch;
+        col += cw;
+      }
+    }
+    if (cur !== "" || out.length === 0) out.push(cur);
+    return out;
+  }
   const out: string[] = [];
-  for (let i = 0; i < text.length; i += w) out.push(text.slice(i, i + w));
+  let cur = "";
+  let col = 0;
+  let activeSgr = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "\u001b" && text[i + 1] === "[") {
+      const m = /^\u001b\[([0-9;]*)m/.exec(text.slice(i));
+      if (m) {
+        const seq = m[0];
+        const params = m[1] ?? "";
+        cur += seq;
+        activeSgr = params === "" || params === "0" ? "" : activeSgr + seq;
+        i += seq.length;
+        continue;
+      }
+    }
+    const cp = text.codePointAt(i) ?? 0;
+    const ch = String.fromCodePoint(cp);
+    const cw = charWidth(cp);
+    if (col + cw > w && cur !== "") {
+      out.push(activeSgr ? cur + "\u001b[0m" : cur);
+      cur = activeSgr + ch;
+      col = cw;
+    } else {
+      cur += ch;
+      col += cw;
+    }
+    i += ch.length;
+  }
+  if (cur !== "" || out.length === 0) out.push(cur);
   return out;
 }
 
@@ -135,16 +186,16 @@ export function buildFullscreenFrame(opts: FullscreenFrameInput): CellBuffer {
 
   const inputLine = (prompt + opts.input).slice(0, w);
   const grid: string[] = new Array(h).fill("");
-  grid[layout.statusRow] = status.padEnd(w, " ").slice(0, w);
+  grid[layout.statusRow] = padRow(status, w);
   if (hasBanner) {
     grid[bannerRow] = padRow(opts.banner!.slice(0, w), w);
   }
   for (let i = 0; i < transcriptRows; i += 1) {
     const row = transcriptStart + i;
     const src = tail[i] ?? "";
-    grid[row] = src.padEnd(w, " ").slice(0, w);
+    grid[row] = padRow(src, w);
   }
-  grid[layout.inputRow] = inputLine.padEnd(w, " ").slice(0, w);
+  grid[layout.inputRow] = padRow(inputLine, w);
   const buf = bufferFromLines(grid, w, h);
   if (hasBanner) {
     applyFullRowStyle(buf, bannerRow, LATCH_BANNER_STYLE);
@@ -153,7 +204,11 @@ export function buildFullscreenFrame(opts: FullscreenFrameInput): CellBuffer {
 }
 
 function padRow(text: string, width: number): string {
-  return text.padEnd(width, " ").slice(0, width);
+  if (!text.includes("\u001b[")) {
+    return text.padEnd(width, " ").slice(0, width);
+  }
+  const vis = visibleWidth(text);
+  return vis < width ? text + " ".repeat(width - vis) : text;
 }
 
 function applyRowStyle(buf: CellBuffer, row: number, style: CellStyle): void {
@@ -264,7 +319,34 @@ export function encodeFullscreenConsecutiveFrameDiff(
   return encodeFullscreenFrameDiff(prevForDiff, next);
 }
 
-/** Cursor column for the input row (1-based terminal column). */
-export function inputCursorColumn(prompt: string, input: string): number {
-  return Math.max(1, prompt.length + input.length);
+/**
+ * Cursor column for the input row (1-based terminal column), measured in terminal
+ * display columns so wide CJK/emoji glyphs never drift the cursor.
+ * When `width` is provided, wraps/clamps within `[1, width]`.
+ */
+export function inputCursorColumn(prompt: string, input: string, width?: number): number {
+  const col = Math.max(1, visibleWidth(prompt) + visibleWidth(input) + 1);
+  if (typeof width === "number" && Number.isFinite(width) && width >= 1) {
+    const w = Math.floor(width);
+    return Math.min(w, col);
+  }
+  return col;
+}
+
+/**
+ * Compute 1-based `{ row, col }` cursor coordinates for an input line starting
+ * at 0-based `baseRow` on a `width`-column terminal, accounting for CJK/emoji
+ * display widths and line wrapping.
+ */
+export function inputCursorPosition(
+  prompt: string,
+  input: string,
+  width: number,
+  baseRow: number,
+): { row: number; col: number } {
+  const w = Math.max(1, Math.floor(width));
+  const totalCols = visibleWidth(prompt) + visibleWidth(input);
+  const rowOffset = Math.floor(totalCols / w);
+  const col = (totalCols % w) + 1;
+  return { row: Math.max(1, Math.floor(baseRow) + 1 + rowOffset), col };
 }

@@ -122,8 +122,9 @@ describe.skipIf(!hasRustKernel)("KernelClient (trusted, Rust kernel)", () => {
     const onDisk = readJsonl<EventEnvelope>(eventFilePath(stateDir, STREAM));
     expect(onDisk).toEqual(appended);
     assertEventChain(onDisk, "on-disk chain after three appends");
-    // No lockfiles are left behind once the kernel has released its writers.
-    expect(existsSync(eventFilePath(stateDir, STREAM) + ".lock")).toBe(false);
+    // Lockfiles are intentionally never unlinked (ExclusiveOsFileLock / eventlog
+    // LockFile); the OS releases the flock on drop. Presence of the path is OK.
+    expect(existsSync(eventFilePath(stateDir, STREAM))).toBe(true);
   });
 
   test("log.read honours fromSeq and limit", async () => {

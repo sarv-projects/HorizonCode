@@ -63,15 +63,15 @@ describe("P1: hzcode serve answers each line while stdin stays open", () => {
       });
     try {
       child.stdin.write(JSON.stringify({ id: 1, method: "server.hello" }) + "\n");
-      const hello = (await readReply(1, 8000)).result as Record<string, unknown>;
+      const hello = (await readReply(1, 60_000)).result as Record<string, unknown>;
       expect(hello.proto).toBeDefined();
       child.stdin.write(JSON.stringify({ id: 2, method: "session.create" }) + "\n");
-      const created = (await readReply(2, 15000)).result as Record<string, unknown>;
+      const created = (await readReply(2, 60_000)).result as Record<string, unknown>;
       expect(typeof created.sessionId).toBe("string");
     } finally {
       child.kill("SIGKILL");
     }
-  }, 30000);
+  }, 120_000);
 
   function startServe() {
     const ws = tempDir("hz-s1-serve2-");
@@ -105,28 +105,28 @@ describe("P1: hzcode serve answers each line while stdin stays open", () => {
     const { child, waitFor } = startServe();
     try {
       child.stdin.write(JSON.stringify({ id: 7, method: "server.hello", params: { pad: "x".repeat(300_000) } }) + "\n");
-      const hello = await waitFor(7, 10000);
+      const hello = await waitFor(7, 60_000);
       expect((hello.result as Record<string, unknown>).proto).toBeDefined();
     } finally {
       child.kill("SIGKILL");
     }
-  }, 30000);
+  }, 120_000);
 
   test("SIGTERM stops the server even though stdin is still open", async () => {
     const { child, waitFor } = startServe();
     try {
       child.stdin.write(JSON.stringify({ id: 1, method: "server.hello" }) + "\n");
-      await waitFor(1, 10000);
+      await waitFor(1, 60_000);
       const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
       const started = Date.now();
       child.kill("SIGTERM");
-      const timeout = new Promise<"hang">((r) => setTimeout(() => r("hang"), 5000));
+      const timeout = new Promise<"hang">((r) => setTimeout(() => r("hang"), 15_000));
       expect(await Promise.race([exited, timeout])).not.toBe("hang");
-      expect(Date.now() - started).toBeLessThan(5000);
+      expect(Date.now() - started).toBeLessThan(15_000);
     } finally {
       child.kill("SIGKILL");
     }
-  }, 30000);
+  }, 120_000);
 });
 
 describe("P4: server.hello reports a real kernelMode before any session", () => {

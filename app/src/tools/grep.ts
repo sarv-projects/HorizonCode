@@ -308,9 +308,30 @@ export const grepTool: Tool = {
       const denied = await checkAccess(ctx, root, relPath(ctx.cwd, root));
       if (denied) return fail(denied);
 
-      const rg = Bun.which("rg");
       const stateDir = kernelStateDir(ctx.workspace);
-      let results = rg ? await rgSearch(rg, pattern, root, globFilter, ctx.cwd, stateDir, ctx.signal) : null;
+      let results: string[] | null = null;
+      const isSimpleLiteral = !/[\\^$.*+?()[\]{}|]/.test(pattern);
+      if (ctx.kernelFastGrep && isSimpleLiteral && !ctx.signal.aborted) {
+        const fast = await ctx.kernelFastGrep({
+          root,
+          query: pattern,
+          glob: globFilter,
+          caseSensitive: true,
+          maxResults: MAX_RESULTS,
+        });
+        if (fast) {
+          const absPaths = fast.matches.map((m) => path.resolve(root, m.path));
+          const ignored = absPaths.length > 0 ? await gitIgnoredPaths(ctx.cwd, absPaths, stateDir) : new Set<string>();
+          results = fast.matches
+            .filter((_, i) => !ignored.has(absPaths[i] as string))
+            .slice(0, MAX_RESULTS)
+            .map((m) => `${relPath(ctx.cwd, path.resolve(root, m.path))}:${m.line}:${m.text}`);
+        }
+      }
+      if (results === null) {
+        const rg = Bun.which("rg");
+        results = rg ? await rgSearch(rg, pattern, root, globFilter, ctx.cwd, stateDir, ctx.signal) : null;
+      }
       let incomplete: string | undefined;
       if (results === null) {
         if (ctx.signal.aborted) return fail("aborted");

@@ -30,9 +30,11 @@ describe("fuel-metered scheduler (opencode VM port)", () => {
   });
 
   test("running out of fuel yields a suspend verdict with a fresh budget", () => {
-    let m: FuelMeter = createFuelMeter({ initial: 2 });
-    m = tickFuel(m, 1).state; // fuel 1
-    const r = tickFuel(m, 1); // fuel 0 -> suspend, refuel
+    // Fixed clock: under load Date.now() can cross the 1ms slice and suspend
+    // for deadline instead of fuel exhaustion.
+    let m: FuelMeter = createFuelMeter({ initial: 2, now: () => 0 });
+    m = tickFuel(m, 1, 0).state; // fuel 1
+    const r = tickFuel(m, 1, 0); // fuel 0 -> suspend, refuel
     expect(r.verdict).toBe("suspend");
     expect(r.state.fuel).toBe(2); // refueled to initial
     expect(r.reason).toMatch(/fuel/i);

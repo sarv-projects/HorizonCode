@@ -1,6 +1,6 @@
 # HorizonCode (`hzcode`)
 
-[![ci](https://github.com/sarv-projects/HorizonCode/actions/workflows/ci.yml/badge.svg)](https://github.com/sarv-projects/HorizonCode/actions/workflows/ci.yml)
+[![CI (gates, container-overlayfs, cross-platform)](https://github.com/sarv-projects/HorizonCode/actions/workflows/ci.yml/badge.svg)](https://github.com/sarv-projects/HorizonCode/actions/workflows/ci.yml)
 
 A terminal coding agent that separates what the model proposes from what is allowed to happen, and records every admitted action in a hash-chained log with receipts.
 
@@ -33,8 +33,8 @@ Every item below is in this tree (pull requests #1 to #29, all merged into `main
 **Safety and evidence**
 
 - **Kernel-admitted actions**: every tool effect that crosses the authority path is authorised by the Rust kernel and settles into a receipt. The Bun tool path is still guarded and receipted, and an untrusted/unverified kernel forces read-only; this is not yet the HLD's kernel-owned execution plane for every effect.
-- **Tamper-evident log**: events and receipts are hash-chained, verifiable by `log.verify` and `receipt.verify`, and optionally anchored with an HMAC key (`HZ_ANCHOR_KEY`); without that key, someone who can write the files can rewrite the whole chain.
-- **Policy file**: `policy.json` rules, one-use leases on ask/grant paths, a structural deny on the kernel's own state directory, and fail-closed loading of malformed policy.
+- **Tamper-evident log**: events and receipts (including receipt v2 `postimageRows` with TS↔Rust hash/serialization parity) are hash-chained, verifiable by `log.verify` and `receipt.verify`, and optionally anchored with an HMAC key (`HZ_ANCHOR_KEY`); without that key, someone who can write the files can rewrite the whole chain.
+- **Policy file and persistent leases**: `policy.json` rules, one-use leases on ask/grant paths, persistent kernel leases/grants (`leases.json`), a structural deny on the kernel's own state directory, and fail-closed loading of malformed policy.
 - **Command allowlist and egress decider (admission only)**: a per-origin network decider and a command allowlist feed the same guard; nothing intercepts traffic or confines a process.
 - **Permission modes**: `default`, `plan`, `accept-edits` and `read-only` sit above the guard, a kernel deny always wins, and there is deliberately no bypass mode.
 - **Guardian line (advisory)**: approval prompts show a `guardian: flag` line for risky requests; it blocks only when `HORIZON_GUARDIAN=enforce` is set.
@@ -72,7 +72,9 @@ Every item below is in this tree (pull requests #1 to #29, all merged into `main
 
 **Interfaces**
 
-- **Scrollback-native TUI**: a chat bar with streaming output, tool cards, colour ladder, markdown rendering, a single-key bordered approval card (`y`/`n`/`a`, Enter/Esc deny; paste and type-ahead can never approve), bracketed paste, diff gutters, collapsed reasoning (`/think`), Tab completion with ghost text for `/commands` and `@paths`, `/theme`, DEC Mode 2026 synchronized output (`DECRQM` probe, `HORIZON_FULL_REPAINT=1` ConPTY fallback), OSC 7501 program status, explicit Steer (`Enter`) vs. FIFO Queue (`Tab`), `/focus`, `/btw`, `/reconcile`, `Esc+Esc` recovery, and `REDUCED_MOTION`/`NO_COLOR` non-motion state parity; an alt-screen fullscreen mode is available via `--fullscreen` / `--tui-mode fullscreen` (with `[` native scrollback dump).
+- **Scrollback-native TUI**: a chat bar with streaming output, tool cards, colour ladder, markdown rendering, a single-key bordered approval card (`y`/`n`/`a`, Enter/Esc deny; paste and type-ahead can never approve), bracketed paste, diff gutters, collapsed reasoning (`/think`), Tab completion with ghost text for `/commands` and `@paths`, multimodal image input (`/image <path>` and `@file.png` attachments), first-class `Shift+Tab` `PLAN`⇄`ACT` mode toggle, `/theme`, DEC Mode 2026 synchronized output (`DECRQM` probe, `HORIZON_FULL_REPAINT=1` ConPTY fallback), OSC 7501 program status, explicit Steer (`Enter`) vs. FIFO Queue (`Tab`), `/focus`, `/btw`, `/reconcile`, `Esc+Esc` recovery, and `REDUCED_MOTION`/`NO_COLOR` non-motion state parity; an alt-screen fullscreen mode is available via `--fullscreen` / `--tui-mode fullscreen` (with `[` native scrollback dump).
+- **Local web inspector (`hzcode web`)**: localhost `127.0.0.1` read-only web UI for inspecting the Receipt Chain, Diff Review, and Checkpoint Timeline.
+- **Offline session replay export (`hzcode share`)**: exports a self-contained offline HTML session replay.
 - **Install and config checks**: `hzcode doctor` (diagnose-only), `hzcode config check` (keys the loader ignores) and `hzcode commit` (a commit message drafted from the staged diff, committed through the guarded shell path).
 - **Headless mode**: `hzcode -p` prints one turn as `text`, `json` or `stream-json` with canonical exit codes; approvals fail closed.
 - **Server mode (single client)**: `hzcode serve` speaks NDJSON JSON-RPC on stdio with `session.create`, `list`, `subscribe`, `prompt`, `rewind` and `fork`.
@@ -137,6 +139,8 @@ cd HorizonCode
 ./bin/hzcode -p "summarise this repo" --permission-mode read-only
 ./bin/hzcode --continue               # resume the last session
 ./bin/hzcode serve                    # single-client NDJSON JSON-RPC on stdio
+./bin/hzcode web                      # localhost 127.0.0.1 read-only Receipt Chain, Diff Review & Checkpoint Timeline UI
+./bin/hzcode share                    # export a self-contained offline HTML session replay
 ./bin/hzcode doctor                   # check this install: OK/WARN/FAIL with a fix per problem
 ./bin/hzcode config check             # report config keys the loader would silently ignore
 ./bin/hzcode commit --preview         # draft a commit message from the staged diff (no commit)
@@ -223,10 +227,11 @@ These are the commands in the chat bar, as printed by `/help`.
 | `/copy` | copy the last answer to the clipboard (terminal OSC 52) |
 | `/rewind [n]` | list checkpoints; n restores the files changed since one |
 | `/memory` | which instruction files (AGENTS.md, CLAUDE.md, ...) are loaded (alias `/instructions`) |
+| `/image <path>` | attach an image for multimodal input (or reference `@file.png` inline) |
 | `/init` | draft an AGENTS.md for this repo (staged; you review it, then `/apply`) |
 | `/exit` | leave (Ctrl+D also works) |
 
-Prompt templates in `<workspace>/.hz/commands/*.md` (or `~/.config/horizon/commands/`) add custom `/name args` commands; they are listed under `/help`, can also run as `hzcode run <name> [args]`, and never shadow a built-in. Tab completes `/commands` and `@paths`. Ctrl+C stops the current answer (again to leave), Ctrl+D leaves, and the up and down arrows recall earlier messages.
+Prompt templates in `<workspace>/.hz/commands/*.md` (or `~/.config/horizon/commands/`) add custom `/name args` commands; they are listed under `/help`, can also run as `hzcode run <name> [args]`, and never shadow a built-in. Tab completes `/commands` and `@paths`, and `Shift+Tab` toggles between `PLAN` and `ACT` modes. Ctrl+C stops the current answer (again to leave), Ctrl+D leaves, and the up and down arrows recall earlier messages.
 
 Plan mode stages every write instead of performing it. `/changes` shows the staged diffs, `/apply` writes them, `/discard` drops them.
 
@@ -266,16 +271,16 @@ Add your own as Markdown files with front-matter (`name`, `description`, `tools`
 
 ## Performance
 
-Source line counts and the kernel binary size were re-measured on 2026-11-10; the timing and memory rows were measured on 2026-11-09 and not repeated (the startup medians in the gate table below are from the same day). Environment: x86_64, 8 cores, Linux, Bun 1.2.14, Rust 1.92.0, running as root in a sandbox container. These are single-machine numbers, not a benchmark suite, and they exclude model latency.
+Source line counts were re-measured on 2026-11-26; the kernel binary size was measured on 2026-11-10, and the timing and memory rows were measured on 2026-11-09 and not repeated (the startup medians in the gate table below are from the same day). Environment: x86_64, 8 cores, Linux, Bun 1.2.14, Rust 1.92.0, running as root in a sandbox container. These are single-machine numbers, not a benchmark suite, and they exclude model latency.
 
 | Metric | Value | How it was measured |
 |---|---|---|
 | Headless turn, mock model | 0.173 s median (range 0.164 to 0.182 s) | 10 runs of `printf 'list files\n' \| bin/hzcode` in a fresh `$HOME` and workspace; wall time of the whole process, including kernel spawn, one tool call and its receipt |
-| Kernel self-test | 4 ms for 25 checks | `hz-kernel --selftest --state-dir <tmp>`, wall time |
+| Kernel self-test | 40 checks *(4 ms timing from 2026-11-09)* | `hz-kernel --selftest --state-dir <tmp>`, wall time |
 | Kernel binary | 1,156,816 bytes (1.1 MiB) | `ls -l kernel/target/release/hz-kernel`, release profile |
 | Idle memory of the chat bar | 85 MB RSS for the Bun process, plus 1 MB for the kernel child | `hzcode --mock` in a PTY, VmRSS from `/proc/<pid>/status` three seconds after the banner; 87 MB after running `/help`, `/files`, `/mode`, `/memory`, `/rewind` and `/sessions` |
-| TypeScript source | 40,813 lines *(2026-11-10 snapshot)* | all `*.ts` under `app/src` (552 files as of 2026-11-26; tests live in `app/tests`), comments and blank lines included |
-| Rust source | 4,256 lines before inline unit tests (7,070 with them) | `kernel/src/*.rs`, counting up to the first `#[cfg(test)]` in each file for the first figure; re-counted 2026-11-10 |
+| TypeScript source | 145,379 lines *(2026-11-26)* | all `*.ts` under `app/src` (561 files as of 2026-11-26; tests live in `app/tests`), comments and blank lines included |
+| Rust source | 33,683 lines *(2026-11-26)* | all `*.rs` under `kernel/src` (44 files as of 2026-11-26, including inline unit tests), comments and blank lines included |
 | Runtime dependencies | 0 | `app/package.json` has only `devDependencies` (type definitions and the TypeScript compiler) |
 
 No comparison with other agents is made here, because none was measured on the same machine with the same model.
@@ -305,7 +310,7 @@ Results from a run on 2026-11-10 on this tree (as root in a sandbox container):
 
 The 8 skips are chmod-based tests that cannot bind when the process runs as root, so they skip by design; the run above was as root. The same suite also runs on hosted CI as a non-root user, where they execute.
 
-The hosted workflow is [`.github/workflows/ci.yml`](./.github/workflows/ci.yml). The e2e gates pin the provider to `mock` under a throwaway `HOME`, so CI uses no keys and no model network access.
+The hosted workflow is [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) (synced from `ops/ci/github-actions.yml`), running the `gates` job on `ubuntu-latest`, the `container-overlayfs` (`ubuntu:24.04`) job for overlayfs `EXDEV`/rename coverage, and the `cross-platform` (`macos-latest`, `windows-latest`) matrix with reproducible Rust release builds. The e2e gates pin the provider to `mock` under a throwaway `HOME`, so CI uses no keys and no model network access.
 
 ## Status and limitations
 

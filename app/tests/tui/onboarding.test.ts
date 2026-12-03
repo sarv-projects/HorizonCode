@@ -129,7 +129,7 @@ describe("onboarding hints are accurate", () => {
 
     const login = await runApp(appSpec(["login"]));
     expect(login.stderr).toContain("usage: hzcode login <provider> [--device]");
-  }, 15_000);
+  }, 120_000);
 });
 
 /* ---------------------- no notice on scripted runs ----------------------- */

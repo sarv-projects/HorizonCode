@@ -131,7 +131,7 @@ Wave F + global SKIP unchanged — see `GOAL-PROGRESS.md` §Explicit non-wired.
 | `docs/FULL-BACKLOG-2026-11-13.md` | Consolidated execution queue, §Z release audit, P0 done bars |
 | `docs/GOAL-PROGRESS.md` | Goal NOT COMPLETE; wave table; P0 residual prose |
 | `docs/33-handoff.md` | Commands, env, invariants, §5 deferred backlog narrative |
-| `docs/28-implementation-status.md` | Status ladder; §3 rulings (**970**); header counts historical |
+| `docs/28-implementation-status.md` | Status ladder; §3 rulings (**983**); header counts historical |
 | `docs/30-steal-list.md` | §7 register + §8 waves; §0.1.1 E-5/LC queue |
 | `docs/MASTER-BACKLOG-ALL.md` | **This file** — wave residual matrix |
 | `CURRENT_RUN.md` (repo root) | Historical snapshot + pointers to router |
@@ -147,4 +147,4 @@ Wave F + global SKIP unchanged — see `GOAL-PROGRESS.md` §Explicit non-wired.
 
 ---
 
-*Last refreshed: 2026-11-26. Live rulings through **970** in [`28-implementation-status.md`](28-implementation-status.md); stop-of-day [`STOP-OF-DAY-2026-11-20.md`](STOP-OF-DAY-2026-11-20.md); viability [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md). This matrix body last bulk-refreshed 2026-11-16 (@ `ddc8ef8` era) — prefer FULL-BACKLOG / GOAL / `28` §3 over stale row text here. LICENSE **DEFERRED**. P0 done bars **not met** — goal **NOT COMPLETE**.*
+*Last refreshed: 2026-11-26. Live rulings through **983** in [`28-implementation-status.md`](28-implementation-status.md); stop-of-day [`STOP-OF-DAY-2026-11-20.md`](STOP-OF-DAY-2026-11-20.md); viability [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md). This matrix body last bulk-refreshed 2026-11-16 (@ `ddc8ef8` era) — prefer FULL-BACKLOG / GOAL / `28` §3 over stale row text here. LICENSE **DEFERRED**. P0 done bars **not met** — goal **NOT COMPLETE**.*

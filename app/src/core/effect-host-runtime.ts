@@ -65,8 +65,9 @@ export function applyEffectHostKernelFromUserConfig(
 }
 
 /**
- * Prefer fail-closed `=require` when the trusted Rust kernel is active on Linux
- * and env is still unset (ruling **540**). Explicit env/config preserved.
+ * Prefer fail-closed `=require` when the trusted Rust kernel is active and env
+ * is still unset (ruling **540**, release extend **971**: every platform with a
+ * trusted kernel — not Linux-only). Explicit env/config preserved.
  * Not full EffectHost — eligible mutations still must kernel-route.
  */
 export function applyEffectHostKernelTrustedRequire(
@@ -75,14 +76,82 @@ export function applyEffectHostKernelTrustedRequire(
 ): ApplyEffectHostKernelResult {
   const rec = env as Record<string, string | undefined>;
   if (!effectHostKernelEnvUnset(rec)) return {};
-  if (process.platform !== "linux") return {};
   if (!kernelTrusted) return {};
   env.HZ_EFFECT_HOST_KERNEL = "require";
   return {
     applied: "trusted-require",
     mode: "require",
     notice:
-      "[effect-host-kernel] HZ_EFFECT_HOST_KERNEL=require (runtime: Linux + trusted Rust kernel; env was unset — fail-closed honesty spine; not full EffectHost)",
+      `[effect-host-kernel] HZ_EFFECT_HOST_KERNEL=require (runtime: ${process.platform} + trusted Rust kernel; env was unset — fail-closed honesty spine; not full EffectHost)`,
+  };
+}
+
+/**
+ * When EffectHost `=require` is in force and `HZ_R170_SQLITE_BARRIER` is unset,
+ * default the SQLite mutator barrier on (ruling **973**). Explicit `=0` still
+ * opts out; this is not a full cross-process R170 barrier. (Do not widen to
+ * `=default`/`=1` without proving createRuntime env leakage + suite-load
+ * reconcile.gate timeouts stay green — **979** attempted and rolled back.)
+ */
+export function applyR170SqliteBarrierFromEffectHostRequire(env: EnvLike): {
+  applied?: true;
+  notice?: string;
+} {
+  const rec = env as Record<string, string | undefined>;
+  if (effectHostKernelMode(rec) !== "require") return {};
+  const raw = rec.HZ_R170_SQLITE_BARRIER?.trim();
+  if (raw !== undefined && raw !== "") return {};
+  env.HZ_R170_SQLITE_BARRIER = "1";
+  return {
+    applied: true,
+    notice:
+      "[r170] HZ_R170_SQLITE_BARRIER=1 (default under EffectHost=require; set =0 to opt out — partial SQLite mutator latch, not full R170)",
+  };
+}
+
+/**
+ * When EffectHost is on (`=require` / `=default` / `=1`) and
+ * `HZ_R172_REQUIRE_KEYED` is unset, default strict keyed receipt verify on
+ * (rulings **974** + **981**). Explicit `=0` still opts out; this is not a
+ * complete human-issuer R172 attestation.
+ */
+export function applyR172KeyedFromEffectHostRequire(env: EnvLike): {
+  applied?: true;
+  notice?: string;
+} {
+  const rec = env as Record<string, string | undefined>;
+  const mode = effectHostKernelMode(rec);
+  if (mode !== "require" && mode !== "default" && mode !== "opt-in") return {};
+  const raw = rec.HZ_R172_REQUIRE_KEYED?.trim();
+  if (raw !== undefined && raw !== "") return {};
+  env.HZ_R172_REQUIRE_KEYED = "1";
+  return {
+    applied: true,
+    notice:
+      "[r172] HZ_R172_REQUIRE_KEYED=1 (default under EffectHost-on; set =0 to opt out — keyed v2 issuer stamps, not full human attestation)",
+  };
+}
+
+/**
+ * When EffectHost is on (`=require` / `=default` / `=1`) and
+ * `HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK` is unset, default refuse-unrouted on
+ * (rulings **975** + **978**). Explicit `=0` still opts out; this is not
+ * universal OwnerLog for hooks/MCP.
+ */
+export function applyNoAmbientFallbackFromEffectHostRequire(env: EnvLike): {
+  applied?: true;
+  notice?: string;
+} {
+  const rec = env as Record<string, string | undefined>;
+  const mode = effectHostKernelMode(rec);
+  if (mode !== "require" && mode !== "default" && mode !== "opt-in") return {};
+  const raw = rec.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK?.trim();
+  if (raw !== undefined && raw !== "") return {};
+  env.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK = "1";
+  return {
+    applied: true,
+    notice:
+      "[effect-host-kernel] HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1 (default under EffectHost-on; set =0 to opt out — refuse unrouted Bun fallback, not full OwnerLog)",
   };
 }
 

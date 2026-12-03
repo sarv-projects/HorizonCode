@@ -1,20 +1,30 @@
 /**
  * interactive-model-picker.ts — Interactive TTY Model & Provider Selector
  *
- * Stolen & adapted from:
- *   - repo_take/claude-code-src/claude-code-source-code/src/components/ModelPicker.tsx
- *   - repo_take/opencode/packages/tui/src/component/dialog-model.tsx
- *   - repo_take/aider/aider/commands.py (SwitchCoder)
- *
- * Provides a rich, interactive selector for switching active LLM models,
- * providers, and thinking reasoning effort in real time.
+ * Adapted from OpenCode's DialogModel <-> DialogIntegration loop, Claude Code's
+ * ModelPicker, and Aider's SwitchCoder:
+ *   - Live fuzzy search with provider connection badges (active / ready / no key)
+ *   - Ctrl+P hotkey inside the modal to connect/configure any provider without leaving TUI
+ *   - Automatic in-TUI `/connect <provider>` bridge when selecting an unconnected provider
+ *   - Zero-restart live provider + model hot-swap via `runtime.connectProvider()`
  */
 
 import * as readline from "node:readline";
 import type { Runtime } from "../contracts";
+import { loadCatalog } from "../core/catalog/catalog";
 import { detectAvailableProviders } from "../core/config";
+import {
+  allCatalogProviders,
+  detectConfiguredPresets,
+  findProviderPreset,
+  isProviderPresetConfigured,
+  PROVIDER_PRESETS,
+  resolveAnyProvider,
+} from "../core/provider-presets";
 import { filterModelOptions, moveModelIndex, updateModelQuery, type ModelNavState } from "./model-picker-nav";
-import { bold, cyan, dim, green, red, sanitizeDisplay, yellow } from "./style";
+import { loadModelPreferences, recordRecentModel, toggleFavoriteModel } from "./model-preferences";
+import { runAuthWizard } from "./onboarding-wizard";
+import { bold, cyan, dim, green, sanitizeDisplay, yellow } from "./style";
 
 export interface CuratedModelOption {
   provider: string;
@@ -23,72 +33,278 @@ export interface CuratedModelOption {
   name: string;
   description: string;
   supportsThinking?: boolean;
+  envVar?: string;
+  wizardProviderId?: string;
 }
 
 export const CURATED_MODELS: readonly CuratedModelOption[] = [
-  // OpenAI
-  { provider: "openai", providerName: "OpenAI", id: "gpt-4o", name: "GPT-4o", description: "Flagship multi-modal model" },
-  { provider: "openai", providerName: "OpenAI", id: "chat-latest", name: "GPT-4o (Chat Latest)", description: "Latest general chat endpoint" },
-  { provider: "openai", providerName: "OpenAI", id: "o3-mini", name: "o3-mini", description: "Fast STEM/coding reasoning model", supportsThinking: true },
-  { provider: "openai", providerName: "OpenAI", id: "o1", name: "o1", description: "Deep reasoning for complex algorithms", supportsThinking: true },
+  // OpenAI (keep gpt-4o at index 0 for deterministic numeric selection)
+  { provider: "openai", providerName: "OpenAI", id: "gpt-4o", name: "GPT-4o", description: "Flagship multi-modal model", envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
+  { provider: "openai", providerName: "OpenAI", id: "chat-latest", name: "GPT-4o (Chat Latest)", description: "Latest general chat endpoint", envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
+  { provider: "openai", providerName: "OpenAI", id: "o3-mini", name: "o3-mini", description: "Fast STEM/coding reasoning model", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
+  { provider: "openai", providerName: "OpenAI", id: "o1", name: "o1", description: "Deep reasoning for complex algorithms", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
+
+  // NVIDIA NIM
+  { provider: "nvidia", providerName: "NVIDIA NIM", id: "nvidia/nemotron-3.5-super-vl-120b-a12b", name: "Nemotron 3.5 Super VL 120B", description: "NVIDIA flagship agentic & vision-language model", supportsThinking: true, envVar: "NVIDIA_API_KEY", wizardProviderId: "nvidia" },
+  { provider: "nvidia", providerName: "NVIDIA NIM", id: "deepseek-ai/deepseek-r1", name: "DeepSeek R1 (NVIDIA NIM)", description: "Deep reasoning hosted on NVIDIA NIM", supportsThinking: true, envVar: "NVIDIA_API_KEY", wizardProviderId: "nvidia" },
 
   // Anthropic
-  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-7-sonnet-20250219", name: "Claude 3.7 Sonnet", description: "Hybrid reasoning & coding flagship", supportsThinking: true },
-  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", description: "Fast, accurate agentic coder" },
-  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku", description: "Ultra-fast lightweight model" },
+  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-7-sonnet-20250219", name: "Claude 3.7 Sonnet", description: "Hybrid reasoning & coding flagship", supportsThinking: true, envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic" },
+  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", description: "Fast, accurate agentic coder", envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic" },
+  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku", description: "Ultra-fast lightweight model", envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic" },
+
+  // OpenRouter
+  { provider: "openrouter", providerName: "OpenRouter", id: "anthropic/claude-3.7-sonnet", name: "Claude 3.7 Sonnet (OpenRouter)", description: "Unified gateway for 100+ models", supportsThinking: true, envVar: "OPENROUTER_API_KEY", wizardProviderId: "openrouter" },
 
   // Groq (OpenAI-compatible)
-  { provider: "openai", providerName: "Groq", id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B (Groq)", description: "Sub-second inference speed" },
-  { provider: "openai", providerName: "Groq", id: "deepseek-r1-distill-llama-70b", name: "DeepSeek R1 70B (Groq)", description: "Open reasoning model at 300+ tok/s", supportsThinking: true },
+  { provider: "openai", providerName: "Groq", id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B (Groq)", description: "Sub-second inference speed", envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
+  { provider: "openai", providerName: "Groq", id: "deepseek-r1-distill-llama-70b", name: "DeepSeek R1 70B (Groq)", description: "Open reasoning model at 300+ tok/s", supportsThinking: true, envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
 
   // Google Gemini
-  { provider: "google", providerName: "Google Gemini", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", description: "Long-context reasoning powerhouse", supportsThinking: true },
-  { provider: "google", providerName: "Google Gemini", id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", description: "Low-latency multimode speed" },
+  { provider: "google", providerName: "Google Gemini", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", description: "Long-context reasoning powerhouse", supportsThinking: true, envVar: "GEMINI_API_KEY", wizardProviderId: "google" },
+  { provider: "google", providerName: "Google Gemini", id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", description: "Low-latency multimode speed", envVar: "GEMINI_API_KEY", wizardProviderId: "google" },
 
   // Ollama
-  { provider: "ollama", providerName: "Ollama (Local)", id: "llama3.2", name: "Llama 3.2", description: "Local private inference" },
-  { provider: "ollama", providerName: "Ollama (Local)", id: "qwen2.5-coder", name: "Qwen 2.5 Coder", description: "Specialized open-source coding model" },
+  { provider: "ollama", providerName: "Ollama (Local)", id: "llama3.2", name: "Llama 3.2", description: "Local private inference", envVar: "OLLAMA_HOST", wizardProviderId: "ollama" },
+  { provider: "ollama", providerName: "Ollama (Local)", id: "qwen2.5-coder", name: "Qwen 2.5 Coder", description: "Specialized open-source coding model", envVar: "OLLAMA_HOST", wizardProviderId: "ollama" },
 ];
 
-const modelLabel = (m: CuratedModelOption): string => `${m.name} ${m.id} ${m.providerName}`;
+export type ConnectWizardFn = typeof runAuthWizard;
 
-/** Arrow-key/filter modal for real TTYs; returns null on Escape/Ctrl+C. */
+type ConnectProviderFn = (
+  provider: string,
+  opts?: { model?: string; envVar?: string; baseUrl?: string },
+) => { provider: string; model: string };
+
+/** True when the model's provider already has usable credentials (or is local keyless). */
+export function isModelProviderConfigured(
+  model: CuratedModelOption,
+  availableProviders: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (model.provider === "ollama") return true;
+  const preset = findProviderPreset(model.wizardProviderId ?? model.provider);
+  if (preset) {
+    if (isProviderPresetConfigured(preset, env)) return true;
+    if (preset.adapter === "openai-compatible") return false;
+  }
+  if (model.envVar) {
+    const direct = env[model.envVar]?.trim();
+    if (direct && direct.length > 0) return true;
+    if (model.provider === "google" && env.GOOGLE_API_KEY?.trim()) return true;
+    if (model.wizardProviderId === "groq" || model.wizardProviderId === "openrouter") {
+      return false;
+    }
+  }
+  return availableProviders.has(model.provider);
+}
+
+let cachedAllModels: readonly CuratedModelOption[] | undefined;
+
+/**
+ * Full OpenCode-superset model list for interactive fuzzy `/model` search:
+ * curated top models + all 30 preset defaults + models.dev catalog snapshot models.
+ */
+export function allPickerModels(): readonly CuratedModelOption[] {
+  if (cachedAllModels) return cachedAllModels;
+  const seen = new Set<string>();
+  const out: CuratedModelOption[] = [];
+  const push = (m: CuratedModelOption): void => {
+    const key = `${(m.wizardProviderId ?? m.provider).toLowerCase()}\0${m.id.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(m);
+  };
+  for (const m of CURATED_MODELS) push(m);
+  for (const preset of PROVIDER_PRESETS) {
+    push({
+      provider: preset.id,
+      providerName: preset.name,
+      id: preset.defaultModel,
+      name: preset.defaultModel,
+      description: preset.description,
+      envVar: preset.envVar,
+      wizardProviderId: preset.id,
+    });
+  }
+  try {
+    const catalog = loadCatalog();
+    for (const preset of PROVIDER_PRESETS) {
+      const catProv = catalog.providers[preset.id];
+      if (!catProv) continue;
+      for (const [modelId, meta] of Object.entries(catProv.models)) {
+        const ctx = meta.limit?.context ? `${Math.round(meta.limit.context / 1000)}k ctx` : preset.description;
+        push({
+          provider: preset.id,
+          providerName: preset.name,
+          id: modelId,
+          name: modelId,
+          description: ctx,
+          supportsThinking: Boolean(meta.capabilities?.reasoning),
+          envVar: preset.envVar,
+          wizardProviderId: preset.id,
+        });
+      }
+    }
+  } catch {
+    // Catalog load failure falls back cleanly to curated + preset defaults.
+  }
+  cachedAllModels = out;
+  return out;
+}
+
+/**
+ * Return ONLY models belonging to providers that are currently connected
+ * (API key present in `env`, or active non-mock provider, or Ollama if OLLAMA_HOST set).
+ * Mirrors OpenCode's `DialogModel`, keeping `/model` focused on ready-to-use models.
+ */
+export function connectedPickerModels(
+  env: NodeJS.ProcessEnv = process.env,
+  currentProvider?: string,
+): CuratedModelOption[] {
+  const available = new Set<string>([...detectAvailableProviders(env), ...detectConfiguredPresets(env)]);
+  if (currentProvider && currentProvider !== "mock" && currentProvider !== "unknown") {
+    available.add(currentProvider.toLowerCase());
+  }
+  const ollamaReady = Boolean(env.OLLAMA_HOST?.trim()) || currentProvider === "ollama";
+
+  // Also detect any non-preset models.dev provider whose env var is set
+  const connectedIds = new Set<string>(available);
+  for (const p of allCatalogProviders()) {
+    if (p.id === "ollama") {
+      if (ollamaReady) connectedIds.add("ollama");
+      continue;
+    }
+    if (isProviderPresetConfigured(p, env)) connectedIds.add(p.id.toLowerCase());
+  }
+
+  const base = allPickerModels().filter((m) => {
+    const pid = (m.wizardProviderId ?? m.provider).toLowerCase();
+    if (pid === "ollama") return ollamaReady;
+    return connectedIds.has(pid) && isModelProviderConfigured(m, available, env);
+  });
+
+  // Also include models from any extra connected models.dev provider outside PROVIDER_PRESETS
+  const seen = new Set(base.map((m) => `${(m.wizardProviderId ?? m.provider).toLowerCase()}\0${m.id.toLowerCase()}`));
+  const extra: CuratedModelOption[] = [];
+  try {
+    const catalog = loadCatalog();
+    for (const pid of connectedIds) {
+      if (findProviderPreset(pid)) continue;
+      const entry = resolveAnyProvider(pid);
+      const catProv = catalog.providers[pid];
+      if (!entry || !catProv) continue;
+      for (const [modelId, meta] of Object.entries(catProv.models)) {
+        const key = `${pid}\0${modelId.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const ctx = meta.limit?.context ? `${Math.round(meta.limit.context / 1000)}k ctx` : entry.description;
+        extra.push({
+          provider: entry.id,
+          providerName: entry.name,
+          id: modelId,
+          name: modelId,
+          description: ctx,
+          supportsThinking: Boolean(meta.capabilities?.reasoning),
+          envVar: entry.envVar,
+          wizardProviderId: entry.id,
+        });
+      }
+    }
+  } catch {
+    // Catalog optional
+  }
+  return [...base, ...extra];
+}
+
+const modelLabel = (m: CuratedModelOption): string => `${m.name} ${m.id} ${m.providerName} ${m.provider}`;
+
+type ArrowPickerOutcome =
+  | { kind: "select"; model: CuratedModelOption }
+  | { kind: "connect"; providerId?: string }
+  | { kind: "cancel" };
+
+/** Arrow-key/filter modal for real TTYs with live provider status & Ctrl+P connect bridge. */
 function runArrowModelPicker(
   stdin: NodeJS.ReadableStream,
   write: (s: string) => void,
   currentModel: string,
-): Promise<CuratedModelOption | null> {
+  currentProvider: string,
+  env: NodeJS.ProcessEnv,
+  initialQuery = "",
+): Promise<ArrowPickerOutcome> {
   return new Promise((resolve) => {
     const input = stdin as NodeJS.ReadStream & { isRaw?: boolean; setRawMode?: (on: boolean) => void };
     const wasRaw = input.isRaw === true;
-    let state: ModelNavState = { query: "", index: 0 };
-    let filtered = filterModelOptions(CURATED_MODELS, state.query, modelLabel);
+    const availableProviders = new Set<string>([...detectAvailableProviders(env), ...detectConfiguredPresets(env)]);
+    const connectedModels = connectedPickerModels(env, currentProvider);
+    const catalogModels = allPickerModels();
+    let showAll = false;
+    const activePool = (): readonly CuratedModelOption[] => (showAll ? catalogModels : connectedModels);
+    const persisted = loadModelPreferences();
+    const favorites = new Set<string>(persisted.favorites);
+    const recentOrder = new Map<string, number>(persisted.recent.map((id, idx) => [id, idx]));
+    let state: ModelNavState = { query: initialQuery, index: 0 };
+    let filtered = filterModelOptions(activePool(), state.query, modelLabel);
     let done = false;
     let altScreenEntered = false;
 
     const draw = (): void => {
-      filtered = filterModelOptions(CURATED_MODELS, state.query, modelLabel);
+      const pool = activePool();
+      filtered = filterModelOptions(pool, state.query, modelLabel);
+      if (state.query.trim() === "" && (favorites.size > 0 || recentOrder.size > 0)) {
+        filtered = [...filtered].sort((a, b) => {
+          const favDiff = Number(favorites.has(b.id)) - Number(favorites.has(a.id));
+          if (favDiff !== 0) return favDiff;
+          const ra = recentOrder.get(a.id) ?? 999;
+          const rb = recentOrder.get(b.id) ?? 999;
+          return ra - rb;
+        });
+      } else if (favorites.size > 0) {
+        filtered = [...filtered].sort((a, b) => Number(favorites.has(b.id)) - Number(favorites.has(a.id)));
+      }
       if (state.index >= filtered.length) state.index = 0;
+      const scopeTag = showAll ? yellow("[all providers]") : green("[connected only]");
       const lines = [
-        bold(cyan("◆ Model Selector")) + "  (arrows move, type to filter, Enter selects, Esc cancels)",
-        `current: ${sanitizeDisplay(currentModel)}   filter: ${state.query === "" ? "(all)" : sanitizeDisplay(state.query)}`,
+        bold(cyan("◆ Select Model")) +
+          ` ${scopeTag}` +
+          dim(`  (${filtered.length}/${pool.length} · ↑/↓ move · type to search · Tab scope · Ctrl+A connect · Ctrl+F fav · Esc cancel)`),
+        `  current: ${bold(sanitizeDisplay(currentModel))} ${dim(`(${sanitizeDisplay(currentProvider)})`)}   search: ${state.query === "" ? dim("(type to filter)") : cyan(sanitizeDisplay(state.query))}`,
         "",
       ];
-      const shown = filtered.slice(0, 12);
+      const pageSize = 14;
+      const start = Math.max(0, Math.min(state.index - Math.floor(pageSize / 2), Math.max(0, filtered.length - pageSize)));
+      const shown = filtered.slice(start, start + pageSize);
       for (let i = 0; i < shown.length; i += 1) {
+        const globalIdx = start + i;
         const m = shown[i]!;
-        lines.push(`${i === state.index ? green("❯ ") : "  "}${sanitizeDisplay(m.name)} ${dim(`(${sanitizeDisplay(m.providerName)}) ${sanitizeDisplay(m.id)}`)}`);
+        const isCurrent = m.id === currentModel;
+        const isSel = globalIdx === state.index;
+        const ready = isModelProviderConfigured(m, availableProviders, env);
+        const badge = isCurrent ? green("● active") : ready ? cyan("○ ready ") : yellow("⚠ no key");
+        const fav = favorites.has(m.id) ? yellow(" ★") : "";
+        const think = m.supportsThinking ? cyan(" [thinking]") : "";
+        const rail = isSel ? cyan("┃") : dim("┃");
+        const rowBody = `${badge}  ${sanitizeDisplay(m.name)}${fav} ${dim(`(${sanitizeDisplay(m.providerName)}) ${sanitizeDisplay(m.id)}`)}${think}`;
+        lines.push(isSel ? `${rail} \u001b[7m ${sanitizeDisplay(m.name)} (${sanitizeDisplay(m.providerName)}) \u001b[27m  ${badge}${fav}${think}` : `${rail} ${rowBody}`);
       }
-      if (filtered.length > shown.length) lines.push(dim(`  ... ${filtered.length - shown.length} more`));
-      if (filtered.length === 0) lines.push(dim("  no matching models"));
-      // Redraw inside the alternate screen buffer so the user's scrollback is preserved.
+      if (start + shown.length < filtered.length) lines.push(dim(`┃  … +${filtered.length - (start + shown.length)} more`));
+      if (filtered.length === 0) {
+        lines.push(
+          dim(
+            !showAll && connectedModels.length === 0
+              ? "┃  no providers connected yet — press Ctrl+A to /connect a provider, or Tab to browse all"
+              : "┃  no matching models — press Tab to toggle scope or Ctrl+A to connect a provider",
+          ),
+        );
+      }
       write(`\x1b[H\x1b[J${lines.join("\n")}`);
     };
 
-    const onEnd = (): void => finish(null);
-    const onSigint = (): void => finish(null);
+    const onEnd = (): void => finish({ kind: "cancel" });
+    const onSigint = (): void => finish({ kind: "cancel" });
 
-    const finish = (choice: CuratedModelOption | null): void => {
+    const finish = (outcome: ArrowPickerOutcome): void => {
       if (done) return;
       done = true;
       input.removeListener("keypress", onKey);
@@ -100,13 +316,37 @@ function runArrowModelPicker(
       } finally {
         write(altScreenEntered ? "\x1b[?2026l\x1b[?25h\x1b[?1049l" : "\x1b[?2026l\x1b[?25h");
       }
-      resolve(choice);
+      resolve(outcome);
     };
 
     const onKey = (_str: string, key: readline.Key | undefined): void => {
       if (key === undefined) return;
-      if (key.name === "escape" || (key.ctrl === true && key.name === "c")) return finish(null);
-      if (key.name === "return" || key.name === "enter") return finish(filtered[state.index] ?? null);
+      if (key.name === "escape" || (key.ctrl === true && key.name === "c")) return finish({ kind: "cancel" });
+      if (key.name === "tab") {
+        showAll = !showAll;
+        state = { ...state, index: 0 };
+        draw();
+        return;
+      }
+      if (key.ctrl === true && (key.name === "p" || key.name === "a")) {
+        const current = filtered[state.index];
+        return finish({ kind: "connect", providerId: current?.wizardProviderId ?? current?.provider });
+      }
+      if (key.ctrl === true && key.name === "f") {
+        const current = filtered[state.index];
+        if (current) {
+          const res = toggleFavoriteModel(current.id);
+          favorites.clear();
+          for (const id of res.favorites) favorites.add(id);
+          draw();
+        }
+        return;
+      }
+      if (key.name === "return" || key.name === "enter") {
+        const picked = filtered[state.index];
+        if (picked) recordRecentModel(picked.id);
+        return finish(picked ? { kind: "select", model: picked } : { kind: "cancel" });
+      }
       if (key.name === "up" || key.name === "down" || key.name === "home" || key.name === "end") {
         state = { ...state, index: moveModelIndex(state, key.name, filtered.length) };
         draw();
@@ -125,6 +365,7 @@ function runArrowModelPicker(
 
     try {
       input.setRawMode?.(true);
+      input.resume?.();
       readline.emitKeypressEvents(input);
       write("\x1b[?1049h\x1b[?25l");
       altScreenEntered = true;
@@ -134,7 +375,7 @@ function runArrowModelPicker(
       process.once("SIGINT", onSigint);
       draw();
     } catch {
-      finish(null);
+      finish({ kind: "cancel" });
     }
   });
 }
@@ -145,26 +386,31 @@ export async function runInteractiveModelPicker(
   opts: {
     stdin?: NodeJS.ReadableStream;
     stdout?: NodeJS.WritableStream;
-  } = {}
-): Promise<{ switched: boolean; model?: string; provider?: string }> {
+    env?: NodeJS.ProcessEnv;
+    autoConnect?: boolean;
+    runConnect?: ConnectWizardFn;
+  } = {},
+): Promise<{ switched: boolean; connected?: boolean; model?: string; provider?: string }> {
   const stdin = opts.stdin ?? process.stdin;
   const stdout = opts.stdout ?? process.stdout;
+  const env = opts.env ?? process.env;
+  const runConnect = opts.runConnect ?? runAuthWizard;
   const write = (s: string) => stdout.write(s);
 
-  const availableProviders = new Set(detectAvailableProviders(process.env));
+  const availableProviders = new Set<string>(detectAvailableProviders(env));
   const currentModel = runtime.model;
-  const currentProvider = (runtime as any).providerName ?? "openai";
+  const currentProvider = (runtime as { providerName?: string }).providerName ?? "openai";
 
-  write("\n" + bold(cyan("◆ HorizonCode Model Selector")) + " · Switch Model & Thinking Effort\n");
+  write("\n" + bold(cyan("◆ HorizonCode Model Selector")) + " · Switch Model & Provider\n");
   write(dim(`  Current: ${bold(cyan(sanitizeDisplay(currentModel)))} (${sanitizeDisplay(currentProvider)})\n`));
   write(dim(`  Detected Providers with keys: ${Array.from(availableProviders).map(sanitizeDisplay).join(", ") || "none"}\n\n`));
 
   CURATED_MODELS.forEach((m, idx) => {
     const isCurrent = m.id === currentModel;
-    const isConfigured = availableProviders.has(m.provider as any);
+    const isConfigured = isModelProviderConfigured(m, availableProviders, env);
     const marker = isCurrent ? green("● [active]") : isConfigured ? cyan("○ [ready] ") : yellow("⚠ [no key]");
     const num = bold(`[${idx + 1}]`.padEnd(5));
-    const title = bold(sanitizeDisplay(m.name).padEnd(26));
+    const title = bold(sanitizeDisplay(m.name).padEnd(30));
     const prov = dim(`(${sanitizeDisplay(m.providerName)})`.padEnd(16));
     const desc = dim(sanitizeDisplay(m.description));
     const think = m.supportsThinking ? cyan(" [thinking]") : "";
@@ -172,17 +418,20 @@ export async function runInteractiveModelPicker(
   });
 
   write(`  ${bold("[C]".padEnd(5))} ${cyan("Custom Model ID")} ${dim("Type an exact provider model identifier")}\n`);
+  write(`  ${bold("[K]".padEnd(5))} ${cyan("Connect Provider")} ${dim("Add or update an API key in-TUI (/connect)")}\n`);
   write(`  ${bold("[0]".padEnd(5))} ${dim("Cancel / Keep current")}\n\n`);
 
   const arrowCapable = Boolean(
-    (stdin as any).isTTY && (stdout as any).isTTY && typeof (stdin as any).setRawMode === "function",
+    (stdin as NodeJS.ReadStream).isTTY && (stdout as NodeJS.WriteStream).isTTY && typeof (stdin as NodeJS.ReadStream).setRawMode === "function",
   );
+  const shouldAutoConnect = opts.autoConnect === true || (arrowCapable && opts.autoConnect !== false);
+
   const rl = arrowCapable
     ? undefined
     : readline.createInterface({
         input: stdin,
         output: stdout,
-        terminal: Boolean((stdout as any).isTTY),
+        terminal: Boolean((stdout as NodeJS.WriteStream).isTTY),
       });
 
   const question = (prompt: string): Promise<string> =>
@@ -202,21 +451,55 @@ export async function runInteractiveModelPicker(
     });
 
   try {
+    let selectedOption: CuratedModelOption | undefined;
     let targetModel = "";
     let targetProvider = "";
+    let connectedViaWizard = false;
 
     if (arrowCapable) {
-      const picked = await runArrowModelPicker(stdin, write, currentModel);
-      if (picked === null) {
+      let initialQuery = "";
+      while (true) {
+        const outcome = await runArrowModelPicker(stdin, write, runtime.model, (runtime as { providerName?: string }).providerName ?? currentProvider, env, initialQuery);
+        if (outcome.kind === "cancel") {
+          renderer.notice("model unchanged");
+          return { switched: false };
+        }
+        if (outcome.kind === "connect") {
+          const authRes = await runConnect({ stdin, stdout, providerId: outcome.providerId });
+          if (authRes.configured && authRes.provider) {
+            connectedViaWizard = true;
+            initialQuery = authRes.provider;
+            continue;
+          }
+          continue;
+        }
+        selectedOption = outcome.model;
+        targetModel = outcome.model.id;
+        targetProvider = outcome.model.wizardProviderId ?? outcome.model.provider;
+        break;
+      }
+    } else {
+      const choiceStr = await question(bold(`❯ Select model [1-${CURATED_MODELS.length}, C for custom, K to connect, 0 to cancel]: `));
+
+      if (choiceStr === "0" || choiceStr === "") {
         renderer.notice("model unchanged");
         return { switched: false };
       }
-      targetModel = picked.id;
-      targetProvider = picked.provider;
-    } else {
-      const choiceStr = await question(bold(`❯ Select model [1-${CURATED_MODELS.length}, C for custom, 0 to cancel]: `));
 
-      if (choiceStr === "0" || choiceStr === "") {
+      if (choiceStr.toLowerCase() === "k") {
+        rl?.close();
+        const authRes = await runConnect({ stdin, stdout });
+        if (authRes.configured && authRes.provider) {
+          const connectProvider = (runtime as { connectProvider?: ConnectProviderFn }).connectProvider;
+          if (typeof connectProvider === "function") {
+            const live = connectProvider.call(runtime, authRes.provider, {
+              model: authRes.defaultModel,
+              envVar: authRes.envVar,
+            });
+            renderer.notice(`connected ${live.provider} · model → ${bold(cyan(live.model))}`);
+            return { switched: true, connected: true, model: live.model, provider: live.provider };
+          }
+        }
         renderer.notice("model unchanged");
         return { switched: false };
       }
@@ -233,22 +516,67 @@ export async function runInteractiveModelPicker(
           renderer.notice("invalid selection — model unchanged");
           return { switched: false };
         }
-        const selected = CURATED_MODELS[idx - 1]!;
-        targetModel = selected.id;
-        targetProvider = selected.provider;
+        selectedOption = CURATED_MODELS[idx - 1]!;
+        targetModel = selectedOption.id;
+        targetProvider = selectedOption.wizardProviderId ?? selectedOption.provider;
       }
     }
 
-    const setModel = (runtime as any).setModel;
+    // Auto-connect bridge: when the selected provider has no key configured yet,
+    // launch the in-TUI connect wizard directly and hot-swap live without restart.
+    const refreshedAvailable = new Set<string>(detectAvailableProviders(env));
+    if (selectedOption && !isModelProviderConfigured(selectedOption, refreshedAvailable, env) && shouldAutoConnect) {
+      rl?.close();
+      const authRes = await runConnect({
+        stdin,
+        stdout,
+        providerId: selectedOption.wizardProviderId ?? selectedOption.provider,
+      });
+      if (!authRes.configured || !authRes.provider) {
+        renderer.notice("connect cancelled — model unchanged");
+        return { switched: false };
+      }
+      connectedViaWizard = true;
+      const connectProvider = (runtime as { connectProvider?: ConnectProviderFn }).connectProvider;
+      if (typeof connectProvider === "function") {
+        const live = connectProvider.call(runtime, authRes.provider, {
+          model: targetModel,
+          envVar: authRes.envVar ?? selectedOption.envVar,
+        });
+        renderer.notice(`connected ${live.provider} · model → ${bold(cyan(live.model))}`);
+        return { switched: true, connected: true, model: live.model, provider: live.provider };
+      }
+    }
+
+    // Live provider hot-swap when switching to a configured different provider (e.g. mock -> nvidia)
+    const connectProvider = (runtime as { connectProvider?: ConnectProviderFn }).connectProvider;
+    const providerConfiguredNow = selectedOption
+      ? isModelProviderConfigured(selectedOption, new Set<string>(detectAvailableProviders(env)), env)
+      : false;
+    if (
+      selectedOption &&
+      providerConfiguredNow &&
+      typeof connectProvider === "function" &&
+      currentProvider !== selectedOption.provider
+    ) {
+      const live = connectProvider.call(runtime, selectedOption.wizardProviderId ?? selectedOption.provider, {
+        model: targetModel,
+        envVar: selectedOption.envVar,
+      });
+      renderer.notice(`provider → ${live.provider} · model → ${bold(cyan(live.model))}`);
+      return { switched: true, connected: connectedViaWizard || undefined, model: live.model, provider: live.provider };
+    }
+
+    const setModel = (runtime as { setModel?: (m: string) => unknown }).setModel;
     if (typeof setModel === "function") {
       const applied = await Promise.resolve(setModel.call(runtime, targetModel));
       const finalModel = typeof applied === "string" && applied !== "" ? applied : targetModel;
       renderer.notice(`model \u2192 ${bold(cyan(finalModel))}${targetProvider ? ` (${targetProvider})` : ""}`);
-      return { switched: true, model: finalModel, provider: targetProvider };
-    } else {
-      renderer.notice(`runtime does not support dynamic model switching in this session`);
-      return { switched: false };
+      return { switched: true, connected: connectedViaWizard || undefined, model: finalModel, provider: targetProvider };
     }
+
+    renderer.notice("runtime does not support dynamic model switching in this session");
+    return { switched: false };
   } finally {
     rl?.close();
   }

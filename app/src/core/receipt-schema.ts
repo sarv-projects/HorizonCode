@@ -11,7 +11,7 @@ import { canonicalJson, sha256Hex, type Receipt, type ReceiptInput } from "../co
 const V1_FIELDS = [
   "id", "seq", "ts", "action", "tool", "argsDigest", "resultDigest", "prevHash",
 ] as const;
-const V2_BINDINGS = [
+export const V2_BINDINGS = [
   "effectId",
   "postimageDigest",
   "postimagePath",

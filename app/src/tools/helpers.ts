@@ -111,6 +111,17 @@ const SECRET_ENV_NAME = /(?:key|token|secret|password|passwd|cookie|dsn|credenti
 const CREDENTIAL_IN_URL = /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+:[^/@\s]*@/i;
 
 /**
+ * Git's `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_N` / `GIT_CONFIG_VALUE_N` injection
+ * family (plus `GIT_CONFIG_PARAMETERS` / bare `GIT_CONFIG*`). The credential
+ * suffix rule already drops `GIT_CONFIG_KEY_*` (name ends in `KEY`), which left
+ * COUNT/VALUE behind and made every child `git` fail with
+ * `missing config key GIT_CONFIG_KEY_0`. Strip the whole family so SAFE `-c`
+ * argv / `GIT_CONFIG_NOSYSTEM` remain the only config path.
+ */
+const GIT_CONFIG_INJECTION =
+  /^(?:GIT_CONFIG_COUNT|GIT_CONFIG_PARAMETERS|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|GIT_CONFIG(?:_GLOBAL|_SYSTEM)?)$/i;
+
+/**
  * Inherit the environment, minus anything that looks like a credential.
  * Every tool that spawns a child process (shell, code_mode, preview) must use
  * this, so one code path cannot silently leak what another one scrubs.
@@ -124,6 +135,7 @@ export function scrubEnv(): Record<string, string> {
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
     if (CREDENTIAL_IN_URL.test(v)) continue;
+    if (GIT_CONFIG_INJECTION.test(k)) continue;
     if (!SAFE_ENV_EXACT.has(k) && (SECRET_ENV.test(k) || SECRET_ENV_NAME.test(k))) continue;
     env[k] = v;
   }

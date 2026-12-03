@@ -216,6 +216,11 @@ async function readOnePath(
 }
 
 export const readTool: Tool = {
+  guardAction(args, workspace) {
+    const p = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
+    return p ? { kind: "fs.read", target: p.startsWith("/") ? p : `${workspace}/${p}` } : undefined;
+  },
+
   name: "read",
   description: "Read a text file with line numbers, optionally a line range.",
   parameters: {

@@ -340,7 +340,9 @@ describe("hooks at the loop", () => {
   test("pre-tool deny hooks are suppressed under HZ_EFFECT_HOST_KERNEL=default (ruling 666)", async () => {
     const snap = snapshotEnv();
     try {
-      setEnv({ HZ_EFFECT_HOST_KERNEL: "default" });
+      // EXTENDED must stay off: =1 restores hooks.json via kernel hook.exec (**984**),
+      // which would re-arm this deny hook and break the suppress assertion (**666**/**976**).
+      setEnv({ HZ_EFFECT_HOST_KERNEL: "default", HZ_EFFECT_HOST_KERNEL_EXTENDED: undefined });
       configHooks({
         hooks: {
           preTool: [

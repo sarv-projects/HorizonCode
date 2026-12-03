@@ -64,3 +64,37 @@ export function stripInvisibleControls(input: unknown): SanitizedText {
 export function sanitizeForDistill(input: unknown): string {
   return stripInvisibleControls(input).text;
 }
+
+/** Invisible Unicode tag characters (`U+E0000`–`U+E007F`) plus bidi/zero-width controls. */
+export const INVISIBLE_UNICODE_AND_TAGS_RE =
+  /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\uFEFF\u{E0000}-\u{E007F}]/gu;
+
+/** C0/C1 control characters (excluding TAB/LF/CR) plus invisible/bidi/tag Unicode. */
+export const CONTROL_AND_INVISIBLE_UNICODE_RE =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]/gu;
+
+/** Strip invisible Unicode tag characters and bidi/zero-width controls (e.g. saved skills). */
+export function stripInvisibleUnicode(text: string): string {
+  if (typeof text !== "string" || text === "") return "";
+  return text.replace(INVISIBLE_UNICODE_AND_TAGS_RE, "");
+}
+
+/** Strip C0/C1 control characters and invisible/bidi/tag Unicode (e.g. MCP schema text). */
+export function stripControlAndInvisibleUnicode(text: string): string {
+  if (typeof text !== "string" || text === "") return "";
+  return text.replace(CONTROL_AND_INVISIBLE_UNICODE_RE, "");
+}
+
+/**
+ * Render invisible/bidi/tag Unicode characters as explicit `\uXXXX` / `\u{XXXXX}`
+ * escapes so concealed characters are visible in logs or review surfaces.
+ */
+export function escapeInvisible(text: string): string {
+  if (typeof text !== "string" || text === "") return "";
+  return text.replace(INVISIBLE_UNICODE_AND_TAGS_RE, (ch) => {
+    const cp = ch.codePointAt(0) ?? 0;
+    return cp <= 0xffff
+      ? `\\u${cp.toString(16).toUpperCase().padStart(4, "0")}`
+      : `\\u{${cp.toString(16).toUpperCase()}}`;
+  });
+}

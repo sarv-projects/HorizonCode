@@ -1699,14 +1699,24 @@ fn authorize_direct_effect(
                 "HZ_PRECONDITION_FAILED: mcp.invoke authorization requires non-empty serverId"
                     .to_string()
             })?;
-        let tool_name = spec
-            .get("toolName")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                "HZ_PRECONDITION_FAILED: mcp.invoke authorization requires non-empty toolName"
-                    .to_string()
-            })?;
+        let list_only = spec
+            .get("listOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let tool_name = if list_only {
+            spec.get("toolName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("*list*")
+        } else {
+            spec.get("toolName")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    "HZ_PRECONDITION_FAILED: mcp.invoke authorization requires non-empty toolName"
+                        .to_string()
+                })?
+        };
         targets.push((
             "mcp.invoke".to_string(),
             format!("{server_id}:{tool_name}"),
@@ -1921,7 +1931,12 @@ pub fn execute(
         refuse_unconfined_shell(params)?;
     } else if kind == "hook.exec" {
         refuse_kernel_state_target(state_dir, params, kind)?;
-        refuse_unconfined_shell(params)?;
+        // hooks.json under EXTENDED runs user argv through hz-sandbox-exec
+        // (**984**). Without a wrap helper, keep the SAFE-program refuse so
+        // bare bash/node cannot bypass confinement honesty.
+        if !effect_host::hook_exec_sandbox_wrap_available() {
+            refuse_unconfined_shell(params)?;
+        }
     } else {
         refuse_kernel_state_target(state_dir, params, kind)?;
     }
@@ -2241,8 +2256,9 @@ mod tests {
 
         std::env::set_var("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
 
-        // Unconfined hook.exec program (e.g. bash) must be refused before OwnerLog prepare.
-        let err_unconfined = execute(
+        // Without hz-sandbox-exec wrap, unconfined bash is refused before prepare.
+        // With wrap available (**984**), the SAFE refuse is skipped and Guard still asks.
+        let err_bash = execute(
             &events,
             &receipts,
             &root,
@@ -2255,7 +2271,18 @@ mod tests {
             &mut ledger,
         )
         .unwrap_err();
-        assert!(err_unconfined.contains("unconfined"), "{err_unconfined}");
+        if effect_host::hook_exec_sandbox_wrap_available() {
+            assert!(
+                err_bash.contains("Guard ask") || err_bash.contains("denied"),
+                "sandboxed hook.exec must still hit Guard: {err_bash}"
+            );
+            assert!(
+                !err_bash.contains("unconfined"),
+                "sandboxed hook.exec must not use unconfined refuse: {err_bash}"
+            );
+        } else {
+            assert!(err_bash.contains("unconfined"), "{err_bash}");
+        }
 
         // Allowed safe program without a Guard lease must fail closed at Guard::check (ask).
         let err_guard_hook = execute(

@@ -27,7 +27,11 @@ delete process.env.HZ_THEME;
 delete process.env.HZ_SANDBOX_REQUIRE;
 delete process.env.HZ_ANCHOR_KEY;
 delete process.env.HZ_KERNEL_BIN;
-delete process.env.HZ_KERNEL_SHA256;
+// Preserve the fresh release-build pin exported by ops/gates.sh while still
+// stripping stray user-shell HZ_KERNEL_SHA256 during normal `bun test` runs.
+if (process.env.HZ_KERNEL_PIN_SOURCE !== "gates") {
+  delete process.env.HZ_KERNEL_SHA256;
+}
 delete process.env.HZ_KERNEL_PIN;
 delete process.env.HZ_EFFECT_RECONCILE_BLOCK;
 delete process.env.HZ_EFFECT_R170_BUN;

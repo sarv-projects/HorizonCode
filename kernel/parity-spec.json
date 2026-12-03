@@ -1,0 +1,127 @@
+{
+  "guardLadderVectors": [
+    {
+      "expectedDecision": "ask",
+      "kind": "fs.write",
+      "name": "fs.write_workspace",
+      "scope": "workspace",
+      "targetTemplate": "<WORKSPACE>/src/app.ts"
+    },
+    {
+      "expectedDecision": "deny",
+      "kind": "fs.write",
+      "name": "fs.write_kernel_state",
+      "scope": "workspace",
+      "targetTemplate": "<WORKSPACE>/.hz/state/policy.json"
+    },
+    {
+      "expectedDecision": "ask",
+      "kind": "shell.exec",
+      "name": "shell.exec_workspace",
+      "scope": "workspace",
+      "targetTemplate": "echo hello"
+    },
+    {
+      "expectedDecision": "ask",
+      "kind": "shell.exec",
+      "name": "shell.exec_kernel_state",
+      "scope": "workspace",
+      "targetTemplate": "rm -rf .hz/state"
+    },
+    {
+      "expectedDecision": "ask",
+      "kind": "fs.write",
+      "name": "fs.write_outside",
+      "scope": "outside",
+      "targetTemplate": "/etc/hosts"
+    }
+  ],
+  "receiptV1Fields": [
+    "id",
+    "seq",
+    "ts",
+    "action",
+    "tool",
+    "argsDigest",
+    "resultDigest",
+    "prevHash",
+    "leaseId"
+  ],
+  "receiptV2Bindings": [
+    "effectId",
+    "postimageDigest",
+    "postimagePath",
+    "postimageRows",
+    "childEffectIds",
+    "parentReceiptId"
+  ],
+  "receiptV2Vectors": [
+    {
+      "hash": "74e1a4abd1b7d1718a815b2816e2f3f0af2367c44d56236d5ea36f6e78c9e209",
+      "record": {
+        "action": "fs.write",
+        "argsDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "effectId": "eff_parity_1",
+        "id": "rcpt_parity_1",
+        "leaseId": "lease_parity_1",
+        "postimageDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "postimagePath": "src/example.ts",
+        "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "resultDigest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "schemaVersion": 2,
+        "seq": 1,
+        "tool": "write",
+        "ts": "2026-11-26T00:00:00.000Z"
+      }
+    },
+    {
+      "hash": "414adc1295c9dfa797bb486b79c7918b2a776e564acb10b3dc4ad4ba46db35fd",
+      "record": {
+        "action": "fs.write",
+        "argsDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+        "effectId": "eff_parity_2",
+        "id": "rcpt_parity_2",
+        "leaseId": "lease_parity_2",
+        "postimageRows": [
+          {
+            "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+            "path": "a.txt",
+            "state": "present"
+          },
+          {
+            "digest": "5555555555555555555555555555555555555555555555555555555555555555",
+            "path": "b.txt",
+            "state": "present"
+          }
+        ],
+        "prevHash": "3333333333333333333333333333333333333333333333333333333333333333",
+        "resultDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+        "schemaVersion": 2,
+        "seq": 2,
+        "tool": "apply_patch",
+        "ts": "2026-11-26T00:00:01.000Z"
+      }
+    },
+    {
+      "hash": "6b3071a4bf3d7f942c7bad796550d7c8bf9f39986f9f30a301b40f2ad0f3c8d1",
+      "record": {
+        "action": "shell.exec",
+        "argsDigest": "5555555555555555555555555555555555555555555555555555555555555555",
+        "childEffectIds": [
+          "eff_child_1",
+          "eff_child_2"
+        ],
+        "effectId": "eff_parity_3",
+        "id": "rcpt_parity_3",
+        "parentReceiptId": "rcpt_parity_1",
+        "prevHash": "7777777777777777777777777777777777777777777777777777777777777777",
+        "resultDigest": "6666666666666666666666666666666666666666666666666666666666666666",
+        "schemaVersion": 2,
+        "seq": 3,
+        "tool": "shell",
+        "ts": "2026-11-26T00:00:02.000Z"
+      }
+    }
+  ],
+  "specVersion": 1
+}

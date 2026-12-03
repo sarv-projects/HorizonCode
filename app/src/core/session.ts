@@ -511,7 +511,7 @@ export class SessionStore {
 
   /**
    * Register an optional R170 reconcile barrier check. When
-   * `process.env.HZ_R170_SQLITE_BARRIER === "1"` and this check returns
+   * `process.env.HZ_R170_SQLITE_BARRIER !== "0"` and this check returns
    * `{ blocked: true }`, mutating SQLite writes throw `HZ_R170_LATCH_BLOCKED`.
    */
   setReconcileBarrierCheck(fn: ReconcileBarrierCheckFn | undefined): void {

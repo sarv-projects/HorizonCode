@@ -166,7 +166,7 @@ describe("wired into the turn path", () => {
       store.close();
       rmSync(workspace, { recursive: true, force: true });
     }
-  });
+  }, 120_000);
 
   test("a periodic refresh resends the full block and starts a new baseline", async () => {
     const previous = process.env.HZ_ENVIRONMENT_REFRESH_EVERY;

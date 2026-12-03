@@ -40,6 +40,7 @@ export const FULLSCREEN_LOCAL_SLASH_NAMES = [
   "skill",
   "focus",
   "btw",
+  "image",
 ] as const;
 
 export type FullscreenLocalSlashName = (typeof FULLSCREEN_LOCAL_SLASH_NAMES)[number];
@@ -62,6 +63,14 @@ export const FULLSCREEN_DEFERRED_SLASH_NAMES = [
   "model",
   "auth",
   "login",
+  "connect",
+  "effort",
+  "variant",
+  "stash",
+  "mcp",
+  "agent",
+  "config",
+  "themes",
   "goal",
 ] as const;
 
@@ -104,7 +113,7 @@ export function deferredSlashAction(name: string): "exit" | "unsupported" | unde
 export function fullscreenPaletteRunsImmediately(commandName: string): boolean {
   const name = commandName.toLowerCase();
   if (!isFullscreenLocalSlash(name)) return false;
-  if (name === "rename" || name === "apply" || name === "export" || name === "btw") return false;
+  if (name === "rename" || name === "apply" || name === "export" || name === "btw" || name === "image") return false;
   return true;
 }
 

@@ -1024,8 +1024,8 @@ describe("additional-hardening parity", () => {
     expect(Math.abs(Date.parse(rustLease.expiry) - mintedAt)).toBeLessThan(5_000);
     // Expired on issue, so the next check of that command is policy-decided.
     expect(replyResult<{ decision: string }>(rust.replies, 2).decision).toBe("ask");
-    expect(rust.replies.find((reply) => reply.id === 3)?.error?.message ?? "").toContain(
-      "guard.lease.ttlMs must be a number",
+    expect(rust.replies.find((reply) => reply.id === 3)?.error?.message ?? "").toMatch(
+      /ttlMs must be a (?:number|non-negative integer)/,
     );
   });
 

@@ -35,6 +35,8 @@
 import * as path from "node:path";
 import type { GuardAction } from "../contracts";
 import { realpathish } from "./paths";
+import { isSensitiveRel } from "./sensitive-paths";
+export { isSensitiveRel } from "./sensitive-paths";
 
 export type PermissionMode = "default" | "plan" | "accept-edits" | "read-only";
 
@@ -100,35 +102,6 @@ export function modeRefusal(mode: PermissionMode | undefined, action: GuardActio
     return `read-only permission mode refuses ${action.kind}`;
   }
   return undefined;
-}
-
-/**
- * Directory names (at ANY depth) accept-edits never auto-answers: repository and
- * harness state, and CI/hook directories whose files run later without a shell ask.
- */
-const SENSITIVE_DIRS: readonly string[] = [".git", ".hz", ".hzcode", ".github", ".gitlab", ".husky", ".circleci", ".devcontainer", ".vscode", ".cargo"];
-
-/**
- * File names (any depth, case-insensitive) that run or configure code later:
- * manifests with scripts, shell startup files, env loaders, CI/hook configs,
- * build files. Writing one is deferred code execution, so a human answers.
- */
-const SENSITIVE_FILES: readonly string[] = [
-  "package.json", ".envrc", ".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout",
-  ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".cshrc", ".kshrc", "config.fish", ".gitlab-ci.yml", ".gitmodules", ".gitattributes",
-  "jenkinsfile", "makefile", "gnumakefile", "dockerfile", "docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml",
-  "lefthook.yml", ".pre-commit-config.yaml", "azure-pipelines.yml", "bitbucket-pipelines.yml", "setup.py", "conftest.py", "justfile", "taskfile.yml",
-  "build.rs", "build.gradle", "pom.xml", ".env",
-  // Ruling 66(c): toolchain/build files that execute code or pick the binary run later.
-  "rust-toolchain.toml", "rust-toolchain", ".tool-versions", "pyproject.toml", "tox.ini", "noxfile.py", "rakefile", "rakefile.rb", "gemfile",
-];
-
-export function isSensitiveRel(rel: string): boolean {
-  // Lowercased throughout: on a case-insensitive filesystem `.GIT/hooks` IS `.git/hooks`.
-  const parts = rel.split(/[\\/]+/).filter((s) => s !== "").map((s) => s.toLowerCase());
-  const base = parts[parts.length - 1] ?? "";
-  if (parts.some((seg) => SENSITIVE_DIRS.includes(seg))) return true;
-  return SENSITIVE_FILES.includes(base) || base.startsWith(".env.");
 }
 
 /**

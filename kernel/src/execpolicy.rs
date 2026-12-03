@@ -34,7 +34,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -768,14 +767,13 @@ pub fn amend_network_rule(state_dir: &Path, rule: &NetworkRule) -> Result<bool, 
     })
 }
 
-/// Run `mutate` against the current on-disk policy under an advisory file lock,
-/// rewriting `allowlist.json` (0600) only when `mutate` reports a change.
+/// Run `mutate` against the current on-disk policy under an exclusive OS file
+/// lock, rewriting `allowlist.json` (0600) only when `mutate` reports a change.
 ///
-/// The lock is an `O_CREAT|O_EXCL` sentinel file (`allowlist.json.lock`) with a
-/// bounded busy-retry — no external crate, `--locked` stays intact. A stale lock
-/// from a crashed writer is cleared after the retry budget so a crash cannot
-/// wedge the allowlist forever (documented reduced form: this is advisory, not a
-/// kernel lease).
+/// The lock is a never-unlinked OS flock / LockFileEx (`allowlist.json.lock`)
+/// via `ExclusiveOsFileLock::acquire`. Because the lockfile is never unlinked
+/// and the OS releases the lock automatically on drop or process exit/crash,
+/// there is no age-based stale-takeover double-write window.
 fn with_lock<F>(state_dir: &Path, mutate: F) -> Result<bool, AllowlistError>
 where
     F: FnOnce(&mut ExecPolicy) -> bool,
@@ -855,50 +853,19 @@ fn network_rule_to_value(rule: &NetworkRule) -> Value {
     })
 }
 
-/// A dropped-on-drop advisory lock sentinel.
+/// Never-unlinked exclusive OS file lock guard for allowlist mutations.
 struct LockGuard {
-    path: PathBuf,
+    _lock: crate::os_file_lock::ExclusiveOsFileLock,
 }
 
 impl LockGuard {
     fn acquire(lock_path: &Path) -> Result<LockGuard, AllowlistError> {
-        use std::fs::OpenOptions;
-        const MAX_TRIES: u32 = 100;
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        for attempt in 0..MAX_TRIES {
-            match options.open(lock_path) {
-                Ok(mut f) => {
-                    let _ = f.write_all(format!("{}", std::process::id()).as_bytes());
-                    return Ok(LockGuard {
-                        path: lock_path.to_path_buf(),
-                    });
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    // Clear a stale lock near the end of the budget so a crashed
-                    // writer cannot wedge the allowlist forever.
-                    if attempt == MAX_TRIES - 2 {
-                        let _ = fs::remove_file(lock_path);
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
-                }
-                Err(e) => return Err(AllowlistError::Unreadable(e.to_string())),
-            }
-        }
-        Err(AllowlistError::Unreadable(
-            "could not acquire the allowlist lock".to_string(),
-        ))
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let lock = crate::os_file_lock::ExclusiveOsFileLock::acquire(
+            lock_path,
+            std::time::Duration::from_secs(5),
+        )
+        .map_err(AllowlistError::Unreadable)?;
+        Ok(LockGuard { _lock: lock })
     }
 }
 
