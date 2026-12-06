@@ -1,5 +1,12 @@
 # 03 — High-Level Design
 
+## Verified implementation snapshot (2026-12-05)
+
+The architecture below specifies the target. At commit `c9635d71`, the default interactive CLI starts the Bun runtime and TUI in one process (`app/src/main.ts`, `main` and `runInteractive` dispatch). `createRuntime` in `app/src/core/index.ts` creates the workspace session store and starts the Rust kernel client. Kernel RPC uses newline-delimited JSON over child stdio, with an optional Unix socket. The Windows control pipe is a separate channel. See `app/src/core/kernel-client.ts` and `kernel/src/main.rs` (`serve`, `serve_stdin`). The HTTP/WebSocket daemon is a separate surface with process-local maps (`app/src/core/daemon-server.ts`, `startDaemonServer`).
+
+The Windows mock TUI reported advisory egress and EffectHost require mode. The tool preflight refuses `web_fetch` in require mode and in enabled default or opt-in modes (`app/src/core/effect-host-posture.ts`, `effectHostKernelRequirePreflight` and `effectHostNoAmbientToolPreflight`). In a posture that reaches the tool, `web_fetch` checks admission and then uses Bun HTTP transport (`app/src/tools/web-fetch.ts`). That handler does not implement the universal kernel-owned effect boundary in H-1. See [release audit evidence](../AUDIT.md#desktop-release-audit-2026-12-05).
+
+
 > **Scope.** This document decides the *shape* of HorizonCode: which planes exist, which processes run, which components own which behaviour, what the interfaces between them are, how the whole thing is deployed, and what happens when each piece dies. It does not decide schemas, function bodies or tool semantics — those live in [`04-lld.md`](./04-lld.md) and the topical documents.
 >
 > Nothing in this document is a claim of working code for the capabilities it designs. `HorizonCode` contains a v0.1 implementation (`app/`, `bin/`, `kernel/`) whose levels are recorded in `docs/28-implementation-status.md` - the single source of truth (RC-13). Every capability below is **`DESIGNED`** unless `docs/28` promotes it.

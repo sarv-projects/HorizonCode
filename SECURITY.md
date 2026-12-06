@@ -16,7 +16,7 @@ We aim to acknowledge reports promptly and coordinate a fix before public disclo
 
 HorizonCode separates untrusted workspace content from user-owned trust-boundary controls:
 
-- **No workspace `.env` auto-loading**: The launchers (`bin/hzcode`, `bin/hzcode.cmd`, `bin/hzcode.ps1`) and `--worktree` re-exec invoke Bun with `--no-env-file`. Only explicit process environment variables and the user-owned, `0600` `<user config dir>/env` file outside the workspace are read.
-- **Rust kernel guard & receipts**: Side-effecting tools are mediated by the `hz-kernel` guard and recorded in hash-chained event and receipt logs.
-- **Fail-closed fallback**: If the Rust kernel binary is missing or fails pin verification, HorizonCode defaults to read-only mode unless the user explicitly passes `--allow-untrusted`.
-- **Honest scope**: `--worktree` isolates git working trees, not OS processes. HorizonCode does not claim full OS-level sandboxing across all platforms; check `hzcode doctor` for the active environment's enforcement status.
+- **No workspace `.env` auto-loading**: The launchers (`bin/hzcode`, `bin/hzcode.cmd`, `bin/hzcode.ps1`) and `--worktree` re-exec invoke Bun with `--no-env-file`. The user env loader separately checks the file outside the workspace. It checks Unix owner and mode or Windows ACLs before reading. Compiled artifact environment handling needs its own acceptance test.
+- **Rust kernel guard & receipts**: Eligible kernel-owned effects are admitted by Guard and use the kernel event and receipt chains. Tool execution and audit coverage depend on effect type, platform, and active posture. See [the release audit](./AUDIT.md#desktop-release-audit-2026-12-05) for paths verified so far.
+- **Fail-closed fallback**: If the Rust kernel is missing or a configured pin is rejected, HorizonCode defaults to read-only mode unless EffectHost is off and the user explicitly passes `--allow-untrusted`. Default auto pin mode accepts a missing expected digest. Set `HZ_KERNEL_PIN=require` to require one.
+- **Honest scope**: `--worktree` isolates git working trees, not OS processes. HorizonCode does not claim full OS-level sandboxing across all platforms; use `hzcode doctor` for capability diagnostics and the release audit for enforcement verified through actual child launches.

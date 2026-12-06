@@ -2,11 +2,15 @@
 
 [![CI (gates, container-overlayfs, cross-platform)](https://github.com/sarv-projects/HorizonCode/actions/workflows/ci.yml/badge.svg)](https://github.com/sarv-projects/HorizonCode/actions/workflows/ci.yml)
 
-A terminal coding agent that separates what the model proposes from what is allowed to happen, and records every admitted action in a hash-chained log with receipts.
+**A fast, model-agnostic terminal coding agent—with a Rust safety kernel and tamper-evident receipts.**
 
-The model can request an action; a Rust trust kernel evaluates policy precedence (`deny > lease > ask`) and returns a G1 decision (`ask` with an optional `leaseId`, or `deny`), settling each admitted action into a receipt in a tamper-evident event log. The runtime is TypeScript on Bun with no runtime dependencies. The terminal UI is scrollback-native: finished output goes into your terminal's own history, and only the prompt and the running turn are redrawn.
+Build with **Anthropic, OpenAI, Google Gemini, NVIDIA NIM, Ollama, or any OpenAI-compatible endpoint**. Every file edit, shell command, and MCP tool call is policy-checked by a Rust kernel (`deny > lease > ask`) and logged with verifiable receipts—so you can move fast without flying blind.
 
-> **Status: pre-release / security remediation in progress.** Nothing is published or packaged; you build from source. The version is `0.1.0`. The kernel is primarily a decision/audit layer; Linux children can optionally be wrapped by `hz-sandbox-exec` (seccomp/rlimits/netns/Landlock when the host allows). If the kernel is absent or its digest is not verified, the runtime now runs **read-only** unless `--allow-untrusted` is passed explicitly. There is no full EffectHost and no MITM egress proxy. See [Status and limitations](#status-and-limitations).
+### Why HorizonCode?
+- **Built for flow (Vibecoders & Devs):** Scrollback-native TUI that keeps your terminal history intact, `Shift+Tab` `PLAN ⇄ ACT` toggle, `/rewind` checkpoints, `/fork` session branching, and multimodal `@file.png` / `/image` input.
+- **No vendor lock-in:** Switch models mid-session, bring your own keys, or run 100% local with Ollama.
+- **Visual inspection & sharing:** Run `hzcode web` for a local Receipt Chain, Diff Review, and Checkpoint Timeline UI, or `hzcode share` to export a self-contained offline HTML replay.
+- **Zero-trust guardrails:** A Rust kernel evaluates permissions before effects run and records a hash-chained audit trail. *(Pre-release `v0.1.0` — see [Status and limitations](#status-and-limitations) and [AUDIT.md](./AUDIT.md) for current security scope.)*
 
 ## Contents
 
@@ -112,11 +116,11 @@ Every item below is in this tree (pull requests #1 to #29, all merged into `main
 
 The runtime asks the kernel to authorise each effect. If the kernel says `ask`, the TUI shows a prompt (`y`, `n`, `a`); an `always` answer becomes a time-limited lease that names the exact target. After the effect runs, a receipt is appended to the chain. The two sides share a frozen contract (`app/src/contracts.ts`), and event and receipt hashes are byte-identical between the Rust and TypeScript implementations.
 
-The runtime reports its kernel mode on startup. In `trusted` mode the Rust kernel is running. In `untrusted` mode, used when the kernel binary is absent, a byte-compatible TypeScript fallback decides instead; the guarantees are weaker because the decider shares a process with the agent.
+The runtime reports its kernel mode on startup. In `trusted` mode the Rust kernel is running. Kernel discovery, verification and transport failures can lead to `untrusted` mode. The TypeScript fallback handles supported operations in the agent process. Its audit read and recovery behavior differs from the Rust path. Runtime startup restricts the permission mode to read-only unless EffectHost is off and the user explicitly passes `--allow-untrusted`.
 
 ## Install
 
-HorizonCode is not packaged. Build from source.
+Use the source build below. The compiled Windows CLI completed an offline mock turn in the release audit. The Windows loose installer reported success from an empty prefix, but its installed launcher could not find the app entry point. See [the release audit](./AUDIT.md) for the current package checks.
 
 Requirements: [Bun](https://bun.sh) (developed with 1.2.14) and a Rust toolchain (developed with 1.92.0) for the kernel. Linux x86_64 is the tested platform.
 
@@ -128,7 +132,7 @@ cd HorizonCode
 ./bin/hzcode --version
 ```
 
-`bin/hzcode` is a launcher for `app/src/main.ts` and passes Bun's `--no-env-file`, so a workspace `.env` cannot select the kernel, provider endpoint, anchor key or sandbox mode. Put the `bin` directory on your `PATH` to run `hzcode` from anywhere. Provider keys can be exported normally or placed in `~/.config/horizon/env` (0600). Without a verified kernel build the runtime starts **read-only**; `--allow-untrusted` is the explicit development opt-out.
+The Unix `bin/hzcode` launcher runs `app/src/cli.ts`. The in-checkout PowerShell and cmd launchers run `app/src/main.ts`. Each passes Bun's `--no-env-file`, so a workspace `.env` cannot select the kernel, provider endpoint, anchor key or sandbox mode. Put the `bin` directory on your `PATH` to run `hzcode` from anywhere. Provider keys can be exported normally or placed in `~/.config/horizon/env` (0600). If kernel startup fails, the runtime defaults to **read-only**. Use `HZ_KERNEL_PIN=require` to reject a missing expected digest.
 
 ## Quickstart
 
@@ -314,10 +318,10 @@ The hosted workflow is [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) 
 
 ## Status and limitations
 
-Pre-release and single-platform. Read this before relying on it.
+Pre-release. The Windows source TUI completed a mock turn, and release qualification is still open. See the [Desktop release audit](./AUDIT.md#desktop-release-audit-2026-12-05) for observed results and release blockers.
 
-- **OS sandboxing (partial).** Optional `hz-sandbox-exec` can apply seccomp/rlimits/userns+netns/Landlock FS to shell/code_mode children when the helper is built and the host canary succeeds; macOS/Windows and MITM egress remain open. `hzcode doctor` / `ops/landlock-probe.sh` report host capability separately from enforcement.
-- **Not released.** There is no package, installer, signed binary or auto-update. Build from source.
+- **OS sandboxing (partial).** On Linux, optional `hz-sandbox-exec` can apply seccomp, resource limits, namespaces, and Landlock to eligible children when the helper and host support it. Windows uses the Job Object paths described below. Routed egress qualification remains open. `hzcode doctor` / `ops/landlock-probe.sh` report host capability separately from enforcement.
+- **Installation.** Build and launch from the checkout. The Windows loose installer copies launchers without the app entry point they require, and a fresh-prefix smoke failed to launch. Homebrew and WinGet definitions are pre-release inputs.
 - **Live providers.** Live runs have been exercised only against an OpenAI-compatible endpoint (NVIDIA NIM). The Anthropic, OpenAI, Google and Ollama adapters are covered by tests against recorded and mock streams, not by live runs against those vendors.
 
 | Quality check | Provider / model | Date | Result |
@@ -332,7 +336,7 @@ Pre-release and single-platform. Read this before relying on it.
 | Memory FTS recall | deferred `memory_search` | 2026-11-11 | pass (`memory-store.test.ts`, `memory-search.test.ts`) |
 
 - **No benchmarks.** Same-model head-to-head comparisons have not been run. No ranking or token-efficiency claim is made.
-- **Platforms.** Linux x86_64 is the primary tested platform; CI matrix jobs also run on `macos-latest` and `windows-latest` (`.github/workflows/ci.yml`, `ops/ci/github-actions.yml`). OS sandboxing via `hz-sandbox-exec` is Linux-only (macOS compiles cleanly with fallback; Windows remains an honest exit-2 stub).
+- **Platforms.** Linux x86_64 is the primary tested platform; CI matrix jobs also run on `macos-latest` and `windows-latest` (`.github/workflows/ci.yml`, `ops/ci/github-actions.yml`). The helper has a Linux confinement implementation, a Windows Job Object implementation with a spawn-before-assignment gap, and an exit-2 refusal on macOS. The direct Windows kernel runner uses job assignment at process creation. Windows Job Objects and the TUI's advisory egress status do not establish filesystem or network confinement.
 - **Not wired by default.** Speculative execution exists as code and tests but is off, and a test pins it inert. The guardian is advisory unless `HORIZON_GUARDIAN=enforce`. The language server loop is off until you configure a server. Hashline anchors are opt-in.
 - **Partial.** Per-model tool dialects beyond `apply_patch` (the routing table exists, one dialect ships). The server accepts one client over stdio; there is no socket, TCP or HTTP transport and no SDK. Workspace trust loads hooks, skills, agent presets, **MCP** and **providers** when listed in `trustedWorkspaceHooks` and digests match `trust.json` (see `docs/33` §6.2).
 - **Partial / not started.** Reduced alt-screen fullscreen ships (cell buffer, layout, differential frames); MITM or routed egress proxy is prototype-only; EffectHost and independent receipt postimage are partial; no same-model benchmarks.

@@ -1,5 +1,12 @@
 # 04 — Low-Level Design
 
+## Verified implementation snapshot (2026-12-05)
+
+At commit `c9635d71`, the manifests define a single Bun application and one Rust package with the `hz-kernel` and `hz-sandbox-exec` binaries. The package and crate layouts in §3 describe the target. `app/src/core/session.ts` implements the workspace SQLite transcript, including `sessions`, `messages`, `admissions`, and `session_owners`. `SessionStore.appendMessage` currently writes the message, updates the session timestamp, and refreshes search through distinct operations. Rust event chains use JSONL in `kernel/src/eventlog.rs`. The runtime and kernel exchange newline-delimited JSON, as implemented by `KernelClient` and `serve_stdin`.
+
+`runTurn` loads the session history before applying a token-aware provider window. `SessionStore.history` selects and materializes all rows for the session. The provider window therefore bounds message context sent downstream while the history read still grows with session length. See [release audit evidence](../AUDIT.md#desktop-release-audit-2026-12-05).
+
+
 > **Scope.** This document decides the *inside* of HorizonCode: the package and crate map, the kernel's internal modules, the TypeScript core's module layout, the exact signatures of the load-bearing functions, the concurrency model, the error taxonomy, and the invariant table. It implements the shape fixed by [`03-hld.md`](./03-hld.md) and must not contradict [`02-decisions.md`](./02-decisions.md).
 >
 > **Status.** `HorizonCode` contains a v0.1 implementation (`app/`, `bin/`, `kernel/`); the package/crate layout below is not that implementation, so every module path here still names an artifact to be built (note: `ADR-017` in `02-decisions.md` ratifies `app/` + `kernel/` as the active build topology). Levels live in `docs/28-implementation-status.md` (RC-13). Every name with no counterpart in an ancestor or reference repository is marked `[planned]`; a `source:` line names a real counterpart where one exists.
