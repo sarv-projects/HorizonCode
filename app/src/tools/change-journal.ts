@@ -407,7 +407,7 @@ function parseJournalFile(file: string): { live: JournalEntry[]; status: Journal
     try {
       parsed = JSON.parse(line);
     } catch (err) {
-      if (i === tornIndex) return { live, status: { corrupt: false, torn: true } };
+      if (i === tornIndex) return { live: capEntries(live.filter((e) => !consumed.has(e.id))), status: { corrupt: false, torn: true } };
       return { live: [], status: quarantine(file, `line ${i + 1} is not JSON (${msg(err)})`) };
     }
     const tombstone = parseTombstone(parsed);
@@ -417,7 +417,7 @@ function parseJournalFile(file: string): { live: JournalEntry[]; status: Journal
     }
     const entry = parseEntry(parsed);
     if (entry === undefined) {
-      if (i === tornIndex) return { live, status: { corrupt: false, torn: true } };
+      if (i === tornIndex) return { live: capEntries(live.filter((e) => !consumed.has(e.id))), status: { corrupt: false, torn: true } };
       return { live: [], status: quarantine(file, `line ${i + 1} is not a change record`) };
     }
     live.push(entry);

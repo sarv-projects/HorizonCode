@@ -20,7 +20,7 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     {
-        set_owner_only_dacl(path, true)?;
+        ensure_owner_only_dacl(path, true, false)?;
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -88,9 +88,11 @@ impl AppendOptions {
     pub fn open(&self, path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
         let path = path.as_ref();
         private_file_parent(path)?;
+        #[cfg(windows)]
+        let existed = path.exists();
         let file = self.inner.open(path)?;
         #[cfg(windows)]
-        set_owner_only_dacl(path, false)?;
+        ensure_owner_only_dacl(path, false, !existed)?;
         Ok(file)
     }
 }
@@ -118,9 +120,11 @@ pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         options.mode(0o600);
     }
     private_file_parent(path)?;
+    #[cfg(windows)]
+    let existed = path.exists();
     let mut file = options.open(path)?;
     #[cfg(windows)]
-    set_owner_only_dacl(path, false)?;
+    ensure_owner_only_dacl(path, false, !existed)?;
     file.write_all(contents)?;
     file.flush()
 }
@@ -139,6 +143,39 @@ fn resolve_icacls_path_from(system_root: Option<&str>) -> std::path::PathBuf {
 fn resolve_icacls_path() -> std::path::PathBuf {
     let env_root = std::env::var("SystemRoot").ok();
     resolve_icacls_path_from(env_root.as_deref())
+}
+
+#[cfg(windows)]
+fn hardened_paths(
+) -> &'static std::sync::Mutex<std::collections::HashSet<(std::path::PathBuf, bool)>> {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    static HARDENED: OnceLock<Mutex<HashSet<(PathBuf, bool)>>> = OnceLock::new();
+    HARDENED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+#[cfg(windows)]
+fn ensure_owner_only_dacl(path: &Path, directory: bool, force: bool) -> std::io::Result<()> {
+    let canonical = std::fs::canonicalize(path).ok();
+    if !force {
+        if let Some(ref key_path) = canonical {
+            let guard = hardened_paths()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.contains(&(key_path.clone(), directory)) {
+                return Ok(());
+            }
+        }
+    }
+    set_owner_only_dacl(path, directory)?;
+    if let Some(key_path) = canonical.or_else(|| std::fs::canonicalize(path).ok()) {
+        let mut guard = hardened_paths()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.insert((key_path, directory));
+    }
+    Ok(())
 }
 
 /// Windows: replace the DACL with one that grants the current user full control

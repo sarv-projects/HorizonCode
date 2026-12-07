@@ -33,6 +33,16 @@ export interface WebViewerHandle {
 
 const SAFE_SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
+const VIEWER_HTML_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const VIEWER_JSON_CSP = "default-src 'none'; frame-ancestors 'none'";
+
+function isAllowedViewerHost(hostHeader: string | null): boolean {
+  if (!hostHeader) return false;
+  const trimmed = hostHeader.trim().toLowerCase();
+  return /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(trimmed);
+}
+
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload, null, 2), {
     status,
@@ -40,6 +50,7 @@ function jsonResponse(payload: unknown, status = 200): Response {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": VIEWER_JSON_CSP,
     },
   });
 }
@@ -51,6 +62,7 @@ function htmlResponse(html: string, status = 200, extraHeaders?: Record<string, 
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": VIEWER_HTML_CSP,
       ...extraHeaders,
     },
   });
@@ -244,6 +256,9 @@ export function startWebViewer(opts: WebViewerOptions): WebViewerHandle {
     hostname: "127.0.0.1",
     port: requestedPort,
     fetch(req: Request): Response {
+      if (!isAllowedViewerHost(req.headers.get("host"))) {
+        return jsonResponse({ error: "forbidden host" }, 403);
+      }
       if (req.method !== "GET" && req.method !== "HEAD") {
         return jsonResponse({ error: "method not allowed (read-only viewer)" }, 405);
       }

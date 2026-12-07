@@ -520,7 +520,6 @@ export const TRUNCATION_TOLERANT_TOOLS: ReadonlySet<string> = new Set([
   "tool_search",
   "ast_search",
   "web_fetch",
-  "shell_bg",
   "git_status",
   "git_diff",
   "git_log",

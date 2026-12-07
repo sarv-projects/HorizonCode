@@ -26,6 +26,9 @@
 #                         headless mock turn, each under a generous ceiling
 #                         (HZ_LATENCY_VERSION_MS / HZ_LATENCY_TURN_MS override;
 #                         numbers and reasoning in ops/gate-catalogue.md)
+#   ruling-ceiling        bun test tests/ops/doc-ruling-consistency.test.ts in
+#                         app/ (verifies cross-doc ruling ceiling equality
+#                         against docs/28-implementation-status.md §3 maxRuling())
 #
 # The other docs/24 §3.5 rows (gate:parity-ratchet, gate:cache-guard,
 # gate:layering, gate:frontend-parity, gate:file-size, gate:function-size,

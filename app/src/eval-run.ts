@@ -240,9 +240,9 @@ export async function runEvalCli(
   const ratchetSpec = argValue(argv, "--ratchet");
   const ratchetAutoSpec = argValue(argv, "--ratchet-auto");
   // Additive G-8 post-run feed: opt-in via --ratchet-auto <spec.json> or
-  // HZ_RATCHE_AUTO=1 (an existing --ratchet spec is then fed AFTER the run).
+  // HZ_RATCHET_AUTO=1 (an existing --ratchet spec is then fed AFTER the run).
   // With neither set, the gate-only --ratchet mode below is byte-identical.
-  const ratchetAutoViaEnv = process.env.HZ_RATCHE_AUTO === "1" || process.env.HZ_RATCHET_AUTO === "1";
+  const ratchetAutoViaEnv = process.env.HZ_RATCHET_AUTO === "1";
   const autoSpecPath = ratchetAutoSpec ?? (ratchetAutoViaEnv ? ratchetSpec : undefined);
   if (ratchetSpec !== undefined && autoSpecPath === undefined) {
     if (ratchetSpec === "") {

@@ -880,10 +880,11 @@ class HzRuntimeImpl implements HzRuntime {
         : process.env[keyEnv]?.trim() || (preset ? resolveProviderPresetKey(preset, process.env) : undefined);
     const nextModel = (opts?.model ?? preset?.defaultModel ?? this.currentModel).trim() || this.currentModel;
     const baseUrl = opts?.baseUrl ?? preset?.baseUrl ?? this.config.baseUrl;
-    const nextCfg = {
+    const nextCfg: HzConfig = {
       ...this.config,
       provider: adapterProvider as HzConfig["provider"],
       model: nextModel,
+      resolved: undefined,
       ...(liveKey ? { apiKey: liveKey } : {}),
       ...(baseUrl ? { baseUrl } : {}),
     };

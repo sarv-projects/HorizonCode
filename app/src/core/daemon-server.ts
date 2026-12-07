@@ -96,14 +96,40 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
+function resolveRealWithNonexistentLeaf(p: string): string | null {
+  try {
+    if (fs.existsSync(p)) return fs.realpathSync(p);
+    const missing: string[] = [];
+    let cur = p;
+    while (!fs.existsSync(cur)) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return null;
+      missing.unshift(path.basename(cur));
+      cur = parent;
+    }
+    const realParent = fs.realpathSync(cur);
+    return path.join(realParent, ...missing);
+  } catch {
+    return null;
+  }
+}
+
+function isSensitiveEnvName(p: string): boolean {
+  const base = path.basename(p).toLowerCase();
+  return base === ".env" || base.startsWith(".env.");
+}
+
 function resolveContainedPath(workspaceRoot: string, rel: string): string | null {
   const root = path.resolve(workspaceRoot);
   const target = path.resolve(root, rel || ".");
   if (target !== root && !target.startsWith(root + path.sep)) return null;
-  const base = path.basename(target).toLowerCase();
-  // Never expose workspace .env files over HTTP
-  if (base === ".env" || base.startsWith(".env.")) return null;
-  return target;
+  if (isSensitiveEnvName(target)) return null;
+  const rootReal = resolveRealWithNonexistentLeaf(root);
+  const targetReal = resolveRealWithNonexistentLeaf(target);
+  if (!rootReal || !targetReal) return null;
+  if (targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep)) return null;
+  if (isSensitiveEnvName(targetReal)) return null;
+  return targetReal;
 }
 
 function listWorkspaceSkills(workspaceRoot: string): Array<{ name: string; path: string }> {
@@ -152,9 +178,16 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
       const presented = hdr.slice(7).trim();
       if (timingSafeEqualStr(presented, token)) return true;
     }
-    const qTok = url.searchParams.get("token");
-    if (typeof qTok === "string" && qTok !== "" && timingSafeEqualStr(qTok, token)) {
-      return true;
+    // Reject ?token= query-string auth on HTTP endpoints; only allow it on the
+    // /ws WebSocket upgrade handshake where browser WebSocket APIs cannot set
+    // custom Authorization headers (preserves daemon-server-wave29 WS contract).
+    const isWsUpgrade =
+      url.pathname === "/ws" && (req.headers.get("upgrade") ?? "").toLowerCase() === "websocket";
+    if (isWsUpgrade) {
+      const qTok = url.searchParams.get("token");
+      if (typeof qTok === "string" && qTok !== "" && timingSafeEqualStr(qTok, token)) {
+        return true;
+      }
     }
     return false;
   };
@@ -386,11 +419,19 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
         } catch {
           /* empty body is fine */
         }
+        let sessionWorkspace = defaultWorkspace;
+        if (typeof body.workspace === "string" && body.workspace.trim() !== "") {
+          const contained = resolveContainedPath(defaultWorkspace, body.workspace.trim());
+          if (!contained) {
+            return jsonResponse({ error: "workspace outside allowed daemon root" }, 403);
+          }
+          sessionWorkspace = contained;
+        }
         const id = `sess_${crypto.randomBytes(6).toString("hex")}`;
         const session: DaemonSession = {
           id,
           title: (body.title ?? "Untitled session").trim().slice(0, 120) || "Untitled session",
-          workspace: body.workspace?.trim() || defaultWorkspace,
+          workspace: sessionWorkspace,
           createdAt: new Date().toISOString(),
           messages: [],
         };

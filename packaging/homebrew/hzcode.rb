@@ -10,10 +10,12 @@ class Hzcode < Formula
 
   def install
     cd "kernel" do
-      system "cargo", "build", "--release", "--locked", "--bin", "hz-kernel"
+      system "cargo", "build", "--release", "--locked", "--bin", "hz-kernel", "--bin", "hz-sandbox-exec"
     end
     libexec.install "app", "kernel", "bin"
     bin.install_symlink libexec/"bin/hzcode"
+    bin.install_symlink libexec/"kernel/target/release/hz-kernel"
+    bin.install_symlink libexec/"kernel/target/release/hz-sandbox-exec"
   end
 
   test do

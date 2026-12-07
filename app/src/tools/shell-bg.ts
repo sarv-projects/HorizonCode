@@ -185,7 +185,7 @@ export const shellBgTool: Tool = {
     required: ["op"],
   },
 
-  concurrencyClass: "shared",
+  concurrencyClass: "exclusive",
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     try {

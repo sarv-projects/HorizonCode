@@ -360,11 +360,11 @@ export async function runAuthWizard(opts: {
 
     const result = saveUserEnvVar(selected.envVar, key);
     if (result.saved) {
-      // If configuring Groq or OpenRouter, also set convenient defaults
+      // If configuring Groq or OpenRouter, set provider-specific base URLs without overwriting OPENAI_BASE_URL
       if (selected.envVar === "GROQ_API_KEY") {
-        saveUserEnvVar("OPENAI_BASE_URL", "https://api.groq.com/openai/v1");
+        saveUserEnvVar("GROQ_BASE_URL", "https://api.groq.com/openai/v1");
       } else if (selected.envVar === "OPENROUTER_API_KEY") {
-        saveUserEnvVar("OPENAI_BASE_URL", "https://openrouter.ai/api/v1");
+        saveUserEnvVar("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1");
       }
 
       write(green(`✔ Successfully saved ${selected.envVar} to ${result.path}\n`));

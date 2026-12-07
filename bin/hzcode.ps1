@@ -11,5 +11,8 @@ if ($null -ne $BunCmd) {
 } else {
   $Bun = "bun"
 }
-& $Bun --no-env-file run (Join-Path $Root "app\src\main.ts") @args
+if (-not $env:HZ_TUI_MODE) {
+  $env:HZ_TUI_MODE = "studio"
+}
+& $Bun --no-env-file run (Join-Path $Root "app\src\cli.ts") @args
 exit $LASTEXITCODE

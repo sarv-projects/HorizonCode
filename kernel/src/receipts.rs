@@ -365,6 +365,47 @@ mod tests {
         assert!(receipts.verify().unwrap().ok);
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn warm_cache_periodic_checkpoint_detects_receipt_interior_tamper() {
+        let dir = temp_dir().join(format!("hz-rcp-ckpt-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let receipts = Receipts::new_with_anchor(&dir, AnchorConfig::default(), None);
+        for i in 0..64u64 {
+            receipts
+                .issue(&json!({
+                    "action": "tool.execute",
+                    "tool": "write",
+                    "argsDigest": format!("arg-{i:04}"),
+                    "resultDigest": format!("res-{i:04}"),
+                }))
+                .expect("issue");
+        }
+        let path = dir.join("receipts.jsonl");
+        let text = fs::read_to_string(&path).expect("read receipts");
+        let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+        let orig_len = lines[0].len();
+        lines[0] = lines[0].replacen("arg-0000", "tampered", 1);
+        assert_eq!(lines[0].len(), orig_len);
+        fs::write(&path, format!("{}\n", lines.join("\n"))).expect("tamper receipt interior");
+
+        let err = receipts
+            .issue(&json!({
+                "action": "tool.execute",
+                "tool": "write",
+                "argsDigest": "after",
+                "resultDigest": "after",
+            }))
+            .expect_err("interior receipt tamper must refuse issue");
+        assert!(
+            err.contains("interior chain checkpoint mismatch"),
+            "unexpected refusal: {err}"
+        );
+        let report = receipts.verify().expect("verify");
+        assert!(!report.ok);
+        assert_eq!(report.broken_at, Some(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 fn append_line(path: &Path, value: &Value) -> Result<(), String> {

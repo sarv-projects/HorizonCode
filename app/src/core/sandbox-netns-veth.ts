@@ -104,7 +104,14 @@ function shellQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
+const VALID_NETNS_NAME_RE = /^[A-Za-z0-9_.-]+$/;
+
+function isValidNetnsName(ns: string): boolean {
+  return VALID_NETNS_NAME_RE.test(ns);
+}
+
 export function teardownVethHermeticPlumbing(run: DoctorRunFn, ns: string = VETH_NS): void {
+  if (!isValidNetnsName(ns)) return;
   run("ip", ["netns", "del", ns], 3_000);
   run("ip", ["link", "del", VETH_HOST], 3_000);
 }
@@ -113,6 +120,9 @@ export function setupVethHermeticPlumbing(
   run: DoctorRunFn,
   ns: string = VETH_NS,
 ): { ok: true; ns: string } | { ok: false; reason: string } {
+  if (!isValidNetnsName(ns)) {
+    return { ok: false, reason: `invalid netns name: ${JSON.stringify(ns)}` };
+  }
   run("ip", ["netns", "del", ns], 2_000);
   run("ip", ["link", "del", VETH_HOST], 2_000);
   const script = [

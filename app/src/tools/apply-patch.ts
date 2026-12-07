@@ -231,28 +231,48 @@ function findWindow(fileLines: string[], want: string[], from: number, eofAnchor
     for (let s = Math.max(0, from); s + n <= fileLines.length; s += 1) starts.push(s);
   }
 
+  // Rung-first: an exact match anywhere always beats an earlier fuzzy match.
+  // (1) exact
   for (const s of starts) {
     const window = fileLines.slice(s, s + n);
-    // (1) exact
     if (equalLines(window, want)) return { start: s, fuzz: base + 0, similarity: 1 };
-    // (2) per-line trimEnd
-    if (equalLines(window.map(trimEnd), want.map(trimEnd))) return { start: s, fuzz: base + 1, similarity: 1 };
-    // (2b) relative indent match
+  }
+  // (2) per-line trimEnd
+  const wantTrimEnd = want.map(trimEnd);
+  for (const s of starts) {
+    const window = fileLines.slice(s, s + n);
+    if (equalLines(window.map(trimEnd), wantTrimEnd)) return { start: s, fuzz: base + 1, similarity: 1 };
+  }
+  // (2b) relative indent match
+  const wantPrefix = commonIndentPrefix(want);
+  const wantStripped = stripIndent(want, wantPrefix);
+  for (const s of starts) {
+    const window = fileLines.slice(s, s + n);
     const winPrefix = commonIndentPrefix(window);
-    const wantPrefix = commonIndentPrefix(want);
     if (winPrefix !== wantPrefix) {
       const winStripped = stripIndent(window, winPrefix);
-      const wantStripped = stripIndent(want, wantPrefix);
       if (equalLines(winStripped, wantStripped)) {
         return { start: s, fuzz: base + 50, similarity: 1, reindent: { add: winPrefix, base: wantPrefix } };
       }
     }
-    // (3) per-line trim
-    if (equalLines(window.map((l) => l.trim()), want.map((l) => l.trim()))) return { start: s, fuzz: base + 100, similarity: 1 };
-    // (3b) whitespace collapse
-    if (equalLines(window.map(collapseWs), want.map(collapseWs))) return { start: s, fuzz: base + 500, similarity: 1 };
-    // (4) Levenshtein similarity over the joined block
-    const sim = similarity(window.join("\n"), want.join("\n"));
+  }
+  // (3) per-line trim
+  const wantTrim = want.map((l) => l.trim());
+  for (const s of starts) {
+    const window = fileLines.slice(s, s + n);
+    if (equalLines(window.map((l) => l.trim()), wantTrim)) return { start: s, fuzz: base + 100, similarity: 1 };
+  }
+  // (3b) whitespace collapse
+  const wantCollapsed = want.map(collapseWs);
+  for (const s of starts) {
+    const window = fileLines.slice(s, s + n);
+    if (equalLines(window.map(collapseWs), wantCollapsed)) return { start: s, fuzz: base + 500, similarity: 1 };
+  }
+  // (4) Levenshtein similarity over the joined block
+  const wantJoined = want.join("\n");
+  for (const s of starts) {
+    const window = fileLines.slice(s, s + n);
+    const sim = similarity(window.join("\n"), wantJoined);
     if (sim >= SIMILARITY_THRESHOLD) return { start: s, fuzz: base + 1000, similarity: sim };
   }
   return null;
@@ -289,6 +309,7 @@ interface UpdateOutcome {
   after: string;
   fuzz: number;
   warnings: PatchWarning[];
+  matched: number;
 }
 
 /**
@@ -303,6 +324,7 @@ function applyUpdate(before: string, rel: string, chunks: PatchChunk[]): UpdateO
   const warnings: PatchWarning[] = [];
   let fuzz = 0;
   let cursor = 0;
+  let matched = 0;
 
   chunks.forEach((chunk, idx) => {
     const canonFile = lines.map(canonicalize);
@@ -318,6 +340,7 @@ function applyUpdate(before: string, rel: string, chunks: PatchChunk[]): UpdateO
       });
       return;
     }
+    matched += 1;
     fuzz = Math.max(fuzz, match.fuzz);
     const n = want.length;
     let replacement = chunk.newLines;
@@ -329,7 +352,7 @@ function applyUpdate(before: string, rel: string, chunks: PatchChunk[]): UpdateO
     cursor = match.start + replacement.length;
   });
 
-  return { after: fromLines(lines, eol), fuzz, warnings };
+  return { after: fromLines(lines, eol), fuzz, warnings, matched };
 }
 
 /** Best similarity for a failed match, for the warning's reported number. */
@@ -559,8 +582,13 @@ async function applyOpLocked(
   if (guarded.ok !== true) return { ok: false, error: guarded.error };
   const before = guarded.before ?? "";
 
-  const { after, fuzz, warnings: w } = applyUpdate(before, rel, op.chunks);
+  const { after, fuzz, warnings: w, matched } = applyUpdate(before, rel, op.chunks);
   warnings.push(...w);
+
+  if (op.chunks.length > 0 && matched === 0) {
+    const detail = w.map((x) => `chunk ${x.chunkIndex}: ${x.message}`).join("; ");
+    return { ok: false, error: `apply_patch: no chunks matched in ${rel}${detail ? ` (${detail})` : ""}` };
+  }
 
   if (op.movePath === undefined) {
     const checkpointNote = dirtyCheckpointPrefix(ctx, rel);

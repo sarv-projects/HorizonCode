@@ -70,15 +70,17 @@ export function planCacheBreakpoints(
   if (cap === 0 || blocks.length === 0) return [];
 
   const out: PlannedBreakpoint[] = [];
-  const take = (kind: CacheableBlock["kind"]) => {
-    for (let i = 0; i < blocks.length && out.length < cap; i++) {
+  const take = (kind: CacheableBlock["kind"], tailFirst = false) => {
+    const start = tailFirst ? blocks.length - 1 : 0;
+    const step = tailFirst ? -1 : 1;
+    for (let i = start; i >= 0 && i < blocks.length && out.length < cap; i += step) {
       if (blocks[i]!.kind !== kind) continue;
       if (out.some((p) => p.index === i)) continue;
       out.push({ index: i, kind, cache_control: { type: "ephemeral" } });
     }
   };
   take("system");
-  take("stable");
+  take("stable", true);
   const prefixLen = opts?.stablePrefixLength;
   // Newest tool_result tails first (largest-prefix cacheable growth).
   const toolIdx = blocks

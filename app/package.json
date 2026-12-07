@@ -20,7 +20,7 @@
     "typecheck": "bunx tsc --noEmit -p .",
     "test": "bun test --timeout 30000",
     "check": "bunx tsc --noEmit -p .",
-    "build:bin": "bun build --compile --minify src/cli.ts --outfile ../dist/hzcode"
+    "build:bin": "bun build --compile --minify --no-compile-autoload-dotenv src/cli.ts --outfile ../dist/hzcode"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4",

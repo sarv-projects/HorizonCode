@@ -62,6 +62,8 @@ export async function probeNestedObserveViaKernel(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return { kind: "skipped", reason: message };
+  } finally {
+    await client.close().catch(() => undefined);
   }
 }
 

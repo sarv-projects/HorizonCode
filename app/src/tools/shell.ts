@@ -776,12 +776,12 @@ export const shellTool: Tool = {
           for (;;) {
             const { done, value } = await reader.read();
             if (done) break;
+            const piece = decoder.decode(value, { stream: true });
             if (out.length >= MAX_OUTPUT) {
               captureTruncated = true;
-              continue; // keep draining, stop buffering
+            } else {
+              out += piece;
             }
-            const piece = decoder.decode(value, { stream: true });
-            out += piece;
             appendBackgroundCapture(proc.pid, piece);
           }
         } catch {

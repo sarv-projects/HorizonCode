@@ -179,9 +179,9 @@ export function listSkills(workspace: string, trust?: WorkspaceTrustOptions): Sk
   const hzCompatDir = path.join(workspace, ".hz", "skills");
   const claudeProjectDir = path.join(workspace, ".claude", "skills");
   for (const dir of skillDirs(workspace, trust?.home)) {
-    const gateClaude = trust?.trustedWorkspaceHooks !== undefined && dir === claudeProjectDir;
+    const isClaudeProject = dir === claudeProjectDir;
     const isHzCompat = dir === hzCompatDir;
-    if (!projectSkillsOk && (dir === projectDir || isHzCompat || gateClaude)) {
+    if (!projectSkillsOk && (dir === projectDir || isHzCompat || isClaudeProject)) {
       if (dir === projectDir && digestWorkspaceSkills(workspace) !== null) {
         trust?.onNotice?.("workspace skills ignored (untrusted workspace or digest changed)");
       }

@@ -243,12 +243,12 @@ impl Kernel {
                 session_id: session.as_deref().unwrap_or(""),
                 ttl_ms,
             };
-            human_principal::verify_and_consume_human_approval(&proof)?;
+            let pinned_verified = human_principal::verify_and_consume_human_approval(&proof)?;
 
             let (principal, principal_verified) = human_principal::resolve_mint_principal(
                 self.control_secret.is_some(),
                 Some(human_principal::HUMAN_APPROVAL_PRINCIPAL.to_string()),
-                true,
+                pinned_verified,
             )?;
             let owner = session.map(|sid| format!("human:{sid}"));
             return Ok((owner, principal, principal_verified));
@@ -260,6 +260,74 @@ impl Kernel {
             false,
         )?;
         Ok((owner_in, principal, principal_verified))
+    }
+
+    fn gate_read_root(
+        &self,
+        method: &str,
+        root_str: &str,
+        params: &Value,
+    ) -> Result<std::path::PathBuf, String> {
+        let root = Path::new(root_str);
+        if let Err(err) = &self.workspace_binding {
+            return Err(err.clone());
+        }
+        if let Ok(Some(binding)) = &self.workspace_binding {
+            if !root.is_absolute() {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: {method} root must be an absolute path inside kernel-bound workspace root"
+                ));
+            }
+            binding.check_path(&binding.root)?;
+            if !guard::path_contained_in(&binding.root, root) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: {method} root escapes kernel-bound workspace root"
+                ));
+            }
+        } else if let Some(bound) = &self.workspace_root {
+            if !root.is_absolute() || !guard::path_contained_in(bound, root) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: {method} root escapes kernel-bound workspace root"
+                ));
+            }
+        }
+
+        let resolved_root = guard::lexical_resolve(root).ok_or_else(|| {
+            format!("HZ_PRECONDITION_FAILED: {method} root could not be resolved")
+        })?;
+        let state_dir = self.guard.state_dir();
+        let resolved_state = guard::lexical_resolve(state_dir).ok_or_else(|| {
+            format!("HZ_PRECONDITION_FAILED: {method} kernel state_dir could not be resolved")
+        })?;
+        if guard::path_contained_in(&resolved_state, &resolved_root)
+            || guard::path_contained_in(&resolved_root, &resolved_state)
+        {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: {method} refuses root overlapping kernel state_dir"
+            ));
+        }
+
+        let session_id = session_param(params);
+        let decision = self
+            .guard
+            .check(
+                &GuardAction {
+                    kind: "fs.read".to_string(),
+                    target: resolved_root.to_string_lossy().to_string(),
+                },
+                None,
+                &[],
+                session_id.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+        if decision.decision == "deny" {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: {method} denied by guard: {}",
+                decision.reason
+            ));
+        }
+
+        Ok(resolved_root)
     }
 
     fn dispatch(&self, method: &str, params: &Value) -> Result<Value, String> {
@@ -307,15 +375,17 @@ impl Kernel {
                     .get("root")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "HZ_INVALID_PARAMS: fs.glob requires root".to_string())?;
+                let root = self.gate_read_root("fs.glob", root_str, params)?;
                 let pattern = params.get("pattern").and_then(Value::as_str).unwrap_or("**/*");
                 let max_results = params.get("maxResults").and_then(Value::as_u64).map(|n| n as usize);
-                crate::fast_search::run_glob(Path::new(root_str), pattern, max_results)
+                crate::fast_search::run_glob(&root, pattern, max_results)
             }
             "fs.grep" => {
                 let root_str = params
                     .get("root")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "HZ_INVALID_PARAMS: fs.grep requires root".to_string())?;
+                let root = self.gate_read_root("fs.grep", root_str, params)?;
                 let query = params
                     .get("query")
                     .and_then(Value::as_str)
@@ -323,16 +393,17 @@ impl Kernel {
                 let file_glob = params.get("glob").and_then(Value::as_str);
                 let case_sensitive = params.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false);
                 let max_results = params.get("maxResults").and_then(Value::as_u64).map(|n| n as usize);
-                crate::fast_search::run_grep(Path::new(root_str), query, file_glob, case_sensitive, max_results)
+                crate::fast_search::run_grep(&root, query, file_glob, case_sensitive, max_results)
             }
             "repo.map" => {
                 let root_str = params
                     .get("root")
                     .and_then(Value::as_str)
                     .ok_or_else(|| "HZ_INVALID_PARAMS: repo.map requires root".to_string())?;
+                let root = self.gate_read_root("repo.map", root_str, params)?;
                 let max_files = params.get("maxFiles").and_then(Value::as_u64).map(|n| n as usize);
                 let max_symbols = params.get("maxSymbols").and_then(Value::as_u64).map(|n| n as usize);
-                crate::fast_repo_map::run_repo_map(Path::new(root_str), max_files, max_symbols)
+                crate::fast_repo_map::run_repo_map(&root, max_files, max_symbols)
             }
 
             "fs.edit_ladder" => {

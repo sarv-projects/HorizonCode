@@ -115,10 +115,27 @@ export function compactHistoryWithTokenFit(
     }
   }
 
-  while (tokensIn(result.history) > budget && limit > HISTORY_MESSAGE_FLOOR) {
+  if (tokensIn(result.history) > budget && limit > HISTORY_MESSAGE_FLOOR) {
     tokenFitApplied = true;
-    limit -= 1;
-    result = compactHistory(messages, { ...options, limit });
+    let lo = HISTORY_MESSAGE_FLOOR;
+    let hi = limit - 1;
+    let bestLimit = lo;
+    let bestResult: CompactionResult | undefined;
+    let floorResult: CompactionResult | undefined;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const candidate = compactHistory(messages, { ...options, limit: mid });
+      if (mid === HISTORY_MESSAGE_FLOOR) floorResult = candidate;
+      if (tokensIn(candidate.history) <= budget) {
+        bestLimit = mid;
+        bestResult = candidate;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    limit = bestLimit;
+    result = bestResult ?? floorResult ?? compactHistory(messages, { ...options, limit: bestLimit });
   }
   return { result, limit, tokenFitApplied, trimmedCount };
 }

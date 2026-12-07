@@ -10,5 +10,6 @@ if errorlevel 1 (
     set "BUN_CMD=%USERPROFILE%\.bun\bin\bun.exe"
   )
 )
-"%BUN_CMD%" --no-env-file run "%ROOT%\app\src\main.ts" %*
+if not defined HZ_TUI_MODE set "HZ_TUI_MODE=studio"
+"%BUN_CMD%" --no-env-file run "%ROOT%\app\src\cli.ts" %*
 exit /b %ERRORLEVEL%

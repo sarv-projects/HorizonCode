@@ -42,6 +42,8 @@ export interface ToolRoutingRule {
   modelIdIncludes?: string[];
   /** Case-insensitive substrings; a match on any one satisfies the provider side. */
   providerIdIncludes?: string[];
+  /** Case-insensitive substrings; a match on any one excludes the provider side. */
+  providerIdExcludes?: string[];
   /** Tools this rule forces ON (enable wins over disable within the rule). */
   enableTools?: string[];
   /** Tools this rule forces OFF. */
@@ -61,6 +63,7 @@ export const DEFAULT_MODEL_TOOL_ROUTING_RULES: readonly ToolRoutingRule[] = [
     name: "openai-native-apply-patch",
     mode: "any",
     providerIdIncludes: ["openai"],
+    providerIdExcludes: ["openai-compatible"],
     enableTools: ["apply_patch"],
     disableTools: ["edit"],
   },
@@ -109,7 +112,8 @@ function ruleMatches(rule: ToolRoutingRule, model: string, provider: string): bo
   const hasProvider = Array.isArray(rule.providerIdIncludes) && rule.providerIdIncludes.length > 0;
   if (!hasModel && !hasProvider) return true;
   if (hasModel && includesAny(model, rule.modelIdIncludes)) return true;
-  if (hasProvider && includesAny(provider, rule.providerIdIncludes)) return true;
+  const providerExcluded = Array.isArray(rule.providerIdExcludes) && includesAny(provider, rule.providerIdExcludes);
+  if (hasProvider && !providerExcluded && includesAny(provider, rule.providerIdIncludes)) return true;
   return false;
 }
 

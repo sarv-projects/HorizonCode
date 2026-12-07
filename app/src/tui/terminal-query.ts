@@ -142,7 +142,18 @@ export function startTerminalCapabilityProbe(opts: StartupProbeOptions = {}): ()
     return () => {};
   }
 
+  const rawStdin = stdin as NodeJS.ReadStream & {
+    isRaw?: boolean;
+    setRawMode?: (mode: boolean) => void;
+  };
+  const wasRaw = rawStdin.isRaw === true;
+  if (!wasRaw && typeof rawStdin.setRawMode !== "function") {
+    opts.onResult?.(fallback);
+    return () => {};
+  }
+
   let settled = false;
+  let enabledRaw = false;
   let buf = "";
   let syncOutput = fallback.syncOutput;
   let theme = fallback.theme;
@@ -157,6 +168,14 @@ export function startTerminalCapabilityProbe(opts: StartupProbeOptions = {}): ()
       stdin.off("data", onData);
     } catch {
       /* ignore */
+    }
+    if (enabledRaw) {
+      enabledRaw = false;
+      try {
+        rawStdin.setRawMode?.(wasRaw);
+      } catch {
+        /* ignore */
+      }
     }
     opts.onResult?.({
       syncOutput,
@@ -201,6 +220,10 @@ export function startTerminalCapabilityProbe(opts: StartupProbeOptions = {}): ()
   (timer as { unref?: () => void }).unref?.();
 
   try {
+    if (!wasRaw) {
+      rawStdin.setRawMode?.(true);
+      enabledRaw = true;
+    }
     stdin.on("data", onData);
     stdout.write(DECRQM_SYNC_OUTPUT + OSC11_BG_QUERY);
   } catch {

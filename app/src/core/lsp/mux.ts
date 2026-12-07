@@ -21,6 +21,8 @@ import { LspClient, type LspGuardHooks } from "./client";
 
 /** The process-global client registry, keyed by `<workspace>\0<serverId>`. */
 const CLIENTS = new Map<string, LspClient>();
+/** In-flight connect promises keyed by `<workspace>\0<serverId>` to prevent duplicate spawns. */
+const CONNECTING = new Map<string, Promise<LspClient>>();
 
 function clientKey(workspace: string, serverId: string): string {
   return `${workspace}\u0000${serverId}`;
@@ -56,9 +58,15 @@ async function startOrReuse(ctx: MuxContext, server: LspServerConfig): Promise<L
   const key = clientKey(ctx.workspace, server.id);
   const existing = CLIENTS.get(key);
   if (existing !== undefined && existing.state === "connected") return existing;
+  if (existing !== undefined && existing.state === "connecting") {
+    const pending = CONNECTING.get(key);
+    if (pending !== undefined) return pending;
+    await existing.connect();
+    return existing;
+  }
   // A previously-unavailable or stopped client is replaced: a new call re-admits
   // the spawn (the guard decides again) rather than silently reusing a dead one.
-  if (existing !== undefined && existing.state !== "connecting") {
+  if (existing !== undefined) {
     await existing.stop().catch(() => undefined);
     CLIENTS.delete(key);
   }
@@ -72,8 +80,14 @@ async function startOrReuse(ctx: MuxContext, server: LspServerConfig): Promise<L
     requestTimeoutMs: ctx.requestTimeoutMs,
   });
   CLIENTS.set(key, client);
-  await client.connect();
-  return client;
+  const connecting = client
+    .connect()
+    .then(() => client)
+    .finally(() => {
+      if (CONNECTING.get(key) === connecting) CONNECTING.delete(key);
+    });
+  CONNECTING.set(key, connecting);
+  return connecting;
 }
 
 /** Pids of the live LSP children (for the reaping test). */
@@ -90,5 +104,6 @@ export function lspPids(): number[] {
 export async function shutdownAll(): Promise<void> {
   const clients = [...CLIENTS.values()];
   CLIENTS.clear();
+  CONNECTING.clear();
   await Promise.all(clients.map((client) => client.stop().catch(() => undefined)));
 }

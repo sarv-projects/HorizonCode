@@ -14,22 +14,34 @@ type Marker = "**" | "*" | "~~" | "`";
 /** Compute the unclosed inline markers, outermost first (LIFO closers). */
 export function computeTailHeal(text: string): string[] {
   const stack: Marker[] = [];
+  let inCodeSpan: string | undefined;
   let i = 0;
   while (i < text.length) {
     const ch = text[i]!;
-    if (ch === "\\") {
-      i += 2; // escaped marker: skip the next char
-      continue;
-    }
     if (ch === "`") {
-      // A backtick run is a single code span opener.
+      // A backtick run is a single code span opener/closer.
       let run = 1;
       while (text[i + run] === "`") run += 1;
       const tok = "`".repeat(Math.min(run, 3));
-      const top = stack[stack.length - 1];
-      if (top === tok) stack.pop();
-      else stack.push(tok as Marker);
+      if (inCodeSpan !== undefined) {
+        if (tok === inCodeSpan) {
+          stack.pop();
+          inCodeSpan = undefined;
+        }
+      } else {
+        stack.push(tok as Marker);
+        inCodeSpan = tok;
+      }
       i += run;
+      continue;
+    }
+    // Inside a backtick code span, formatting markers (*, ~~) and backslashes are literal.
+    if (inCodeSpan !== undefined) {
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      i += 2; // escaped marker: skip the next char
       continue;
     }
     if (ch === "*") {

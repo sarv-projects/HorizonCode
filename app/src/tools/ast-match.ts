@@ -134,7 +134,8 @@ export function langFamily(lang: string | undefined): LangFamily {
 
 /** Language hint from a file path's extension (no dot), or undefined. */
 export function langFromPath(file: string): string | undefined {
-  const base = file.slice(file.lastIndexOf("/") + 1);
+  const sep = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"));
+  const base = file.slice(sep + 1);
   const dot = base.lastIndexOf(".");
   return dot > 0 ? base.slice(dot + 1) : undefined;
 }
@@ -192,8 +193,11 @@ export function lex(src: string, opts: LexOptions = {}): LexResult {
   let byte = 0;
 
   const advance = (count: number): void => {
-    for (let k = 0; k < count; k += 1) {
-      const ch = src[i] as string;
+    const target = i + count;
+    while (i < target && i < n) {
+      const cp = src.codePointAt(i) as number;
+      const w = cp > 0xffff && i + 1 < n ? 2 : 1;
+      const ch = src.slice(i, i + w);
       byte += Buffer.byteLength(ch, "utf8");
       if (ch === "\n") {
         line += 1;
@@ -201,7 +205,7 @@ export function lex(src: string, opts: LexOptions = {}): LexResult {
       } else {
         column += 1;
       }
-      i += 1;
+      i += w;
     }
   };
 

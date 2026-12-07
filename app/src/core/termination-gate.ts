@@ -89,15 +89,22 @@ export function evaluateTerminationGate(params: {
   const suggestedCmd = detectWorkspaceVerificationCommand(workspace);
   const cmdHint = suggestedCmd ? ` (e.g. \`${suggestedCmd}\`)` : "";
 
-  // Failure Mode A: A verification command was executed, but it failed!
-  if (verifiedCommand !== undefined && typeof lastCommandExitCode === "number" && lastCommandExitCode !== 0) {
+  // Failure Mode A: A verification command was executed, but it failed or was killed/timed out!
+  if (
+    verifiedCommand !== undefined &&
+    (lastCommandExitCode === null || (typeof lastCommandExitCode === "number" && lastCommandExitCode !== 0))
+  ) {
+    const exitDetail =
+      lastCommandExitCode === null
+        ? "signal termination or timeout (exit code null)"
+        : `exit code ${lastCommandExitCode}`;
     return {
       canTerminate: false,
       failingLayer: "tests",
-      notice: `termination gate: verification command failed with exit code ${lastCommandExitCode}`,
+      notice: `termination gate: verification command failed with ${exitDetail}`,
       feedback:
         `[termination-gate] Premature victory prevented (Harness Engineering Lecture 09).\n` +
-        `Your verification command \`${verifiedCommand}\` failed with exit code ${lastCommandExitCode}.\n` +
+        `Your verification command \`${verifiedCommand}\` failed with ${exitDetail}.\n` +
         `You modified ${changedPaths.length} file(s) (${shown}${more}) but tests are not passing. ` +
         `Fix the reported errors and re-run verification before concluding your task.`,
     };

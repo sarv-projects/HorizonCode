@@ -81,10 +81,15 @@ export function buildFullscreenCompletionFrame(opts: {
   grid[0] = header.padEnd(w, " ").slice(0, w);
   const footer = `${opts.state.hits.length} hit(s)`.slice(0, w);
   grid[h - 1] = footer.padEnd(w, " ").slice(0, w);
-  const cap = Math.min(opts.state.hits.length, listRows);
+  const total = opts.state.hits.length;
+  const sel = Math.max(0, Math.min(opts.state.selectedIndex, Math.max(0, total - 1)));
+  const maxScroll = Math.max(0, total - listRows);
+  const scrollOffset = Math.min(maxScroll, sel >= listRows ? sel - listRows + 1 : 0);
+  const cap = Math.min(total - scrollOffset, listRows);
   for (let r = 0; r < cap; r += 1) {
-    const hit = opts.state.hits[r]!;
-    grid[listStart + r] = formatFullscreenCompletionRow(hit, r === opts.state.selectedIndex, w);
+    const idx = scrollOffset + r;
+    const hit = opts.state.hits[idx]!;
+    grid[listStart + r] = formatFullscreenCompletionRow(hit, idx === sel, w);
   }
   return bufferFromLines(grid, w, h);
 }

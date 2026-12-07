@@ -30,7 +30,9 @@ export function createThinkingBudget(opts: ThinkingBudgetOptions): ThinkingBudge
   if (!Number.isFinite(cap) || cap <= 0) {
     throw new Error("HZ_PRECONDITION_FAILED: thinking budget cap must be positive");
   }
-  const estimate = (s: string): number => Math.floor(new TextEncoder().encode(s).length / 4);
+  const encoder = new TextEncoder();
+  const estimate = (s: string): number => Math.floor(encoder.encode(s).length / 4);
+  let totalBytes = 0;
   let used = 0;
   let exhausted = false;
 
@@ -38,14 +40,18 @@ export function createThinkingBudget(opts: ThinkingBudgetOptions): ThinkingBudge
     estimate,
     add(text: string): AddResult {
       if (exhausted) return { admitted: false, reason: "thinking token budget exhausted" };
-      const need = estimate(text);
-      if (used + need <= cap) {
-        used += need;
+      const chunkBytes = encoder.encode(text).length;
+      const nextTotalBytes = totalBytes + chunkBytes;
+      const nextUsed = Math.floor(nextTotalBytes / 4);
+      if (nextUsed <= cap) {
+        totalBytes = nextTotalBytes;
+        used = nextUsed;
         if (used === cap) exhausted = true;
         return { admitted: true };
       }
       // Crossing delta: admit the remaining room, clamped, and mark exhausted.
       const room = Math.max(0, cap - used);
+      totalBytes = cap * 4;
       used = cap;
       exhausted = true;
       return { admitted: true, clamped: true, reason: room === 0 ? "thinking token budget exhausted" : undefined };

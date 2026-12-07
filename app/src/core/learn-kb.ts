@@ -81,9 +81,10 @@ export function renderLearnChapter(workspace: string, chapterId: string): string
     return known === "" ? `Unknown chapter ${JSON.stringify(chapterId)}.` : `Unknown chapter ${JSON.stringify(chapterId)}. Known: ${known}`;
   }
   const base = learnKbRoot(workspace);
+  const resolvedBase = path.resolve(base);
   const rel = ch.file.replace(/\\/g, "/").replace(/^\//, "");
-  const file = path.resolve(base, rel);
-  if (!file.startsWith(path.resolve(base)) || !existsSync(file)) {
+  const file = path.resolve(resolvedBase, rel);
+  if ((file !== resolvedBase && !file.startsWith(resolvedBase + path.sep)) || !existsSync(file)) {
     return `Chapter ${ch.id} file missing: ${ch.file}`;
   }
   let body: string;

@@ -50,7 +50,8 @@ export async function verifyFdInWorkspace(
   }
   const inside = workspaceContains(ws, openedAs);
   if (inside === undefined || !inside) {
-    const expectedOutside = expectedReal !== undefined && !workspaceContains(ws, expectedReal);
+    const expectedOutside =
+      expectedReal !== undefined && workspaceContains(ws, expectedReal) === false;
     if (!expectedOutside) {
       return {
         refusal:

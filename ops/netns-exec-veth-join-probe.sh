@@ -18,16 +18,18 @@ if ! ip netns add "$NS"; then
   exit 0
 fi
 
+ERR_FILE="$(mktemp)"
 cleanup() {
+  rm -f "$ERR_FILE"
   ip netns del "$NS" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 if ! env \
   HZ_SANDBOX_CHILD_NET=off HZ_SANDBOX_VETH_JOIN=1 HZ_SANDBOX_VETH_NETNS="$NS" \
-  "$SBX_BIN" -- python3 -c 'import os; print(os.readlink("/proc/self/ns/net"))' 2>/tmp/hz-veth-join-probe.err; then
+  "$SBX_BIN" -- python3 -c 'import os; print(os.readlink("/proc/self/ns/net"))' 2>"$ERR_FILE"; then
   echo "veth join pre_exec failed (expected on some hosts):" >&2
-  cat /tmp/hz-veth-join-probe.err >&2 || true
+  cat "$ERR_FILE" >&2 || true
   exit 0
 fi
 

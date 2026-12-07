@@ -4391,6 +4391,7 @@ fn mcp_stdio_tools_call(
     let deadline = Instant::now() + timeout;
 
     let mcp_fail = |child: &mut Child, stderr: &mut Option<std::process::ChildStderr>, msg: String| {
+        mcp_kill_child(child);
         let mut detail = msg;
         if let Some(err) = stderr.as_mut() {
             let mut buf = String::new();
@@ -4401,7 +4402,6 @@ fn mcp_stdio_tools_call(
                 detail = format!("{detail}; stderr={clip}");
             }
         }
-        mcp_kill_child(child);
         detail
     };
 

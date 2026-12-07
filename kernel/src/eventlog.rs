@@ -727,6 +727,20 @@ struct TailCacheEntry {
     checkpoints: Vec<InteriorCheckpoint>,
 }
 
+fn checkpoint_content_digest(record: &Value) -> String {
+    crate::canon::sha256_hex(&crate::canon::canonical_json(record))
+}
+
+fn recomputed_record_hash(record: &Value) -> Option<String> {
+    if record.get("stream").is_some() {
+        Some(hash_envelope(record))
+    } else if record.get("action").is_some() && record.get("tool").is_some() {
+        crate::receipt_schema::hash(record).ok()
+    } else {
+        None
+    }
+}
+
 fn maybe_record_checkpoint(
     checkpoints: &mut Vec<InteriorCheckpoint>,
     offset: u64,
@@ -752,7 +766,7 @@ fn maybe_record_checkpoint(
         seq,
         hash: hash.to_string(),
         prev_hash,
-        content_digest: hash_envelope(record),
+        content_digest: checkpoint_content_digest(record),
     };
     if let Some(existing) = checkpoints.iter_mut().find(|c| c.seq == seq) {
         *existing = cp;
@@ -797,7 +811,8 @@ fn verify_interior_checkpoint(path: &Path, cp: &InteriorCheckpoint) -> bool {
     seq == Some(cp.seq)
         && hash == Some(cp.hash.as_str())
         && prev_hash == cp.prev_hash.as_deref()
-        && hash_envelope(&value) == cp.content_digest
+        && checkpoint_content_digest(&value) == cp.content_digest
+        && recomputed_record_hash(&value).as_deref() == Some(cp.hash.as_str())
 }
 
 fn verify_periodic_interior_checkpoint(

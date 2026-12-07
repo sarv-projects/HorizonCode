@@ -1046,7 +1046,13 @@ impl Guard {
             })?;
             held.remove(index)
         };
-        let _ = self.persist_approvals();
+        if let Err(err) = self.persist_approvals() {
+            eprintln!(
+                "hz-kernel: guard persist_approvals failed after consuming lease {}: {err}",
+                lease.lease_id
+            );
+            return None;
+        }
         // H-31 / ruling 636: remount or rename-swap of the stamped workspace
         // burns the held lease (removed above) and refuses authority.
         if let Some(ref stamp) = lease.workspace_binding {
@@ -1076,7 +1082,13 @@ impl Guard {
             })?;
             held.remove(index)
         };
-        let _ = self.persist_approvals();
+        if let Err(err) = self.persist_approvals() {
+            eprintln!(
+                "hz-kernel: guard persist_approvals failed after consuming exact lease {}: {err}",
+                lease.lease_id
+            );
+            return None;
+        }
         if let Some(ref stamp) = lease.workspace_binding {
             if !stamp.still_valid() {
                 return None;
@@ -1860,11 +1872,21 @@ fn is_sensitive_write(target: &Path) -> bool {
         if part.eq_ignore_ascii_case(".husky") {
             return true;
         }
-        // `.vscode/tasks.json` executes arbitrary workspace tasks.
+        // `.vscode/tasks.json` and `.vscode/settings.json` execute workspace tasks or alter tool settings.
         if part.eq_ignore_ascii_case(".vscode")
+            && parts.get(index + 1).is_some_and(|next| {
+                next.eq_ignore_ascii_case("tasks.json")
+                    || next.eq_ignore_ascii_case("settings.json")
+            })
+            && index + 2 == parts.len()
+        {
+            return true;
+        }
+        // `.hz/hooks.json` registers lifecycle shell hooks.
+        if part.eq_ignore_ascii_case(".hz")
             && parts
                 .get(index + 1)
-                .is_some_and(|next| next.eq_ignore_ascii_case("tasks.json"))
+                .is_some_and(|next| next.eq_ignore_ascii_case("hooks.json"))
             && index + 2 == parts.len()
         {
             return true;
@@ -1911,6 +1933,8 @@ fn is_sensitive_write(target: &Path) -> bool {
             | ".gitmodules"
             | ".gitconfig"
             | ".husky"
+            | ".mcp.json"
+            | ".cursorrules"
     )
 }
 
@@ -2844,6 +2868,10 @@ mod track1_hardening_tests {
             root.join("Dockerfile.dev"),
             root.join("docker-compose.yml"),
             root.join(".vscode").join("tasks.json"),
+            root.join(".vscode").join("settings.json"),
+            root.join(".hz").join("hooks.json"),
+            root.join(".mcp.json"),
+            root.join(".cursorrules"),
             root.join(".gitconfig"),
         ];
         for path in &sensitive {
@@ -2854,7 +2882,7 @@ mod track1_hardening_tests {
             );
         }
         assert!(!is_sensitive_write(&root.join("src").join("lib.rs")));
-        assert!(!is_sensitive_write(&root.join(".vscode").join("settings.json")));
+        assert!(!is_sensitive_write(&root.join(".vscode").join("extensions.json")));
         let _ = fs::remove_dir_all(&root);
     }
 

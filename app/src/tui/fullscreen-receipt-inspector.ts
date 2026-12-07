@@ -24,9 +24,11 @@ export function applyReceiptInspectorKey(
   state: FullscreenReceiptInspectorState,
   key: FullscreenReceiptInspectorKey,
   listRows: number,
+  width = 80,
 ): { state: FullscreenReceiptInspectorState; outcome: FullscreenReceiptInspectorOutcome } {
   if (key.kind === "dismiss") return { state, outcome: { kind: "dismiss" } };
-  const wrappedCount = countWrappedLines(state.lines, 1);
+  const w = Math.max(24, Math.floor(width));
+  const wrappedCount = countWrappedLines(state.lines, w);
   const maxOffset = Math.max(0, wrappedCount - Math.max(1, listRows));
   let scrollOffset = state.scrollOffset;
   if (key.kind === "up") scrollOffset = Math.max(0, scrollOffset - 1);

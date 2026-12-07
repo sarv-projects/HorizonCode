@@ -30,6 +30,7 @@ import * as core from "./core";
 import type { PermissionMode } from "./core/permission-mode";
 import { describeMode, parsePermissionMode, permissionModeError } from "./core/permission-mode";
 import { liveStdin } from "./core/stdin-live";
+import { guardEffectivelyAllows } from "./core/guard-g1-wire";
 import { createRuntime } from "./core/index";
 import { needsOnboarding, onboardingNoticeLines } from "./tui/interactive";
 import { hasSeenOnboarding, markOnboardingSeen } from "./core/onboarding-state";
@@ -570,6 +571,7 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
     },
   });
   const stopStdinWatch = watchStdinClose(stopInput, process.stdin, { resume: false });
+  const inFlightPrompts = new Set<Promise<void>>();
   const processAcpLine = async (line: string): Promise<void> => {
     let raw: unknown | null;
     try {
@@ -585,6 +587,34 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
       return;
     }
     if (raw === null) return;
+    const isPrompt =
+      typeof raw === "object" &&
+      raw !== null &&
+      (raw as { method?: unknown }).method === "session/prompt";
+    if (isPrompt) {
+      // Dispatch session/prompt concurrently so stdin stays readable for session/cancel.
+      const task = agent
+        .handleMessage(raw)
+        .then((response) => {
+          if (response !== null) process.stdout.write(`${JSON.stringify(response)}\n`);
+        })
+        .catch((err) => {
+          const reqId = (raw as { id?: unknown }).id;
+          const id = typeof reqId === "string" || typeof reqId === "number" ? reqId : null;
+          process.stdout.write(
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              error: { code: -32603, message: errorMessage(err) },
+            })}\n`,
+          );
+        })
+        .finally(() => {
+          inFlightPrompts.delete(task);
+        });
+      inFlightPrompts.add(task);
+      return;
+    }
     const response = await agent.handleMessage(raw);
     if (response !== null) process.stdout.write(`${JSON.stringify(response)}\n`);
   };
@@ -625,6 +655,9 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
     }
     if (!droppingOversizeLine && buffer.trim() !== "") {
       await processAcpLine(buffer);
+    }
+    if (inFlightPrompts.size > 0) {
+      await Promise.allSettled(inFlightPrompts);
     }
   } finally {
     stopStdinWatch();
@@ -1501,7 +1534,7 @@ export async function runModelsCommand(args: string[]): Promise<number> {
       process.stderr.write(`hzcode models refresh: egress denied — ${guard.reason ?? "net.fetch"}\n`);
       return 1;
     }
-    if (guard.decision === "ask") {
+    if (guard.decision === "ask" && !guardEffectivelyAllows(guard)) {
       process.stderr.write(
         "hzcode models refresh: net.fetch requires approval (not available in this command); adjust egress policy or run from a session\n",
       );
@@ -1534,7 +1567,7 @@ export async function runModelsCommand(args: string[]): Promise<number> {
         );
         return 1;
       }
-      if (writeGuard.decision === "ask") {
+      if (writeGuard.decision === "ask" && !guardEffectivelyAllows(writeGuard)) {
         process.stderr.write(
           "hzcode models refresh: cache fs.write requires approval (not available in this command); allow the path in policy\n",
         );

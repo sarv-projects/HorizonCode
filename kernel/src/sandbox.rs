@@ -948,15 +948,20 @@ pub fn resolve_sandbox_exec_binary() -> Option<PathBuf> {
             return is_executable_file(&path).then_some(path);
         }
     }
+    let bin_name = if cfg!(windows) {
+        "hz-sandbox-exec.exe"
+    } else {
+        "hz-sandbox-exec"
+    };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let sibling = dir.join("hz-sandbox-exec");
+            let sibling = dir.join(bin_name);
             if is_executable_file(&sibling) {
                 return Some(sibling);
             }
         }
     }
-    find_on_path("hz-sandbox-exec")
+    find_on_path(bin_name)
 }
 
 fn tail_chars(text: &str, cap: usize) -> String {
@@ -1025,6 +1030,14 @@ pub fn run_sandbox_exec_probe(
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
+    if cfg!(windows) {
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", system_root);
+        }
+        if let Some(comspec) = std::env::var_os("ComSpec") {
+            command.env("ComSpec", comspec);
+        }
+    }
     command
         .env(
             "HZ_SANDBOX_FS_ROOT",
@@ -1032,8 +1045,15 @@ pub fn run_sandbox_exec_probe(
         )
         .env("HZ_SANDBOX_FS_MODE", "workspace-write")
         .env("HZ_SANDBOX_CHILD_NET", child_net)
-        .arg("--")
-        .arg("/bin/true")
+        .arg("--");
+    let probe_cmd_label = if cfg!(windows) {
+        command.args(["cmd.exe", "/C", "exit", "0"]);
+        "cmd.exe /C exit 0"
+    } else {
+        command.arg("/bin/true");
+        "/bin/true"
+    };
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -1051,6 +1071,16 @@ pub fn run_sandbox_exec_probe(
             )
         }
     };
+
+    // Drain stderr on a dedicated reader thread so output >64 KiB cannot fill
+    // the OS pipe buffer and deadlock the child before try_wait() observes exit.
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = pipe.read_to_string(&mut buf);
+            buf
+        })
+    });
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut timed_out = false;
@@ -1075,12 +1105,6 @@ pub fn run_sandbox_exec_probe(
             }
         }
     };
-
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut stderr);
-    }
-    let stderr = tail_chars(&stderr, 2_000);
 
     if timed_out {
         return SandboxExecProbe {
@@ -1108,6 +1132,10 @@ pub fn run_sandbox_exec_probe(
             notes,
         };
     }
+    let stderr = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = tail_chars(&stderr, 2_000);
     let exit_code = status.and_then(|status| status.code());
     let ok = status.map(|status| status.success()).unwrap_or(false);
     let reason = if ok {
@@ -1115,7 +1143,8 @@ pub fn run_sandbox_exec_probe(
     } else {
         let detail = first_line(&stderr);
         Some(format!(
-            "hz-sandbox-exec -- /bin/true failed (exit {}){}",
+            "hz-sandbox-exec -- {} failed (exit {}){}",
+            probe_cmd_label,
             exit_code
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "signal".to_string()),

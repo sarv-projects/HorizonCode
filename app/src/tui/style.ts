@@ -109,34 +109,41 @@ export const displayWidth = visibleWidth;
 export function truncate(s: unknown, max: number, ellipsis = "\u2026"): string {
   const text = String(s ?? "");
   if (max <= 0) return "";
-  if (ellipsis !== "\u2026") {
-    if (visibleWidth(text) <= max) return text;
-    const keep = Math.max(0, max - visibleWidth(ellipsis));
-    let out = "";
-    let w = 0;
-    for (const ch of text) {
-      const cw = charWidth(ch.codePointAt(0) ?? 0);
-      if (w + cw > keep) break;
-      out += ch;
-      w += cw;
-    }
-    return out + ellipsis;
-  }
   // Fast path: plain narrow text is measured by length.
-  if (/^[\u0020-\u02ff]*$/.test(text)) {
+  if (ellipsis === "\u2026" && /^[\u0020-\u02ff]*$/.test(text)) {
     if (text.length <= max) return text;
     return text.slice(0, Math.max(1, max - 1)) + "\u2026";
   }
   if (visibleWidth(text) <= max) return text;
+  const keep = ellipsis === "\u2026" ? Math.max(1, max - 1) : Math.max(0, max - visibleWidth(ellipsis));
+  const ansiAt = new RegExp(ANSI_RE.source, "y");
   let out = "";
   let w = 0;
-  for (const ch of text) {
-    const cw = charWidth(ch.codePointAt(0) ?? 0);
-    if (w + cw > Math.max(1, max - 1)) break;
-    out += ch;
+  let idx = 0;
+  let inStyle = false;
+  while (idx < text.length) {
+    ansiAt.lastIndex = idx;
+    const m = ansiAt.exec(text);
+    if (m) {
+      const seq = m[0];
+      out += seq;
+      idx += seq.length;
+      if (seq === "\u001b[0m" || seq === "\u001b[m") {
+        inStyle = false;
+      } else if (/^\u001b\[[0-9:;]*m$/.test(seq)) {
+        inStyle = true;
+      }
+      continue;
+    }
+    const cp = text.codePointAt(idx) ?? 0;
+    const step = cp > 0xffff ? 2 : 1;
+    const cw = charWidth(cp);
+    if (w + cw > keep) break;
+    out += text.slice(idx, idx + step);
     w += cw;
+    idx += step;
   }
-  return out + "\u2026";
+  return out + (inStyle ? reset : "") + ellipsis;
 }
 
 /**

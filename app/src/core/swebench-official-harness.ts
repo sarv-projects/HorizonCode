@@ -48,6 +48,7 @@ export type OfficialHarnessExecResult = {
 export type OfficialHarnessExec = (
   argv: readonly string[],
   reason: string,
+  python?: string,
 ) => Promise<OfficialHarnessExecResult>;
 
 export interface OfficialHarnessArgvOptions {
@@ -203,7 +204,7 @@ export async function submitWithOfficialHarness(opts: SubmitOfficialOptions): Pr
   const exec = opts.exec ?? spawnOwnedOfficialHarnessExec;
   let outcome: OfficialHarnessExecResult;
   try {
-    outcome = await exec(argv, OFFICIAL_HARNESS_REASON);
+    outcome = await exec(argv, OFFICIAL_HARNESS_REASON, python);
   } catch (err) {
     throw new SubmitError("missing-harness", `could not start official harness: ${err instanceof Error ? err.message : String(err)}`);
   }

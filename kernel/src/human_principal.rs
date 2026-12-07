@@ -270,7 +270,11 @@ fn verify_issued_at_freshness(issued_at: &str) -> Result<(), String> {
 /// Verify a human approval signature against pinned/supplied public key,
 /// canonical payload, and the bounded in-memory replay-nonce set.
 /// Always fails closed on any invalid, tampered, mismatched, or replayed proof.
-pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Result<(), String> {
+///
+/// Returns `Ok(true)` ONLY when verified against a configured pinned public key,
+/// and `Ok(false)` when verified only against an unpinned caller-supplied key
+/// (so callers never stamp `principalVerified: true` for a self-signed ephemeral key).
+pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Result<bool, String> {
     let nonce = proof.nonce.trim();
     if nonce.is_empty() {
         return Err(
@@ -301,6 +305,7 @@ pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Resu
     // Resolve and validate public key (enforcing pin if configured, and requiring a
     // pinned key in HZ_HUMAN_PRINCIPAL_STRICT=1 mode).
     let pinned = pinned_human_pubkey_hex()?;
+    let verified_against_pin = pinned.is_some();
     let effective_pub_hex: String = match (pinned, proof.pub_key_hex.map(str::trim).filter(|s| !s.is_empty())) {
         (Some(pinned_hex), Some(supplied_hex)) => {
             let pinned_raw = extract_raw_ed25519_pubkey(&pinned_hex)?;
@@ -368,7 +373,7 @@ pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Resu
         );
     }
 
-    Ok(())
+    Ok(verified_against_pin)
 }
 
 /// When the kernel is parent-control-bound (fd-3), stamp or refuse non-human mints.
@@ -575,8 +580,19 @@ mod tests {
             session_id: "sess-1",
             ttl_ms: 60_000,
         };
-        verify_and_consume_human_approval(&proof)
+        let pinned_verified = verify_and_consume_human_approval(&proof)
             .expect("full approval proof with SPKI DER key should verify");
+        assert!(
+            !pinned_verified,
+            "self-signed ephemeral key without pinned pubkey must never report pinned_verified=true"
+        );
+        let (_, verified_flag) = resolve_mint_principal(
+            false,
+            Some(HUMAN_APPROVAL_PRINCIPAL.to_string()),
+            pinned_verified,
+        )
+        .expect("non-strict unpinned mint should still resolve without verified flag");
+        assert_eq!(verified_flag, None);
     }
 
     #[test]

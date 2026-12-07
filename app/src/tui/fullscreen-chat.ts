@@ -773,7 +773,7 @@ export async function runFullscreenExperimentalChat(
       initialState: initialReceiptInspectorState(lines),
       paintOverlay: paintReceiptInspector,
       mapKey: (str, key) => mapOverlayKey<FullscreenReceiptInspectorKey>(str, key, { confirmKey: "none" }),
-      step: (state, event) => applyReceiptInspectorKey(state, event, listRows),
+      step: (state, event) => applyReceiptInspectorKey(state, event, listRows, cols),
       isDone: (outcome) => outcome.kind === "dismiss",
       onFinish: (_outcome, done) => {
         paint();

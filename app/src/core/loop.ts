@@ -147,6 +147,12 @@ import { COMPACTION_EVENT, elidedPrefixForCompaction, maskSecrets, tokensIn } fr
 import { compactHistoryWithTokenFit, tokenAwareHistoryLimit } from "./history-token-budget";
 import { CompactionHoldBuffer, compactionHoldEnabled } from "./compaction-hold";
 import { CompactionBreaker } from "./compaction-breaker";
+import {
+  AutoCompactCircuitBreaker,
+  DEFAULT_GAP_THRESHOLD_MINUTES,
+  microCompactColdPath,
+} from "./compaction-micro";
+import { PromptCacheForensics } from "./providers/cache-break-forensics";
 import { llmCompactionEnabled, resolveLlmCompactionSummariser } from "./compaction-llm";
 import {
   CONTEXT_WINDOW_COMPACTION_NOTICE,
@@ -257,7 +263,14 @@ import { buildMutationSymbolImpact } from "./engineering-critic-impact";
 import { resolveAdversarialCritic } from "./engineering-critic-llm";
 import { formatCriticInterrupt } from "./engineering-critic";
 import { maybeAutoEmitVerificationArtifactAfterTurn } from "./verification-artifact-auto";
-import { runClassedToolBatchFifo } from "./tool-batch-fifo";
+import {
+  batchSegments,
+  concurrencyClassOf,
+  DEFAULT_MAX_BATCH_CONCURRENCY,
+  runClassedToolBatchFifo,
+} from "./tool-batch-fifo";
+import { StreamingToolExecutor } from "./streaming-tool-executor";
+import { fitOutputTokensToContextWindow } from "./output-budget-fit";
 // Tier-3 speculative execution (docs/28 ruling 47): an OFF-BY-DEFAULT coordinator
 // that may pre-run ONLY provably side-effect-free tool calls ahead of commit.
 // Its host `run` callback goes through the SAME guarded executeTool path, so a
@@ -1735,7 +1748,9 @@ export async function tryKernelMcpOnEffectHostRefuse(
   toolName: string,
   args: Record<string, unknown>,
   effectId: string,
+  opts?: { admittedByLoop?: true },
 ): Promise<KernelMcpRefuseRoute | undefined> {
+  if (opts?.admittedByLoop !== true) return undefined;
   if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
   if (!isMcpToolName(toolName)) return undefined;
   const admission = mcpAdmissionFor(toolName);
@@ -2126,6 +2141,43 @@ export interface LoopDeps {
    * instead of `deps.sessionId`. Defaults to `deps.sessionId` when omitted.
    */
   admissionOwnerSessionId?: string;
+  /** Optional override for the last assistant turn timestamp (ms) used by cold-path micro-compaction. */
+  lastAssistantTsMs?: number;
+  /** Optional idle-gap threshold in minutes for cold-path micro-compaction (overrides env/default). */
+  microCompactGapThresholdMinutes?: number;
+}
+
+/** Read the newest assistant message timestamp (ms) from SQLite for cold-path micro-compaction. */
+function lastAssistantTimestampMs(store: SessionStore, sessionId: string): number | undefined {
+  try {
+    const db = (store as { db?: { query?: (sql: string) => { get: (...args: unknown[]) => unknown } } }).db;
+    if (!db || typeof db.query !== "function") return undefined;
+    const row = db
+      .query("SELECT ts FROM messages WHERE session_id = ? AND role = 'assistant' ORDER BY ts DESC, rowid DESC LIMIT 1")
+      .get(sessionId) as { ts?: unknown } | null | undefined;
+    if (typeof row?.ts !== "string" || row.ts === "") return undefined;
+    const parsed = Date.parse(row.ts);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolve cold-path micro-compact idle gap threshold in minutes. */
+function resolveMicroCompactGapThresholdMinutes(deps: LoopDeps): number {
+  if (
+    typeof deps.microCompactGapThresholdMinutes === "number" &&
+    Number.isFinite(deps.microCompactGapThresholdMinutes) &&
+    deps.microCompactGapThresholdMinutes >= 0
+  ) {
+    return deps.microCompactGapThresholdMinutes;
+  }
+  const raw = process.env.HZ_MICRO_COMPACT_GAP_MINUTES;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return DEFAULT_GAP_THRESHOLD_MINUTES;
 }
 
 /** Drain pending interjections into the transcript at a safe step boundary. */
@@ -2697,6 +2749,12 @@ async function collectAssistant(
     toolChoice?: ToolChoice;
     /** ADDITIVE (Track A): transient final-step guidance appended to messages without mutating system/tools. */
     finalStepPrompt?: string;
+    /** Phase 2B: newest trustworthy provider usage anchor for `fitOutputTokensToContextWindow`. */
+    anchorUsage?: Usage;
+    /** Phase 2B: number of leading messages covered by `anchorUsage`. */
+    anchorMessageCount?: number;
+    /** Phase 2B: 12-signal prompt cache break forensics tracker. */
+    cacheForensics?: PromptCacheForensics;
   },
 ): Promise<AssistantTurn> {
   // Research §1.6: toolSpecs is session-aware — a Deferred tool this session has
@@ -2767,12 +2825,37 @@ async function collectAssistant(
   // NF-074(a): fit the output cap to the remaining window — anchored on the
   // newest provider usage, plus the tail counted locally since that turn, or
   // the whole-prompt estimate before any usage has been seen.
+  const fullSystem = basePrompt + extra + rail;
   const inputEstimate =
     rails?.anchorBase !== undefined
       ? rails.anchorBase + (rails.appendedTokens ?? 0)
-      : estimatePromptTokens(basePrompt + extra + rail, history, JSON.stringify(specs));
+      : estimatePromptTokens(fullSystem, history, JSON.stringify(specs));
   const contextWindow = deps.contextWindowTokens ?? windowForModel(deps.model);
-  const maxTokens = fitMaxOutputTokens(inputEstimate, contextWindow);
+  let maxTokens = fitMaxOutputTokens(inputEstimate, contextWindow);
+  // Phase 2B: provider-anchored output budget fit prevents HTTP 400
+  // `prompt + max_tokens > context_window` after large parallel tool-result batches.
+  if (contextWindow > 0 && maxTokens > 0) {
+    const fitMessages =
+      rails?.finalStepPrompt !== undefined && rails.finalStepPrompt !== ""
+        ? [...history, { role: "user" as const, content: rails.finalStepPrompt }]
+        : history;
+    const fittedBudget = fitOutputTokensToContextWindow({
+      contextWindowTokens: contextWindow,
+      requestedMaxOutputTokens: maxTokens,
+      messages: fitMessages,
+      ...(rails?.anchorUsage !== undefined
+        ? {
+            anchorUsage: rails.anchorUsage,
+            anchorMessageCount: rails.anchorMessageCount,
+          }
+        : {}),
+      system: fullSystem,
+      toolsJson: JSON.stringify(specs),
+    });
+    if (fittedBudget.maxOutputTokens < maxTokens) {
+      maxTokens = fittedBudget.maxOutputTokens;
+    }
+  }
   // What the next dispatch will carry, as the harness computed it — the
   // `/context` report (one event per dispatch; renderers that do not care
   // ignore it, see render.ts's default arm).
@@ -2819,7 +2902,7 @@ async function collectAssistant(
   }
   const request: ProviderRequest = {
     model: deps.model,
-    system: basePrompt + extra + rail,
+    system: fullSystem,
     maxTokens,
     messages: wireHistory,
     tools: specs,
@@ -2828,6 +2911,18 @@ async function collectAssistant(
     ...(negotiatedEffort.effort !== undefined ? { reasoningEffort: negotiatedEffort.effort } : {}),
     ...(liveSteer !== undefined ? { liveSteering: liveSteer } : {}),
   };
+  // Phase 2B: record 12-signal prompt state immediately before provider dispatch.
+  rails?.cacheForensics?.recordPromptState({
+    model: request.model,
+    system: request.system,
+    tools: request.tools.map((tool) => ({ ...tool })),
+    messages: request.messages,
+    reasoningEffort: request.reasoningEffort ?? null,
+    thinkingBudget:
+      thinkingBudget !== undefined
+        ? thinkingBudget.usedTokens() + thinkingBudget.remainingTokens()
+        : null,
+  });
   let textChunks = 0;
   let textBytes = 0;
   try {
@@ -3138,50 +3233,43 @@ async function executeTool(
       result: { ok: false, output: `Invalid arguments for ${call.name}: ${parsed.error}`, error: `invalid arguments: ${parsed.error}` },
     };
   }
+  let deferredKernelMcpRefusal: string | undefined;
+  const extendedKernelMcp = (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1";
   const tool = getTool(call.name);
   if (!tool || (deps.toolFilter !== undefined && !deps.toolFilter(call.name))) {
     // P0-1 / ruling **985**: under EffectHost-on, MCP spawn is refused so tools
     // often never register — prefer the EffectHost honesty refuse (+ optional
-    // EXTENDED metadata-admit) over a bare "unknown tool" miss.
+    // EXTENDED route AFTER Guard/approval/pre-tool hooks) over a bare "unknown tool" miss.
     if (isMcpToolName(call.name)) {
       const mcpRefuse =
         effectHostKernelRequirePreflight(call.name, parsed.args) ??
         effectHostNoAmbientToolPreflight(call.name);
       if (mcpRefuse !== undefined) {
-        const mcpRoute = await tryKernelMcpOnEffectHostRefuse(
-          deps,
-          call.name,
-          parsed.args,
-          effectId,
-        );
-        if (mcpRoute?.kind === "stdio-executed") {
+        if (extendedKernelMcp) {
+          deferredKernelMcpRefusal = mcpRefuse;
+        } else {
           deps.effectHost?.recordExecute(
             effectId,
-            effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+            effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
           );
-          return { result: { ok: true, output: mcpRoute.output }, expected: true };
+          return { result: { ok: false, output: mcpRefuse, error: mcpRefuse }, expected: true };
         }
-        const output =
-          mcpRoute?.kind === "metadata-admitted"
-            ? `${mcpRefuse} ${mcpRoute.notice}`
-            : mcpRefuse;
-        deps.effectHost?.recordExecute(
-          effectId,
-          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
-        );
-        return { result: { ok: false, output, error: output }, expected: true };
       }
     }
-    return { result: { ok: false, output: `Unknown tool: ${call.name}`, error: `unknown tool "${call.name}"` } };
+    if (deferredKernelMcpRefusal === undefined) {
+      return { result: { ok: false, output: `Unknown tool: ${call.name}`, error: `unknown tool "${call.name}"` } };
+    }
   }
   // Research §1.6 (defense in depth): a Hidden tool never appears in specs, and
   // an undiscovered Deferred tool is not in this session's specs — so the model
   // should never name one. If it does anyway, refuse at dispatch with the same
   // shape as the unknown/filtered path. Dispatch for Direct and discovered
   // Deferred tools is unchanged.
-  const exposure = exposureOf(tool);
-  if (exposure === "hidden" || (exposure === "deferred" && !isDiscovered(deps.sessionId, call.name)) || exposure === "code_mode_only") {
-    return { result: { ok: false, output: `Unknown tool: ${call.name}`, error: `unknown tool "${call.name}"` } };
+  if (tool !== undefined) {
+    const exposure = exposureOf(tool);
+    if (exposure === "hidden" || (exposure === "deferred" && !isDiscovered(deps.sessionId, call.name)) || exposure === "code_mode_only") {
+      return { result: { ok: false, output: `Unknown tool: ${call.name}`, error: `unknown tool "${call.name}"` } };
+    }
   }
 
   if (deps.admissionId !== undefined) {
@@ -3268,54 +3356,39 @@ async function executeTool(
 
   // P0-1 / ruling 649: under =require, refuse ambient and shape-ineligible tools
   // before Guard ask and pre-tool hooks (hooks must not side-effect a dead path).
+  // Under EXTENDED=1 for MCP tools, defer execution until AFTER Guard/approval/pre-tool hooks.
   const requirePreflight = effectHostKernelRequirePreflight(call.name, parsed.args);
-  if (requirePreflight !== undefined) {
-    // Rulings **985**/**987**: EXTENDED may metadata-admit or stdio-execute MCP.
-    const mcpRoute = await tryKernelMcpOnEffectHostRefuse(deps, call.name, parsed.args, effectId);
-    if (mcpRoute?.kind === "stdio-executed") {
+  if (requirePreflight !== undefined && deferredKernelMcpRefusal === undefined) {
+    if (extendedKernelMcp && isMcpToolName(call.name)) {
+      deferredKernelMcpRefusal = requirePreflight;
+    } else {
       deps.effectHost?.recordExecute(
         effectId,
-        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
       );
-      return { result: { ok: true, output: mcpRoute.output }, expected: true };
+      return {
+        result: { ok: false, output: requirePreflight, error: requirePreflight },
+        expected: true,
+      };
     }
-    const output =
-      mcpRoute?.kind === "metadata-admitted"
-        ? `${requirePreflight} ${mcpRoute.notice}`
-        : requirePreflight;
-    deps.effectHost?.recordExecute(
-      effectId,
-      effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
-    );
-    return {
-      result: { ok: false, output, error: output },
-      expected: true,
-    };
   }
 
   // P0-1 / ruling 653: under =default/=1, refuse never-routable tools before Guard.
+  // Under EXTENDED=1 for MCP tools, defer execution until AFTER Guard/approval/pre-tool hooks.
   const noAmbientTool = effectHostNoAmbientToolPreflight(call.name);
-  if (noAmbientTool !== undefined) {
-    const mcpRoute = await tryKernelMcpOnEffectHostRefuse(deps, call.name, parsed.args, effectId);
-    if (mcpRoute?.kind === "stdio-executed") {
+  if (noAmbientTool !== undefined && deferredKernelMcpRefusal === undefined) {
+    if (extendedKernelMcp && isMcpToolName(call.name)) {
+      deferredKernelMcpRefusal = noAmbientTool;
+    } else {
       deps.effectHost?.recordExecute(
         effectId,
-        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
       );
-      return { result: { ok: true, output: mcpRoute.output }, expected: true };
+      return {
+        result: { ok: false, output: noAmbientTool, error: noAmbientTool },
+        expected: true,
+      };
     }
-    const output =
-      mcpRoute?.kind === "metadata-admitted"
-        ? `${noAmbientTool} ${mcpRoute.notice}`
-        : noAmbientTool;
-    deps.effectHost?.recordExecute(
-      effectId,
-      effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
-    );
-    return {
-      result: { ok: false, output, error: output },
-      expected: true,
-    };
   }
 
   const admission = admissionFor(call.name, parsed.args, deps.workspace);
@@ -3639,6 +3712,38 @@ async function executeTool(
   }
 
   deps.effectHost?.recordAllow(effectId, { leaseId });
+
+  if (deferredKernelMcpRefusal !== undefined) {
+    // Rulings **985**/**987**: EXTENDED may metadata-admit or stdio-execute MCP
+    // only AFTER admissionFor, GuardGate.check/approve, and runPreToolHooks.
+    const mcpRoute = await tryKernelMcpOnEffectHostRefuse(
+      deps,
+      call.name,
+      parsed.args,
+      effectId,
+      { admittedByLoop: true },
+    );
+    if (mcpRoute?.kind === "stdio-executed") {
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+      );
+      return { result: { ok: true, output: mcpRoute.output }, expected: true, leaseId };
+    }
+    const output =
+      mcpRoute?.kind === "metadata-admitted"
+        ? `${deferredKernelMcpRefusal} ${mcpRoute.notice}`
+        : deferredKernelMcpRefusal;
+    deps.effectHost?.recordExecute(
+      effectId,
+      effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+    );
+    return {
+      result: { ok: false, output, error: output },
+      expected: true,
+      leaseId,
+    };
+  }
 
   // A default/opt-in KernelClient with no trusted Rust transport may execute
   // through its local Bun fallback. Strict posture must refuse before route
@@ -4102,6 +4207,8 @@ interface ToolCallOutcome {
   expected: boolean;
   /** SHA-256 of model-facing tool result text (action-stationarity rail). */
   fingerprint: string;
+  /** True when a shell/exec tool exited with a non-zero return code. */
+  nonZeroExit?: boolean;
 }
 
 /** Tools whose success means the model has seen or changed a path (nested instruction trigger). */
@@ -4207,8 +4314,22 @@ async function runToolCall(
   // Completion evidence: what this run changed, and whether anything checked it.
   // A staged (plan-mode) write changed nothing on disk, so it is not evidence.
   if (result.ok && executed.staged !== true) {
-    if (call.name === "write" || call.name === "edit") evidence.noteMutation(parsed.args.path ?? parsed.args.file_path ?? parsed.args.file);
-    else if (call.name === "shell") evidence.noteCommand(parsed.args.command, result.observation?.returncode);
+    if (call.name === "write" || call.name === "edit" || call.name === "ast_edit") {
+      evidence.noteMutation(parsed.args.path ?? parsed.args.file_path ?? parsed.args.file);
+    } else if (call.name === "apply_patch") {
+      const patchInput =
+        typeof parsed.args.input === "string"
+          ? parsed.args.input
+          : typeof parsed.args.patch === "string"
+            ? parsed.args.patch
+            : "";
+      const touched = applyPatchPaths(patchInput);
+      if (touched.length > 0) {
+        for (const p of touched) evidence.noteMutation(p);
+      } else {
+        evidence.noteMutation(parsed.args.path ?? parsed.args.file_path ?? "(apply_patch)");
+      }
+    } else if (call.name === "shell") evidence.noteCommand(parsed.args.command, result.observation?.returncode);
     else if (call.name === "todo" || call.name === "todo_write") {
       evidence.noteTodoCall(parsed.args.action);
       const todoAction = parsed.args.action;
@@ -4506,6 +4627,7 @@ async function runToolCall(
     staged: executed.staged === true,
     expected,
     fingerprint: sha256Hex(content),
+    nonZeroExit: typeof result.observation?.returncode === "number" && result.observation.returncode !== 0,
   };
 }
 
@@ -4834,8 +4956,18 @@ export async function runTurn(
     // further attempts (fall back to deterministic summariseElided) so a broken
     // summariser cannot burn provider calls (compaction-llm, ruling 850).
     const compactionBreaker = new CompactionBreaker({ threshold: 3 });
+    // Phase 2B: 12-signal prompt-cache break forensics + 3-failure auto-compact
+    // circuit breaker + cold-path micro-compact timestamp tracking.
+    const cacheForensics = new PromptCacheForensics();
+    const autoCompactBreaker = new AutoCompactCircuitBreaker();
+    let lastAssistantTsMs = deps.lastAssistantTsMs ?? lastAssistantTimestampMs(deps.store, deps.sessionId);
+    const microCompactGapThresholdMinutes = resolveMicroCompactGapThresholdMinutes(deps);
+    let pendingEmergencyCompact = false;
+    let autoCompactTripAnnounced = false;
     // NF-074(a): the newest provider usage anchor and the locally counted tail.
     let anchorBase: number | undefined;
+    let anchorUsage: Usage | undefined;
+    let anchorMessageCount = 0;
     let appendedTokens = 0;
     // SAFETY-RAILS (FEAT-002): one instance of each guard per run. A runTurn
     // call processes exactly one new user prompt, so a fresh guard set is itself
@@ -4911,28 +5043,98 @@ export async function runTurn(
       // elided the whole transcript down to one message. No typecheck existed
       // to catch the missing argument; the pipeline now has one.)
       const rawHistory = deps.store.history(deps.sessionId);
+      // Phase 2B: cold-path MicroCompact reclaims stale tool results when the
+      // prompt cache is already cold before full history compaction runs.
+      let effectiveHistory = rawHistory;
+      if (process.env.HZ_MICRO_COMPACT !== "0" && lastAssistantTsMs !== undefined) {
+        const gapMinutes = Math.max(0, (Date.now() - lastAssistantTsMs) / 60_000);
+        if (gapMinutes >= microCompactGapThresholdMinutes) {
+          const microResult = microCompactColdPath(rawHistory, {
+            gapMinutes,
+            gapThresholdMinutes: microCompactGapThresholdMinutes,
+          });
+          if (microResult.clearedCount > 0) {
+            effectiveHistory = microResult.messages;
+            emit(deps.callbacks, {
+              type: "notice",
+              message: `micro-compact (cold path): cleared ${microResult.clearedCount} stale tool result${microResult.clearedCount === 1 ? "" : "s"} (~${microResult.bytesReclaimed} bytes reclaimed, idle ${gapMinutes.toFixed(1)}m)`,
+            });
+          }
+        }
+      }
       // Ruling 668: token-aware message window (not only fixed HISTORY_LIMIT=80).
       const baseLimit =
         process.env.HZ_TOKEN_AWARE_HISTORY === "0"
           ? HISTORY_LIMIT
           : tokenAwareHistoryLimit(
-              rawHistory,
+              effectiveHistory,
               deps.contextWindowTokens ?? windowForModel(deps.model),
               { defaultLimit: HISTORY_LIMIT },
             );
       historyLimit =
         emergencyHistoryCap !== undefined ? Math.min(baseLimit, emergencyHistoryCap) : baseLimit;
       const llmCompactionActive = llmCompactionEnabled(deps);
-      const elidedSummariser = llmCompactionActive
-        ? await resolveLlmCompactionSummariser(deps, rawHistory, historyLimit, compactionHold, compactionBreaker)
-        : undefined;
+      let elidedSummariser: Awaited<ReturnType<typeof resolveLlmCompactionSummariser>> = undefined;
+      if (llmCompactionActive) {
+        const autoCompactDecision = autoCompactBreaker.canAttempt();
+        if (!autoCompactDecision.allowed) {
+          if (!autoCompactTripAnnounced) {
+            autoCompactTripAnnounced = true;
+            emit(deps.callbacks, {
+              type: "notice",
+              message: autoCompactDecision.reason ?? "auto-compact circuit breaker tripped",
+            });
+          }
+        } else {
+          const pendingElided = elidedPrefixForCompaction(effectiveHistory, historyLimit);
+          const willAttemptLlm = pendingElided !== null && !compactionHold?.wouldSwap(pendingElided);
+          try {
+            elidedSummariser = await resolveLlmCompactionSummariser(
+              deps,
+              effectiveHistory,
+              historyLimit,
+              compactionHold,
+              compactionBreaker,
+            );
+            if (willAttemptLlm) {
+              if (elidedSummariser !== undefined) {
+                autoCompactBreaker.recordSuccess();
+              } else {
+                const tripped = autoCompactBreaker.recordFailure("llm auto-compaction returned no summary");
+                if (tripped && !autoCompactTripAnnounced) {
+                  autoCompactTripAnnounced = true;
+                  emit(deps.callbacks, {
+                    type: "notice",
+                    message:
+                      autoCompactBreaker.canAttempt().reason ??
+                      "auto-compact circuit breaker tripped after consecutive failures",
+                  });
+                }
+              }
+            }
+          } catch (err) {
+            if (willAttemptLlm) {
+              const tripped = autoCompactBreaker.recordFailure(errorMessage(err));
+              if (tripped && !autoCompactTripAnnounced) {
+                autoCompactTripAnnounced = true;
+                emit(deps.callbacks, {
+                  type: "notice",
+                  message:
+                    autoCompactBreaker.canAttempt().reason ??
+                    "auto-compact circuit breaker tripped after consecutive failures",
+                });
+              }
+            }
+          }
+        }
+      }
       const compactionOptions = {
         limit: historyLimit,
         holdBuffer: compactionHold,
         ...(elidedSummariser !== undefined ? { elidedSummariser } : {}),
       };
       const contextWindowForHistory = deps.contextWindowTokens ?? windowForModel(deps.model);
-      const fitted = compactHistoryWithTokenFit(rawHistory, compactionOptions, contextWindowForHistory);
+      const fitted = compactHistoryWithTokenFit(effectiveHistory, compactionOptions, contextWindowForHistory);
       historyLimit = fitted.limit;
       const tokenFitCompaction = fitted.tokenFitApplied;
       const view = fitted.result;
@@ -5056,6 +5258,9 @@ export async function runTurn(
           budgetLine: budgetCountdownLine(ledger.countdown()),
           corrective: combinedCorrective === "" ? undefined : combinedCorrective,
           anchorBase,
+          anchorUsage,
+          anchorMessageCount,
+          cacheForensics,
           appendedTokens,
           instructions,
           planLine,
@@ -5104,6 +5309,28 @@ export async function runTurn(
           anchorBase = reportedInput + (turn.usage.outputTokens ?? 0);
           appendedTokens = FRAMING_CHARGE_TOKENS + estimateTokens(turn.text);
           for (const call of turn.toolCalls) appendedTokens += estimateTokens(call.arguments);
+        }
+        const reportedPromptTotal =
+          reportedInput +
+          (turn.usage.cacheReadInputTokens ?? 0) +
+          (turn.usage.cacheCreationInputTokens ?? 0);
+        if (reportedPromptTotal > 0 && !turn.error && turn.stopReason !== "abort") {
+          anchorUsage = turn.usage;
+          anchorMessageCount = history.length;
+        }
+        if (!turn.error) {
+          const breakReport = cacheForensics.checkResponseForCacheBreak(turn.usage, Date.now());
+          if (breakReport !== null) {
+            const dropPct = (breakReport.cacheReadDropPct * 100).toFixed(1);
+            const toolsPart =
+              breakReport.changedTools.length > 0
+                ? ` (tools: ${breakReport.changedTools.join(", ")})`
+                : "";
+            emit(deps.callbacks, {
+              type: "notice",
+              message: `prompt cache break detected: cache read dropped ${breakReport.cacheReadDropTokens} tokens (${dropPct}%, ${breakReport.previousCacheReadTokens} -> ${breakReport.currentCacheReadTokens}); signals: ${breakReport.changedSignals.join(", ")}${toolsPart}`,
+            });
+          }
         }
         const costFields = usageCostEventFields(turn.usage, deps.provider.name, deps.model);
         // I-4 / ruling 506 residual: emit the allowlisted `provider.usage` local
@@ -5211,6 +5438,11 @@ export async function runTurn(
           toolCalls: turn.toolCalls.length > 0 ? turn.toolCalls : undefined,
           ...(hasThinkingFields ? thinkingFields : {}),
         });
+        lastAssistantTsMs = Date.now();
+      }
+      if (!turn.error && pendingEmergencyCompact) {
+        autoCompactBreaker.recordSuccess();
+        pendingEmergencyCompact = false;
       }
       await logEvent(deps, faults, EventTypes.messageEnd, {
         role: "assistant",
@@ -5230,37 +5462,51 @@ export async function runTurn(
       }
 
       if (turn.error) {
-        if (
-          isContextWindowExceededCode(turn.failureCode) &&
-          contextWindowRecoveryAttempts < EMERGENCY_SHRINK_LADDER.length
-        ) {
-          const rawCount = deps.store.history(deps.sessionId).length;
-          const nextLimit = emergencyHistoryLimit(
-            historyLimit,
-            rawCount,
-            contextWindowRecoveryAttempts,
-          );
-          if (nextLimit !== null) {
-            const limitBefore = historyLimit;
-            contextWindowRecoveryAttempts += 1;
-            emergencyHistoryCap = nextLimit;
-            historyLimit = nextLimit;
-            anchorBase = undefined;
-            appendedTokens = 0;
-            compactionAnnounced = false;
-            pendingCompactionTrigger = "emergency-context-window";
-            // C-10: one prompt file per failure class — rides the retry step's system rail.
-            corrective = contextOverflowInterruptNudge();
-            emit(deps.callbacks, { type: "notice", message: CONTEXT_WINDOW_COMPACTION_NOTICE });
-            await logEvent(deps, faults, EventTypes.error, {
-              message: turn.error,
-              code: turn.failureCode,
-              compactionPending: true,
-              historyLimitBefore: limitBefore,
-              historyLimitAfter: nextLimit,
-              shrinkStep: contextWindowRecoveryAttempts,
+        if (isContextWindowExceededCode(turn.failureCode)) {
+          if (pendingEmergencyCompact) {
+            autoCompactBreaker.recordFailure(turn.error);
+            pendingEmergencyCompact = false;
+          }
+          const autoCompactDecision = autoCompactBreaker.canAttempt();
+          if (!autoCompactDecision.allowed) {
+            emit(deps.callbacks, {
+              type: "notice",
+              message:
+                autoCompactDecision.reason ??
+                "auto-compact circuit breaker tripped after consecutive failures",
             });
-            continue;
+          } else if (contextWindowRecoveryAttempts < EMERGENCY_SHRINK_LADDER.length) {
+            const rawCount = deps.store.history(deps.sessionId).length;
+            const nextLimit = emergencyHistoryLimit(
+              historyLimit,
+              rawCount,
+              contextWindowRecoveryAttempts,
+            );
+            if (nextLimit !== null) {
+              const limitBefore = historyLimit;
+              contextWindowRecoveryAttempts += 1;
+              emergencyHistoryCap = nextLimit;
+              historyLimit = nextLimit;
+              anchorBase = undefined;
+              anchorUsage = undefined;
+              anchorMessageCount = 0;
+              appendedTokens = 0;
+              compactionAnnounced = false;
+              pendingEmergencyCompact = true;
+              pendingCompactionTrigger = "emergency-context-window";
+              // C-10: one prompt file per failure class — rides the retry step's system rail.
+              corrective = contextOverflowInterruptNudge();
+              emit(deps.callbacks, { type: "notice", message: CONTEXT_WINDOW_COMPACTION_NOTICE });
+              await logEvent(deps, faults, EventTypes.error, {
+                message: turn.error,
+                code: turn.failureCode,
+                compactionPending: true,
+                historyLimitBefore: limitBefore,
+                historyLimitAfter: nextLimit,
+                shrinkStep: contextWindowRecoveryAttempts,
+              });
+              continue;
+            }
           }
         }
         if (turn.failureCode !== undefined) lastProviderFailureCode = turn.failureCode;
@@ -5485,82 +5731,182 @@ export async function runTurn(
       };
       deps.signal.addEventListener("abort", onBatchAbort, { once: true });
       let batchFifo: Awaited<ReturnType<typeof runClassedToolBatchFifo>>;
-      try {
-        batchFifo = await runClassedToolBatchFifo(turn.toolCalls, {
-          signal: deps.signal,
-          runCall: async (call) => {
-            let resolveSettle!: () => void;
-            const settlePromise = new Promise<void>((resolve) => {
-              resolveSettle = resolve;
-            });
-            let cancelled = false;
-            const runHandle: ToolRun = {
-              triggerCancel: () => {
-                cancelled = true;
-                return true;
-              },
-              settle: () => settlePromise,
-              interrupt: () => {
-                aborted = true;
-              },
-            };
-            activeToolRuns.add(runHandle);
-            try {
-              const outcome = await runToolCall(
-                deps,
-                gate,
-                call,
-                faults,
-                evidence,
-                hooks,
-                hookFragments,
-                lazy,
-                (formatError) => {
-                  const mistakeLeft = mistakes.remaining - 1;
-                  return formatError ? Math.min(mistakeLeft, MAX_CONSECUTIVE_FORMAT_ERRORS - consecutiveFormatErrors - 1) : mistakeLeft;
-                },
-                speculationLane,
-              );
-              answeredCallIds.add(call.id);
-              appendedTokens += outcome.tokens;
-              if (outcome.fingerprint !== "") {
-                stepOutcomeParts.push({ name: call.name, fingerprint: outcome.fingerprint });
-              }
-              // A plan-mode staged call changed nothing: not a failure. A
-              // call whose arguments did not parse is a FORMAT error, counted
-              // by the format cap / `invalid_tool_call` axis below — not a
-              // `tool_execution_failed` mistake, so it is excluded here to
-              // avoid double-counting the same batch on both axes.
-              if (!outcome.staged && !(outcome.expected && !outcome.ok) && parseCall(call).error === undefined) {
-                toolOk.set(call.id, outcome.ok);
-              }
-              if (cancelled) aborted = true;
-            } finally {
-              activeToolRuns.delete(runHandle);
-              resolveSettle();
-            }
-          },
-          onCallError: (call, err) => {
-            if (err instanceof TranscriptAppendError) {
-              // The tool's effect already happened while its result is not
-              // in the transcript: stop at this boundary instead of
-              // replaying a history that no longer matches what ran. The
-              // fault (named for the run by faults.failureMessage at the
-              // end) is already recorded and noticed in runToolCall.
-              return "fatal";
-            }
-            if (isPermissionDeclinedError(err)) {
-              // runToolCall already appended the declined tool result row,
-              // issued the receipt, and emitted the final error tool.card.
-              answeredCallIds.add(call.id);
-              permissionDeclined = true;
-              emit(deps.callbacks, { type: "notice", message: `permission declined for ${call.name}` });
-              return "fatal";
-            }
-            emit(deps.callbacks, { type: "notice", message: `tool ${call.name} failed unexpectedly: ${errorMessage(err)}` });
-            return undefined;
-          },
+      const executeSingleBatchCall = async (
+        call: ToolCall,
+        callSignal?: AbortSignal,
+      ): Promise<ToolResult> => {
+        let resolveSettle!: () => void;
+        const settlePromise = new Promise<void>((resolve) => {
+          resolveSettle = resolve;
         });
+        let cancelled = false;
+        const runHandle: ToolRun = {
+          triggerCancel: () => {
+            cancelled = true;
+            return true;
+          },
+          settle: () => settlePromise,
+          interrupt: () => {
+            aborted = true;
+          },
+        };
+        activeToolRuns.add(runHandle);
+        try {
+          const callDeps =
+            callSignal !== undefined && callSignal !== deps.signal
+              ? { ...deps, signal: callSignal }
+              : deps;
+          const outcome = await runToolCall(
+            callDeps,
+            gate,
+            call,
+            faults,
+            evidence,
+            hooks,
+            hookFragments,
+            lazy,
+            (formatError) => {
+              const mistakeLeft = mistakes.remaining - 1;
+              return formatError ? Math.min(mistakeLeft, MAX_CONSECUTIVE_FORMAT_ERRORS - consecutiveFormatErrors - 1) : mistakeLeft;
+            },
+            speculationLane,
+          );
+          answeredCallIds.add(call.id);
+          appendedTokens += outcome.tokens;
+          if (outcome.fingerprint !== "") {
+            stepOutcomeParts.push({ name: call.name, fingerprint: outcome.fingerprint });
+          }
+          // A plan-mode staged call changed nothing: not a failure. A
+          // call whose arguments did not parse is a FORMAT error, counted
+          // by the format cap / `invalid_tool_call` axis below — not a
+          // `tool_execution_failed` mistake, so it is excluded here to
+          // avoid double-counting the same batch on both axes.
+          if (!outcome.staged && !(outcome.expected && !outcome.ok) && parseCall(call).error === undefined) {
+            toolOk.set(call.id, outcome.ok);
+          }
+          if (cancelled) aborted = true;
+          const streamingOk = outcome.ok && outcome.nonZeroExit !== true;
+          return {
+            ok: streamingOk,
+            output: "",
+            ...(streamingOk ? {} : { error: `${call.name} failed` }),
+          };
+        } finally {
+          activeToolRuns.delete(runHandle);
+          resolveSettle();
+        }
+      };
+      const handleBatchCallError = (call: ToolCall, err: unknown): void | "fatal" => {
+        if (err instanceof TranscriptAppendError) {
+          // The tool's effect already happened while its result is not
+          // in the transcript: stop at this boundary instead of
+          // replaying a history that no longer matches what ran. The
+          // fault (named for the run by faults.failureMessage at the
+          // end) is already recorded and noticed in runToolCall.
+          return "fatal";
+        }
+        if (isPermissionDeclinedError(err)) {
+          // runToolCall already appended the declined tool result row,
+          // issued the receipt, and emitted the final error tool.card.
+          answeredCallIds.add(call.id);
+          permissionDeclined = true;
+          emit(deps.callbacks, { type: "notice", message: `permission declined for ${call.name}` });
+          return "fatal";
+        }
+        emit(deps.callbacks, { type: "notice", message: `tool ${call.name} failed unexpectedly: ${errorMessage(err)}` });
+        return undefined;
+      };
+      try {
+        if (process.env.HZ_STREAMING_TOOL_EXEC !== "0") {
+          // Phase 2B: StreamingToolExecutor with exact shared/exclusive
+          // scheduling barriers and bash-only sibling cancellation.
+          const executor = new StreamingToolExecutor({
+            maxConcurrency: DEFAULT_MAX_BATCH_CONCURRENCY,
+            signal: deps.signal,
+          });
+          let streamFatal = false;
+          for (const segment of batchSegments(turn.toolCalls)) {
+            if (deps.signal.aborted || streamFatal || permissionDeclined) break;
+            const segmentPromises = segment.map((call) => {
+              let parsedArgs: Record<string, unknown> | undefined;
+              if (typeof call.arguments === "string" && call.arguments.trim() !== "") {
+                try {
+                  const rawParsed = JSON.parse(call.arguments) as unknown;
+                  if (rawParsed !== null && typeof rawParsed === "object" && !Array.isArray(rawParsed)) {
+                    parsedArgs = rawParsed as Record<string, unknown>;
+                  }
+                } catch {
+                  parsedArgs = undefined;
+                }
+              }
+              const concurrencyClass = concurrencyClassOf(call.name, parsedArgs);
+              return executor.enqueue({
+                id: call.id,
+                name: call.name,
+                concurrencyClass,
+                execute: async (callSignal): Promise<ToolResult> => {
+                  try {
+                    return await executeSingleBatchCall(call, callSignal);
+                  } catch (err) {
+                    const verdict = handleBatchCallError(call, err);
+                    if (verdict === "fatal") {
+                      streamFatal = true;
+                      executor.discard(errorMessage(err));
+                    }
+                    return { ok: false, output: "", error: errorMessage(err) };
+                  }
+                },
+              });
+            });
+            await Promise.all(segmentPromises);
+          }
+          const drained = await executor.drainResults();
+          // Process any short-circuited sibling shell calls in submission order
+          // so SQLite never holds an unpaired tool_call and receipts/cards stay complete.
+          for (const entry of drained) {
+            if (answeredCallIds.has(entry.id)) continue;
+            if (permissionDeclined || streamFatal) continue;
+            if (entry.aborted && !entry.discarded) {
+              const abortMsg = entry.result.error ?? "aborted due to sibling shell tool error";
+              try {
+                deps.store.appendMessage(deps.sessionId, {
+                  role: "tool",
+                  content: abortMsg,
+                  toolCallId: entry.id,
+                  toolName: entry.name,
+                });
+              } catch (err) {
+                faults.noteTranscript(entry.name, err);
+              }
+              answeredCallIds.add(entry.id);
+              toolOk.set(entry.id, false);
+              emit(deps.callbacks, {
+                type: "tool.card",
+                callId: entry.id,
+                name: entry.name,
+                args: {},
+                status: "error",
+                summary: abortMsg,
+              });
+              emit(deps.callbacks, {
+                type: "notice",
+                message: `sibling shell tool aborted: ${entry.name} (${entry.id})`,
+              });
+            }
+          }
+          batchFifo = {
+            aborted: Boolean(aborted || deps.signal.aborted),
+            fatal: streamFatal,
+          };
+        } else {
+          batchFifo = await runClassedToolBatchFifo(turn.toolCalls, {
+            signal: deps.signal,
+            runCall: async (call) => {
+              await executeSingleBatchCall(call);
+            },
+            onCallError: handleBatchCallError,
+          });
+        }
       } finally {
         deps.signal.removeEventListener("abort", onBatchAbort);
         if (stopPromise !== undefined) await stopPromise;

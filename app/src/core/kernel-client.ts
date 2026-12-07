@@ -1740,12 +1740,25 @@ export class KernelClient {
             "HZ_PRECONDITION_FAILED: effect.execute transport lost after dispatch; outcome UNKNOWN, local replay refused",
           );
         }
+        if (method === "log.append") {
+          // The trusted Rust kernel may still be live or may have committed
+          // this append before transport timed out/failed; falling back to the
+          // unlocked TS LocalKernel would risk dual-writing the same JSONL log.
+          throw new KernelRefusal(
+            `HZ_PRECONDITION_FAILED: log.append transport lost after dispatch (${errorMessage(err)}); outcome UNKNOWN, local fallback refused`,
+          );
+        }
         if (authMethod) {
           throw new KernelRefusal(
             "HZ_PRECONDITION_FAILED: trusted kernel authorization channel lost; local permission or receipt mint refused",
           );
         }
       }
+    }
+    if (method === "log.append" && this.lostTrustedKernel) {
+      throw new KernelRefusal(
+        "HZ_PRECONDITION_FAILED: trusted kernel log channel lost; outcome UNKNOWN, local unlocked log.append refused",
+      );
     }
     if (authMethod) {
       if (this.lostTrustedKernel) {

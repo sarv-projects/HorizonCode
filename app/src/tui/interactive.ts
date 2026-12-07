@@ -2876,11 +2876,17 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
             if (chosen) {
               eraseGhost();
               eraseDropdown();
-              rlInternal.line = chosen;
-              rlInternal.cursor = chosen.length;
+              const curLine = String(rlInternal.line ?? "");
+              const atMatch = /(?:^|\s)(@[^\s]*)$/.exec(curLine);
+              const nextLine =
+                atMatch && chosen.startsWith("@")
+                  ? curLine.slice(0, curLine.length - atMatch[1]!.length) + chosen
+                  : chosen;
+              rlInternal.line = nextLine;
+              rlInternal.cursor = nextLine.length;
               rlInternal._refreshLine?.();
               dropdownIndex = 0;
-              lastDropdownLine = chosen;
+              lastDropdownLine = nextLine;
               return;
             }
           }

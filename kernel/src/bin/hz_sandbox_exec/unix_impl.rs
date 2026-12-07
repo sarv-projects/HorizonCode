@@ -75,6 +75,12 @@ const SYS_CLONE_NR: u32 = 56;
 const SYS_CLONE_NR: u32 = 220;
 const CLONE_NEWUSER_FLAG: u32 = 0x1000_0000;
 
+#[cfg(target_arch = "x86_64")]
+const SYS_SOCKET_NR: u32 = 41;
+#[cfg(target_arch = "aarch64")]
+const SYS_SOCKET_NR: u32 = 198;
+const AF_VSOCK: u32 = 40;
+
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const SYS_LANDLOCK_CREATE_RULESET: i64 = 444;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -189,10 +195,14 @@ const AUDIT_ARCH_NATIVE: u32 = 0xc000_00b7;
 const DENY_SYSCALLS: &[i64] = &[
     101, // ptrace
     155, // pivot_root
+    161, // chroot
     165, // mount
     246, // kexec_load
+    250, // keyctl
     272, // unshare
+    298, // perf_event_open
     304, // open_by_handle_at
+    308, // setns
     310, // process_vm_readv
     311, // process_vm_writev
     320, // kexec_file_load
@@ -201,15 +211,22 @@ const DENY_SYSCALLS: &[i64] = &[
     425, // io_uring_setup
     426, // io_uring_enter
     427, // io_uring_register
+    428, // open_tree
+    432, // fsmount
+    435, // clone3
 ];
 #[cfg(target_arch = "aarch64")]
 const DENY_SYSCALLS: &[i64] = &[
     40,  // mount
     41,  // pivot_root
+    51,  // chroot
     97,  // unshare
     104, // kexec_load
     117, // ptrace
+    219, // keyctl
+    241, // perf_event_open
     265, // open_by_handle_at
+    268, // setns
     270, // process_vm_readv
     271, // process_vm_writev
     280, // bpf
@@ -218,6 +235,9 @@ const DENY_SYSCALLS: &[i64] = &[
     425, // io_uring_setup
     426, // io_uring_enter
     427, // io_uring_register
+    428, // open_tree
+    432, // fsmount
+    435, // clone3
 ];
 
 fn build_seccomp_denylist_filters() -> Vec<SockFilter> {
@@ -237,8 +257,9 @@ fn build_seccomp_denylist_filters() -> Vec<SockFilter> {
     filters.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFF_NR));
 
     let x32_checks = if cfg!(target_arch = "x86_64") { 1 } else { 0 };
-    // 3 instructions for conditional clone(CLONE_NEWUSER) check + 1 for ALLOW.
-    let deny_pos = filters.len() + x32_checks + DENY_SYSCALLS.len() + 3 + 1;
+    // 3 instructions for conditional clone(CLONE_NEWUSER) check
+    // + 3 instructions for conditional socket(AF_VSOCK, ...) check + 1 for ALLOW.
+    let deny_pos = filters.len() + x32_checks + DENY_SYSCALLS.len() + 6 + 1;
 
     #[cfg(target_arch = "x86_64")]
     {
@@ -268,9 +289,13 @@ fn build_seccomp_denylist_filters() -> Vec<SockFilter> {
     filters.push(jump(
         BPF_JMP | BPF_JSET | BPF_K,
         CLONE_NEWUSER_FLAG,
-        1,
-        0,
+        4,
+        3,
     ));
+    // Block socket(AF_VSOCK, ...) to close WSL2 host-interop escape while preserving AF_UNIX & recvfrom.
+    filters.push(jump(BPF_JMP | BPF_JEQ | BPF_K, SYS_SOCKET_NR, 0, 2));
+    filters.push(stmt(BPF_LD | BPF_W | BPF_ABS, OFF_ARG0_LO));
+    filters.push(jump(BPF_JMP | BPF_JEQ | BPF_K, AF_VSOCK, 1, 0));
     filters.push(stmt(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
     debug_assert_eq!(filters.len(), deny_pos);
     filters.push(stmt(
@@ -1021,7 +1046,8 @@ mod tests {
             assert_eq!(x32_check.0 + 1 + x32_check.1.jt as usize, deny_idx);
 
             for expected_nr in [
-                101u32, 155, 165, 246, 272, 304, 310, 311, 320, 321, 323, 425, 426, 427,
+                101u32, 155, 161, 165, 246, 250, 272, 298, 304, 308, 310, 311, 320, 321, 323,
+                425, 426, 427, 428, 432, 435,
             ] {
                 let found = filters
                     .iter()
@@ -1035,7 +1061,8 @@ mod tests {
         #[cfg(target_arch = "aarch64")]
         {
             for expected_nr in [
-                40u32, 41, 97, 104, 117, 265, 270, 271, 280, 282, 294, 425, 426, 427,
+                40u32, 41, 51, 97, 104, 117, 219, 241, 265, 268, 270, 271, 280, 282, 294, 425,
+                426, 427, 428, 432, 435,
             ] {
                 let found = filters
                     .iter()
@@ -1046,13 +1073,23 @@ mod tests {
             }
         }
 
-        // Confirm clone(CLONE_NEWUSER) conditional block jumps to deny_idx.
+        // Confirm clone(CLONE_NEWUSER) conditional block jumps to deny_idx on match and ALLOW on non-match.
         let clone_jset = filters
             .iter()
             .enumerate()
             .find(|(_, f)| f.code == (BPF_JMP | BPF_JSET | BPF_K) && f.k == CLONE_NEWUSER_FLAG)
             .expect("clone(CLONE_NEWUSER) JSET check missing");
         assert_eq!(clone_jset.0 + 1 + clone_jset.1.jt as usize, deny_idx);
+        assert_eq!(clone_jset.0 + 1 + clone_jset.1.jf as usize, deny_idx - 1);
+
+        // Confirm socket(AF_VSOCK, ...) conditional block jumps to deny_idx.
+        let vsock_jeq = filters
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.code == (BPF_JMP | BPF_JEQ | BPF_K) && f.k == AF_VSOCK)
+            .expect("socket(AF_VSOCK) JEQ check missing");
+        assert_eq!(vsock_jeq.0 + 1 + vsock_jeq.1.jt as usize, deny_idx);
+        assert_eq!(vsock_jeq.0 + 1 + vsock_jeq.1.jf as usize, deny_idx - 1);
     }
 
     #[test]

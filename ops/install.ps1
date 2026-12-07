@@ -1,8 +1,63 @@
 $ErrorActionPreference = "Stop"
-$Root = Split-Path -Parent $PSScriptRoot
+$RepoRoot = Split-Path -Parent $PSScriptRoot
 $BinDir = Join-Path $env:LOCALAPPDATA "HorizonCode\bin"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-Copy-Item -Force (Join-Path $Root "bin\hzcode.cmd") (Join-Path $BinDir "hzcode.cmd")
-Copy-Item -Force (Join-Path $Root "bin\hzcode.ps1") (Join-Path $BinDir "hzcode.ps1")
-Write-Host "Installed hzcode launchers to $BinDir"
+
+$DistDir = Join-Path $RepoRoot "dist"
+$ExePath = Join-Path $DistDir "hzcode.exe"
+
+if (Test-Path $ExePath) {
+  Copy-Item -Force $ExePath (Join-Path $BinDir "hzcode.exe")
+  foreach ($artifact in @("hz-kernel.exe", "hz-sandbox-exec.exe", "kernel.sha256.win32")) {
+    $candidates = @(
+      (Join-Path $DistDir $artifact),
+      (Join-Path $RepoRoot "kernel\target\release\$artifact"),
+      (Join-Path $RepoRoot $artifact)
+    )
+    $src = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($src) {
+      Copy-Item -Force $src (Join-Path $BinDir $artifact)
+    }
+  }
+  Write-Host "Installed hzcode binaries to $BinDir"
+} else {
+  $CmdShim = @"
+@echo off
+rem HorizonCode Windows launcher — checkout-bound shim preserving --no-env-file
+setlocal
+set "ROOT=$RepoRoot"
+set "BUN_CMD=bun"
+where bun >nul 2>nul
+if errorlevel 1 (
+  if exist "%USERPROFILE%\.bun\bin\bun.exe" (
+    set "BUN_CMD=%USERPROFILE%\.bun\bin\bun.exe"
+  )
+)
+if not defined HZ_TUI_MODE set "HZ_TUI_MODE=studio"
+"%BUN_CMD%" --no-env-file run "%ROOT%\app\src\cli.ts" %*
+exit /b %ERRORLEVEL%
+"@
+  $Ps1Shim = @"
+#!/usr/bin/env pwsh
+# HorizonCode PowerShell launcher — checkout-bound shim preserving --no-env-file
+`$ErrorActionPreference = "Stop"
+`$Root = "$RepoRoot"
+`$BunCmd = Get-Command bun -ErrorAction SilentlyContinue
+if (`$null -ne `$BunCmd) {
+  `$Bun = `$BunCmd.Source
+} elseif (Test-Path (Join-Path `$HOME ".bun\bin\bun.exe")) {
+  `$Bun = Join-Path `$HOME ".bun\bin\bun.exe"
+} else {
+  `$Bun = "bun"
+}
+if (-not `$env:HZ_TUI_MODE) {
+  `$env:HZ_TUI_MODE = "studio"
+}
+& `$Bun --no-env-file run (Join-Path `$Root "app\src\cli.ts") @args
+exit `$LASTEXITCODE
+"@
+  Set-Content -Path (Join-Path $BinDir "hzcode.cmd") -Value $CmdShim -Encoding ASCII
+  Set-Content -Path (Join-Path $BinDir "hzcode.ps1") -Value $Ps1Shim -Encoding UTF8
+  Write-Host "Installed checkout-bound hzcode launchers to $BinDir (repo: $RepoRoot)"
+}
 Write-Host "Add $BinDir to your User PATH, then run: hzcode"

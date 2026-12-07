@@ -62,6 +62,11 @@ use uuid::Uuid;
 use protocol::{Kernel, VERSION};
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // Protect /proc/<pid>/environ and memory from ptrace/dump by sandboxed children.
+        libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
     std::process::exit(run());
 }
 

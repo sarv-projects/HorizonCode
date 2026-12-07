@@ -90,12 +90,9 @@ export function workspaceProvidersConfigFile(workspace: string): string {
   return path.join(stateRoot(workspace), "providers.json");
 }
 
-/** sha256 hex of `hooks.json`, or `null` when the file is absent. */
+/** sha256 hex of `hooks.json`, or `null` when the file is absent or a symlink. */
 export function digestWorkspaceHooks(workspace: string): string | null {
-  const file = workspaceHooksFile(workspace);
-  if (!existsSync(file)) return null;
-  const bytes = readFileSync(file);
-  return createHash("sha256").update(bytes).digest("hex");
+  return digestFile(workspaceHooksFile(workspace));
 }
 
 /** Content digest of a directory tree (sorted relative paths + file bytes), or `null` when absent/empty. */
@@ -160,7 +157,15 @@ export function digestFile(file: string): string | null {
 }
 
 export function digestWorkspaceSkills(workspace: string): string | null {
-  return digestDirectory(skillsDir(workspace));
+  const primary = digestDirectory(skillsDir(workspace));
+  const claude = digestDirectory(path.join(workspace, ".claude", "skills"));
+  if (claude === null) return primary;
+  if (primary === TRUST_DIR_DIGEST_TRUNCATED || claude === TRUST_DIR_DIGEST_TRUNCATED) {
+    return TRUST_DIR_DIGEST_TRUNCATED;
+  }
+  return createHash("sha256")
+    .update(`horizon:${primary ?? ""}\0claude:${claude}`)
+    .digest("hex");
 }
 
 export function digestWorkspaceAgents(workspace: string): string | null {

@@ -43,7 +43,7 @@ Nine gates, fail-fast, each in its own temp-logged step (`bash ops/gates.sh`). H
 | `e2e-budget-rail` | the same with `HZ_MAX_STEPS=1` exits 5 with the budget notice | docs/28 §3 ruling 15 |
 | `e2e-usage-error` | `./bin/hzcode --max-steps nope` exits 2 with the diagnostic naming the flag | docs/28 §3 ruling 15; docs/14 §3.2 (exit table) |
 | `startup-latency` | the median of 5 timed runs (after one untimed warm-up) of `hzcode --version` is at most 500 ms, and of one headless mock turn (spawn, kernel, glob call, receipt, exit) at most 1000 ms; every run must also exit 0 and print its expected text, so a crash is never "fast". Override with `HZ_LATENCY_VERSION_MS` / `HZ_LATENCY_TURN_MS`. Needs a millisecond clock (bash 5 or GNU date) and fails rather than guess without one. About 2 s of gate time | docs/28 ruling 72; the numbers are below |
-| `ruling-ceiling` | verifies the ruling count in `docs/28-implementation-status.md` §3 does not exceed the configured ceiling (970) | `ops/gates.sh` (`ruling-ceiling` step) |
+| `ruling-ceiling` | verifies cross-doc ruling ceiling equality across onboarding docs against `docs/28-implementation-status.md` §3 `maxRuling()` via `tests/ops/doc-ruling-consistency.test.ts` | `ops/gates.sh` (`ruling-ceiling` step; docs/28 ruling 925) |
 
 None of these nine *is* a §3.5 gate: they are the repository's own suites. The e2e steps run the provider pinned to `mock` under a throwaway `HOME`, so a gate never reaches the network and never spends money.
 

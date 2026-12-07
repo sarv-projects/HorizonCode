@@ -46,6 +46,7 @@ import {
   parseConfigClassFields,
   type ResolvedConfigClass,
 } from "./config-class-keys";
+import { resolveAnyProvider } from "./provider-presets";
 
 export type ProviderName = "anthropic" | "openai" | "google" | "nvidia" | "ollama" | "mock";
 
@@ -1733,6 +1734,7 @@ export function augmentConfigWithTrustedWorkspace(
       toolFormat: entry.toolFormat,
       toolIdMaxLength: entry.toolIdMaxLength,
       toolIdPrefix: entry.toolIdPrefix,
+      oauth: entry.oauth,
     };
   }
   return { ...config, mcp, providers, resolved };
@@ -1902,6 +1904,7 @@ const ENTRY_KEYS: Record<string, readonly string[]> = {
       "protocol",
       "envKey",
       "apiKey",
+      "oauth",
       "models",
       "toolFormat",
       "toolIdMaxLength",
@@ -1966,7 +1969,8 @@ export function checkConfigFile(file: string = defaultConfigPath()): ConfigCheck
   if (typeof cfg.provider === "string" && cfg.provider.trim() !== "") {
     const id = cfg.provider.trim().toLowerCase();
     const registered = Array.isArray(cfg.providers) && cfg.providers.some((e) => (e as { id?: unknown })?.id === id);
-    if (normalizeProvider(id) === undefined && !registered) result.rejected.push(`provider ${JSON.stringify(cfg.provider)} is not a built-in or a registered provider`);
+    const catalogKnown = resolveAnyProvider(id) !== undefined;
+    if (normalizeProvider(id) === undefined && !registered && !catalogKnown) result.rejected.push(`provider ${JSON.stringify(cfg.provider)} is not a built-in or a registered provider`);
   }
   const mode = str(cfg.permissionMode);
   if (mode !== undefined && parsePermissionMode(mode) === undefined) result.rejected.push(permissionModeError(mode));

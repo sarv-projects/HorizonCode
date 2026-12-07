@@ -27,6 +27,9 @@ import {
   formatConfigSummary,
   parseAgentProfile,
 } from "./agent-config-modals";
+import { createApprovalUi, installApprovalHandler, type ApprovalUi } from "./approval";
+import type { KeyAnswer } from "./approval-card";
+import type { ApprovalKeyPrompt } from "./approval-key-prompt";
 import {
   allPickerModels,
   connectedPickerModels,
@@ -38,6 +41,7 @@ import { readGitBranch, SPINNER_UNICODE, SYNC_BEGIN, SYNC_END } from "./live";
 import { loadModelPreferences, recordRecentModel, toggleFavoriteModel } from "./model-preferences";
 import { type WizardProviderOption } from "./onboarding-wizard";
 import { createPromptStash } from "./prompt-stash";
+import { createRenderer } from "./render";
 import { loadSessionPreferences, sortSessionsWithPins } from "./session-preferences";
 import { sanitizeText, setThemeMode, strip, themeMode, visibleWidth, wrapText, type ThemeMode } from "./style";
 import {
@@ -76,7 +80,8 @@ export interface StudioMessage {
 export type StudioModal =
   | { kind: "none" }
   | { kind: "connect"; query: string; index: number; enteringKeyFor?: WizardProviderOption; keyBuf?: string }
-  | { kind: "model"; query: string; index: number; favorites: Set<string>; recent: string[]; showAll?: boolean };
+  | { kind: "model"; query: string; index: number; favorites: Set<string>; recent: string[]; showAll?: boolean }
+  | { kind: "approval"; title: string; lines: string[]; canAlways: boolean };
 
 export interface StudioState {
   readonly version: string;
@@ -96,6 +101,7 @@ export interface StudioState {
   messages: StudioMessage[];
   slashIndex: number;
   modal: StudioModal;
+  leaderHint?: string;
 }
 
 /* ----------------------------- pure helpers ----------------------------- */
@@ -282,6 +288,54 @@ export function getModelModalOptions(
   return list;
 }
 
+function buildTranscriptLines(state: StudioState, contentW: number): string[] {
+  const transcriptLines: string[] = [];
+  if (state.messages.length === 0) {
+    transcriptLines.push("");
+    transcriptLines.push(`${BG_CANVAS}${FG_MUTED}Ready in ${FG_TEXT}${fitPlain(state.workspace, contentW - 12)}${RESET}`);
+    transcriptLines.push("");
+    transcriptLines.push(`${BG_CANVAS}${FG_TEAL}• ${FG_TEXT}Ask a coding question or describe a task to start${RESET}`);
+    transcriptLines.push(`${BG_CANVAS}${FG_TEAL}• ${FG_TEXT}Type ${BG_CODE}${FG_CODE} /model ${RESET}${BG_CANVAS}${FG_TEXT} to pick a model or ${BG_CODE}${FG_CODE} /connect ${RESET}${BG_CANVAS}${FG_TEXT} to link an API key${RESET}`);
+    transcriptLines.push(`${BG_CANVAS}${FG_TEAL}• ${FG_TEXT}Press ${BG_CODE}${FG_CODE} Shift+Tab ${RESET}${BG_CANVAS}${FG_TEXT} to toggle Plan mode (staged diffs before writing)${RESET}`);
+    return transcriptLines;
+  }
+  for (const msg of state.messages) {
+    if (msg.role === "user") {
+      transcriptLines.push(`${BG_SURFACE}${" ".repeat(contentW)}${RESET}`);
+      for (const wl of wrapText(sanitizeText(msg.text), contentW - 4)) {
+        transcriptLines.push(`${BG_SURFACE}${FG_TEXT}  ${padRight(wl, contentW - 2)}${RESET}`);
+      }
+      transcriptLines.push(`${BG_SURFACE}${" ".repeat(contentW)}${RESET}`);
+      transcriptLines.push("");
+    } else if (msg.role === "notice") {
+      for (const wl of wrapText(sanitizeText(msg.text), contentW - 2)) {
+        transcriptLines.push(`${BG_CANVAS}${FG_TEAL}· ${FG_MUTED}${wl}${RESET}`);
+      }
+      transcriptLines.push("");
+    } else {
+      transcriptLines.push(...renderMarkdownBlock(msg.text, contentW));
+      transcriptLines.push("");
+    }
+  }
+  if (state.busy) {
+    const spin = SPINNER_UNICODE[state.spinnerTick % SPINNER_UNICODE.length]!;
+    transcriptLines.push(`${BG_CANVAS}${FG_GREEN}${spin} ${FG_TEXT}${BOLD}${state.busyLabel}${RESET}`);
+    transcriptLines.push(`${BG_CANVAS}${FG_DIM}  Tip: Use /plan to review staged diffs before applying changes.${RESET}`);
+  }
+  return transcriptLines;
+}
+
+export function computeMaxScrollOffset(state: StudioState, cols: number, rows: number): number {
+  const W = Math.max(44, Math.floor(cols));
+  const H = Math.max(14, Math.floor(rows));
+  const contentW = Math.max(36, W - 4);
+  const composerTop = H - 6;
+  const viewTop = 3;
+  const viewH = Math.max(1, composerTop - viewTop - 1);
+  const transcriptLines = buildTranscriptLines(state, contentW);
+  return Math.max(0, transcriptLines.length - viewH);
+}
+
 /* ----------------------------- frame painter ---------------------------- */
 
 /**
@@ -358,48 +412,19 @@ export function renderStudioFrame(
   const f1Gap = Math.max(1, contentW - visibleWidth(strip(modelLineLeft)) - visibleWidth(strip(modePill)));
   putAt(H - 2, padX, `${BG_CANVAS}${modelLineLeft}${" ".repeat(f1Gap)}${modePill}`);
 
-  const wsLeft = `${FG_DIM}${fitPlain(shortWorkspace(state.workspace, state.branch), Math.max(16, contentW - 36))}`;
-  const hintsRight = `${FG_DIM}shift+tab mode · ctrl+p commands · ctrl+t effort`;
-  const f2Gap = Math.max(1, contentW - visibleWidth(strip(wsLeft)) - visibleWidth(strip(hintsRight)));
-  putAt(H - 1, padX, `${BG_CANVAS}${wsLeft}${" ".repeat(f2Gap)}${hintsRight}`);
+  if (state.leaderHint) {
+    putAt(H - 1, padX, `${BG_CANVAS}${FG_TEAL}${fitPlain(state.leaderHint, contentW)}`);
+  } else {
+    const wsLeft = `${FG_DIM}${fitPlain(shortWorkspace(state.workspace, state.branch), Math.max(16, contentW - 36))}`;
+    const hintsRight = `${FG_DIM}shift+tab mode · ctrl+p commands · ctrl+t effort`;
+    const f2Gap = Math.max(1, contentW - visibleWidth(strip(wsLeft)) - visibleWidth(strip(hintsRight)));
+    putAt(H - 1, padX, `${BG_CANVAS}${wsLeft}${" ".repeat(f2Gap)}${hintsRight}`);
+  }
 
   // --- Main Conversation Canvas (rows 3 .. composerTop - 1) ---
   const viewTop = 3;
   const viewH = Math.max(1, composerTop - viewTop - 1);
-  const transcriptLines: string[] = [];
-
-  if (state.messages.length === 0) {
-    transcriptLines.push("");
-    transcriptLines.push(`${BG_CANVAS}${FG_MUTED}Ready in ${FG_TEXT}${fitPlain(state.workspace, contentW - 12)}${RESET}`);
-    transcriptLines.push("");
-    transcriptLines.push(`${BG_CANVAS}${FG_TEAL}• ${FG_TEXT}Ask a coding question or describe a task to start${RESET}`);
-    transcriptLines.push(`${BG_CANVAS}${FG_TEAL}• ${FG_TEXT}Type ${BG_CODE}${FG_CODE} /model ${RESET}${BG_CANVAS}${FG_TEXT} to pick a model or ${BG_CODE}${FG_CODE} /connect ${RESET}${BG_CANVAS}${FG_TEXT} to link an API key${RESET}`);
-    transcriptLines.push(`${BG_CANVAS}${FG_TEAL}• ${FG_TEXT}Press ${BG_CODE}${FG_CODE} Shift+Tab ${RESET}${BG_CANVAS}${FG_TEXT} to toggle Plan mode (staged diffs before writing)${RESET}`);
-  } else {
-    for (const msg of state.messages) {
-      if (msg.role === "user") {
-        transcriptLines.push(`${BG_SURFACE}${" ".repeat(contentW)}${RESET}`);
-        for (const wl of wrapText(sanitizeText(msg.text), contentW - 4)) {
-          transcriptLines.push(`${BG_SURFACE}${FG_TEXT}  ${padRight(wl, contentW - 2)}${RESET}`);
-        }
-        transcriptLines.push(`${BG_SURFACE}${" ".repeat(contentW)}${RESET}`);
-        transcriptLines.push("");
-      } else if (msg.role === "notice") {
-        for (const wl of wrapText(sanitizeText(msg.text), contentW - 2)) {
-          transcriptLines.push(`${BG_CANVAS}${FG_TEAL}· ${FG_MUTED}${wl}${RESET}`);
-        }
-        transcriptLines.push("");
-      } else {
-        transcriptLines.push(...renderMarkdownBlock(msg.text, contentW));
-        transcriptLines.push("");
-      }
-    }
-    if (state.busy) {
-      const spin = SPINNER_UNICODE[state.spinnerTick % SPINNER_UNICODE.length]!;
-      transcriptLines.push(`${BG_CANVAS}${FG_GREEN}${spin} ${FG_TEXT}${BOLD}${state.busyLabel}${RESET}`);
-      transcriptLines.push(`${BG_CANVAS}${FG_DIM}  Tip: Use /plan to review staged diffs before applying changes.${RESET}`);
-    }
-  }
+  const transcriptLines = buildTranscriptLines(state, contentW);
 
   const maxScroll = Math.max(0, transcriptLines.length - viewH);
   const offset = Math.min(maxScroll, Math.max(0, state.scrollOffset));
@@ -565,6 +590,44 @@ export function renderStudioFrame(
     );
   }
 
+  // --- Centered Rounded Modal: Tool Approval ---
+  if (state.modal.kind === "approval") {
+    const mW = Math.min(78, Math.max(48, W - 8));
+    const mInner = mW - 2;
+    const bodyW = Math.max(20, mInner - 4);
+    const wrappedBody: string[] = [];
+    for (const line of state.modal.lines) {
+      for (const wl of wrapText(sanitizeText(line), bodyW)) {
+        wrappedBody.push(wl);
+      }
+    }
+    const maxBodyRows = Math.max(2, H - 10);
+    const visibleBody = wrappedBody.slice(0, maxBodyRows);
+    const mH = Math.min(H - 4, 6 + Math.max(1, visibleBody.length));
+    const mx = Math.max(0, Math.floor((W - mW) / 2));
+    const my = Math.max(1, Math.floor((H - mH) / 2));
+
+    putAt(my, mx, `${BG_CANVAS}${FG_AMBER}╭${"─".repeat(mInner)}╮`);
+    for (let r = 1; r < mH - 1; r += 1) {
+      putAt(my + r, mx, `${BG_CANVAS}${FG_AMBER}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_AMBER}│`);
+    }
+    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_AMBER}╰${"─".repeat(mInner)}╯`);
+
+    const titleLeft = `${FG_AMBER}${BOLD}⚠ ${fitPlain(state.modal.title, mInner - 14)}`;
+    const titleRight = `${FG_DIM}esc deny`;
+    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 8);
+    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
+
+    visibleBody.forEach((line, i) => {
+      putAt(my + 3 + i, mx + 3, `${BG_MODAL}${FG_TEXT}${fitPlain(line, bodyW)}`);
+    });
+
+    const footerHints = state.modal.canAlways
+      ? `${FG_GREEN}${BOLD}y ${FG_DIM}approve once   ${FG_TEAL}${BOLD}a ${FG_DIM}always (session)   ${FG_AMBER}${BOLD}n ${FG_DIM}deny`
+      : `${FG_GREEN}${BOLD}y ${FG_DIM}approve once   ${FG_AMBER}${BOLD}n ${FG_DIM}deny`;
+    putAt(my + mH - 2, mx + 3, `${BG_MODAL}${footerHints}`);
+  }
+
   return SYNC_BEGIN + "\x1b[H" + grid.join("\n") + overlays.join("") + SYNC_END;
 }
 
@@ -577,6 +640,7 @@ export async function runStudioTui(
     workspace: string;
     stdin?: NodeJS.ReadableStream;
     stdout?: NodeJS.WritableStream;
+    approvalUi?: ApprovalUi;
   },
 ): Promise<number> {
   const stdin = (opts.stdin ?? process.stdin) as NodeJS.ReadStream & {
@@ -599,6 +663,8 @@ export async function runStudioTui(
     forkSession?: () => Promise<{ id: string }>;
     renameSession?: (title: string) => string;
     stagedChanges?: () => readonly { path: string }[];
+    applyPlan?: () => Promise<unknown> | unknown;
+    discardPlan?: () => unknown;
     applyStaged?: () => Promise<unknown>;
     discardStaged?: () => void;
     unknownEffects?: () => readonly { effectId: string; tool?: string }[];
@@ -636,8 +702,51 @@ export async function runStudioTui(
   const paint = (): void => {
     const cols = stdout.columns || 120;
     const rows = stdout.rows || 36;
-    stdout.write(renderStudioFrame(state, cols, rows));
+    const frame = renderStudioFrame(state, cols, rows);
+    stdout.write(frame.startsWith("\x1b[?2026h") ? frame : `\x1b[?2026h${frame}\x1b[?2026l`);
   };
+
+  let pendingApproval: { resolve: (answer: KeyAnswer) => void } | undefined;
+
+  const resolvePendingApproval = (answer: KeyAnswer): void => {
+    const pending = pendingApproval;
+    pendingApproval = undefined;
+    if (state.modal.kind === "approval") {
+      state.modal = { kind: "none" };
+    }
+    paint();
+    pending?.resolve(answer);
+  };
+
+  const openApprovalModal = (lines: string[], canAlways = true): Promise<KeyAnswer> =>
+    new Promise<KeyAnswer>((resolveAnswer) => {
+      if (pendingApproval) {
+        pendingApproval.resolve("n");
+      }
+      pendingApproval = { resolve: resolveAnswer };
+      state.modal = {
+        kind: "approval",
+        title: "Approve Tool Action",
+        lines: lines.length > 0 ? lines : ["Approve requested tool action?"],
+        canAlways,
+      };
+      paint();
+    });
+
+  const approvalUi = opts.approvalUi ?? createApprovalUi(true);
+  approvalUi.interactive = true;
+  approvalUi.runtime = runtime;
+  approvalUi.renderer = createRenderer({ wrap: false, out: () => {} });
+  approvalUi.askKey = (prompt: ApprovalKeyPrompt): Promise<KeyAnswer> => {
+    const rawLines: readonly string[] = Array.isArray(prompt)
+      ? prompt
+      : (prompt as { lines: readonly string[] }).lines;
+    const clean = rawLines.map((l) => sanitizeText(strip(l))).filter((l) => l.trim() !== "");
+    return openApprovalModal(clean, true);
+  };
+  approvalUi.ask = async (question: string): Promise<string> =>
+    openApprovalModal([sanitizeText(strip(question)) || "Approve requested tool action?"], true);
+  installApprovalHandler(approvalUi);
 
   const openModelModal = (): void => {
     const prefs = loadModelPreferences();
@@ -696,9 +805,19 @@ export async function runStudioTui(
     const wasRaw = stdin.isRaw === true;
     let done = false;
 
+    const onSigInt = (): void => exit(130);
+    const onSigTerm = (): void => exit(143);
+
     const exit = (code: number): void => {
       if (done) return;
       done = true;
+      if (pendingApproval) {
+        const pending = pendingApproval;
+        pendingApproval = undefined;
+        pending.resolve("n");
+      }
+      process.removeListener("SIGINT", onSigInt);
+      process.removeListener("SIGTERM", onSigTerm);
       stdin.removeListener("keypress", onKey);
       stdout.removeListener("resize", paint);
       try {
@@ -909,8 +1028,9 @@ export async function runStudioTui(
         return;
       }
       if (verb === "/apply") {
-        if (rt.applyStaged) {
-          void rt.applyStaged().then(() => {
+        const applyFn = rt.applyPlan ?? rt.applyStaged;
+        if (applyFn) {
+          void Promise.resolve(applyFn.call(rt)).then(() => {
             state.messages.push({ role: "notice", text: "applied staged changes" });
             paint();
           });
@@ -921,8 +1041,13 @@ export async function runStudioTui(
         return;
       }
       if (verb === "/discard") {
-        rt.discardStaged?.();
-        state.messages.push({ role: "notice", text: "discarded staged changes" });
+        const discardFn = rt.discardPlan ?? rt.discardStaged;
+        if (discardFn) {
+          discardFn.call(rt);
+          state.messages.push({ role: "notice", text: "discarded staged changes" });
+        } else {
+          state.messages.push({ role: "notice", text: "no staged changes to discard" });
+        }
         paint();
         return;
       }
@@ -1011,6 +1136,11 @@ export async function runStudioTui(
       if (!key) return;
 
       if (key.ctrl && key.name === "c") {
+        state.leaderHint = undefined;
+        if (state.modal.kind === "approval") {
+          resolvePendingApproval("n");
+          return;
+        }
         if (state.modal.kind !== "none") {
           state.modal = { kind: "none" };
           paint();
@@ -1025,6 +1155,23 @@ export async function runStudioTui(
           return;
         }
         return exit(0);
+      }
+
+      if (state.modal.kind === "approval") {
+        const ch = (key.sequence ?? _s ?? "").toLowerCase();
+        if (key.name === "y" || ch === "y") {
+          resolvePendingApproval("y");
+          return;
+        }
+        if ((key.name === "a" || ch === "a") && state.modal.canAlways) {
+          resolvePendingApproval("a");
+          return;
+        }
+        if (key.name === "n" || ch === "n" || key.name === "escape") {
+          resolvePendingApproval("n");
+          return;
+        }
+        return;
       }
 
       if (state.modal.kind === "connect") {
@@ -1062,7 +1209,7 @@ export async function runStudioTui(
             paint();
             return;
           }
-          if (typeof key.sequence === "string" && key.sequence.length === 1 && !key.ctrl && !key.meta) {
+          if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
             m.keyBuf = (m.keyBuf ?? "") + key.sequence;
             paint();
           }
@@ -1104,7 +1251,7 @@ export async function runStudioTui(
           paint();
           return;
         }
-        if (typeof key.sequence === "string" && key.sequence.length === 1 && !key.ctrl && !key.meta) {
+        if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
           m.query += key.sequence;
           m.index = 0;
           paint();
@@ -1187,7 +1334,7 @@ export async function runStudioTui(
           paint();
           return;
         }
-        if (typeof key.sequence === "string" && key.sequence.length === 1 && !key.ctrl && !key.meta) {
+        if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
           m.query += key.sequence;
           m.index = 0;
           paint();
@@ -1222,10 +1369,11 @@ export async function runStudioTui(
           sequence: key.sequence ?? _s,
         });
         if (matched === "leader-armed") {
-          state.messages.push({ role: "notice", text: "ctrl+x … (m model · p connect · t theme · l sessions · n new · s status · v effort · q exit)" });
+          state.leaderHint = "ctrl+x … (m model · p connect · t theme · l sessions · n new · s status · v effort · q exit)";
           paint();
           return;
         }
+        state.leaderHint = undefined;
         const map: Record<string, string> = {
           "model.list": "/model",
           "provider.connect": "/connect",
@@ -1240,9 +1388,17 @@ export async function runStudioTui(
           executeSlash(map[matched]!);
           return;
         }
+        paint();
+        return;
+      }
+      if (state.leaderHint) {
+        state.leaderHint = undefined;
       }
       if (key.name === "pageup") {
-        state.scrollOffset += 6;
+        const cols = stdout.columns || 120;
+        const rows = stdout.rows || 36;
+        const maxScroll = computeMaxScrollOffset(state, cols, rows);
+        state.scrollOffset = Math.min(maxScroll, state.scrollOffset + 6);
         paint();
         return;
       }
@@ -1309,7 +1465,7 @@ export async function runStudioTui(
         paint();
         return;
       }
-      if (typeof key.sequence === "string" && key.sequence.length === 1 && !key.ctrl && !key.meta) {
+      if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
         state.input += key.sequence;
         state.slashIndex = 0;
         paint();
@@ -1321,6 +1477,8 @@ export async function runStudioTui(
       stdin.resume?.();
       readline.emitKeypressEvents(stdin);
       stdout.write("\x1b[?1049h\x1b[?25l");
+      process.on("SIGINT", onSigInt);
+      process.on("SIGTERM", onSigTerm);
       stdin.on("keypress", onKey);
       stdout.on("resize", paint);
       paint();

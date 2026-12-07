@@ -5,9 +5,10 @@
  * via `Bun.which`. TCP/socket adapters use `transport.ts` (listen announce + connect).
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { loadTrustStore, workspaceHooksTrusted, type WorkspaceTrustOptions } from "../trust";
 import DEFAULTS from "./defaults.json" with { type: "json" };
 
 export interface DapAdapterConfig {
@@ -95,11 +96,34 @@ function mergeAdapters(
 }
 
 /** Load defaults + optional `<workspace>/.hz/dap.json` `{ "adapters": { ... } }`. */
-export function loadAdapterConfigs(workspace?: string): Record<string, DapAdapterConfig> {
+export function loadAdapterConfigs(
+  workspace?: string,
+  trust?: WorkspaceTrustOptions,
+): Record<string, DapAdapterConfig> {
   let adapters = builtInAdapters();
   if (workspace) {
     const file = path.join(workspace, ".hz", "dap.json");
     if (existsSync(file)) {
+      let isRegularFile = false;
+      try {
+        const st = lstatSync(file);
+        isRegularFile = !st.isSymbolicLink() && st.isFile();
+      } catch {
+        isRegularFile = false;
+      }
+      if (!isRegularFile) return adapters;
+      if (trust !== undefined) {
+        const listed = workspaceHooksTrusted(workspace, trust.trustedWorkspaceHooks);
+        const home = trust.home ?? "";
+        const wsResolved = path.resolve(workspace);
+        const bound =
+          home !== "" &&
+          loadTrustStore(home).records.some((r) => path.resolve(r.workspace) === wsResolved);
+        if (!listed || home === "" || !bound) {
+          trust.onNotice?.("workspace .hz/dap.json ignored (untrusted workspace)");
+          return adapters;
+        }
+      }
       try {
         const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
         const overrides = isRecord(parsed) && isRecord(parsed.adapters) ? parsed.adapters : isRecord(parsed) ? parsed : null;

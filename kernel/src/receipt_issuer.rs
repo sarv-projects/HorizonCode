@@ -50,32 +50,10 @@ fn read_key_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn fill_random(out: &mut [u8]) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        let mut file = std::fs::File::open("/dev/urandom").map_err(|_| {
-            "HZ_PRECONDITION_FAILED: cannot generate receipt issuer key".to_string()
-        })?;
-        file.read_exact(out)
-            .map_err(|_| "HZ_PRECONDITION_FAILED: cannot generate receipt issuer key".to_string())
-    }
-    #[cfg(windows)]
-    {
-        let mut offset = 0;
-        while offset < out.len() {
-            let u = uuid::Uuid::new_v4();
-            let bytes = u.as_bytes();
-            let chunk = std::cmp::min(bytes.len(), out.len() - offset);
-            out[offset..offset + chunk].copy_from_slice(&bytes[..chunk]);
-            offset += chunk;
-        }
-        Ok(())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = out;
-        Err("HZ_PRECONDITION_FAILED: receipt issuer key requires Unix or Windows".into())
-    }
+    use ring::rand::{SecureRandom, SystemRandom};
+    SystemRandom::new()
+        .fill(out)
+        .map_err(|_| "HZ_PRECONDITION_FAILED: cannot generate receipt issuer key".to_string())
 }
 
 fn hex_nibble(b: u8) -> Result<u8, String> {

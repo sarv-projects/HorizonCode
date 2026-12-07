@@ -430,7 +430,7 @@ export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
         if (space < 0) return "";
         const release = tail.slice(0, space + 1);
         shown += release.length;
-        return healStreamingInline(release);
+        return renderInline(healStreamingInline(release), c);
       }
       // Release whole words up to the first inline marker, never past it.
       const mark = pending.slice(shown).search(INLINE_MARK);
