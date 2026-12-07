@@ -1,8 +1,10 @@
 # Stop of day — 2026-11-20 (rechecked)
 
+> **Superseded pointer (2026-12-08):** Superseded by commit `a6863d6` (Phases 0–2 P0/P1 audit remediation, refreshed kernel seals, and Phase 2B superset loop engines; ruling ceiling **996**). See [`../AUDIT.md`](../AUDIT.md#remediation-addendum-2026-12-08) and [`../CURRENT_RUN.md`](../CURRENT_RUN.md) for current live status.
+>
 > **Goal: NOT COMPLETE.** LICENSE deferred ([`LICENSE-STATUS.md`](LICENSE-STATUS.md)). Never claim shell-net egress **`enforced`**. Nothing is **RELEASED**.
 >
-> **Authoritative status:** [`28-implementation-status.md`](28-implementation-status.md) §3 through ruling **983**. Live queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Progress: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md). Build/test: [`33-handoff.md`](33-handoff.md). Snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). Deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md). Competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md).
+> **Authoritative status:** [`28-implementation-status.md`](28-implementation-status.md) §3 through ruling **996**. Live queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Progress: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md). Build/test: [`33-handoff.md`](33-handoff.md). Snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). Deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md). Competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md).
 >
 > **Recheck:** inventory through **735** + honesty **736** + viability **737** + follow-up **738** (ruling-ID cites, GOAL dedupe, steal-list spend alignment) + docs-consistency **739** (P1/P2 closure) + authority hardening & stability **740** + G1 wire projection & TUI chat bar validation & 8/8 gates **741** + smart key detection & interactive /model & auth diagnostics **742** + Three-Layer Termination Gate & First-Time Auth Wizard & R170 settle **743** + interactive TTY model picker & command palette & prefix autocomplete & prompt queue combiner & goal driver **744**.
 

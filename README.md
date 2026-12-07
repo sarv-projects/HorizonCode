@@ -47,6 +47,7 @@ Every item below is in this tree (pull requests #1 to #29, all merged into `main
 **Agent loop**
 
 - **Loop safety rails**: step, token and wall-clock budgets, repeated-tool and loop detection, a mistake tracker, and a corrective for malformed tool calls; each stop is a named exit code.
+- **Phase 2B runtime engines**: `PromptCacheForensics` (cache-break diagnosis), dual-path `microCompact` + 3-failure `AutoCompactCircuitBreaker`, provider-anchored `output-budget-fit`, and `StreamingToolExecutor` with Bash-only sibling abort.
 - **Parallel tool batches**: calls are classed shared or exclusive and scheduled with per-call leases.
 - **Checkpoints and rewind**: file checkpoints after each turn, `/rewind` restores files, and server `session.rewind` rewinds the conversation.
 - **Session fork**: `/fork` branches a chat into a new session with lineage, leaving the original untouched.
@@ -275,16 +276,16 @@ Add your own as Markdown files with front-matter (`name`, `description`, `tools`
 
 ## Performance
 
-Source line counts were re-measured on 2026-11-26; the kernel binary size was measured on 2026-11-10, and the timing and memory rows were measured on 2026-11-09 and not repeated (the startup medians in the gate table below are from the same day). Environment: x86_64, 8 cores, Linux, Bun 1.2.14, Rust 1.92.0, running as root in a sandbox container. These are single-machine numbers, not a benchmark suite, and they exclude model latency.
+Source file counts and release kernel binary sizes were updated on 2026-12-08 (commit `a6863d6`); line counts were measured on 2026-11-26, and the timing and memory rows were measured on 2026-11-09 and not repeated (the startup medians in the gate table below are from the same day). Environment: x86_64, 8 cores, Linux, Bun 1.2.14, Rust 1.92.0, running as root in a sandbox container. These are single-machine numbers, not a benchmark suite, and they exclude model latency.
 
 | Metric | Value | How it was measured |
 |---|---|---|
 | Headless turn, mock model | 0.173 s median (range 0.164 to 0.182 s) | 10 runs of `printf 'list files\n' \| bin/hzcode` in a fresh `$HOME` and workspace; wall time of the whole process, including kernel spawn, one tool call and its receipt |
-| Kernel self-test | 40 checks *(4 ms timing from 2026-11-09)* | `hz-kernel --selftest --state-dir <tmp>`, wall time |
-| Kernel binary | 1,156,816 bytes (1.1 MiB) | `ls -l kernel/target/release/hz-kernel`, release profile |
+| Kernel self-test | 40 checks *(4 ms timing from 2026-11-09; Windows: 40 checks, 1 skipped)* | `hz-kernel --selftest --state-dir <tmp>`, wall time |
+| Kernel binary | ~3.0 MiB (`3,079,792` B Linux; `3,153,920` B Windows) *(2026-12-08)* | Release profile (`hz-kernel` / `hz-kernel.exe`); companion `hz-sandbox-exec` is `596,408` B Linux / `188,928` B Windows |
 | Idle memory of the chat bar | 85 MB RSS for the Bun process, plus 1 MB for the kernel child | `hzcode --mock` in a PTY, VmRSS from `/proc/<pid>/status` three seconds after the banner; 87 MB after running `/help`, `/files`, `/mode`, `/memory`, `/rewind` and `/sessions` |
-| TypeScript source | 145,379 lines *(2026-11-26)* | all `*.ts` under `app/src` (561 files as of 2026-11-26; tests live in `app/tests`), comments and blank lines included |
-| Rust source | 33,683 lines *(2026-11-26)* | all `*.rs` under `kernel/src` (44 files as of 2026-11-26, including inline unit tests), comments and blank lines included |
+| TypeScript source | 590 files *(2026-12-08; 145,379 lines as of 2026-11-26)* | all `*.ts` under `app/src` (`761` test files live in `app/tests`), comments and blank lines included |
+| Rust source | 48 files *(2026-12-08; 33,683 lines as of 2026-11-26)* | all `*.rs` under `kernel/src` (including inline unit tests), comments and blank lines included |
 | Runtime dependencies | 0 | `app/package.json` has only `devDependencies` (type definitions and the TypeScript compiler) |
 
 No comparison with other agents is made here, because none was measured on the same machine with the same model.

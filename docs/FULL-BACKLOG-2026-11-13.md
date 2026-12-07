@@ -37,6 +37,8 @@
 
 **Owner commit (2026-11-13):** when you say **commit** → one commit (docs + implementation), not docs-only.
 
+> **2026-12-08 status note (commit `a6863d6`):** Phases 0–2 P0/P1 audit remediation, refreshed Linux/Win32 release kernel seals (`43204892...` / `b469b9f6...`), standalone Windows CLI (`dist/hzcode.exe`, `--no-compile-autoload-dotenv`, `280848a7...`), and 4 Phase 2B superset loop engines landed (`590` TS files, `48` RS files, `761` test files; ruling ceiling remains **996**; see [`../AUDIT.md`](../AUDIT.md#remediation-addendum-2026-12-08)). P0 spine and release qualification remain OPEN — not `RELEASED`, root `LICENSE` absent, shell-net never `enforced`.
+
 ---
 
 ## Z. What to implement first (P0 order)

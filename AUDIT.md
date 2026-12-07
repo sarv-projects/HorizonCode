@@ -1,5 +1,30 @@
 # AUDIT — re-audit of the HorizonCode specification set
 
+## Remediation addendum (2026-12-08)
+
+Commit: `a6863d6` (Phases 0–2 P0/P1 audit remediation, refreshed release kernel seals, and Phase 2B superset loop engines). Status remains **pre-release / NOT RELEASED** pending full gate sign-off.
+
+### Closed P0/P1 findings in `a6863d6`
+
+- **Kernel read & confinement hardening**: `fs.glob` / `grep` / `repo.map` gating in kernel; Linux seccomp tightened (`clone3`, `AF_VSOCK`, `io_uring`) plus `PR_SET_DUMPABLE=0`; Win32 `hz-sandbox-exec` (`win_impl.rs`) hardened with Restricted Token + Low IL + `CREATE_SUSPENDED` Job Object assignment before child execution; `permm.rs` DACL cache added.
+- **Cryptography & receipt integrity**: `receipt_issuer` switched to `SystemRandom`; receipt interior checkpoint hashing added.
+- **Tool, MCP & runtime boundary fixes**: MCP Guard bypass closed; `apply_patch` / `ast_edit` evidence tracking wired; hardening across `daemon-server`, `web-viewer`, `learn-kb`, `sandbox-fd-verify`, `veth`, `dap`, and `trust`.
+- **TUI & packaging**: `studio-tui` `RuntimeEvent` / `ApprovalUi` / DEC Mode 2026 synchronized output fixes; `ops/install.ps1` remediated and standalone Windows CLI (`dist/hzcode.exe`) compiled with `--no-compile-autoload-dotenv`.
+- **Phase 2B runtime engines**: 4 new modules wired under `app/src/` (**590** TS files total, **48** RS files under `kernel/src/`, **761** test files under `app/tests/`, including `loop-phase2-wiring.test.ts`): `PromptCacheForensics`, dual-path `microCompact` + 3-failure `AutoCompactCircuitBreaker`, provider-anchored `output-budget-fit`, and `StreamingToolExecutor` with Bash-only sibling abort.
+
+### Refreshed release seals & verification (2026-12-08)
+
+- **Linux kernel** (`kernel/kernel.sha256`, `app/kernel.sha256`): `43204892b9ce91ace76e738575993fb009bcdeb1d4a49e19253db34e74bc21ff` (`hz-kernel` `3,079,792` B; `hz-sandbox-exec` `596,408` B).
+- **Windows kernel** (`kernel/kernel.sha256.win32`): `b469b9f6e6da5189ca207865576e0e0bb380402780fe86480c1f6a48e6cc606a` (`hz-kernel.exe` `3,153,920` B; `hz-sandbox-exec.exe` `188,928` B).
+- **Standalone Windows CLI** (`dist/hzcode.exe`, `--no-compile-autoload-dotenv`): `280848a7a2b44042e35fe7e32deb1b241fd1daedaab2885e063c8f66eeb2fb43`.
+- **Verified checks**: `hz-kernel --selftest` (WSL2 Linux) `SELFTEST OK (40 checks)`; `hz-kernel.exe --selftest` (Windows) `SELFTEST OK (40 checks, 1 skipped)`; `bun --no-env-file run typecheck` (`app/`) 0 errors; WSL2 Linux/POSIX suites 57/57 pass; `HZ_EFFECT_HOST_KERNEL=1` spine + Phase 2B wiring 42/42 pass; Phase 2B wiring + regression 50/50 pass.
+
+### Open items (honest status)
+
+- Root `LICENSE` remains absent (owner decision; see `docs/LICENSE-STATUS.md`).
+- Shell-net egress is **not** claimed `enforced` (routed egress / MITM product E2E remains open).
+- Remaining `effect_owner.rs` incremental verification / high-mutation scaling work and full release gate qualification remain open.
+
 ## Desktop release audit (2026-12-05)
 
 Baseline: `c9635d71b891e62b70a4e5035dc29e201bf36c9a`, Windows Desktop checkout. This entry records the verified first pass. Full source coverage and release qualification remain open.
