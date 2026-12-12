@@ -13,6 +13,8 @@
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import {
   admitVerificationFsWrite,
   resolveHzVerificationPath,
@@ -240,11 +242,20 @@ export function h2hPublication(report: H2HReport): string[] {
 }
 
 export async function writeH2HReport(workspace: string, report: H2HReport): Promise<string> {
+  // Ruling 1183: under EffectHost-on refuse ambient Bun report write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeH2HReport refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const fileName = `h2h-${report.live ? "live" : "dry"}-${Date.now()}.json`;
   const out = resolveHzVerificationPath(workspace, ["bench", "h2h"], fileName);
   const refused = await admitVerificationFsWrite(out, workspace);
   if (refused !== undefined) throw new Error(refused);
-  mkdirSync(path.dirname(out), { recursive: true });
-  writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  // P0-3/1045: Bun R170 fence around head-to-head report persist (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    mkdirSync(path.dirname(out), { recursive: true });
+    writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  });
   return out;
 }

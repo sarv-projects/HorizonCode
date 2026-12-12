@@ -68,6 +68,7 @@ import { chmodSync, mkdirSync, readFileSync } from "node:fs";
 import { appendJsonlSync } from "./jsonl-append";
 import * as path from "node:path";
 import { canonicalJson, digestOf } from "./canon";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { sanitizeForDistill } from "./distill-sanitize";
 import {
   appendArchiveArtifacts,
@@ -458,7 +459,7 @@ export interface CurateResult {
   archive: CurateArchiveInfo;
 }
 
-export type CuratorErrorReason = "invalid-store" | "store-corrupt";
+export type CuratorErrorReason = "invalid-store" | "store-corrupt" | "effect-host";
 
 /** Raised by `curate` for a store it may not write: typed, never silent. */
 export class CuratorError extends Error {
@@ -613,6 +614,13 @@ export function loadProposals(stateDir: string): ProposalLoad {
  * writes nothing. The store file is created only when a row is appended.
  */
 export function curate(proposals: readonly unknown[], store: ProposalStore): CurateResult {
+  // Ruling 1201: under EffectHost-on refuse ambient Bun curator proposals/archive persist.
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new CuratorError(
+      "effect-host",
+      "[effect-host-kernel] curate refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   if (
     store === null ||
     typeof store !== "object" ||

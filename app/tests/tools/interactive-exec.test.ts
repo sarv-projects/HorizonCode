@@ -18,6 +18,7 @@ import {
   rawForSpillLengthForTest,
   resetSessionsForTest,
   sessionArgv,
+  shellSessionWindowsConPtyIsOwnerLog,
 } from "../../src/tools/interactive-exec";
 import { makeWorkspace, mockToolContext } from "./helpers";
 
@@ -410,6 +411,19 @@ describe("canUseInteractivePty (pure helper) + argv selection", () => {
 
   test("false when the backend is absent", () => {
     expect(canUseInteractivePty({ backendAvailable: false, noPtyEnv: undefined })).toBe(false);
+  });
+
+  test("false on win32 even when a backend claims available (ruling 1212)", () => {
+    expect(
+      canUseInteractivePty({ backendAvailable: true, noPtyEnv: undefined, platform: "win32" }),
+    ).toBe(false);
+    expect(
+      canUseInteractivePty({ backendAvailable: true, noPtyEnv: undefined, platform: "linux" }),
+    ).toBe(true);
+  });
+
+  test("Windows ConPTY is not OwnerLog (ruling 1249)", () => {
+    expect(shellSessionWindowsConPtyIsOwnerLog()).toBe(false);
   });
 
   test("argv selection: PTY uses util-linux script; piped uses bash -lc", () => {

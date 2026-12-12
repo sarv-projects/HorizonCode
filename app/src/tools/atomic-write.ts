@@ -16,8 +16,8 @@
  *
  * Named residuals, in the same spirit as the checks in ./write.ts:
  *   - a path component swapped for a symlink AFTER the directory identity check
- *     and BEFORE `rename` is the one window this module cannot observe (the
- *     general fix remains kernel-executed effects, NF-016);
+ *     and BEFORE `rename` is narrowed by the overwrite leaf `(dev,ino)` pin
+ *     (**1050**) but full admit-time alias-race TOCTOU remains OPEN;
  *   - the post-rename identity check turns that case into a reported failure
  *     instead of a silent success;
  *   - the rename is atomic, not durable-by-construction: the directory fsync is
@@ -82,6 +82,15 @@ async function syncDir(dir: string): Promise<void> {
  * and this effect is a `HZ_PRECONDITION_FAILED` refusal: a path component
  * swapped for a symlink out of the workspace can never redirect the bytes
  * after the policy decided on a different path.
+ *
+ * `expectedLeaf` (ruling **1056**) is an optional caller pin of the overwrite
+ * leaf `(dev,ino)` taken earlier (guard/preimage/snapshot). When supplied, the
+ * leaf at write entry must still match — extending **1050**'s pin window back
+ * to the caller's earlier observation.
+ *
+ * `expectedParent` (ruling **1061**) is an optional caller pin of the parent
+ * directory `(dev,ino)`. When supplied, the parent at write entry must match
+ * and must still match immediately before rename.
  */
 export async function writeAtomic(
   resolved: string,
@@ -89,10 +98,23 @@ export async function writeAtomic(
   ctx: ToolContext,
   expectedReal?: string,
   workspaceBindingAtGuard?: LeaseWorkspaceBinding,
+  expectedLeaf?: { dev: Stats["dev"]; ino: Stats["ino"] },
+  expectedParent?: { dev: Stats["dev"]; ino: Stats["ino"] },
 ): Promise<AtomicWriteOutcome> {
   if (workspaceBindingAtGuard !== undefined) {
     const drift = await refuseWorkspaceIdentityDrift(ctx.workspace, workspaceBindingAtGuard);
     if (drift !== undefined) return { ok: false, refusal: drift };
+  }
+  // P0-3/1051: refuse a symlink leaf at the lexical path before following
+  // (kernel O_NOFOLLOW / **1033** spirit for Bun writeAtomic).
+  {
+    const lexicalLeaf = await lstat(resolved).catch(() => undefined);
+    if (lexicalLeaf !== undefined && lexicalLeaf.isSymbolicLink()) {
+      return {
+        ok: false,
+        refusal: `HZ_PRECONDITION_FAILED: write refused: ${resolved} is a symlink leaf; nothing was written`,
+      };
+    }
   }
   // Where the effect would really land, symlinks followed. Checked here as well
   // as at the call site so that every caller inherits the guarantee.
@@ -111,8 +133,40 @@ export async function writeAtomic(
   const dir = path.dirname(target);
   const base = path.basename(target);
   const before = await lstat(target).catch(() => undefined);
+  // Ruling 1056: caller-pinned overwrite leaf must still be this inode.
+  if (expectedLeaf !== undefined) {
+    if (before === undefined) {
+      return {
+        ok: false,
+        refusal:
+          `HZ_PRECONDITION_FAILED: write refused: ${resolved} disappeared before write ` +
+          `(caller had pinned leaf ${String(expectedLeaf.dev)}:${String(expectedLeaf.ino)}); nothing was written`,
+      };
+    }
+    if (before.dev !== expectedLeaf.dev || before.ino !== expectedLeaf.ino) {
+      return {
+        ok: false,
+        refusal:
+          `HZ_PRECONDITION_FAILED: write refused: ${resolved} identity changed before write ` +
+          `(expected ${String(expectedLeaf.dev)}:${String(expectedLeaf.ino)}; ` +
+          `actual ${String(before.dev)}:${String(before.ino)}); nothing was written`,
+      };
+    }
+  }
   const dirBefore = await stat(dir).catch(() => undefined);
   if (dirBefore === undefined) return { ok: false, refusal: `cannot write ${resolved}: ${dir} is not a directory` };
+  // Ruling 1061: caller-pinned parent directory must still be this inode.
+  if (expectedParent !== undefined) {
+    if (dirBefore.dev !== expectedParent.dev || dirBefore.ino !== expectedParent.ino) {
+      return {
+        ok: false,
+        refusal:
+          `HZ_PRECONDITION_FAILED: write refused: parent of ${resolved} identity changed before write ` +
+          `(expected ${String(expectedParent.dev)}:${String(expectedParent.ino)}; ` +
+          `actual ${String(dirBefore.dev)}:${String(dirBefore.ino)}); nothing was written`,
+      };
+    }
+  }
 
   const tmp = path.join(dir, `.${base}.hz-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
   let opened: VerifiedWrite | { refusal: string };
@@ -149,6 +203,61 @@ export async function writeAtomic(
       ok: false,
       refusal: `HZ_PRECONDITION_FAILED: write refused: ${dir} changed while the temporary file was open; nothing was written`,
     };
+  }
+  if (
+    expectedParent !== undefined &&
+    (dirAfter === undefined || dirAfter.dev !== expectedParent.dev || dirAfter.ino !== expectedParent.ino)
+  ) {
+    await unlink(tmp).catch(() => undefined);
+    return {
+      ok: false,
+      refusal:
+        `HZ_PRECONDITION_FAILED: write refused: parent of ${resolved} drifted from caller pin ` +
+        `while the temporary file was open; nothing was written`,
+    };
+  }
+  // P0-3/1050: overwrite leaf `(dev,ino)` pin (Bun parity with kernel **1000**).
+  // Create path (**1051** symlink + **1060** any leaf): refuse a raced create
+  // that would be silently replaced by rename.
+  {
+    const leafNow = await lstat(target).catch(() => undefined);
+    if (before !== undefined) {
+      if (leafNow === undefined) {
+        await unlink(tmp).catch(() => undefined);
+        return {
+          ok: false,
+          refusal: `HZ_PRECONDITION_FAILED: write refused: ${resolved} disappeared while the temporary file was open; nothing was written`,
+        };
+      }
+      if (leafNow.isSymbolicLink()) {
+        await unlink(tmp).catch(() => undefined);
+        return {
+          ok: false,
+          refusal: `HZ_PRECONDITION_FAILED: write refused: ${resolved} became a symlink while the temporary file was open; nothing was written`,
+        };
+      }
+      if (!sameIdentity(before, leafNow)) {
+        await unlink(tmp).catch(() => undefined);
+        return {
+          ok: false,
+          refusal: `HZ_PRECONDITION_FAILED: write refused: ${resolved} identity changed while the temporary file was open; nothing was written`,
+        };
+      }
+    } else if (leafNow !== undefined) {
+      await unlink(tmp).catch(() => undefined);
+      if (leafNow.isSymbolicLink()) {
+        return {
+          ok: false,
+          refusal: `HZ_PRECONDITION_FAILED: write refused: ${resolved} appeared as a symlink while the temporary file was open; nothing was written`,
+        };
+      }
+      return {
+        ok: false,
+        refusal:
+          `HZ_PRECONDITION_FAILED: write refused: ${resolved} appeared while the temporary file was open ` +
+          `(create path will not clobber a raced leaf); nothing was written`,
+      };
+    }
   }
   try {
     await rename(tmp, target);

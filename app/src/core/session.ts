@@ -29,6 +29,7 @@ import * as path from "node:path";
 import type { ChatContentPart, ChatMsg, ToolCall } from "../contracts";
 import { contentForStorage, contentFromStorage } from "./chat-content";
 import { newId, nowIso } from "../contracts";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { withFileLockSync } from "./file-lock";
 import { sessionDbPath } from "./paths";
 import { migrateSessionDb } from "./session-migrate";
@@ -409,6 +410,15 @@ export function assertSqliteReconcileBarrierClear(
 }
 
 /** The session store: create sessions, append messages, read history back. */
+/**
+ * Ruling **1228**: SessionStore SQLite mutators use the Bun R170 fence
+ * (**1007**–**1010**) under EffectHost — that is **not** product OwnerLog.
+ * Always false until a kernel OwnerLog SessionStore route exists.
+ */
+export function sessionStoreMutationIsOwnerLog(): boolean {
+  return false;
+}
+
 export class SessionStore {
   readonly workspace: string;
   readonly dbPath: string;
@@ -443,7 +453,9 @@ export class SessionStore {
     let openedDb!: Database;
     // Cross-process: serialize 0-byte quarantine, corrupt-DB recovery, and schema
     // migration under one lock so a concurrent opener never mistakes a fresh
-    // process's newly-created 0-byte file for corruption.
+    // process's newly-created 0-byte file for corruption. Outer Bun R170 fence
+    // (EffectHost-on, **1007**) serializes open/migrate with cooperating writers.
+    withEffectR170BunMutationFenceSync(this.workspace, () => {
     withFileLockSync(`${this.dbPath}.migrate.lock`, () => {
       // A present-but-empty file is the silent-loss shape: SQLite would treat it
       // as a brand-new database, so nothing downstream could tell the transcript
@@ -498,6 +510,7 @@ export class SessionStore {
       if (!have.has("permission_mode")) openedDb.exec("ALTER TABLE sessions ADD COLUMN permission_mode TEXT");
       migrateSessionDb(openedDb);
     });
+    });
     this.db = openedDb;
     this.recovered = recovered;
 
@@ -528,8 +541,14 @@ export class SessionStore {
     assertSqliteReconcileBarrierClear(operation, this.reconcileBarrierCheck);
   }
 
+  /** EffectHost-on advisory Bun R170 fence for SessionStore SQLite writers (**1007**–**1010**). */
+  private withBunMutationFence<T>(fn: () => T): T {
+    return withEffectR170BunMutationFenceSync(this.workspace, fn);
+  }
+
   createSession(title = "New chat", opts: { permissionMode?: PermissionMode } = {}): SessionInfo {
     this.assertReconcileBarrierClear("createSession");
+    return this.withBunMutationFence(() => {
     const session: SessionInfo = {
       id: newId(),
       title,
@@ -543,6 +562,7 @@ export class SessionStore {
     );
     this.refreshSearchIndex(session.id);
     return session;
+    });
   }
 
   getSession(id: string): SessionInfo | null {
@@ -612,55 +632,63 @@ export class SessionStore {
       forkedFrom: { sessionId: parentId, messageIndex: keep, parentSeq: opts.parentSeq ?? 0 },
     };
     if (childMode !== undefined) child.permissionMode = childMode;
-    this.db.transaction(() => {
-      this.db.run(
-        "INSERT INTO sessions (id, title, created, updated, forked_from, fork_index, fork_seq, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        [child.id, child.title, child.created, child.updated, parentId, keep, opts.parentSeq ?? 0, childMode ?? null],
-      );
-      for (const row of rows.slice(0, keep)) {
-        this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
-          newId(),
-          child.id,
-          row.role,
-          row.content ?? "",
-          row.ts,
-          row.meta,
-        ]);
-      }
-    })();
-    this.refreshSearchIndex(child.id);
-    return child;
+    return this.withBunMutationFence(() => {
+      this.db.transaction(() => {
+        this.db.run(
+          "INSERT INTO sessions (id, title, created, updated, forked_from, fork_index, fork_seq, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          [child.id, child.title, child.created, child.updated, parentId, keep, opts.parentSeq ?? 0, childMode ?? null],
+        );
+        for (const row of rows.slice(0, keep)) {
+          this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
+            newId(),
+            child.id,
+            row.role,
+            row.content ?? "",
+            row.ts,
+            row.meta,
+          ]);
+        }
+      })();
+      this.refreshSearchIndex(child.id);
+      return child;
+    });
   }
 
   /** Retitle a session (the chat loop names it from the first user message). */
   touchSession(id: string, title?: string): void {
     this.assertReconcileBarrierClear("touchSession");
-    const updated = nowIso();
-    if (title !== undefined) {
-      this.db.run("UPDATE sessions SET updated = ?, title = ? WHERE id = ?", [updated, title, id]);
-    } else {
-      this.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [updated, id]);
-    }
-    this.refreshSearchIndex(id);
+    this.withBunMutationFence(() => {
+      const updated = nowIso();
+      if (title !== undefined) {
+        this.db.run("UPDATE sessions SET updated = ?, title = ? WHERE id = ?", [updated, title, id]);
+      } else {
+        this.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [updated, id]);
+      }
+      this.refreshSearchIndex(id);
+    });
   }
 
   appendMessage(sessionId: string, msg: ChatMsg): string {
     this.assertReconcileBarrierClear("appendMessage");
-    const id = newId();
-    const ts = nowIso();
-    const stored = contentForStorage(msg.content);
-    this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
-      id,
-      sessionId,
-      msg.role,
-      stored.storedText,
-      ts,
-      metaFor(msg),
-    ]);
-    this.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [ts, sessionId]);
-    // Index titles + user prompts only (Grok session-search content shape).
-    if (msg.role === "user" || msg.role === "assistant") this.refreshSearchIndex(sessionId);
-    return id;
+    // P0-3/1009: serialize transcript append with cooperating Bun writers (EffectHost-on).
+    // ALS reentrancy (**1004**) avoids self-deadlock when append nests under write/edit.
+    return this.withBunMutationFence(() => {
+      const id = newId();
+      const ts = nowIso();
+      const stored = contentForStorage(msg.content);
+      this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
+        id,
+        sessionId,
+        msg.role,
+        stored.storedText,
+        ts,
+        metaFor(msg),
+      ]);
+      this.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [ts, sessionId]);
+      // Index titles + user prompts only (Grok session-search content shape).
+      if (msg.role === "user" || msg.role === "assistant") this.refreshSearchIndex(sessionId);
+      return id;
+    });
   }
 
   /** User-prompt body for the FTS sidecar (empty string when none). */
@@ -797,22 +825,24 @@ export class SessionStore {
 
     if (inserted.length === 0) return { repaired: 0, calls: [] };
 
-    const rewrite = this.db.transaction(() => {
-      this.db.run("DELETE FROM messages WHERE session_id = ?", [sessionId]);
-      for (const row of ordered) {
-        this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
-          row.id,
-          sessionId,
-          row.role,
-          row.content ?? "",
-          row.ts,
-          row.meta,
-        ]);
-      }
+    return this.withBunMutationFence(() => {
+      const rewrite = this.db.transaction(() => {
+        this.db.run("DELETE FROM messages WHERE session_id = ?", [sessionId]);
+        for (const row of ordered) {
+          this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
+            row.id,
+            sessionId,
+            row.role,
+            row.content ?? "",
+            row.ts,
+            row.meta,
+          ]);
+        }
+      });
+      rewrite();
+      this.touchSession(sessionId);
+      return { repaired: inserted.length, calls: inserted };
     });
-    rewrite();
-    this.touchSession(sessionId);
-    return { repaired: inserted.length, calls: inserted };
   }
 
   messageCount(sessionId: string): number {
@@ -862,17 +892,19 @@ export class SessionStore {
 
     // The ids to delete are everything from the boundary onward, by rowid.
     const doomed = roleRows.slice(adjustedTo).map((row) => row.id);
-    const truncate = this.db.transaction(() => {
-      // Delete by id (stable across the loop) rather than by a rowid range, so
-      // the cut is exactly the rows the boundary named — one statement each,
-      // one transaction, all-or-nothing.
-      for (const id of doomed) {
-        this.db.run("DELETE FROM messages WHERE session_id = ? AND id = ?", [sessionId, id]);
-      }
+    return this.withBunMutationFence(() => {
+      const truncate = this.db.transaction(() => {
+        // Delete by id (stable across the loop) rather than by a rowid range, so
+        // the cut is exactly the rows the boundary named — one statement each,
+        // one transaction, all-or-nothing.
+        for (const id of doomed) {
+          this.db.run("DELETE FROM messages WHERE session_id = ? AND id = ?", [sessionId, id]);
+        }
+      });
+      truncate();
+      this.touchSession(sessionId);
+      return { removed, keptCount: adjustedTo, adjustedTo };
     });
-    truncate();
-    this.touchSession(sessionId);
-    return { removed, keptCount: adjustedTo, adjustedTo };
   }
 
   /** Fold session_event rows into the derived session_lifecycle projection (V-12). */
@@ -881,7 +913,7 @@ export class SessionStore {
     manifest: ProjectorManifest = SESSION_LIFECYCLE_PROJECTOR,
   ): { applied: number; throughSeq: number } {
     this.assertReconcileBarrierClear("foldLifecycleEvents");
-    return foldSessionEvents(this.db, sessionId, manifest);
+    return this.withBunMutationFence(() => foldSessionEvents(this.db, sessionId, manifest));
   }
 
   /** Read the derived lifecycle view for a session (V-12). */

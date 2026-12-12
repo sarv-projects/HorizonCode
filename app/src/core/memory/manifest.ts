@@ -7,6 +7,8 @@
  */
 
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import * as path from "node:path";
 import { sanitizeText } from "../../tui/style";
 import { metricContract } from "../metrics";
@@ -181,6 +183,8 @@ export type MemoryIndexAppendResult = "appended" | "duplicate" | "skipped";
  */
 export function appendRememberedFactToMemoryIndex(workspace: string, fact: string): MemoryIndexAppendResult {
   if (process.env.HZ_MEMORY_SYNC_MEMORY_MD !== "1") return "skipped";
+  // Ruling 1192: under EffectHost-on skip ambient Bun MEMORY.md append (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return "skipped";
   const text = fact.trim().replace(/\s+/g, " ");
   if (text === "") return "skipped";
   const bullet = `- ${text.slice(0, MEMORY_INDEX_BULLET_MAX)}`;
@@ -197,8 +201,11 @@ export function appendRememberedFactToMemoryIndex(workspace: string, fact: strin
   body += `${bullet}\n`;
   const truncated = truncateEntrypointContent(body);
   const tmp = `${file}.tmp.${process.pid}`;
-  writeFileSync(tmp, truncated.content, { mode: 0o600 });
-  renameSync(tmp, file);
+  // P0-3/1039: Bun R170 fence around MEMORY.md index append (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    writeFileSync(tmp, truncated.content, { mode: 0o600 });
+    renameSync(tmp, file);
+  });
   return "appended";
 }
 

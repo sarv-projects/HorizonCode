@@ -7,6 +7,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { GuardAction } from "../contracts";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { KernelClient } from "./kernel";
 import { guardEffectivelyAllows } from "./guard-g1-wire";
 
@@ -40,12 +42,20 @@ export function loadPredsFile(file: string): PredsFileV1 {
 
 /** Atomic read-modify-write one instance record (best-effort lock: write to temp + rename). */
 export function upsertPredsRecord(file: string, record: PredsRecordV1): void {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const map = loadPredsFile(file);
-  map[record.instance_id] = record;
-  const tmp = tmpPath(file);
-  writeFileSync(tmp, JSON.stringify(map, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  // Ruling 1167: under EffectHost-on refuse ambient Bun library write (preds CLI must OwnerLog-route).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] upsertPredsRecord refused: ambient Bun write blocked under EffectHost",
+    );
+  }
+  withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+    mkdirSync(path.dirname(file), { recursive: true });
+    const map = loadPredsFile(file);
+    map[record.instance_id] = record;
+    const tmp = tmpPath(file);
+    writeFileSync(tmp, JSON.stringify(map, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, file);
+  });
 }
 
 /**

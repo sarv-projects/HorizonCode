@@ -32,6 +32,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { PostmortemEvalCase } from "./core/evals";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./core/effect-kernel-mutation-route";
 import { evalCaseFromPostmortem, runEvalSet } from "./core/evals";
 import { makeRuntimeExecutor } from "./core/eval-executor";
 import { loadPostmortems } from "./core/postmortem";
@@ -550,7 +552,16 @@ export async function runEvalCli(
       published: evalRunPublication(run, skippedCases),
     };
     try {
-      writeFileSync(metricsOut, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      // Ruling 1197: under EffectHost-on refuse ambient Bun metrics write (OwnerLog route OPEN).
+      if (effectHostKernelMode(process.env) !== "off") {
+        throw new Error(
+          "[effect-host-kernel] eval metrics-out refused: ambient Bun write blocked under EffectHost",
+        );
+      }
+      // P0-3/1047: Bun R170 fence when metrics path is under workspace state (EffectHost off only).
+      withEffectR170BunMutationFenceSyncForStateFile(metricsOut, () => {
+        writeFileSync(metricsOut, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      });
       io.out(`wrote metrics: ${metricsOut}`);
     } catch (err) {
       io.err(`could not write metrics report: ${err instanceof Error ? err.message : String(err)}`);
@@ -594,7 +605,17 @@ export async function runEvalCli(
       return 1;
     }
     const approval = buildEvalApproval(cases, undefined, frozenSplit);
-    writeFileSync(writeApprovalPath, `${JSON.stringify(approval, null, 2)}\n`, "utf8");
+    // Ruling 1197: under EffectHost-on refuse ambient Bun approval write (OwnerLog route OPEN).
+    if (effectHostKernelMode(process.env) !== "off") {
+      io.err(
+        "[effect-host-kernel] eval --write-approval refused: ambient Bun write blocked under EffectHost",
+      );
+      return 1;
+    }
+    // P0-3/1047: Bun R170 fence when approval path is under workspace state (EffectHost off only).
+    withEffectR170BunMutationFenceSyncForStateFile(writeApprovalPath, () => {
+      writeFileSync(writeApprovalPath, `${JSON.stringify(approval, null, 2)}\n`, "utf8");
+    });
     const splitNote =
       approval.frozenSplit !== undefined
         ? ` · frozenSplit train=${approval.frozenSplit.trainIds.length} heldOut=${approval.frozenSplit.heldOutIds.length} seed=${approval.frozenSplit.splitSeed}`

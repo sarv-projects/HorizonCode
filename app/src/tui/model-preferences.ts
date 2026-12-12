@@ -10,6 +10,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 
 export interface ModelPreferences {
   favorites: string[];
@@ -36,13 +38,22 @@ export function loadModelPreferences(filePath = defaultModelPrefsPath()): ModelP
 }
 
 export function saveModelPreferences(prefs: ModelPreferences, filePath = defaultModelPrefsPath()): boolean {
+  // Ruling 1177: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return false;
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
     const clean: ModelPreferences = {
       favorites: Array.from(new Set(prefs.favorites)),
       recent: Array.from(new Set(prefs.recent)).slice(0, MAX_RECENT),
     };
-    fs.writeFileSync(filePath, JSON.stringify(clean, null, 2) + "\n", { mode: 0o600 });
+    const body = JSON.stringify(clean, null, 2) + "\n";
+    // P0-3/1046: home-keyed fence for ~/.config/horizon model-prefs.json (EffectHost off only).
+    const home = path.resolve(filePath.includes(`${path.sep}.config${path.sep}`)
+      ? filePath.slice(0, filePath.lastIndexOf(`${path.sep}.config${path.sep}`))
+      : path.dirname(path.dirname(path.dirname(filePath))));
+    withEffectR170BunMutationFenceSync(home, () => {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(filePath, body, { mode: 0o600 });
+    });
     return true;
   } catch {
     return false;

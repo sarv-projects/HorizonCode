@@ -17,6 +17,8 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import * as path from "node:path";
 import type { ChatMsg, ToolCall } from "../contracts";
 import { maskSecrets } from "./compaction";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import {
   chmodPrivateFile,
   ensurePrivateDir,
@@ -349,62 +351,69 @@ export function syncMarkdownTranscript(opts: {
   if (!markdownTranscriptEnabled(env)) {
     return { attempted: false, written: false, path: file, appended: 0, created: false };
   }
+  // Ruling 1188: under EffectHost-on skip ambient Bun transcript mirror (OwnerLog route OPEN).
+  if (effectHostKernelMode(env as NodeJS.ProcessEnv) !== "off") {
+    return { attempted: true, written: false, path: file, appended: 0, created: false };
+  }
 
   try {
-    ensureWorkspaceStateDir(opts.workspace);
-    const dir = path.dirname(file);
-    ensurePrivateDir(dir);
+    // P0-3/1040: Bun R170 fence around markdown transcript mirror writes (EffectHost off only).
+    return withEffectR170BunMutationFenceSync(opts.workspace, () => {
+      ensureWorkspaceStateDir(opts.workspace);
+      const dir = path.dirname(file);
+      ensurePrivateDir(dir);
 
-    const key = markdownTranscriptCursorKey(opts.workspace, opts.sessionId);
-    const exists = existsSync(file);
-    let from = cursors.get(key);
-    if (from === undefined) {
-      if (exists) {
-        from = countMarkdownMessageSections(readFileSync(file, "utf8"));
-      } else {
-        from = 0;
+      const key = markdownTranscriptCursorKey(opts.workspace, opts.sessionId);
+      const exists = existsSync(file);
+      let from = cursors.get(key);
+      if (from === undefined) {
+        if (exists) {
+          from = countMarkdownMessageSections(readFileSync(file, "utf8"));
+        } else {
+          from = 0;
+        }
       }
-    }
 
-    // Clamp: truncation / rewind can shrink history.
-    if (from > opts.history.length) from = opts.history.length;
+      // Clamp: truncation / rewind can shrink history.
+      if (from > opts.history.length) from = opts.history.length;
 
-    if (!exists) {
-      const header = formatMarkdownTranscriptHeader({
-        sessionId: opts.sessionId,
-        title: opts.meta?.title,
-        model: opts.meta?.model,
-        startedAt: opts.meta?.startedAt,
-      });
-      const body = formatMarkdownMessages(opts.history);
-      writeFileSync(file, header + body, { mode: 0o600 });
+      if (!exists) {
+        const header = formatMarkdownTranscriptHeader({
+          sessionId: opts.sessionId,
+          title: opts.meta?.title,
+          model: opts.meta?.model,
+          startedAt: opts.meta?.startedAt,
+        });
+        const body = formatMarkdownMessages(opts.history);
+        writeFileSync(file, header + body, { mode: 0o600 });
+        chmodPrivateFile(file);
+        cursors.set(key, opts.history.length);
+        return {
+          attempted: true,
+          written: true,
+          path: file,
+          appended: opts.history.length,
+          created: true,
+        };
+      }
+
+      const slice = opts.history.slice(from);
+      if (slice.length === 0) {
+        chmodPrivateFile(file);
+        cursors.set(key, opts.history.length);
+        return { attempted: true, written: false, path: file, appended: 0, created: false };
+      }
+      appendFileSync(file, formatMarkdownMessages(slice), { mode: 0o600 });
       chmodPrivateFile(file);
       cursors.set(key, opts.history.length);
       return {
         attempted: true,
         written: true,
         path: file,
-        appended: opts.history.length,
-        created: true,
+        appended: slice.length,
+        created: false,
       };
-    }
-
-    const slice = opts.history.slice(from);
-    if (slice.length === 0) {
-      chmodPrivateFile(file);
-      cursors.set(key, opts.history.length);
-      return { attempted: true, written: false, path: file, appended: 0, created: false };
-    }
-    appendFileSync(file, formatMarkdownMessages(slice), { mode: 0o600 });
-    chmodPrivateFile(file);
-    cursors.set(key, opts.history.length);
-    return {
-      attempted: true,
-      written: true,
-      path: file,
-      appended: slice.length,
-      created: false,
-    };
+    });
   } catch (err) {
     return {
       attempted: true,
@@ -441,41 +450,48 @@ export function appendMarkdownTranscriptEvent(opts: {
   if (!markdownTranscriptEnabled(env)) {
     return { attempted: false, written: false, path: file, appended: 0, created: false };
   }
+  // Ruling 1188: under EffectHost-on skip ambient Bun transcript append (OwnerLog route OPEN).
+  if (effectHostKernelMode(env as NodeJS.ProcessEnv) !== "off") {
+    return { attempted: true, written: false, path: file, appended: 0, created: false };
+  }
   try {
-    ensureWorkspaceStateDir(opts.workspace);
-    const dir = path.dirname(file);
-    ensurePrivateDir(dir);
+    // P0-3/1040: Bun R170 fence around markdown transcript event append (EffectHost off only).
+    return withEffectR170BunMutationFenceSync(opts.workspace, () => {
+      ensureWorkspaceStateDir(opts.workspace);
+      const dir = path.dirname(file);
+      ensurePrivateDir(dir);
 
-    const key = markdownTranscriptCursorKey(opts.workspace, opts.sessionId);
-    const exists = existsSync(file);
-    const from = cursors.get(key) ?? (exists ? countMarkdownMessageSections(readFileSync(file, "utf8")) : 0);
-    if (!exists && from > 0) {
-      return {
-        attempted: true,
-        written: false,
-        path: file,
-        appended: 0,
-        created: false,
-        error: "transcript file is missing after its cursor advanced; refusing to append with an inconsistent cursor",
-      };
-    }
-    const block = formatMarkdownMessage(opts.message);
-    if (!exists) {
-      const header = formatMarkdownTranscriptHeader({
-        sessionId: opts.sessionId,
-        title: opts.meta?.title,
-        model: opts.meta?.model,
-        startedAt: opts.meta?.startedAt,
-      });
-      writeFileSync(file, header + block, { mode: 0o600 });
+      const key = markdownTranscriptCursorKey(opts.workspace, opts.sessionId);
+      const exists = existsSync(file);
+      const from = cursors.get(key) ?? (exists ? countMarkdownMessageSections(readFileSync(file, "utf8")) : 0);
+      if (!exists && from > 0) {
+        return {
+          attempted: true,
+          written: false,
+          path: file,
+          appended: 0,
+          created: false,
+          error: "transcript file is missing after its cursor advanced; refusing to append with an inconsistent cursor",
+        };
+      }
+      const block = formatMarkdownMessage(opts.message);
+      if (!exists) {
+        const header = formatMarkdownTranscriptHeader({
+          sessionId: opts.sessionId,
+          title: opts.meta?.title,
+          model: opts.meta?.model,
+          startedAt: opts.meta?.startedAt,
+        });
+        writeFileSync(file, header + block, { mode: 0o600 });
+        chmodPrivateFile(file);
+        cursors.set(key, from + 1);
+        return { attempted: true, written: true, path: file, appended: 1, created: true };
+      }
+      appendFileSync(file, block, { mode: 0o600 });
       chmodPrivateFile(file);
       cursors.set(key, from + 1);
-      return { attempted: true, written: true, path: file, appended: 1, created: true };
-    }
-    appendFileSync(file, block, { mode: 0o600 });
-    chmodPrivateFile(file);
-    cursors.set(key, from + 1);
-    return { attempted: true, written: true, path: file, appended: 1, created: false };
+      return { attempted: true, written: true, path: file, appended: 1, created: false };
+    });
   } catch (err) {
     return {
       attempted: true,

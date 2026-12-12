@@ -20,6 +20,10 @@
  *
  * Base seven plus read-only extras (`repo_map`, `ast_search`, `lsp`) — no
  * `code_mode` inside `code_mode`, no `agent`, no `preview` (ruling **670**).
+ * Under EffectHost-on, `HZ_CODEMODE_EFFECT_HOST=1` admits this tool (**1108**).
+ * When EffectHost-on + EXTENDED + trusted KernelClient, child spawn prefers kernel
+ * `process.spawn` OwnerLog detach + write/read/close (**1223**); EffectHost-off
+ * keeps Bun `spawnOwned`. Never shell-net `enforced`.
  *
  * Frame grammar, one control frame per stdout line (upstream is keyed and
  * downstream carries no key — the program cannot inject into its own stdin):
@@ -47,17 +51,35 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, lstatSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  lstatSync,
+} from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { GuardAction, GuardDecision, Tool, ToolContext, ToolResult } from "../contracts";
 import { canonicalJson, digestOf, sha256Hex } from "../core/canon";
+import {
+  effectHostKernelMode,
+  tryKernelProcessSpawnCloseRoute,
+  tryKernelProcessSpawnReadRoute,
+  tryKernelProcessSpawnRoute,
+  tryKernelProcessSpawnWriteRoute,
+  tryKernelWriteRoute,
+  type KernelProcessSpawnDetachRouteOutcome,
+} from "../core/effect-kernel-mutation-route";
 import {
   formatSteeringToolOutput,
   isPermissionCorrectedError,
   tunnelDecline,
   tunnelPermissionError,
 } from "../core/guards/defect-tunnel";
+import type { KernelClient } from "../core/kernel";
 import { getMcpTool, isMcpToolName, mcpAdmissionFor, mcpToolSpecs } from "../core/mcp/registry";
 import { kernelStateDir, sandboxSpawnRoPaths, spawnOwned, type OwnedProc } from "../core/owned-spawn";
 import { hostIsWsl, type SandboxChildNetMode } from "../core/sandbox-child-net";
@@ -85,7 +107,92 @@ import { ptcLimitTerminationMessage, ptcSubCallAllowance } from "./codemode-ptc"
 import { codemodeTypedStubsEnabled, renderCodemodeCompactStubs } from "./codemode-stubs";
 import type { ToolSpec } from "../contracts";
 
+/** Ruling 1209: ambient Bun mkdir for kv/MCP materialize only when EffectHost is off. */
+export function codemodeAmbientStateMkdirEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return effectHostKernelMode(env) === "off";
+}
+
+/** Duck-type ToolContext.kernel when the runtime passed a real KernelClient. */
+function kernelClientFromCtx(ctx: ToolContext): KernelClient | undefined {
+  const candidate = ctx.kernel as unknown;
+  if (
+    candidate !== null &&
+    typeof candidate === "object" &&
+    typeof (candidate as KernelClient).executeEffect === "function" &&
+    typeof (candidate as KernelClient).makeLease === "function"
+  ) {
+    return candidate as KernelClient;
+  }
+  return undefined;
+}
+
+type CodemodeOwnerLogChild = {
+  kind: "ownerlog";
+  kernel: KernelClient;
+  workspace: string;
+  spawnId: string;
+  pid: number;
+};
+
+type CodemodeAmbientChild = {
+  kind: "ambient";
+  proc: OwnedProc;
+};
+
+type CodemodeChild = CodemodeOwnerLogChild | CodemodeAmbientChild;
+
 const CHILD = path.join(import.meta.dir, "codemode-child.ts");
+
+/**
+ * Ruling 1223/1224/1226: place the trusted runner in the workspace state dir so
+ * Landlock workspace-write can exec/read it. Under EffectHost-on, materialize
+ * via kernel `fs.write` OwnerLog (**1226**); EffectHost-off keeps ambient copy.
+ */
+async function materializeCodemodeRunner(
+  workspace: string,
+  opts?: { kernel?: KernelClient; sessionId?: string },
+): Promise<string> {
+  // Not under `.hzcode/kernel/` — kernel-state-protected refuses fs.write there.
+  const hzDir = path.join(workspace, ".hzcode");
+  const dest = path.join(hzDir, "codemode-child.ts");
+  const content = await Bun.file(CHILD).text();
+  const kernel = opts?.kernel;
+  const sessionId = opts?.sessionId;
+  if (
+    kernel !== undefined &&
+    typeof sessionId === "string" &&
+    sessionId !== "" &&
+    effectHostKernelMode(process.env) !== "off"
+  ) {
+    if (!existsSync(hzDir)) {
+      throw new Error(
+        "code_mode OwnerLog runner materialize requires existing .hzcode under EffectHost",
+      );
+    }
+    const wrote = await tryKernelWriteRoute(
+      kernel,
+      workspace,
+      sessionId,
+      `code-mode-runner-${Date.now().toString(36)}`,
+      { path: dest, content },
+      { skipJournal: true },
+    );
+    if (wrote?.result.ok === true) return dest;
+    const detail =
+      wrote?.result.error ?? wrote?.result.output ?? "kernel fs.write refused runner materialize";
+    throw new Error(`code_mode could not OwnerLog-materialize runner: ${detail}`);
+  }
+  try {
+    if (!existsSync(hzDir)) mkdirSync(hzDir, { recursive: true });
+    copyFileSync(CHILD, dest);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`code_mode could not materialize runner into workspace: ${message}`);
+  }
+  return dest;
+}
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
 /** How long a freshly started child has to present its frame key. */
@@ -566,10 +673,15 @@ export const codemodeTool: Tool = {
     // network-off when the host permits). On WSL (CLONE_NEWNET EPERM) the netns
     // wrap is skipped with a clear notice — FS/process only, never shell-net enforced.
     const kvDir = path.resolve(path.dirname(codemodeKvPath(ctx.workspace, ctx.sessionId)));
-    try {
-      mkdirSync(kvDir, { recursive: true });
-    } catch {
-      /* read-only workspace; Landlock only accepts existing RO paths */
+    // Ruling 1209: under EffectHost-on skip ambient Bun mkdir for codemode kv /
+    // MCP materialize roots (kv + materialize already refuse — **1193**/**1196**).
+    const ambientMkdirOk = codemodeAmbientStateMkdirEnabled();
+    if (ambientMkdirOk) {
+      try {
+        mkdirSync(kvDir, { recursive: true });
+      } catch {
+        /* read-only workspace; Landlock only accepts existing RO paths */
+      }
     }
 
     // Pillar 1/3: materialize read-only `./servers/` tree when MCP tools exist
@@ -577,7 +689,7 @@ export const codemodeTool: Tool = {
     let mcpTempRoot: string | undefined;
     let mcpServersDir: string | undefined;
     const activeMcpSpecs = mcpToolSpecs();
-    if (activeMcpSpecs.length > 0) {
+    if (activeMcpSpecs.length > 0 && ambientMkdirOk) {
       try {
         mcpTempRoot = path.join(os.tmpdir(), `hz-codemode-mcp-${randomBytes(8).toString("hex")}`);
         mkdirSync(mcpTempRoot, { recursive: true, mode: 0o700 });
@@ -600,6 +712,17 @@ export const codemodeTool: Tool = {
     const extraRo: string[] = [];
     if (existsSync(kvDir)) extraRo.push(kvDir);
     if (mcpServersDir && existsSync(mcpServersDir)) extraRo.push(mcpServersDir);
+    // Ruling 1223: OwnerLog sandbox wrap must read the runner script + bun/node.
+    const childDir = path.dirname(CHILD);
+    if (existsSync(childDir)) extraRo.push(childDir);
+    const runnerBin = process.execPath || "bun";
+    if (runnerBin.includes("/") || runnerBin.includes("\\")) {
+      const runnerDir = path.dirname(runnerBin);
+      if (existsSync(runnerDir)) extraRo.push(runnerDir);
+      // ~/.bun/bin → also grant ~/.bun (caches / versioned installs).
+      const bunRoot = path.dirname(runnerDir);
+      if (path.basename(runnerDir) === "bin" && existsSync(bunRoot)) extraRo.push(bunRoot);
+    }
     const roPaths = extraRo.length > 0
       ? [...new Set([...(baseRoPaths ? baseRoPaths.split(":").filter(Boolean) : []), ...extraRo])].join(":")
       : baseRoPaths;
@@ -637,48 +760,124 @@ export const codemodeTool: Tool = {
     // moment that line lands (see acceptHandshake below).
     const bootstrapKey = newFrameKey();
 
-    // NF-071: the single spawn path. The runner is long-lived (up to the timeout
-    // above), so the owner-death supervisor starts with it — a SIGKILL of hzcode
-    // cannot leave the runner, or anything it spawned, behind. Provider secrets
-    // are removed by scrubEnv(); PR_SET_DUMPABLE is deliberately NOT the control
-    // (dumpability resets across exec, and the verified OS sandbox above is the
-    // actual boundary — the child never runs without it).
-    let proc: OwnedProc;
-    try {
-      ({ proc } = await spawnOwned([process.execPath || "bun", "run", CHILD], {
-        stateDir: kernelStateDir(ctx.workspace),
-        label: "code_mode",
-        cwd: ctx.cwd,
-        env: {
-          ...scrubEnv(),
-          ...(roPaths ? { HZ_SANDBOX_FS_RO_PATHS: roPaths } : {}),
-          ...(mcpServersDir ? { HZ_CODEMODE_MCP_SERVERS_DIR: mcpServersDir } : {}),
-          HZ_SANDBOX_CHILD_NET: sandbox.childNet,
-          [FRAME_KEY_ENV]: bootstrapKey,
-        },
-        stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-        detached: true,
-        sandboxWrap: "required",
-        sandboxMode: "workspace-write",
-        kernel: ctx.kernel,
-      }));
-    } catch (err) {
-      cleanupReadOnlyTree(mcpTempRoot);
-      const message = err instanceof Error ? err.message : String(err);
-      if (err instanceof SandboxUnavailableError) {
-        // A canary that passed the preflight but failed at the spawn seam (the
-        // helper changed or disappeared) is still a typed refusal, never a run.
-        return {
-          ok: false,
-          output: `code_mode refused: the spawn-time sandbox check failed: ${message}. The program did not run.`,
-          error: "SANDBOX_UNAVAILABLE: code_mode requires a verified OS sandbox",
-        };
+    // NF-071 / ruling 1223: prefer kernel process.spawn OwnerLog detach when
+    // EXTENDED + trusted KernelClient; EffectHost-on refuses ambient Bun fallback.
+    // EffectHost-off keeps spawnOwned (scrubEnv + owner-death supervisor).
+    const kernelClient = kernelClientFromCtx(ctx);
+    const extended = (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1";
+    const effectOn = effectHostKernelMode(process.env) !== "off";
+    let child: CodemodeChild | undefined;
+    let ownerLogMiss: string | undefined;
+    let ownerLogRunner: string | undefined;
+    if (kernelClient !== undefined && extended && kernelClient.mode === "trusted") {
+      try {
+        ownerLogRunner = await materializeCodemodeRunner(ctx.workspace, {
+          kernel: kernelClient,
+          sessionId: ctx.sessionId,
+        });
+      } catch (err) {
+        ownerLogMiss = err instanceof Error ? err.message : String(err);
       }
-      return { ok: false, output: `failed to start the code runner: ${message}`, error: message };
+    }
+    const runnerScript = ownerLogRunner ?? CHILD;
+    const runnerArgv = [process.execPath || "bun", "run", runnerScript];
+    const frameEnv: Record<string, string> = {
+      ...(roPaths ? { HZ_SANDBOX_FS_RO_PATHS: roPaths } : {}),
+      ...(mcpServersDir ? { HZ_CODEMODE_MCP_SERVERS_DIR: mcpServersDir } : {}),
+      HZ_SANDBOX_CHILD_NET: sandbox.childNet,
+      [FRAME_KEY_ENV]: bootstrapKey,
+    };
+
+    if (kernelClient !== undefined && extended && kernelClient.mode === "trusted" && ownerLogRunner) {
+      try {
+        const started = (await tryKernelProcessSpawnRoute(
+          kernelClient,
+          ctx.workspace,
+          `code-mode-spawn-${Date.now().toString(36)}`,
+          {
+            argv: runnerArgv,
+            cwd: ctx.cwd,
+            wait: false,
+            env: frameEnv,
+          },
+          { sessionId: ctx.sessionId, admittedByLoop: true },
+        )) as KernelProcessSpawnDetachRouteOutcome | undefined;
+        if (started?.result.ok === true && started.spawnId && started.pid > 0) {
+          child = {
+            kind: "ownerlog",
+            kernel: kernelClient,
+            workspace: ctx.workspace,
+            spawnId: started.spawnId,
+            pid: started.pid,
+          };
+        } else {
+          ownerLogMiss =
+            started?.result.error ??
+            started?.result.output ??
+            "kernel process.spawn detach refused";
+        }
+      } catch (err) {
+        ownerLogMiss = err instanceof Error ? err.message : String(err);
+      }
+    } else if (
+      effectOn &&
+      !(kernelClient !== undefined && extended && kernelClient.mode === "trusted")
+    ) {
+      // Only when OwnerLog was never eligible — do not clobber materialize/spawn errors.
+      ownerLogMiss =
+        kernelClient === undefined
+          ? "code_mode OwnerLog spawn requires KernelClient under EffectHost (no ambient Bun fallback)"
+          : !extended
+            ? "code_mode OwnerLog spawn requires HZ_EFFECT_HOST_KERNEL_EXTENDED=1 under EffectHost (no ambient Bun fallback)"
+            : "code_mode OwnerLog spawn requires trusted kernel mode under EffectHost (no ambient Bun fallback)";
+    } else if (effectOn && ownerLogRunner === undefined && ownerLogMiss === undefined) {
+      ownerLogMiss = "code_mode OwnerLog runner materialize unavailable";
     }
 
+    if (child === undefined && effectOn) {
+      cleanupReadOnlyTree(mcpTempRoot);
+      const message = ownerLogMiss ?? "code_mode OwnerLog spawn unavailable";
+      return {
+        ok: false,
+        output: `code_mode refused: ${message}`,
+        error: message,
+      };
+    }
+
+    if (child === undefined) {
+      try {
+        const { proc } = await spawnOwned(runnerArgv, {
+          stateDir: kernelStateDir(ctx.workspace),
+          label: "code_mode",
+          cwd: ctx.cwd,
+          env: {
+            ...scrubEnv(),
+            ...frameEnv,
+          },
+          stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+          detached: true,
+          sandboxWrap: "required",
+          sandboxMode: "workspace-write",
+          kernel: ctx.kernel,
+        });
+        child = { kind: "ambient", proc };
+      } catch (err) {
+        cleanupReadOnlyTree(mcpTempRoot);
+        const message = err instanceof Error ? err.message : String(err);
+        if (err instanceof SandboxUnavailableError) {
+          return {
+            ok: false,
+            output: `code_mode refused: the spawn-time sandbox check failed: ${message}. The program did not run.`,
+            error: "SANDBOX_UNAVAILABLE: code_mode requires a verified OS sandbox",
+          };
+        }
+        return { ok: false, output: `failed to start the code runner: ${message}`, error: message };
+      }
+    }
+
+    const liveChild = child;
+
     return await new Promise<ToolResult>((resolve, reject) => {
-      const child = proc;
       const logs: string[] = [];
       let logBytes = 0;
       let logTruncated = false;
@@ -703,6 +902,34 @@ export const codemodeTool: Tool = {
       const inner = new AbortController();
       const innerCtx: ToolContext = { ...ctx, signal: inner.signal };
 
+      // Declared before finish so kill can drain the OwnerLog write chain (**1227**).
+      let ownerLogWriteChain: Promise<void> = Promise.resolve();
+
+      const killChild = (): void => {
+        if (liveChild.kind === "ownerlog") {
+          const close = (): void => {
+            void tryKernelProcessSpawnCloseRoute(
+              liveChild.kernel,
+              liveChild.workspace,
+              `code-mode-close-${Date.now().toString(36)}`,
+              { spawnId: liveChild.spawnId },
+            );
+          };
+          void ownerLogWriteChain.then(close, close);
+          return;
+        }
+        try {
+          process.kill(-liveChild.proc.pid, "SIGKILL");
+        } catch {
+          /* not a group leader or already gone */
+        }
+        try {
+          liveChild.proc.kill("SIGKILL");
+        } catch {
+          /* already gone */
+        }
+      };
+
       const finish = (result: ToolResult): void => {
         if (settled) return;
         settled = true;
@@ -718,16 +945,7 @@ export const codemodeTool: Tool = {
         } catch {
           /* nothing waiting on it */
         }
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          /* not a group leader or already gone */
-        }
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* already gone */
-        }
+        killChild();
         cleanupReadOnlyTree(mcpTempRoot);
         resolve(result);
       };
@@ -747,16 +965,7 @@ export const codemodeTool: Tool = {
         } catch {
           /* nothing waiting on it */
         }
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {
-          /* not a group leader or already gone */
-        }
-        try {
-          child.kill("SIGKILL");
-        } catch {
-          /* already gone */
-        }
+        killChild();
         cleanupReadOnlyTree(mcpTempRoot);
         reject(err);
       };
@@ -781,12 +990,30 @@ export const codemodeTool: Tool = {
         return text === "" ? "" : `\n--- output ---\n${fenceUntrustedSandboxOutput(text, SANDBOX_OUTPUT_FENCE_CAP)}`;
       };
 
-      // Bun's stdin is a FileSink: write() may buffer, so every frame is
-      // followed by a flush — a small init line that never flushed would leave
-      // the runner waiting forever.
+      // Ambient: Bun FileSink write+flush. OwnerLog: process.spawn.write (**1223**);
+      // serialized chain (**1225**/**1227**) so init/RPC replies stay ordered and
+      // close waits for in-flight writes under log-poll IPC.
       const writeText = (text: string): void => {
+        if (liveChild.kind === "ownerlog") {
+          ownerLogWriteChain = ownerLogWriteChain
+            .then(async () => {
+              await tryKernelProcessSpawnWriteRoute(
+                liveChild.kernel,
+                liveChild.workspace,
+                `code-mode-write-${Date.now().toString(36)}`,
+                { spawnId: liveChild.spawnId, input: text },
+              );
+            })
+            .catch(() => {
+              /* child gone; its exit path reports the failure */
+            });
+          return;
+        }
         try {
-          const sink = child.stdin as unknown as { write(data: string): number; flush(): Promise<number> };
+          const sink = liveChild.proc.stdin as unknown as {
+            write(data: string): number;
+            flush(): Promise<number>;
+          };
           sink.write(text);
           void sink.flush().catch(() => {
             /* child gone; its exit path reports the failure */
@@ -1018,7 +1245,46 @@ export const codemodeTool: Tool = {
 
       const framer = new StdoutFramer();
       const stdoutPump = (async (): Promise<void> => {
-        const reader = child.stdout.getReader();
+        if (liveChild.kind === "ownerlog") {
+          // Ruling 1223: poll process.spawn.read for drained log bytes.
+          let offset = 0;
+          let idleRounds = 0;
+          try {
+            while (!settled) {
+              const read = await tryKernelProcessSpawnReadRoute(
+                liveChild.kernel,
+                liveChild.workspace,
+                `code-mode-read-${Date.now().toString(36)}`,
+                { spawnId: liveChild.spawnId, sinceOffset: offset },
+              );
+              if (read?.result.ok === true && read.nextOffset > offset) {
+                const chunk = read.result.output;
+                offset = read.nextOffset;
+                idleRounds = 0;
+                stdoutBytes += chunk.length;
+                framer.feed(chunk, () => activeKey, handleLine);
+                continue;
+              }
+              idleRounds += 1;
+              // Close removes the session (reads refuse). A crashed child stops
+              // producing bytes — detect via kill(pid,0) after a short idle.
+              if (read?.result.ok !== true && idleRounds > 4) break;
+              if (idleRounds > 8) {
+                try {
+                  process.kill(liveChild.pid, 0);
+                } catch {
+                  break;
+                }
+              }
+              await Bun.sleep(25);
+            }
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            stderrTail = `${stderrTail}\n[stdout pump stopped: ${message}]`.slice(-2000);
+          }
+          return;
+        }
+        const reader = liveChild.proc.stdout.getReader();
         const decoder = new TextDecoder();
         try {
           for (;;) {
@@ -1035,33 +1301,48 @@ export const codemodeTool: Tool = {
           stderrTail = `${stderrTail}\n[stdout pump stopped: ${message}]`.slice(-2000);
         }
       })();
-      void (async (): Promise<void> => {
-        const reader = child.stderr.getReader();
-        const decoder = new TextDecoder();
-        try {
-          for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (value !== undefined) stderrTail = (stderrTail + decoder.decode(value, { stream: true })).slice(-2000);
+      if (liveChild.kind === "ambient") {
+        void (async (): Promise<void> => {
+          const reader = liveChild.proc.stderr.getReader();
+          const decoder = new TextDecoder();
+          try {
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value !== undefined) {
+                stderrTail = (stderrTail + decoder.decode(value, { stream: true })).slice(-2000);
+              }
+            }
+          } catch {
+            /* stream closed by a kill */
           }
-        } catch {
-          /* stream closed by a kill */
-        }
-      })();
-      void child.exited.then((exitCode) => {
-        // Drain stdout before reporting the exit: the final frame is often still
-        // in flight when the process ends, and dropping it would turn a real
-        // result into a false "exited before finishing".
+        })();
+        void liveChild.proc.exited.then((exitCode) => {
+          // Drain stdout before reporting the exit: the final frame is often still
+          // in flight when the process ends, and dropping it would turn a real
+          // result into a false "exited before finishing".
+          void stdoutPump.then(() => {
+            if (settled) return;
+            const stage = handshaken ? "before finishing" : "before presenting its frame key";
+            finish({
+              ok: false,
+              output: `code runner exited (code ${exitCode}) ${stage} (stdout ${stdoutBytes} bytes, pid ${liveChild.proc.pid})${tail()}`,
+              error: `runner exited (${exitCode})`,
+            });
+          });
+        });
+      } else {
+        // OwnerLog: when the poll loop ends without a done frame, surface exit.
         void stdoutPump.then(() => {
           if (settled) return;
           const stage = handshaken ? "before finishing" : "before presenting its frame key";
           finish({
             ok: false,
-            output: `code runner exited (code ${exitCode}) ${stage} (stdout ${stdoutBytes} bytes, pid ${child.pid})${tail()}`,
-            error: `runner exited (${exitCode})`,
+            output: `code runner exited ${stage} (stdout ${stdoutBytes} bytes, pid ${liveChild.pid}; OwnerLog)${tail()}`,
+            error: "runner exited",
           });
         });
-      });
+      }
     });
   },
 };

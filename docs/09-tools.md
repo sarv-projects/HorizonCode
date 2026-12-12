@@ -1,5 +1,38 @@
+
+**Ruling 1229 (2026-12-11):** code_mode real-Landlock framed IPC via OwnerLog (stdin poll). Never shell-net `enforced`.
 # 09 — Tools: declarations, registry, pipeline and the full catalog
 > **Permission modes (`docs/28` ruling 58).** `read-only` refuses every `fs.write`, `shell.exec` and `mcp.invoke` admission (so `write`, `edit`, `apply_patch`, `undo`, `shell`, `shell_session`, `preview`); `accept-edits` answers an in-workspace `fs.write` ask. Tool code is unchanged: the mode acts in the shared guard gate. The one-shot `shell` refuses invisible Unicode in its command before admission, so no approval prompt is raised for it (ruling 66).
+**Ruling 1230 (2026-12-11):** MCP `report()` retains resources/prompts catalogs after list_changed (not subscribe). Never shell-net `enforced`.
+**Ruling 1258 (2026-12-11):** process killers classify ArbitraryFs (`kill`/`pkill`). Never shell-net `enforced`.
+**Ruling 1257 (2026-12-11):** stream-only process/socket inspect argv (`ps`/`ss`/`lsof`). Never shell-net `enforced`.
+**Ruling 1256 (2026-12-11):** stream-only calculator argv (`bc`/`expr`/`numfmt`). Never shell-net `enforced`.
+**Ruling 1255 (2026-12-11):** stream-only structured query argv (`jq`/`yq`/`tidy`). Never shell-net `enforced`.
+**Ruling 1254 (2026-12-11):** effect-ledger write ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1253 (2026-12-11):** jsonl-append ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1252 (2026-12-11):** SessionStore ≠ OwnerLog pin named in doctor posture. Never shell-net `enforced`.
+**Ruling 1251 (2026-12-11):** stream-only search/diff/uniq argv (`grep`/`diff`/`uniq`). Never shell-net `enforced`.
+**Ruling 1250 (2026-12-11):** MCP live push subscribe ≠ supported API pin. Never shell-net `enforced`.
+**Ruling 1249 (2026-12-11):** Windows ConPTY ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1248 (2026-12-11):** stream-only text-filter argv (`tr`/`cut`/`sort`). Never shell-net `enforced`.
+**Ruling 1247 (2026-12-11):** `tee -i` / `--ignore-interrupts` reduced FS + observe-settle. Never shell-net `enforced`.
+**Ruling 1246 (2026-12-11):** MCP tools/subscribe honesty refuse + report stamp. Never shell-net `enforced`.
+**Ruling 1245 (2026-12-11):** stream-only system/status argv (`df`/`du`/`printenv`). Never shell-net `enforced`.
+**Ruling 1244 (2026-12-11):** stream-only `date`/`cal`. Never shell-net `enforced`.
+**Ruling 1243 (2026-12-11):** stream-only identity/inspect argv (`uname`/`stat`/`xxd`). Never shell-net `enforced`.
+**Ruling 1242 (2026-12-11):** stream-only digest/codec argv (`sha256sum`/`base64`). Never shell-net `enforced`.
+**Ruling 1241 (2026-12-11):** doctor posture names tee reduced + MCP subscribe residuals. Never shell-net `enforced`.
+**Ruling 1240 (2026-12-11):** MCP prompts/subscribe honesty refuse + report stamp. Never shell-net `enforced`.
+**Ruling 1239 (2026-12-11):** MCP resources/subscribe honesty refuse + report stamp. Never shell-net `enforced`.
+**Ruling 1238 (2026-12-11):** shell UNKNOWN observe-settle multi-path tee postimage evidence. Never shell-net `enforced`.
+**Ruling 1237 (2026-12-11):** shell UNKNOWN observe-settle tee -a postimage evidence. Never shell-net `enforced`.
+**Ruling 1236 (2026-12-11):** shell tool optional stdin for kernel-routed tee. Never shell-net `enforced`.
+**Ruling 1235 (2026-12-11):** multi-path `tee`/`tee -a` in-kernel write + postimages. Never shell-net `enforced`.
+**Ruling 1234 (2026-12-11):** shell UNKNOWN observe-settle tee postimage evidence. Never shell-net `enforced`.
+**Ruling 1233 (2026-12-11):** tryKernelShellRoute optional stdin ferry for tee. Never shell-net `enforced`.
+**Ruling 1232 (2026-12-11):** one-path `tee`/`tee -a` in-kernel write + postimage + stdin echo. Never shell-net `enforced`.
+**Ruling 1231 (2026-12-11):** apply_patch mixed-score first-hit kernel-routes under EDIT_REPAIR. Never shell-net `enforced`.
+
+
 
 > **Print mode (`docs/28` ruling 57).** The print result counts distinct top-level tool calls (`toolCalls`) and lists files named by the turn diffs (`changedFiles`); no tool changes.
 
@@ -402,6 +435,7 @@ Every tool listed in `../README.md` §3.2 is enumerated below. Each entry states
 - **Output.** `path`, `bytes`, `sha256`, `preimageSha256: string|null`, `created: boolean`.
 - **capability** `files.write` · **eff** `workspace-write` · **RO** no · **perm** `ask` when the target is new or the diff exceeds the run's size threshold; otherwise `allow` inside the workspace · **lease** kernel
 - **Fails.** `FileExists` when `createDirs`/create semantics forbid overwrite; `Conflict` when `expectedSha256` mismatches (stale preimage); `IsDirectory`; `DiskFull`; `ReadOnlyMount`. Interrupted writes leave a temp file and MUST NOT be reported as success.
+- **EffectHost honesty (shipped partial; UI/CLI product writes).** Under EffectHost-on, product paths that bypass `runTurn` prefer OwnerLog `fs.write` (or refuse ambient Bun): `grow --apply` (**1157**), `grow --dream` plan/consolidation (**1158**/**1159**), `hzcode share` (**1160**), TUI `/export` json|html (**1163**), `.hzs` `writeSessionArchiveGuarded` (**1164**), review-fork job NDJSON (**1165**). Library ambient helpers refuse/skip under EffectHost-on (`exportSessionReplayHtml({ outPath })` **1161**; `writeDreamPlan` / non-dry `runDreamConsolidation` **1162**; `writeSessionArchive` **1164**; `upsertPredsRecord` **1167**; `writeSpillFile` skip **1168**; home-path user-config theme/notify **1173**; workspace `markOnboardingSeen` OwnerLog **1174**; home-path `saveUserEnvVar` refuse **1175**; session-location OwnerLog **1176**; TUI session/model prefs refuse **1177**; TUI draft/handoff OwnerLog **1178**; analytics append skip **1179**; oauth credential-db refuse **1180**; request-dump skip **1181**; human-key create refuse **1182**; H2H/ratchet refuse **1183**; batch-job mutate refuse **1184**; session-goal/skill refuse **1185**; durable-todos skip **1186**; verification/unknown refuse **1187**; markdown transcript skip **1188**; blob/saved-allows refuse **1189**; checkpoint append refuse **1190**; SpendLedger refuse **1191**; MEMORY/auto-dream refuse **1192**; journal/codemode-kv refuse **1193**; repo-map/symbol-graph refuse **1194**; shell-bg/CDP refuse **1195**; batch-cfg/eval-seed/MCP-materialize refuse **1196**; eval-run metrics/approval refuse **1197**; grow mkdir/journal skip + bench merge early refuse **1198**; OAuth store early refuse **1199**; compaction skip **1200**; curator/archive refuse **1201**; postmortem refuse **1202**; review-fork journal refuse **1203**; harness gitignore/legacy migrate skip **1204**; spawn-ledger skip **1205**; egress audit disk skip **1206**; doctor/posture name remaining ambient infra **1207**; apply_patch Bun execute refuse **1208**; code_mode ambient mkdir skip **1209**; MCP list_changed stamp mkdir skip **1211**). Doctor/posture name the residual (**1169**+). Never shell-net `enforced`.
 
 #### `edit` — `builtin.edit`
 - **Purpose.** Replace an exact string occurrence (or a line range) in one file with conflict detection — the default code-change tool.
@@ -590,6 +624,7 @@ Every tool listed in `../README.md` §3.2 is enumerated below. Each entry states
 > - **Lifecycle.** Spawned through `spawnOwned` (foreground owned process, own process group, `stdin:"pipe"`, `scrubEnv()` + env-taming defaults); bounded registry (`MAX_SESSIONS=4`, over-the-cap `start` refused typed); idle + overall/wall timeouts (default 120000 ms, max 600000 ms); the SIGTERM-grace-then-SIGKILL ladder to the process group. Residual: a `setsid()` descendant can escape the group kill (NF-016 owns the OS-level fix) — not claimed bulletproof.
 > - **Output format (matches codex `unified_exec`).** `Exit code: <n>` or `Signal: <sig>`, `Wall time: <s>s` (0.1 s rounding), `Total output lines: <n>` ONLY when the 30000-char buffer capped, then `Output:` + the minimised text (`minimiseShellOutput` imported from `shell.ts`; `shell.ts` is untouched). Over-budget buffers spill via `planToolOutputCap`/`writeSpillFile`.
 > - **Concurrency.** `concurrencyClass: "exclusive"` (R-tools-39) — serial with `shell` and other sessions; honoured automatically by `concurrencyClassOf`.
+> - **EffectHost honesty (shipped partial; OwnerLog under EXTENDED).** Under EffectHost-on/`=require`, `mode:close` is registry-only without EXTENDED (**1109**). With `HZ_EFFECT_HOST_KERNEL_EXTENDED=1`, `mode:start`/`write`/`resize`/`close` route through kernel OwnerLog (**1116**/**1118**/**1119**/**1120**/**1121**/**1122**/**1124**/**1128**): prefer native `posix_openpt` then util-linux `script` (`pty:true` + `ptyBackend`; optional `cols`/`rows` + `mode:resize` → `TIOCSWINSZ` on native — **1120**/**1122**; native start/resize also send `SIGWINCH` after winsize — **1124**/**1128**/**1136**; Bun start route surfaces `sigwinchSent` (**1138**); resize returns typed `winsizeApplied`/`sigwinchSent` (**1139**); kernel session registry retains those stamps (**1142**); tool-path `mode:start`/`write`/`resize`/`close` route kernel sessions when EXTENDED + KernelClient (**1144**/**1145**/**1146**; EffectHost-on refuses ambient Bun start unless OwnerLog succeeded — **1149**/**1155**); `HZ_NO_PTY=1` / `HZ_PTY_BACKEND=pipe` force piped `bash -lc`; Windows OwnerLog is piped-only — no ConPTY (**1210**); Bun ambient win32 also never claims `script` PTY (**1212**)). Never shell-net `enforced`. Ambient Bun `spawnOwned` for start stays refused under EffectHost-on without EXTENDED.
 
 #### `powershell` — `builtin.powershell`
 - **Purpose.** The Windows-native command surface (`pwsh`/`powershell.exe`) with the same policy shape as `shell`.
@@ -625,6 +660,7 @@ Every tool listed in `../README.md` §3.2 is enumerated below. Each entry states
 - **Output.** `result: unknown`, `toolCalls: Array<{toolId, ms, ok}>` (audit table), `stdout`, `durationMs`, `limitHits: string[]`.
 - **capability** `codemode.execute` · **eff** `external-effect` — the *declared maximum*: the snippet may call any capability its tool subset contains · **RO** no · **perm** `ask` (the snippet's `tools` list is shown to the human, per call) · **lease** kernel, plus **one lease per tool call the snippet makes** (the snippet is not a lease amplifier, R-tools-32)
 - **Fails.** `ToolNotInSubset` (compile-time rejection of the snippet); `IterationLimit`; `MemoryLimit`; the isolate has no filesystem, no network, and no `require`/`import` of arbitrary modules — a snippet that needs them must call a tool; a snippet failing mid-way reports the completed `toolCalls` audit table so partial effects are visible and reconcilable.
+- **EffectHost honesty (shipped partial; OwnerLog detach under EXTENDED).** Under EffectHost-on, `HZ_CODEMODE_EFFECT_HOST=1` admits `code_mode` so nested `tools.call` still hits Guard + existing kernel routes (**1108**). `createRuntime` defaults that flag to `=1` when unset (**1110**; explicit `=0` opts out / refuse). When EffectHost-on + EXTENDED + trusted KernelClient, child spawn prefers kernel `process.spawn` OwnerLog detach + write/read/close framed IPC (**1223**/**1224**); EffectHost-off keeps Bun `spawnOwned`. Never shell-net `enforced`.
 
 #### `container` — `builtin.container`
 - **Purpose.** Run a command inside a container image (local OCI runtime or a configured remote) with volume/network policy.
@@ -929,6 +965,7 @@ Every tool listed in `../README.md` §3.2 is enumerated below. Each entry states
 - **Output.** `servers: Array<{name, transport, state, toolCount, auth: 'none'|'oauth'|'token', trusted}>`, `tools`, `resources`, `prompts`, `content` (for reads), `result` (for calls), `truncated`.
 - **capability** `mcp.invoke` · **eff** `external-effect` · **RO** no (reads are `read_with_side_effects`) · **perm** `ask` on `connect` (a server is a new source of tools and instructions) and on any `call` whose tool is mutating; `allow` for listing an already-connected server's tools · **lease** kernel
 - **Fails.** `ServerNotConfigured`; `AuthRequired` (OAuth flow handed to the user, never auto-approved); `UntrustedServer` (a workspace-named server stays off until the user trusts it for that folder); `ToolNotFound`; MCP servers are a **prompt-injection surface**: their tool descriptions are data, are rendered inside an explicit untrusted-content fence, and MUST NOT be able to redefine the session's tools, policy or presets.
+- **EffectHost honesty (shipped partial; not live push).** Under `HZ_EFFECT_HOST_KERNEL_EXTENDED=1`, kernel-persisted MCP stdio sessions drain `notifications/tools/list_changed` on RPC (**998**) and via background `drainOnly` poll (**1074**; EffectHost-on default interval **1095**/**1096**). Resources/prompts `list_changed` drain the same sticky generation/wake path (**1125**). Sticky `listChangedGeneration` (**1100**) lets Bun skip redundant re-lists; `drainOnly` stamps `listChangedMethod` (`tools`|`resources`|`prompts`) (**1130**) and Bun surfaces it on the route/`McpManager.report()`/`drainKernelListed` (**1131**); spawn/RPC classify the same family instead of hardcoding tools (**1134**). When method is `resources`|`prompts`, kernel-listed Bun advances sticky gen/method and notices without re-running `tools/list` (**1132**; wake stamps may include a second-line method), then issues kind-aware `resources/list`|`prompts/list` via `listKind` and notices the catalog size (**1135**; still not a tools registry / full client subscription). Bun `tryKernelMcpInvokeRoute` surfaces `listKind` on the outcome (**1140**). `McpManager.report()` also surfaces the last applied generation (**1102**) and last listOnly `listKind` (**1148**). Doctor/posture name the residual (**1101**/**1126**/**1131**/**1143**). After a refresh, a near-immediate peer poll kick (**1104**) may run without waiting for the next interval. Idle kernel wake + Bun `fs.watch` on generation stamps (**1105**) can refresh without waiting for the poll interval (still not a full MCP client subscription).
 
 #### `tool_search` — `builtin.tool_search`
 - **Purpose.** Deferred discovery over the registry (R-tools-24..27).

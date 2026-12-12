@@ -10,7 +10,8 @@
  * second-best) and rung (8) unique max-score Levenshtein block match (same 0.66
  * threshold as Bun `apply-patch.ts`) when `HZ_EFFECT_HOST_EDIT_REPAIR=1` (same
  * opt-in as kernel `fs.edit` repair). Tied-equal qualifying bands use first-hit
- * tied Levenshtein (**687**); mixed-score Bun first-hit stays Bun-only under require.
+ * tied Levenshtein (**687**); mixed-score Bun first-hit routes under EDIT_REPAIR
+ * (**1231**) and stays Bun-only / refused under EffectHost when repair is off.
  */
 
 import { canonicalize, type PatchChunk } from "./apply-patch-parser";
@@ -318,11 +319,15 @@ export function classifyApplyPatchScoreMatchPolicy(
   return "no_score_match";
 }
 
-/** True when kernel route refuses but Bun position-ordered score fuzz would still match. */
+/**
+ * True when Bun position-ordered score fuzz would match and kernel refuses without
+ * EDIT_REPAIR (**1231** first_hit_levenshtein) or for other Bun-only classes.
+ */
 export function applyPatchFirstHitScoreFuzzBunOwned(fileContent: string, chunk: PatchChunk): boolean {
   if (chunk.oldLines.length === 0) return false;
   const fileLines = toLines(fileContent);
   const klass = classifyApplyPatchChunkKernelFuzz(fileContent, chunk);
+  if (klass === "first_hit_levenshtein") return true;
   if (klass !== "bun_fuzz_only") return false;
   return classifyApplyPatchScoreMatchPolicy(fileLines, chunk.oldLines) === "bun_first_hit";
 }
@@ -386,6 +391,8 @@ export type ApplyPatchKernelFuzzClass =
   | "dominant_score"
   | "levenshtein"
   | "first_hit_tied_levenshtein"
+  /** Mixed-score Bun first-hit Levenshtein — kernel only when EDIT_REPAIR (**1231**). */
+  | "first_hit_levenshtein"
   | "bun_fuzz_only";
 
 /** Classify how a single update chunk relates to on-disk bytes (no writes). */
@@ -417,6 +424,10 @@ export function classifyApplyPatchChunkKernelFuzz(
   if (findUniqueLevenshteinLineWindow(fileLines, want) !== undefined) return "levenshtein";
   if (findFirstHitTiedQualifyingLevenshteinWindow(fileLines, want) !== undefined) {
     return "first_hit_tied_levenshtein";
+  }
+  // Ruling 1231: name Bun mixed-score first-hit so EDIT_REPAIR can OwnerLog-route it.
+  if (bunApplyPatchFirstHitLevenshteinStart(fileLines, want) !== undefined) {
+    return "first_hit_levenshtein";
   }
   return "bun_fuzz_only";
 }
@@ -466,6 +477,9 @@ export function resolveKernelApplyPatchChunkEdit(
     start = findUniqueLevenshteinLineWindow(fileLines, want);
   } else if (klass === "first_hit_tied_levenshtein") {
     start = findFirstHitTiedQualifyingLevenshteinWindow(fileLines, want);
+  } else if (klass === "first_hit_levenshtein") {
+    // Ruling 1231: mixed-score Bun first-hit under EDIT_REPAIR (already gated above).
+    start = bunApplyPatchFirstHitLevenshteinStart(fileLines, want);
   } else {
     return undefined;
   }

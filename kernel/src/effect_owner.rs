@@ -1368,7 +1368,7 @@ pub fn recover(
             "shell.exec" => effect_host::observe_intended_shell_exec_settlement(&replay)?,
             _ => {
                 return Err(format!(
-                    "HZ_PRECONDITION_FAILED: owner observe-settle for {effect_id} supports fs.write, fs.edit, fs.delete, fs.rename, fs.batch, and caller-asserted read-only shell.exec only (got {kind})"
+                    "HZ_PRECONDITION_FAILED: owner observe-settle for {effect_id} supports fs.write, fs.edit, fs.delete, fs.rename, fs.batch, reduced shell FS postimage settle, and caller-asserted read-only shell.exec only (got {kind})"
                 ));
             }
         };

@@ -7,6 +7,8 @@ import * as path from "node:path";
 import type { Receipt } from "../contracts";
 import type { UnknownEffectRow } from "./effect-unknown-list";
 import type { EffectRecord } from "./effect-host";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { findReceiptForUnknownTarget } from "./unknown-receipt-lookup";
 import { metricContract } from "./metrics";
 import { stateRoot } from "./paths";
@@ -75,8 +77,17 @@ export function writeUnknownEvidenceBundle(
   bundle: UnknownEvidenceBundleV1,
   outPath?: string,
 ): string {
+  // Ruling 1187: under EffectHost-on refuse ambient Bun unknown-evidence write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeUnknownEvidenceBundle refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const target = outPath ?? defaultUnknownEvidencePath(workspace, bundle.sessionId);
-  mkdirSync(path.dirname(target), { recursive: true });
-  writeFileSync(target, maskSecrets(JSON.stringify(bundle, null, 2) + "\n"), { mode: 0o600 });
+  // P0-3/1040: Bun R170 fence around unknown-evidence export write (EffectHost off only).
+  withEffectR170BunMutationFenceSyncForStateFile(target, () => {
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, maskSecrets(JSON.stringify(bundle, null, 2) + "\n"), { mode: 0o600 });
+  });
   return target;
 }

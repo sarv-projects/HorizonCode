@@ -10,11 +10,23 @@
 import { appendFileSync, closeSync, fsyncSync, openSync, writeSync } from "node:fs";
 import { appendFile, open } from "node:fs/promises";
 import path from "node:path";
+import {
+  withEffectR170BunMutationFenceForStateFile,
+  withEffectR170BunMutationFenceSyncForStateFile,
+} from "./effect-r170-bun-mutation-fence";
 
 export function jsonlFsyncEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   const raw = env.HZ_JSONL_FSYNC;
   if (raw === undefined || raw === "") return true;
   return raw !== "0" && raw.toLowerCase() !== "false" && raw.toLowerCase() !== "off";
+}
+
+/**
+ * Ruling 1253: spine Bun JSONL append/chain-head (1214) is not product OwnerLog.
+ * Always false until a kernel OwnerLog JSONL route exists.
+ */
+export function jsonlAppendIsOwnerLog(): boolean {
+  return false;
 }
 
 /** Best-effort directory fsync after a file append (same contract as `tools/atomic-write.ts`). */
@@ -47,32 +59,38 @@ async function syncJsonlParentDirBestEffortAsync(file: string): Promise<void> {
 
 /** Async append of `data` (already includes trailing `\n` when needed) with optional fsync. */
 export async function appendJsonl(file: string, data: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  if (!jsonlFsyncEnabled(env)) {
-    await appendFile(file, data, "utf8");
-    return;
-  }
-  const fh = await open(file, "a", 0o600);
-  try {
-    await fh.write(data, undefined, "utf8");
-    await fh.sync();
-  } finally {
-    await fh.close();
-  }
-  await syncJsonlParentDirBestEffortAsync(file);
+  // P0-3/1042: Bun R170 fence when the JSONL path is under workspace state.
+  await withEffectR170BunMutationFenceForStateFile(file, async () => {
+    if (!jsonlFsyncEnabled(env)) {
+      await appendFile(file, data, "utf8");
+      return;
+    }
+    const fh = await open(file, "a", 0o600);
+    try {
+      await fh.write(data, undefined, "utf8");
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await syncJsonlParentDirBestEffortAsync(file);
+  }, env);
 }
 
 /** Sync counterpart for modules that already use appendFileSync. */
 export function appendJsonlSync(file: string, data: string, env: NodeJS.ProcessEnv = process.env): void {
-  if (!jsonlFsyncEnabled(env)) {
-    appendFileSync(file, data, "utf8");
-    return;
-  }
-  const fd = openSync(file, "a", 0o600);
-  try {
-    writeSync(fd, data, undefined, "utf8");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  syncJsonlParentDirBestEffort(file);
+  // P0-3/1042: Bun R170 fence when the JSONL path is under workspace state.
+  withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+    if (!jsonlFsyncEnabled(env)) {
+      appendFileSync(file, data, "utf8");
+      return;
+    }
+    const fd = openSync(file, "a", 0o600);
+    try {
+      writeSync(fd, data, undefined, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    syncJsonlParentDirBestEffort(file);
+  }, env);
 }

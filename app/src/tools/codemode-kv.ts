@@ -8,6 +8,8 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { workspaceStateDir } from "../core/paths";
 
 const KV_SUBDIR = "codemode-kv";
@@ -46,47 +48,58 @@ function loadFromDisk(file: string): Record<string, unknown> {
   }
 }
 
-function flushToDisk(file: string, text: string): void {
+function flushToDisk(workspace: string, file: string, text: string): void {
+  // Ruling 1193: under EffectHost-on refuse ambient Bun codemode-kv write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] codemode-kv flush refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   if (text.length > MAX_KV_BYTES) {
     throw new Error(`codemode kv exceeds ${MAX_KV_BYTES} bytes for this session`);
   }
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
-  const flags =
-    fsConstants.O_WRONLY |
-    fsConstants.O_CREAT |
-    fsConstants.O_EXCL |
-    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
-  let fd: number | undefined;
-  try {
-    fd = openSync(tmp, flags, 0o600);
-    writeSync(fd, text, 0, "utf8");
-    closeSync(fd);
-    fd = undefined;
-    renameSync(tmp, file);
-  } catch (err) {
-    if (fd !== undefined) {
+  // P0-3/1036: same workspace Bun R170 fence as journal/checkpoints/session (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+    const flags =
+      fsConstants.O_WRONLY |
+      fsConstants.O_CREAT |
+      fsConstants.O_EXCL |
+      (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    let fd: number | undefined;
+    try {
+      fd = openSync(tmp, flags, 0o600);
+      writeSync(fd, text, 0, "utf8");
+      closeSync(fd);
+      fd = undefined;
+      renameSync(tmp, file);
+    } catch (err) {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
       try {
-        closeSync(fd);
+        unlinkSync(tmp);
       } catch {
         /* ignore */
       }
+      throw err;
     }
-    try {
-      unlinkSync(tmp);
-    } catch {
-      /* ignore */
-    }
-    throw err;
-  }
+  });
 }
 
 /** In-memory view backed by a session JSON file; parent process only. */
 export class CodemodeSessionKv {
+  private readonly workspace: string;
   private readonly file: string;
   private data: Record<string, unknown>;
 
   constructor(workspace: string, sessionId: string) {
+    this.workspace = workspace;
     this.file = codemodeKvPath(workspace, sessionId);
     this.data = loadFromDisk(this.file);
   }
@@ -104,7 +117,7 @@ export class CodemodeSessionKv {
     if (text.length > MAX_KV_BYTES) {
       throw new Error(`codemode kv exceeds ${MAX_KV_BYTES} bytes for this session`);
     }
-    flushToDisk(this.file, text);
+    flushToDisk(this.workspace, this.file, text);
     this.data = next;
   }
 

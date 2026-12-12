@@ -1,5 +1,6 @@
 //! Observe evidence flags — TS `effect-evidence.ts` / **257** mirror for kernel reconcile + execute.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,18 @@ pub enum ShellFsMutateShape {
     Truncate,
     /// `install [-m MODE] SRC DST`: a copy-like write whose destination is observed.
     Install,
+    /// `ln TARGET LINK` (hard link) — observe link path metadata.
+    Ln,
+    /// `ln -s TARGET LINK` — observe symlink path + link text (do not follow).
+    LnSymbolic,
+    /// `chmod MODE path…` — octal mode only (no `-R` / symbolic modes).
+    Chmod,
+    /// `tee path` — create/truncate dest and write stdin (empty stdin OK); observe dest.
+    Tee,
+    /// `tee -a path` — create/append dest; observe dest.
+    TeeAppend,
+    /// `sponge path` — absorb stdin then create/truncate dest (no stdout echo); observe dest.
+    Sponge,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +47,34 @@ pub struct ParsedShellFsMutate {
     pub raw_path: String,
     /// Source path for two-path `cp` / `mv` only.
     pub raw_path_from: Option<String>,
+    /// Extra sibling targets for multi-arg `rm`/`touch`/`mkdir`/`rmdir` (ruling 997; cap 16).
+    pub raw_paths_extra: Vec<String>,
+}
+
+/// All mutate targets for a reduced argv (primary + extras).
+pub fn parsed_shell_fs_all_raw_paths(parsed: &ParsedShellFsMutate) -> Vec<&str> {
+    let mut out = Vec::with_capacity(1 + parsed.raw_paths_extra.len());
+    out.push(parsed.raw_path.as_str());
+    for p in &parsed.raw_paths_extra {
+        out.push(p.as_str());
+    }
+    out
+}
+
+const REDUCED_SHELL_FS_MAX_PATHS: usize = 16;
+
+fn collect_reduced_multi_paths(args: &[String]) -> Option<Vec<String>> {
+    if args.is_empty() || args.len() > REDUCED_SHELL_FS_MAX_PATHS {
+        return None;
+    }
+    let mut paths = Vec::with_capacity(args.len());
+    for a in args {
+        if a.starts_with('-') || a.is_empty() {
+            return None;
+        }
+        paths.push(a.clone());
+    }
+    Some(paths)
 }
 
 fn program_basename(argv0: &str) -> &str {
@@ -110,6 +151,8 @@ pub fn classify_shell_argv_side_effect(argv: &[String]) -> ShellSideEffectClass 
     }
     // Common FS mutators / shells outside reduced shapes → arbitrary FS residual.
     match lower.as_str() {
+        // Path-form `tee`/`tee -a`/`tee -i` parse as ReducedFs first
+        // (**1232**/**1235**/**1247**); unknown tee flags stay ArbitraryFs.
         "rm" | "cp" | "mv" | "mkdir" | "touch" | "chmod" | "chown" | "ln" | "install" | "tar"
         | "unzip" | "gzip" | "dd" | "truncate" | "tee" | "bash" | "sh" | "zsh" | "python"
         | "python3" | "node" | "perl" | "ruby"
@@ -120,12 +163,143 @@ pub fn classify_shell_argv_side_effect(argv: &[String]) -> ShellSideEffectClass 
         | "rustc" | "go" | "pip" | "pip3" | "uv" | "poetry" | "pytest" | "jest" | "vitest"
         | "gradle" | "mvn" | "dotnet" | "docker" | "kubectl" | "terraform" | "ansible"
         | "sudo" | "su" | "env" | "xargs" | "find" | "sed" | "awk" | "patch" | "rsync"
-        | "gpg" | "ssh-keygen" => ShellSideEffectClass::ArbitraryFs,
+        | "gpg" | "ssh-keygen"
+        // Ruling **1258**: process killers are unobserved mutators (not stream-only).
+        | "kill" | "pkill" | "killall" | "skill" | "killpg" => ShellSideEffectClass::ArbitraryFs,
         "echo" | "printf" | "true" | "false" | "cat" | "head" | "tail" | "wc" | "ls" | "pwd" | "sleep" => {
             ShellSideEffectClass::StreamOnly
         }
+        // Ruling **1242**: read-only digest printers (stdout only; may read named files).
+        "sha256sum" | "sha1sum" | "md5sum" | "cksum" | "sum" => ShellSideEffectClass::StreamOnly,
+        // Ruling **1243**: read-only identity / path / metadata inspectors (stdout only).
+        "uname" | "hostname" | "whoami" | "id" | "groups" | "arch" | "nproc" | "getconf"
+        | "dirname" | "basename" | "realpath" | "readlink" | "which" | "whereis" | "stat"
+        | "file" | "od" | "hexdump" => ShellSideEffectClass::StreamOnly,
+        // Ruling **1244**: clock printers (stdout only; no FS/net mutate).
+        "date" | "cal" => ShellSideEffectClass::StreamOnly,
+        // Ruling **1245**: read-only system/status printers (stdout only).
+        "df" | "du" | "free" | "uptime" | "vmstat" | "iostat" | "lscpu" | "lsblk" | "printenv"
+        | "locale" | "ulimit" => ShellSideEffectClass::StreamOnly,
+        // Ruling **1248**: stream-only text filters / sequence printers (stdout only).
+        "tr" | "cut" | "rev" | "seq" | "yes" | "fold" | "fmt" | "expand" | "unexpand" | "nl"
+        | "paste" | "comm" | "join" | "cmp" | "strings" => ShellSideEffectClass::StreamOnly,
+        // Ruling **1251**: stream-only search/diff/uniq printers (stdout only).
+        "grep" | "egrep" | "fgrep" | "rg" | "uniq" | "diff" | "sdiff" | "look" | "column" => {
+            ShellSideEffectClass::StreamOnly
+        }
+        // Ruling **1255**: stream-only structured query / markup printers.
+        "jq" | "yq" | "xmllint" => ShellSideEffectClass::StreamOnly,
+        // HTML tidy to stdout is stream-only; `-m`/`--modify` rewrites files.
+        "tidy"
+            if !argv
+                .iter()
+                .any(|a| a == "-m" || a == "--modify" || a.starts_with("--modify=")) =>
+        {
+            ShellSideEffectClass::StreamOnly
+        }
+        "tidy" => ShellSideEffectClass::ArbitraryFs,
+        // Ruling **1256**: stream-only calculators / numeric formatters (stdout only).
+        "bc" | "dc" | "factor" | "units" | "numfmt" | "expr" => ShellSideEffectClass::StreamOnly,
+        // Ruling **1257**: stream-only process/socket inspectors (stdout only; no FS mutate).
+        "ps" | "pgrep" | "pidof" | "pstree" | "top" | "htop" | "lsof" | "ss" | "jobs" => {
+            ShellSideEffectClass::StreamOnly
+        }
+        // `xxd` hex-dump to stdout is stream-only; `-r`/`-revert` can write a file.
+        // (GNU `-o` is offset, not output — do not treat it as a write flag.)
+        "xxd"
+            if !argv
+                .iter()
+                .any(|a| a == "-r" || a == "-revert" || a.starts_with("--revert")) =>
+        {
+            ShellSideEffectClass::StreamOnly
+        }
+        "xxd" => ShellSideEffectClass::ArbitraryFs,
+        // `base64` encode/decode to stdout is stream-only; `-o`/`--output` write FS.
+        "base64" if !argv.iter().any(|a| {
+            a == "-o" || a == "--output" || a.starts_with("--output=") || a.starts_with("-o=")
+        }) =>
+        {
+            ShellSideEffectClass::StreamOnly
+        }
+        "base64" => ShellSideEffectClass::ArbitraryFs,
+        // `sort` to stdout is stream-only; `-o`/`--output` write FS.
+        "sort" if !argv.iter().any(|a| {
+            a == "-o"
+                || a == "--output"
+                || a.starts_with("--output=")
+                || a.starts_with("-o=")
+        }) =>
+        {
+            ShellSideEffectClass::StreamOnly
+        }
+        "sort" => ShellSideEffectClass::ArbitraryFs,
         _ => ShellSideEffectClass::Unknown,
     }
+}
+
+/// Parse `tee` argv into reduced Tee / TeeAppend shapes.
+/// Admits `-a`/`--append`, `-i`/`--ignore-interrupts`, combined short flags
+/// (`-ai`/`-ia`), and any flag order before path operands. Unknown flags refuse.
+fn parse_reduced_tee_argv(argv: &[String]) -> Option<ParsedShellFsMutate> {
+    let mut append = false;
+    let mut i = 1usize;
+    while i < argv.len() {
+        let a = argv[i].as_str();
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        if a == "-a" || a == "--append" {
+            append = true;
+            i += 1;
+            continue;
+        }
+        if a == "-i" || a == "--ignore-interrupts" {
+            // In-kernel tee has no child process; ignore-interrupts is a no-op.
+            i += 1;
+            continue;
+        }
+        if a.starts_with("--") {
+            return None;
+        }
+        if a.starts_with('-') && a.len() > 1 {
+            let mut saw_unknown = false;
+            for c in a.chars().skip(1) {
+                match c {
+                    'a' => append = true,
+                    'i' => {}
+                    _ => {
+                        saw_unknown = true;
+                        break;
+                    }
+                }
+            }
+            if saw_unknown {
+                return None;
+            }
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let paths = &argv[i..];
+    if paths.is_empty() || paths.iter().any(|p| p.is_empty() || p.starts_with('-')) {
+        return None;
+    }
+    let mut extra = Vec::new();
+    for p in paths.iter().skip(1) {
+        extra.push(p.clone());
+    }
+    Some(ParsedShellFsMutate {
+        shape: if append {
+            ShellFsMutateShape::TeeAppend
+        } else {
+            ShellFsMutateShape::Tee
+        },
+        raw_path: paths[0].clone(),
+        raw_path_from: None,
+        raw_paths_extra: extra,
+    })
 }
 
 /// Reduced argv shapes for kernel-routed shell FS observe (P0-2 partial): one
@@ -142,50 +316,84 @@ pub fn parse_reduced_shell_fs_mutate_argv(argv: &[String]) -> Option<ParsedShell
     let base = program_basename(&argv[0]);
     match base {
         "rm" => {
-            let raw_path = match argv.len() {
-                2 if !argv[1].starts_with('-') => argv[1].clone(),
-                3 if argv[1] == "-f" && !argv[2].starts_with('-') => argv[2].clone(),
+            let path_args: &[String] = match argv.len() {
+                n if n >= 2 && argv[1] != "-f" && !argv[1].starts_with('-') => &argv[1..],
+                n if n >= 3 && argv[1] == "-f" => &argv[2..],
                 _ => return None,
             };
+            let paths = collect_reduced_multi_paths(path_args)?;
+            let mut iter = paths.into_iter();
+            let raw_path = iter.next()?;
             Some(ParsedShellFsMutate {
                 shape: ShellFsMutateShape::Rm,
                 raw_path,
                 raw_path_from: None,
+                raw_paths_extra: iter.collect(),
             })
         }
         "rmdir" => {
-            if argv.len() != 2 || argv[1].starts_with('-') {
-                return None;
-            }
+            let paths = collect_reduced_multi_paths(&argv[1..])?;
+            let mut iter = paths.into_iter();
+            let raw_path = iter.next()?;
             Some(ParsedShellFsMutate {
                 shape: ShellFsMutateShape::Rmdir,
-                raw_path: argv[1].clone(),
+                raw_path,
                 raw_path_from: None,
+                raw_paths_extra: iter.collect(),
             })
         }
         "touch" => {
-            if argv.len() != 2 {
+            let paths = collect_reduced_multi_paths(&argv[1..])?;
+            let mut iter = paths.into_iter();
+            let raw_path = iter.next()?;
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::Touch,
+                raw_path,
+                raw_path_from: None,
+                raw_paths_extra: iter.collect(),
+            })
+        }
+        "mkdir" => {
+            if argv.len() >= 3 && argv[1] == "-p" {
+                let paths = collect_reduced_multi_paths(&argv[2..])?;
+                let mut iter = paths.into_iter();
+                let raw_path = iter.next()?;
+                return Some(ParsedShellFsMutate {
+                    shape: ShellFsMutateShape::MkdirParents,
+                    raw_path,
+                    raw_path_from: None,
+                    raw_paths_extra: iter.collect(),
+                });
+            }
+            let paths = collect_reduced_multi_paths(&argv[1..])?;
+            let mut iter = paths.into_iter();
+            let raw_path = iter.next()?;
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::Mkdir,
+                raw_path,
+                raw_path_from: None,
+                raw_paths_extra: iter.collect(),
+            })
+        }
+        // P0-2 (rulings **1232**/**1235**/**1247**): `tee` / `tee -a` / `tee -i`
+        // write stdin to one or more sandbox paths. `-i`/`--ignore-interrupts`
+        // is a no-op for in-kernel tee (no child to interrupt). Combined short
+        // flags (`-ai`/`-ia`) and flag order before paths are admitted.
+        // Multi-path forms refuse flag-like path tokens (`-…`).
+        "tee" => parse_reduced_tee_argv(argv),
+        // P0-2 (ruling **1259**): `sponge path` — one sandbox path; absorb stdin
+        // then truncate-write (moreutils); no stdout echo.
+        "sponge" => {
+            if argv.len() != 2 || argv[1].is_empty() || argv[1].starts_with('-') {
                 return None;
             }
             Some(ParsedShellFsMutate {
-                shape: ShellFsMutateShape::Touch,
+                shape: ShellFsMutateShape::Sponge,
                 raw_path: argv[1].clone(),
                 raw_path_from: None,
+                raw_paths_extra: Vec::new(),
             })
         }
-        "mkdir" => match argv.len() {
-            2 => Some(ParsedShellFsMutate {
-                shape: ShellFsMutateShape::Mkdir,
-                raw_path: argv[1].clone(),
-                raw_path_from: None,
-            }),
-            3 if argv[1] == "-p" => Some(ParsedShellFsMutate {
-                shape: ShellFsMutateShape::MkdirParents,
-                raw_path: argv[2].clone(),
-                raw_path_from: None,
-            }),
-            _ => None,
-        },
         // P0-2 (ruling 920): truncate writes bytes (size 0 or an explicit size),
         // so its target gets the same present-postimage observation as touch.
         "truncate" => match argv.len() {
@@ -193,6 +401,7 @@ pub fn parse_reduced_shell_fs_mutate_argv(argv: &[String]) -> Option<ParsedShell
                 shape: ShellFsMutateShape::Truncate,
                 raw_path: argv[1].clone(),
                 raw_path_from: None,
+                raw_paths_extra: Vec::new(),
             }),
             4 if argv[1] == "-s"
                 && !argv[2].is_empty()
@@ -202,32 +411,95 @@ pub fn parse_reduced_shell_fs_mutate_argv(argv: &[String]) -> Option<ParsedShell
                     shape: ShellFsMutateShape::Truncate,
                     raw_path: argv[3].clone(),
                     raw_path_from: None,
+                    raw_paths_extra: Vec::new(),
                 })
             }
             _ => None,
         },
-        // P0-2 (ruling 921): install copies SRC to DST. Only the plain and
-        // `-m MODE` forms are reduced; `-d` (create directories) and any other
-        // flag stay unobserved rather than guessed.
+        // P0-2 (ruling 921): install copies SRC to DST. Plain and `-m MODE`
+        // forms are reduced; `-d DIR` is mkdir-equivalent (ruling **1005**).
+        // Other flags stay unobserved rather than guessed.
         "install" => match argv.len() {
             3 if !argv[1].starts_with('-') && !argv[2].starts_with('-') => {
                 Some(ParsedShellFsMutate {
                     shape: ShellFsMutateShape::Install,
                     raw_path: argv[2].clone(),
                     raw_path_from: Some(argv[1].clone()),
+                    raw_paths_extra: Vec::new(),
                 })
             }
             5 if argv[1] == "-m" && !argv[2].is_empty() => Some(ParsedShellFsMutate {
                 shape: ShellFsMutateShape::Install,
                 raw_path: argv[4].clone(),
                 raw_path_from: Some(argv[3].clone()),
+                raw_paths_extra: Vec::new(),
             }),
+            n if n >= 3 && argv[1] == "-d" => {
+                let paths = collect_reduced_multi_paths(&argv[2..])?;
+                let mut iter = paths.into_iter();
+                let raw_path = iter.next()?;
+                Some(ParsedShellFsMutate {
+                    shape: ShellFsMutateShape::MkdirParents,
+                    raw_path,
+                    raw_path_from: None,
+                    raw_paths_extra: iter.collect(),
+                })
+            }
             _ => None,
         },
         "cp" => parse_shell_two_sandbox_paths(argv, "cp", ShellFsMutateShape::Cp),
         "mv" => parse_shell_two_sandbox_paths(argv, "mv", ShellFsMutateShape::Mv),
+        "ln" => match argv.len() {
+            3 if !argv[1].starts_with('-') && !argv[2].starts_with('-') => {
+                Some(ParsedShellFsMutate {
+                    shape: ShellFsMutateShape::Ln,
+                    raw_path: argv[2].clone(),
+                    raw_path_from: Some(argv[1].clone()),
+                    raw_paths_extra: Vec::new(),
+                })
+            }
+            4 if argv[1] == "-s" && !argv[2].starts_with('-') && !argv[3].starts_with('-') => {
+                Some(ParsedShellFsMutate {
+                    shape: ShellFsMutateShape::LnSymbolic,
+                    raw_path: argv[3].clone(),
+                    raw_path_from: Some(argv[2].clone()),
+                    raw_paths_extra: Vec::new(),
+                })
+            }
+            _ => None,
+        },
+        // P0-2 (ruling 1000): plain octal `chmod MODE path…` only. Symbolic
+        // modes / `-R` / reference forms stay ArbitraryFs (unobserved).
+        "chmod" => {
+            if argv.len() < 3 {
+                return None;
+            }
+            if parse_chmod_octal_mode(&argv[1]).is_none() {
+                return None;
+            }
+            let paths = collect_reduced_multi_paths(&argv[2..])?;
+            let mut iter = paths.into_iter();
+            let raw_path = iter.next()?;
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::Chmod,
+                raw_path,
+                raw_path_from: None,
+                raw_paths_extra: iter.collect(),
+            })
+        }
         _ => None,
     }
+}
+
+/// Octal file mode for reduced `chmod` (3–4 digits, bits later masked to 0o777).
+pub fn parse_chmod_octal_mode(raw: &str) -> Option<u32> {
+    if raw.is_empty() || raw.len() > 4 {
+        return None;
+    }
+    if !raw.chars().all(|c| matches!(c, '0'..='7')) {
+        return None;
+    }
+    u32::from_str_radix(raw, 8).ok()
 }
 
 fn parse_shell_two_sandbox_paths(
@@ -250,6 +522,7 @@ fn parse_shell_two_sandbox_paths(
         shape,
         raw_path: to.clone(),
         raw_path_from: Some(from.clone()),
+        raw_paths_extra: Vec::new(),
     })
 }
 
@@ -261,9 +534,17 @@ pub fn preflight_reduced_shell_fs_targets(
     cwd: &Path,
     parsed: &ParsedShellFsMutate,
 ) -> Result<(), String> {
-    resolve_shell_target_in_sandbox(sandbox_root, cwd, &parsed.raw_path)?;
+    for path in parsed_shell_fs_all_raw_paths(parsed) {
+        resolve_shell_target_in_sandbox(sandbox_root, cwd, path)?;
+    }
     if let Some(from) = parsed.raw_path_from.as_deref() {
-        resolve_shell_target_in_sandbox(sandbox_root, cwd, from)?;
+        // `ln -s` may point at an absolute target outside the sandbox; only the
+        // link path must stay inside. Hard-link / cp / mv / install sources stay
+        // sandbox-bound.
+        let skip_from = parsed.shape == ShellFsMutateShape::LnSymbolic && Path::new(from).is_absolute();
+        if !skip_from {
+            resolve_shell_target_in_sandbox(sandbox_root, cwd, from)?;
+        }
     }
     Ok(())
 }
@@ -310,7 +591,7 @@ fn directory_entry_stable(path: &Path) -> bool {
     probe() == Some(true) && probe() == Some(true)
 }
 
-fn observe_mkdir_p_postimages(root: &Path, target: &Path) -> Result<(Vec<Value>, bool), String> {
+fn mkdir_p_resultant_abs_paths(root: &Path, target: &Path) -> Result<Vec<PathBuf>, String> {
     let root = crate::guard::lexical_resolve(root).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: mkdir -p sandboxRoot could not be resolved".to_string()
     })?;
@@ -327,7 +608,7 @@ fn observe_mkdir_p_postimages(root: &Path, target: &Path) -> Result<(Vec<Value>,
 
     let mut paths = Vec::with_capacity(components.len().max(1));
     if components.is_empty() {
-        paths.push(root.clone());
+        paths.push(root);
     } else {
         let mut current = root;
         for component in components {
@@ -341,6 +622,11 @@ fn observe_mkdir_p_postimages(root: &Path, target: &Path) -> Result<(Vec<Value>,
             paths.push(current.clone());
         }
     }
+    Ok(paths)
+}
+
+fn observe_mkdir_p_postimages(root: &Path, target: &Path) -> Result<(Vec<Value>, bool), String> {
+    let paths = mkdir_p_resultant_abs_paths(root, target)?;
     let stable = paths.iter().all(|path| directory_entry_stable(path));
     let rows = paths
         .into_iter()
@@ -357,37 +643,95 @@ fn observe_mkdir_p_postimages(root: &Path, target: &Path) -> Result<(Vec<Value>,
     Ok((rows, stable))
 }
 
-/// After `shell.exec`, independently observe predicted FS side-effect path(s).
-pub fn observe_shell_fs_postimages(
+fn directory_exists_nofollow(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.is_dir() && !meta.file_type().is_symlink(),
+        Err(_) => false,
+    }
+}
+
+/// P0-2/1027: before spawn-path `mkdir -p` / `install -d`, snapshot which
+/// resultant directory components already exist (lstat, nofollow). Returns
+/// relative sandbox paths with `/` separators (empty set when nothing existed).
+pub fn preexist_mkdir_p_relative_dirs(
     sandbox_root: &Path,
     cwd: &Path,
     parsed: &ParsedShellFsMutate,
-) -> Result<(Value, bool), String> {
-    let resolved = resolve_shell_target_in_sandbox(sandbox_root, cwd, &parsed.raw_path)?;
+) -> Result<HashSet<String>, String> {
+    if !matches!(
+        parsed.shape,
+        ShellFsMutateShape::MkdirParents | ShellFsMutateShape::Mkdir
+    ) {
+        return Ok(HashSet::new());
+    }
+    let root = crate::guard::lexical_resolve(sandbox_root).ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: mkdir -p sandboxRoot could not be resolved".to_string()
+    })?;
+    let root_norm = root.to_string_lossy().replace('\\', "/");
+    let mut existed = HashSet::new();
+    for raw in parsed_shell_fs_all_raw_paths(parsed) {
+        let resolved = resolve_shell_target_in_sandbox(sandbox_root, cwd, raw)?;
+        if matches!(parsed.shape, ShellFsMutateShape::Mkdir) {
+            if directory_exists_nofollow(&resolved) {
+                let abs = resolved.to_string_lossy().replace('\\', "/");
+                let rel = abs
+                    .strip_prefix(&format!("{root_norm}/"))
+                    .unwrap_or(abs.as_str())
+                    .to_string();
+                existed.insert(rel);
+            }
+            continue;
+        }
+        for path in mkdir_p_resultant_abs_paths(sandbox_root, &resolved)? {
+            if directory_exists_nofollow(&path) {
+                let abs = path.to_string_lossy().replace('\\', "/");
+                let rel = abs
+                    .strip_prefix(&format!("{root_norm}/"))
+                    .unwrap_or(abs.as_str())
+                    .to_string();
+                existed.insert(rel);
+            }
+        }
+    }
+    Ok(existed)
+}
+
+fn observe_one_shell_fs_path(
+    sandbox_root: &Path,
+    cwd: &Path,
+    shape: ShellFsMutateShape,
+    raw_path: &str,
+) -> Result<(Vec<Value>, bool), String> {
+    let resolved = resolve_shell_target_in_sandbox(sandbox_root, cwd, raw_path)?;
     let abs = resolved.to_string_lossy().to_string();
     if !Path::new(&abs).is_absolute() {
         return Err("HZ_PRECONDITION_FAILED: shell fs postimage path must be absolute".into());
     }
-    let (rows, stable) = match parsed.shape {
+    Ok(match shape {
         ShellFsMutateShape::Rm | ShellFsMutateShape::Rmdir => {
             let stable = path_absent_stable(&resolved);
-            let via = if parsed.shape == ShellFsMutateShape::Rmdir {
+            let via = if shape == ShellFsMutateShape::Rmdir {
                 "shell.rmdir"
             } else {
                 "shell.rm"
             };
-            (
-                vec![json!({"path": abs, "state": "absent", "via": via})],
-                stable,
-            )
+            (vec![json!({"path": abs, "state": "absent", "via": via})], stable)
         }
-        ShellFsMutateShape::Touch | ShellFsMutateShape::Truncate => {
+        ShellFsMutateShape::Touch
+        | ShellFsMutateShape::Truncate
+        | ShellFsMutateShape::Chmod
+        | ShellFsMutateShape::Tee
+        | ShellFsMutateShape::TeeAppend
+        | ShellFsMutateShape::Sponge => {
             let obs = observe_file_postimage(&resolved);
             let stable = obs.observation_stable && obs.digest.is_some();
-            let via = if parsed.shape == ShellFsMutateShape::Truncate {
-                "shell.truncate"
-            } else {
-                "shell.touch"
+            let via = match shape {
+                ShellFsMutateShape::Truncate => "shell.truncate",
+                ShellFsMutateShape::Chmod => "shell.chmod",
+                ShellFsMutateShape::Tee => "shell.tee",
+                ShellFsMutateShape::TeeAppend => "shell.tee_append",
+                ShellFsMutateShape::Sponge => "shell.sponge",
+                _ => "shell.touch",
             };
             let mut row = json!({
                 "path": abs,
@@ -413,6 +757,139 @@ pub fn observe_shell_fs_postimages(
             )
         }
         ShellFsMutateShape::MkdirParents => observe_mkdir_p_postimages(sandbox_root, &resolved)?,
+        ShellFsMutateShape::Cp
+        | ShellFsMutateShape::Mv
+        | ShellFsMutateShape::Install
+        | ShellFsMutateShape::Ln
+        | ShellFsMutateShape::LnSymbolic => {
+            return Err(
+                "HZ_PRECONDITION_FAILED: two-path shell fs observe must use observe_shell_fs_postimages"
+                    .into(),
+            );
+        }
+    })
+}
+
+/// After `shell.exec`, independently observe predicted FS side-effect path(s).
+pub fn observe_shell_fs_postimages(
+    sandbox_root: &Path,
+    cwd: &Path,
+    parsed: &ParsedShellFsMutate,
+) -> Result<(Value, bool), String> {
+    match parsed.shape {
+        ShellFsMutateShape::Rm
+        | ShellFsMutateShape::Rmdir
+        | ShellFsMutateShape::Touch
+        | ShellFsMutateShape::Truncate
+        | ShellFsMutateShape::Chmod
+        | ShellFsMutateShape::Tee
+        | ShellFsMutateShape::TeeAppend
+        | ShellFsMutateShape::Sponge
+        | ShellFsMutateShape::Mkdir
+        | ShellFsMutateShape::MkdirParents => {
+            let mut all_rows = Vec::new();
+            let mut all_stable = true;
+            for raw in parsed_shell_fs_all_raw_paths(parsed) {
+                let (rows, stable) = observe_one_shell_fs_path(sandbox_root, cwd, parsed.shape, raw)?;
+                all_rows.extend(rows);
+                all_stable = all_stable && stable;
+            }
+            return Ok((Value::Array(all_rows), all_stable));
+        }
+        ShellFsMutateShape::Cp
+        | ShellFsMutateShape::Mv
+        | ShellFsMutateShape::Install
+        | ShellFsMutateShape::Ln
+        | ShellFsMutateShape::LnSymbolic => {}
+    }
+    let resolved = resolve_shell_target_in_sandbox(sandbox_root, cwd, &parsed.raw_path)?;
+    let abs = resolved.to_string_lossy().to_string();
+    if !Path::new(&abs).is_absolute() {
+        return Err("HZ_PRECONDITION_FAILED: shell fs postimage path must be absolute".into());
+    }
+    let (rows, stable) = match parsed.shape {
+        ShellFsMutateShape::Rm
+        | ShellFsMutateShape::Rmdir
+        | ShellFsMutateShape::Touch
+        | ShellFsMutateShape::Truncate
+        | ShellFsMutateShape::Chmod
+        | ShellFsMutateShape::Tee
+        | ShellFsMutateShape::TeeAppend
+        | ShellFsMutateShape::Sponge
+        | ShellFsMutateShape::Mkdir
+        | ShellFsMutateShape::MkdirParents => {
+            unreachable!("multi-path shapes handled above");
+        }
+        ShellFsMutateShape::Ln | ShellFsMutateShape::LnSymbolic => {
+            let from_raw = parsed.raw_path_from.as_deref().ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: shell fs ln observe missing target path".to_string()
+            })?;
+            // Do not follow the link path through lexical_resolve — we must lstat
+            // the symlink itself. Containment stays lexical on the cwd join.
+            let link_candidate = if Path::new(&parsed.raw_path).is_absolute() {
+                PathBuf::from(&parsed.raw_path)
+            } else {
+                cwd.join(&parsed.raw_path)
+            };
+            if !crate::guard::path_contained_in(sandbox_root, &link_candidate) {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: shell ln link path must resolve inside sandboxRoot"
+                        .into(),
+                );
+            }
+            if parsed.shape == ShellFsMutateShape::Ln || !Path::new(from_raw).is_absolute() {
+                resolve_shell_target_in_sandbox(sandbox_root, cwd, from_raw)?;
+            }
+            let meta = fs::symlink_metadata(&link_candidate).map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: shell ln postimage lstat failed: {e}")
+            })?;
+            let via = if parsed.shape == ShellFsMutateShape::LnSymbolic {
+                "shell.ln_s"
+            } else {
+                "shell.ln"
+            };
+            let link_abs = link_candidate.to_string_lossy().to_string();
+            if parsed.shape == ShellFsMutateShape::LnSymbolic {
+                if !meta.file_type().is_symlink() {
+                    return Err(
+                        "HZ_PRECONDITION_FAILED: shell ln -s postimage expected a symlink".into(),
+                    );
+                }
+                let link_text = fs::read_link(&link_candidate).map_err(|e| {
+                    format!("HZ_PRECONDITION_FAILED: shell ln -s readlink failed: {e}")
+                })?;
+                let digest = crate::canon::sha256_bytes(link_text.to_string_lossy().as_bytes());
+                (
+                    vec![json!({
+                        "path": link_abs,
+                        "state": "present",
+                        "digest": digest,
+                        "entryKind": "symlink",
+                        "via": via,
+                    })],
+                    true,
+                )
+            } else {
+                if !meta.file_type().is_file() && !meta.file_type().is_dir() {
+                    return Err(
+                        "HZ_PRECONDITION_FAILED: shell ln postimage expected a hard-linked file"
+                            .into(),
+                    );
+                }
+                let obs = observe_file_postimage(&link_candidate);
+                let stable = obs.observation_stable && obs.digest.is_some();
+                let mut row = json!({
+                    "path": link_abs,
+                    "state": "present",
+                    "via": via,
+                    "entryKind": "hardlink",
+                });
+                if let Some(d) = obs.digest {
+                    row["digest"] = json!(d);
+                }
+                (vec![row], stable)
+            }
+        }
         ShellFsMutateShape::Cp | ShellFsMutateShape::Mv | ShellFsMutateShape::Install => {
             let from_raw = parsed.raw_path_from.as_deref().ok_or_else(|| {
                 "HZ_PRECONDITION_FAILED: shell fs cp/mv observe missing source path".to_string()
@@ -757,7 +1234,9 @@ mod tests {
             .expect("one-path rm must be a reduced shape");
         assert_eq!(plain_rm.shape, ShellFsMutateShape::Rm);
         assert_eq!(plain_rm.raw_path, "note.txt");
-        assert!(parse_reduced_shell_fs_mutate_argv(&["rm".into(), "a".into(), "b".into()]).is_none());
+        let multi_rm = parse_reduced_shell_fs_mutate_argv(&["rm".into(), "a".into(), "b".into()]).expect("multi rm");
+        assert_eq!(multi_rm.raw_path, "a");
+        assert_eq!(multi_rm.raw_paths_extra, vec!["b".to_string()]);
         assert_eq!(
             parse_reduced_shell_fs_mutate_argv(&["touch".into(), "a.txt".into()]).map(|p| p.shape),
             Some(ShellFsMutateShape::Touch)
@@ -792,11 +1271,202 @@ mod tests {
             "empty-dir".into()
         ])
         .is_none());
-        assert!(
-            parse_reduced_shell_fs_mutate_argv(&["rmdir".into(), "a".into(), "b".into()]).is_none()
-        );
+        let multi_rmdir = parse_reduced_shell_fs_mutate_argv(&["rmdir".into(), "a".into(), "b".into()])
+            .expect("multi rmdir");
+        assert_eq!(multi_rmdir.raw_path, "a");
+        assert_eq!(multi_rmdir.raw_paths_extra, vec!["b".to_string()]);
         assert!(
             parse_reduced_shell_fs_mutate_argv(&["./rm".into(), "-f".into(), "x".into()]).is_none()
+        );
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&["ln".into(), "-s".into(), "tgt".into(), "link".into()])
+                .map(|p| (p.shape, p.raw_path, p.raw_path_from)),
+            Some((
+                ShellFsMutateShape::LnSymbolic,
+                "link".into(),
+                Some("tgt".into())
+            ))
+        );
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&["ln".into(), "tgt".into(), "link".into()])
+                .map(|p| p.shape),
+            Some(ShellFsMutateShape::Ln)
+        );
+        // Ruling 1000: plain octal chmod; symbolic / -R stay unobserved.
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&["chmod".into(), "644".into(), "a.txt".into()])
+                .map(|p| p.shape),
+            Some(ShellFsMutateShape::Chmod)
+        );
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&[
+                "chmod".into(),
+                "0755".into(),
+                "a".into(),
+                "b".into()
+            ])
+            .map(|p| (p.shape, p.raw_path, p.raw_paths_extra.clone())),
+            Some((
+                ShellFsMutateShape::Chmod,
+                "a".into(),
+                vec!["b".to_string()]
+            ))
+        );
+        assert!(parse_reduced_shell_fs_mutate_argv(&[
+            "chmod".into(),
+            "-R".into(),
+            "755".into(),
+            "d".into()
+        ])
+        .is_none());
+        assert!(parse_reduced_shell_fs_mutate_argv(&[
+            "chmod".into(),
+            "u+x".into(),
+            "a.txt".into()
+        ])
+        .is_none());
+        assert_eq!(
+            classify_shell_argv_side_effect(&["chmod".into(), "644".into(), "a.txt".into()]),
+            ShellSideEffectClass::ReducedFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["chmod".into(), "-R".into(), "755".into(), "d".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        // Ruling **1232**/**1235**/**1247**: tee / tee -a / tee -i (+ combined).
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&["tee".into(), "out.txt".into()]),
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::Tee,
+                raw_path: "out.txt".into(),
+                raw_path_from: None,
+                raw_paths_extra: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&[
+                "tee".into(),
+                "-a".into(),
+                "out.txt".into()
+            ]),
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::TeeAppend,
+                raw_path: "out.txt".into(),
+                raw_path_from: None,
+                raw_paths_extra: Vec::new(),
+            })
+        );
+        let multi = parse_reduced_shell_fs_mutate_argv(&[
+            "tee".into(),
+            "a".into(),
+            "b".into()
+        ])
+        .expect("multi-path tee");
+        assert_eq!(multi.shape, ShellFsMutateShape::Tee);
+        assert_eq!(multi.raw_path, "a");
+        assert_eq!(multi.raw_paths_extra, vec!["b".to_string()]);
+        let multi_a = parse_reduced_shell_fs_mutate_argv(&[
+            "tee".into(),
+            "-a".into(),
+            "a".into(),
+            "b".into()
+        ])
+        .expect("multi-path tee -a");
+        assert_eq!(multi_a.shape, ShellFsMutateShape::TeeAppend);
+        assert_eq!(multi_a.raw_paths_extra, vec!["b".to_string()]);
+        // Ruling **1247**: -i / --ignore-interrupts / combined short flags.
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&[
+                "tee".into(),
+                "-i".into(),
+                "a".into()
+            ]),
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::Tee,
+                raw_path: "a".into(),
+                raw_path_from: None,
+                raw_paths_extra: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&[
+                "tee".into(),
+                "-i".into(),
+                "-a".into(),
+                "out.txt".into()
+            ]),
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::TeeAppend,
+                raw_path: "out.txt".into(),
+                raw_path_from: None,
+                raw_paths_extra: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&[
+                "tee".into(),
+                "-ai".into(),
+                "out.txt".into()
+            ]),
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::TeeAppend,
+                raw_path: "out.txt".into(),
+                raw_path_from: None,
+                raw_paths_extra: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&[
+                "tee".into(),
+                "--ignore-interrupts".into(),
+                "--append".into(),
+                "x".into(),
+                "y".into()
+            ]),
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::TeeAppend,
+                raw_path: "x".into(),
+                raw_path_from: None,
+                raw_paths_extra: vec!["y".into()],
+            })
+        );
+        assert!(parse_reduced_shell_fs_mutate_argv(&[
+            "tee".into(),
+            "-p".into(),
+            "a".into()
+        ])
+        .is_none());
+        // Ruling **1259**: one-path sponge.
+        assert_eq!(
+            parse_reduced_shell_fs_mutate_argv(&["sponge".into(), "out.txt".into()]),
+            Some(ParsedShellFsMutate {
+                shape: ShellFsMutateShape::Sponge,
+                raw_path: "out.txt".into(),
+                raw_path_from: None,
+                raw_paths_extra: Vec::new(),
+            })
+        );
+        assert!(parse_reduced_shell_fs_mutate_argv(&[
+            "sponge".into(),
+            "-a".into(),
+            "out.txt".into()
+        ])
+        .is_none());
+        assert_eq!(
+            classify_shell_argv_side_effect(&["sponge".into(), "out.txt".into()]),
+            ShellSideEffectClass::ReducedFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["tee".into(), "out.txt".into()]),
+            ShellSideEffectClass::ReducedFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["tee".into(), "a".into(), "b".into()]),
+            ShellSideEffectClass::ReducedFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["tee".into(), "-i".into(), "a".into()]),
+            ShellSideEffectClass::ReducedFs
         );
         // Ruling 920: truncate shapes (bare = size 0; -s N = explicit size).
         assert_eq!(
@@ -805,6 +1475,7 @@ mod tests {
                 shape,
                 raw_path: "x".into(),
                 raw_path_from: None,
+                raw_paths_extra: Vec::new(),
             })
         );
         assert_eq!(
@@ -818,6 +1489,7 @@ mod tests {
                 shape,
                 raw_path: "y".into(),
                 raw_path_from: None,
+                raw_paths_extra: Vec::new(),
             })
         );
         assert!(
@@ -838,6 +1510,7 @@ mod tests {
                 shape: ShellFsMutateShape::Install,
                 raw_path: "dst".into(),
                 raw_path_from: Some("src".into()),
+                raw_paths_extra: Vec::new(),
             })
         );
         assert_eq!(
@@ -852,11 +1525,13 @@ mod tests {
                 shape: ShellFsMutateShape::Install,
                 raw_path: "dst".into(),
                 raw_path_from: Some("src".into()),
+                raw_paths_extra: Vec::new(),
             })
         );
-        assert!(
+        assert_eq!(
             parse_reduced_shell_fs_mutate_argv(&["install".into(), "-d".into(), "dir".into()])
-                .is_none()
+                .map(|p| p.shape),
+            Some(ShellFsMutateShape::MkdirParents)
         );
         assert!(parse_reduced_shell_fs_mutate_argv(&["install".into(), "src".into()]).is_none());
         assert!(parse_reduced_shell_fs_mutate_argv(&[
@@ -914,6 +1589,168 @@ mod tests {
             classify_shell_argv_side_effect(&["sleep".into(), "1".into()]),
             ShellSideEffectClass::StreamOnly
         );
+        // Ruling **1242**: digest/codec stream-only; base64 -o stays ArbitraryFs.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["sha256sum".into(), "a.txt".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["base64".into(), "-d".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "base64".into(),
+                "-d".into(),
+                "-o".into(),
+                "out.bin".into()
+            ]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        // Ruling **1243**: identity/inspect stream-only; xxd -r stays ArbitraryFs.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["uname".into(), "-a".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["stat".into(), "a.txt".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["xxd".into(), "a.bin".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["xxd".into(), "-r".into(), "a.hex".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        // Ruling **1244**: date/cal are stream-only (no longer Unknown refuse).
+        assert_eq!(
+            classify_shell_argv_side_effect(&["date".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["cal".into(), "2026".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        // Ruling **1245**: system/status printers.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["df".into(), "-h".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["printenv".into(), "PATH".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        // Ruling **1248**: text filters; sort -o stays ArbitraryFs.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["tr".into(), "a-z".into(), "A-Z".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["cut".into(), "-d".into(), ",".into(), "-f".into(), "1".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["seq".into(), "1".into(), "3".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["sort".into(), "a.txt".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "sort".into(),
+                "-o".into(),
+                "out.txt".into(),
+                "a.txt".into()
+            ]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        // Ruling **1251**: search/diff/uniq stream-only.
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "grep".into(),
+                "-n".into(),
+                "foo".into(),
+                "a.txt".into()
+            ]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["uniq".into(), "a.txt".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "diff".into(),
+                "-u".into(),
+                "a.txt".into(),
+                "b.txt".into()
+            ]),
+            ShellSideEffectClass::StreamOnly
+        );
+        // Ruling **1255**: jq/yq stream-only; tidy -m stays ArbitraryFs.
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "jq".into(),
+                ".".into(),
+                "a.json".into()
+            ]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["yq".into(), ".".into(), "a.yaml".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["tidy".into(), "a.html".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "tidy".into(),
+                "-m".into(),
+                "a.html".into()
+            ]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        // Ruling **1256**: calculators / numeric formatters.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["expr".into(), "1".into(), "+".into(), "1".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["bc".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["numfmt".into(), "--to=iec".into(), "1024".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        // Ruling **1257**: process/socket inspectors.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["ps".into(), "aux".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["pgrep".into(), "-a".into(), "hz".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["ss".into(), "-ltn".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        // Ruling **1258**: process killers stay ArbitraryFs (unobserved mutate).
+        assert_eq!(
+            classify_shell_argv_side_effect(&["kill".into(), "-9".into(), "1".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["pkill".into(), "hz".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
         assert_eq!(
             classify_shell_argv_side_effect(&[]),
             ShellSideEffectClass::Unknown
@@ -931,6 +1768,7 @@ mod tests {
             shape: ShellFsMutateShape::Cp,
             raw_path: "dest.txt".into(),
             raw_path_from: Some("src.txt".into()),
+                    raw_paths_extra: Vec::new(),
         };
         let (cp_rows, cp_stable) =
             observe_shell_fs_postimages(&root, &root, &cp_parsed).expect("cp observe");
@@ -945,6 +1783,7 @@ mod tests {
             shape: ShellFsMutateShape::Mv,
             raw_path: "mv-dest.txt".into(),
             raw_path_from: Some("mv-src.txt".into()),
+                    raw_paths_extra: Vec::new(),
         };
         // simulate mv by rename so observe sees expected layout
         fs::rename(root.join("mv-src.txt"), root.join("mv-dest.txt")).unwrap();
@@ -1081,11 +1920,59 @@ mod tests {
             shape: ShellFsMutateShape::Touch,
             raw_path: "probe.txt".into(),
             raw_path_from: None,
+                    raw_paths_extra: Vec::new(),
         };
         let (rows, stable) = observe_shell_fs_postimages(&root, &root, &parsed).expect("observe");
         assert!(stable);
         assert_eq!(rows.as_array().unwrap().len(), 1);
         assert_eq!(rows[0]["state"], "present");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn observe_shell_ln_s_and_multi_touch_postimages() {
+        let root =
+            std::env::temp_dir().join(format!("hz-shell-ln-observe-{}", uuid::Uuid::new_v4()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("tgt.txt"), b"x").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("tgt.txt", root.join("link.txt")).unwrap();
+            let parsed = parse_reduced_shell_fs_mutate_argv(&[
+                "ln".into(),
+                "-s".into(),
+                "tgt.txt".into(),
+                "link.txt".into(),
+            ])
+            .expect("ln -s");
+            let (rows, stable) =
+                observe_shell_fs_postimages(&root, &root, &parsed).expect("ln -s observe");
+            assert!(stable);
+            assert_eq!(rows[0]["via"], "shell.ln_s");
+            assert_eq!(rows[0]["entryKind"], "symlink");
+            assert_eq!(
+                classify_shell_argv_side_effect(&[
+                    "ln".into(),
+                    "-s".into(),
+                    "tgt.txt".into(),
+                    "link.txt".into()
+                ]),
+                ShellSideEffectClass::ReducedFs
+            );
+        }
+        fs::write(root.join("a.txt"), b"").unwrap();
+        fs::write(root.join("b.txt"), b"").unwrap();
+        let multi = parse_reduced_shell_fs_mutate_argv(&[
+            "touch".into(),
+            "a.txt".into(),
+            "b.txt".into(),
+        ])
+        .expect("multi touch");
+        let (rows, stable) =
+            observe_shell_fs_postimages(&root, &root, &multi).expect("multi touch observe");
+        assert!(stable);
+        assert_eq!(rows.as_array().unwrap().len(), 2);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -1109,5 +1996,28 @@ mod tests {
         let multi =
             observe_kernel_apply_patch_multi_op_result_digest(2, "a.txt, b.txt", Some("dig"));
         assert!(multi.observation_stable);
+    }
+
+    #[test]
+    fn preexist_mkdir_p_relative_dirs_reports_existing_components() {
+        let root = std::env::temp_dir().join(format!(
+            "hz-mkdir-p-preexist-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("already")).unwrap();
+        let parsed = parse_reduced_shell_fs_mutate_argv(&[
+            "mkdir".into(),
+            "-p".into(),
+            "already/new/leaf".into(),
+        ])
+        .expect("mkdir -p");
+        let existed = preexist_mkdir_p_relative_dirs(&root, &root, &parsed).expect("preexist");
+        assert!(
+            existed.iter().any(|p| p == "already" || p.ends_with("/already")),
+            "expected already: {existed:?}"
+        );
+        assert!(!existed.iter().any(|p| p.contains("new")), "{existed:?}");
+        let _ = fs::remove_dir_all(&root);
     }
 }

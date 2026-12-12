@@ -30,12 +30,25 @@ const POSTIMAGE_TOOLS = new Set([
 export const DIRECTORY_POSTIMAGE_DIGEST = "0000000000000000000000000000000000000000000000000000000000000000";
 export const ABSENT_POSTIMAGE_DIGEST = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-export type ShellFsMutateShape = "touch" | "mkdir" | "mkdir_p" | "rm" | "rmdir" | "truncate" | "cp" | "mv" | "install";
+export type ShellFsMutateShape =
+  | "touch"
+  | "mkdir"
+  | "mkdir_p"
+  | "rm"
+  | "rmdir"
+  | "truncate"
+  | "cp"
+  | "mv"
+  | "install"
+  | "ln"
+  | "ln_s";
 
 export interface ParsedShellFsMutate {
   shape: ShellFsMutateShape;
   targetPath: string;
   sourcePath?: string;
+  /** Extra sibling targets for multi-arg rm/touch/mkdir/rmdir (ruling 997; cap 16). */
+  extraTargetPaths?: string[];
 }
 
 function programBasename(argv0: string): string {
@@ -108,31 +121,68 @@ export function parseReducedShellFsMutate(
   let rawTarget: string | undefined;
   let rawSource: string | undefined;
 
+  const collectMulti = (from: number): string[] | undefined => {
+    const slice = argv.slice(from);
+    if (slice.length === 0 || slice.length > 16) return undefined;
+    if (slice.some((p) => p.startsWith("-") || p === "")) return undefined;
+    return slice;
+  };
+
+  let rawExtras: string[] | undefined;
   if (base === "rm") {
-    if (argv.length === 2 && !argv[1]!.startsWith("-")) {
-      shape = "rm";
-      rawTarget = argv[1];
-    } else if (argv.length === 3 && argv[1] === "-f" && !argv[2]!.startsWith("-")) {
-      shape = "rm";
-      rawTarget = argv[2];
+    const from = argv[1] === "-f" ? 2 : 1;
+    if (argv[1] === "-f" || (argv.length >= 2 && !argv[1]!.startsWith("-"))) {
+      const paths = collectMulti(from);
+      if (paths) {
+        shape = "rm";
+        rawTarget = paths[0];
+        rawExtras = paths.slice(1);
+      }
     }
   } else if (base === "touch") {
-    if (argv.length === 2 && !argv[1]!.startsWith("-")) {
+    const paths = collectMulti(1);
+    if (paths) {
       shape = "touch";
-      rawTarget = argv[1];
+      rawTarget = paths[0];
+      rawExtras = paths.slice(1);
     }
   } else if (base === "mkdir") {
-    if (argv.length === 2 && !argv[1]!.startsWith("-")) {
-      shape = "mkdir";
-      rawTarget = argv[1];
-    } else if (argv.length === 3 && argv[1] === "-p" && !argv[2]!.startsWith("-")) {
-      shape = "mkdir_p";
-      rawTarget = argv[2];
+    if (argv[1] === "-p") {
+      const paths = collectMulti(2);
+      if (paths) {
+        shape = "mkdir_p";
+        rawTarget = paths[0];
+        rawExtras = paths.slice(1);
+      }
+    } else {
+      const paths = collectMulti(1);
+      if (paths) {
+        shape = "mkdir";
+        rawTarget = paths[0];
+        rawExtras = paths.slice(1);
+      }
     }
   } else if (base === "rmdir") {
-    if (argv.length === 2 && !argv[1]!.startsWith("-")) {
+    const paths = collectMulti(1);
+    if (paths) {
       shape = "rmdir";
-      rawTarget = argv[1];
+      rawTarget = paths[0];
+      rawExtras = paths.slice(1);
+    }
+  } else if (base === "ln") {
+    if (argv.length === 3 && !argv[1]!.startsWith("-") && !argv[2]!.startsWith("-")) {
+      shape = "ln";
+      rawSource = argv[1];
+      rawTarget = argv[2];
+    } else if (
+      argv.length === 4 &&
+      argv[1] === "-s" &&
+      !argv[2]!.startsWith("-") &&
+      !argv[3]!.startsWith("-")
+    ) {
+      shape = "ln_s";
+      rawSource = argv[2];
+      rawTarget = argv[3];
     }
   } else if (base === "truncate") {
     if (argv.length === 2 && !argv[1]!.startsWith("-")) {
@@ -186,15 +236,31 @@ export function parseReducedShellFsMutate(
   let resolvedSource: string | undefined;
   if (rawSource) {
     resolvedSource = path.isAbsolute(rawSource) ? path.normalize(rawSource) : path.resolve(workspace, rawSource);
-    if (resolvedSource !== root && !resolvedSource.startsWith(root + path.sep)) {
+    // ln -s may point at an absolute target outside the sandbox; link path stays bound.
+    const allowOutsideSource = shape === "ln_s" && path.isAbsolute(rawSource);
+    if (
+      !allowOutsideSource &&
+      resolvedSource !== root &&
+      !resolvedSource.startsWith(root + path.sep)
+    ) {
       return undefined;
     }
+  }
+
+  const extraTargetPaths: string[] = [];
+  for (const extra of rawExtras ?? []) {
+    const resolvedExtra = path.isAbsolute(extra) ? path.normalize(extra) : path.resolve(workspace, extra);
+    if (resolvedExtra !== root && !resolvedExtra.startsWith(root + path.sep)) {
+      return undefined;
+    }
+    extraTargetPaths.push(resolvedExtra);
   }
 
   return {
     shape,
     targetPath: resolvedTarget,
     ...(resolvedSource ? { sourcePath: resolvedSource } : {}),
+    ...(extraTargetPaths.length > 0 ? { extraTargetPaths } : {}),
   };
 }
 

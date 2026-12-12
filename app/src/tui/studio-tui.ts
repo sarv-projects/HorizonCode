@@ -953,7 +953,7 @@ export async function runStudioTui(
                 role: "notice",
                 text:
                   n > 0
-                    ? `MCP kernel-listed refresh: ${n} server(s) re-listed (oneshot snapshot; list_changed not live)`
+                    ? `MCP kernel-listed refresh: ${n} server(s) re-listed (oneshot snapshot; list_changed polled on invoke; push not live)`
                     : "MCP kernel-listed refresh: no kernel-listed servers refreshed",
               });
               paint();

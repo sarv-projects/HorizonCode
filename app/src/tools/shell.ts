@@ -602,6 +602,11 @@ export const shellTool: Tool = {
       command: { type: "string", description: "Bash command line to run." },
       cwd: { type: "string", description: "Working directory, relative to the workspace (default: workspace)." },
       timeoutMs: { type: "number", description: `Timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).` },
+      stdin: {
+        type: "string",
+        description:
+          "Optional UTF-8 stdin for kernel-routed simple argv (e.g. tee); max 64 KiB. Ignored when the command is not kernel-routed.",
+      },
     },
     required: ["command"],
   },

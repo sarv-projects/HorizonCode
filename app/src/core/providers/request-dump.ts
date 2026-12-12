@@ -9,6 +9,8 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync } from "node:fs";
 import * as path from "node:path";
 import { maskSecrets } from "../compaction";
 import { nowIso } from "../../contracts";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 
 let noticed = false;
 
@@ -43,6 +45,8 @@ export async function admitRequestDumpWrite(
 export async function maybeDumpProviderRequest(provider: string, body: Record<string, unknown>): Promise<void> {
   const raw = process.env.HZ_DEBUG_REQUESTS;
   if (typeof raw !== "string" || raw.trim() === "") return;
+  // Ruling 1181: under EffectHost-on skip ambient Bun request-dump append (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return;
   const file = path.resolve(raw.trim());
   try {
     const refused = await admitRequestDumpWrite(file);
@@ -50,14 +54,17 @@ export async function maybeDumpProviderRequest(provider: string, body: Record<st
       process.stderr.write(`hzcode: HZ_DEBUG_REQUESTS refused: ${refused}\n`);
       return;
     }
-    ensureFile(file);
-    const line =
-      JSON.stringify({
-        at: nowIso(),
-        provider,
-        body: JSON.parse(maskSecrets(JSON.stringify(body))),
-      }) + "\n";
-    appendFileSync(file, line, { mode: 0o600 });
+    // P0-3/1048: Bun R170 fence when HZ_DEBUG_REQUESTS path is under workspace state.
+    withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+      ensureFile(file);
+      const line =
+        JSON.stringify({
+          at: nowIso(),
+          provider,
+          body: JSON.parse(maskSecrets(JSON.stringify(body))),
+        }) + "\n";
+      appendFileSync(file, line, { mode: 0o600 });
+    });
     if (!noticed) {
       noticed = true;
       process.stderr.write(`hzcode: provider requests logged to ${file} (HZ_DEBUG_REQUESTS)\n`);

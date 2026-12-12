@@ -52,6 +52,8 @@ import * as path from "node:path";
 import type { Provider, RunBudget, RuntimeEvent, TerminalState, Usage } from "../contracts";
 import type { PostmortemEvalCase } from "./evals";
 import type { EvalExecutor, EvalExecutorResult } from "./evals";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { metricContract } from "./metrics";
 import { createRuntime } from "./index";
 import { KernelClient } from "./kernel";
@@ -146,15 +148,24 @@ const DEFAULT_EVAL_BUDGET: RunBudget = { maxSteps: 12, maxTokens: 0, maxWallMs: 
 
 function seedWorkspace(workspace: string, files: Readonly<Record<string, string>> | undefined): void {
   if (files === undefined) return;
-  for (const [rel, content] of Object.entries(files)) {
-    const target = path.resolve(workspace, rel);
-    // Never let a seed escape the scratch workspace.
-    if (target !== workspace && !target.startsWith(workspace + path.sep)) {
-      throw new Error(`eval seed escapes the scratch workspace: ${rel}`);
-    }
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, content, "utf8");
+  // Ruling 1196: under EffectHost-on refuse ambient Bun eval seed writes (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] eval seedWorkspace refused: ambient Bun write blocked under EffectHost",
+    );
   }
+  // P0-3/1045: Bun R170 fence around eval scratch seed writes (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    for (const [rel, content] of Object.entries(files)) {
+      const target = path.resolve(workspace, rel);
+      // Never let a seed escape the scratch workspace.
+      if (target !== workspace && !target.startsWith(workspace + path.sep)) {
+        throw new Error(`eval seed escapes the scratch workspace: ${rel}`);
+      }
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, content, "utf8");
+    }
+  });
 }
 
 /** The fallback terminal when a run produced no `RunExit`: mirror `exitCodeFor`. */

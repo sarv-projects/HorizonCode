@@ -12,7 +12,9 @@
  * a trusted kernel, so it is guarded here too.
  */
 
-import { readFile } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { sha256Hex } from "../core/canon";
 import { withBunMutationDiskCriticalSection } from "../core/effect-r170-bun-mutation-fence";
@@ -811,7 +813,13 @@ async function executeAnchored(args: Record<string, unknown>, ctx: ToolContext):
 
   let before: string;
   let preimageSha256: string;
+  let expectedLeaf: { dev: Stats["dev"]; ino: Stats["ino"] };
+  let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] };
   try {
+    const leaf = await lstat(real);
+    expectedLeaf = { dev: leaf.dev, ino: leaf.ino };
+    const parent = await lstat(path.dirname(real));
+    expectedParent = { dev: parent.dev, ino: parent.ino };
     const buf = await readFile(real);
     if (isBinary(buf)) return fail(`binary file (contains a NUL byte): ${rel}`);
     before = buf.toString("utf8");
@@ -866,7 +874,8 @@ async function executeAnchored(args: Record<string, unknown>, ctx: ToolContext):
       );
     }
     checkpointNote = dirtyCheckpointPrefix(ctx, rel);
-    const outcome = await writeAtomic(real, after, ctx, real, wsBinding);
+    // Ruling 1057/1062: pass preimage-time leaf + parent pins into writeAtomic.
+    const outcome = await writeAtomic(real, after, ctx, real, wsBinding, expectedLeaf, expectedParent);
     if (isRefused(outcome)) return fail(outcome.refusal);
     if ((await readFile(real)).toString("utf8") !== after) {
       return fail(`verification failed: ${rel} does not match the intended content`);
@@ -941,7 +950,13 @@ async function executeVerifiedSelection(args: Record<string, unknown>, ctx: Tool
 
   let before: string;
   let preimageSha256: string;
+  let expectedLeaf: { dev: Stats["dev"]; ino: Stats["ino"] };
+  let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] };
   try {
+    const leaf = await lstat(real);
+    expectedLeaf = { dev: leaf.dev, ino: leaf.ino };
+    const parent = await lstat(path.dirname(real));
+    expectedParent = { dev: parent.dev, ino: parent.ino };
     const buf = await readFile(real);
     if (isBinary(buf)) return fail(`binary file (contains a NUL byte): ${rel}`);
     before = buf.toString("utf8");
@@ -979,7 +994,8 @@ async function executeVerifiedSelection(args: Record<string, unknown>, ctx: Tool
       );
     }
     checkpointNote = dirtyCheckpointPrefix(ctx, rel);
-    const outcome = await writeAtomic(real, after, ctx, real, wsBinding);
+    // Ruling 1057/1062: pass preimage-time leaf + parent pins into writeAtomic.
+    const outcome = await writeAtomic(real, after, ctx, real, wsBinding, expectedLeaf, expectedParent);
     if (isRefused(outcome)) return fail(outcome.refusal);
     if ((await readFile(real)).toString("utf8") !== after) {
       return fail(`verification failed: ${rel} does not match the intended content`);
@@ -1087,7 +1103,13 @@ export const editTool: Tool = {
 
       let before: string;
       let preimageSha256: string;
+      let expectedLeaf: { dev: Stats["dev"]; ino: Stats["ino"] };
+      let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] };
       try {
+        const leaf = await lstat(real);
+        expectedLeaf = { dev: leaf.dev, ino: leaf.ino };
+        const parent = await lstat(path.dirname(real));
+        expectedParent = { dev: parent.dev, ino: parent.ino };
         const buf = await readFile(real);
         if (isBinary(buf)) return fail(`binary file (contains a NUL byte): ${rel}`);
         before = buf.toString("utf8");
@@ -1213,7 +1235,8 @@ export const editTool: Tool = {
         // byte is written (same check, and same symlink policy, as `write` — see the
         // header of ./verified-open.ts). Not `truncate(0)` + `write`: a crash between
         // those two calls left the file at ZERO BYTES with nothing able to restore it.
-        const outcome = await writeAtomic(real, after, ctx, real, wsBinding);
+        // Ruling 1057/1062: pass preimage-time leaf + parent pins into writeAtomic.
+        const outcome = await writeAtomic(real, after, ctx, real, wsBinding, expectedLeaf, expectedParent);
         if (isRefused(outcome)) return fail(outcome.refusal);
         const verified = (await readFile(real)).toString("utf8") === after;
         if (!verified) return fail(`verification failed: ${rel} does not match the intended content`);

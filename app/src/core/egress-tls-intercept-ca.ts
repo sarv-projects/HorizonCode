@@ -10,6 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
 export type HermeticInterceptCaPaths = {
   caCertPath: string;
@@ -88,6 +89,12 @@ export function mintHermeticLeafCert(
   caKeyPath: string,
   servername: string,
 ): HermeticLeafCertMaterial {
+  // Ruling 1216: same EffectHost-on refuse as writeHermeticInterceptCaMaterial.
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] mintHermeticLeafCert refused: ambient Bun CA write blocked under EffectHost",
+    );
+  }
   const { cn, san } = validateTlsServername(servername);
   const dir = mkdtempSync(path.join(tmpdir(), "hz-leaf-"));
   const csrPath = path.join(dir, "leaf.csr");
@@ -150,8 +157,14 @@ export const EGRESS_TLS_INTERCEPT_REFUSE_BODY =
 
 /**
  * Writes a short-lived self-signed CA under `dir` for hermetic tests (openssl when present).
+ * Ruling **1216**: refuse ambient Bun CA writes under EffectHost-on (tests keep EffectHost off).
  */
 export function writeHermeticInterceptCaMaterial(dir: string): HermeticInterceptCaPaths {
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeHermeticInterceptCaMaterial refused: ambient Bun CA write blocked under EffectHost",
+    );
+  }
   const caCertPath = path.join(dir, "hz-intercept-ca.pem");
   const caKeyPath = path.join(dir, "hz-intercept-ca.key.pem");
   try {

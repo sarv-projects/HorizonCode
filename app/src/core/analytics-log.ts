@@ -10,6 +10,7 @@
 import { mkdirSync } from "node:fs";
 import * as path from "node:path";
 import { nowIso } from "../contracts";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { LOCAL_ANALYTICS_EVENTS, LOCAL_ANALYTICS_FIELDS, type LocalAnalyticsField } from "./event-catalogue";
 import { appendJsonlSync } from "./jsonl-append";
 import { workspaceStateDir } from "./paths";
@@ -158,6 +159,8 @@ export async function admitAnalyticsLogWrite(
  */
 export async function appendAnalyticsEvent(opts: AppendAnalyticsOptions): Promise<string | undefined> {
   const env = opts.env ?? process.env;
+  // Ruling 1179: under EffectHost-on skip ambient Bun analytics append (best-effort; OwnerLog route OPEN).
+  if (effectHostKernelMode(env as NodeJS.ProcessEnv) !== "off") return undefined;
   const file = resolveAnalyticsLogPath(opts.workspace, env, opts.cliPath);
   if (file === undefined) return undefined;
 

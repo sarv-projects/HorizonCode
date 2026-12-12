@@ -398,20 +398,28 @@ export function checkHumanApprovalPrincipalHonesty(d: DoctorEnv): DoctorCheck {
       "guard.human.principal",
       "Human approval principal",
       posture.detail,
-      `unset HZ_HUMAN_CRYPTO_PRINCIPAL — no verifier ships; cryptographic human identity remains OPEN; run hzcode doctor --fix guard.human.principal`,
+      `unset HZ_HUMAN_CRYPTO_PRINCIPAL or create a local Ed25519 keypair under ~/.config/horizon/keys; default-on humanSig mint enforcement remains OPEN; run hzcode doctor --fix guard.human.principal`,
     );
   }
   if (posture.strictMintGateEnabled) {
     return ok(
       "guard.human.principal",
       "Human approval principal",
-      `${posture.detail}; cryptographic human identity and kernel-internal policy-allow mint stamps remain OPEN`,
+      `${posture.detail}; policy-allow citations stamp principal:policy (1098/1099); MCP list_changed sticky generation (1100) + push-wake (1105) + resources/prompts drain (1125) + listChangedMethod (1130/1131/1134) + method-gated tools refresh (1132) + listKind resources/prompts (1135/1137/1140/1148 report); preview OwnerLog under EXTENDED (1106/1107/1147 tool-path start; 1149/1155 EffectHost-on requires OwnerLog); agent EffectHost-admit (1107; not process.spawn OwnerLog); code_mode admit under HZ_CODEMODE_EFFECT_HOST (1108) + createRuntime default when unset (1110; OwnerLog detach under EXTENDED+KernelClient 1223; EffectHost-off ambient Bun); best_of_n EffectHost-admit (1114; worktree via shell tool, not OwnerLog); shell_session close registry-only (1109) + start/write/resize/close OwnerLog under EXTENDED (1116/1118/1119/1120/1122/1124/1128/1138/1139/1142/1144/1145/1146/1149/1155; native posix_openpt (+TIOCSWINSZ+SIGWINCH on Bun start/resize; registry stamps; tool-path start/write/resize/close; EffectHost-on start requires OwnerLog) then script else piped; HZ_NO_PTY=1 forces piped); grow --apply/--dream/consolidation + hzcode share + TUI /export/.hzs + review-fork job OwnerLog under EffectHost (1157/1158/1159/1160/1163/1164/1165) + replay outPath refuse (1161) + dream library refuse (1162) + preds/spill library refuse/skip (1167/1168) + oauth refresh.gen skip (1170) + catalog cache refuse (1171) + trust-store refuse (1172) + user-config theme/notify refuse (1173) + onboarding-seen OwnerLog (1174) + saveUserEnvVar refuse (1175) + session-location OwnerLog (1176) + TUI prefs refuse (1177) + TUI draft/handoff OwnerLog (1178) + analytics skip (1179) + oauth credential-db refuse (1180) + request-dump skip (1181) + human-key create refuse (1182) + H2H/ratchet refuse (1183) + batch-job mutate refuse (1184) + session-goal/skill refuse (1185) + durable-todos skip (1186) + verification/unknown refuse (1187) + markdown transcript skip (1188) + blob/saved-allows refuse (1189) + checkpoint append refuse (1190) + SpendLedger refuse (1191) + MEMORY/auto-dream refuse (1192) + journal/codemode-kv refuse (1193) + repo-map/symbol-graph refuse (1194) + shell-bg/CDP refuse (1195) + batch-cfg/eval-seed/MCP-materialize refuse (1196) + eval-run metrics/approval refuse (1197);`,
+    );
+  }
+  if (wantsCrypto && verifier) {
+    return warn(
+      "guard.human.principal",
+      "Human approval principal",
+      `${posture.detail}; policy-allow citations stamp principal:policy (1098/1099); MCP list_changed sticky generation (1100) + push-wake (1105) + resources/prompts drain (1125) + listChangedMethod (1130/1131/1134) + method-gated tools refresh (1132) + listKind resources/prompts (1135/1137/1140/1148 report); preview OwnerLog under EXTENDED (1106/1107/1147 tool-path start; 1149/1155 EffectHost-on requires OwnerLog); agent EffectHost-admit (1107; not process.spawn OwnerLog); code_mode admit under HZ_CODEMODE_EFFECT_HOST (1108) + createRuntime default when unset (1110; OwnerLog detach under EXTENDED+KernelClient 1223; EffectHost-off ambient Bun); best_of_n EffectHost-admit (1114; worktree via shell tool, not OwnerLog); shell_session close registry-only (1109) + start/write/resize/close OwnerLog under EXTENDED (1116/1118/1119/1120/1122/1124/1128/1138/1139/1142/1144/1145/1146/1149/1155; native posix_openpt (+TIOCSWINSZ+SIGWINCH on Bun start/resize; registry stamps; tool-path start/write/resize/close; EffectHost-on start requires OwnerLog) then script else piped; HZ_NO_PTY=1 forces piped); grow --apply/--dream/consolidation + hzcode share + TUI /export/.hzs + review-fork job OwnerLog under EffectHost (1157/1158/1159/1160/1163/1164/1165) + replay outPath refuse (1161) + dream library refuse (1162) + preds/spill library refuse/skip (1167/1168) + oauth refresh.gen skip (1170) + catalog cache refuse (1171) + trust-store refuse (1172) + user-config theme/notify refuse (1173) + onboarding-seen OwnerLog (1174) + saveUserEnvVar refuse (1175) + session-location OwnerLog (1176) + TUI prefs refuse (1177) + TUI draft/handoff OwnerLog (1178) + analytics skip (1179) + oauth credential-db refuse (1180) + request-dump skip (1181) + human-key create refuse (1182) + H2H/ratchet refuse (1183) + batch-job mutate refuse (1184) + session-goal/skill refuse (1185) + durable-todos skip (1186) + verification/unknown refuse (1187) + markdown transcript skip (1188) + blob/saved-allows refuse (1189) + checkpoint append refuse (1190) + SpendLedger refuse (1191) + MEMORY/auto-dream refuse (1192) + journal/codemode-kv refuse (1193) + repo-map/symbol-graph refuse (1194) + shell-bg/CDP refuse (1195) + batch-cfg/eval-seed/MCP-materialize refuse (1196) + eval-run metrics/approval refuse (1197);`,
+      "local verifier key present (1080); product mint requires humanSig under the crypto flag (1082); runtime ensures key then defaults the flag (1083/1084/1088); set HZ_HUMAN_PRINCIPAL_STRICT=1 for attribution mint gate; run hzcode doctor --fix guard.human.principal",
     );
   }
   return warn(
     "guard.human.principal",
     "Human approval principal",
-    `${posture.detail}; cryptographic human identity remains OPEN`,
+    `${posture.detail}; cryptographic human identity default-on remains OPEN`,
     "sessionId is caller-claimed; fd-3 proves Bun parent only (ruling 352); set HZ_HUMAN_PRINCIPAL_STRICT=1 to refuse product-layer raw mint; run hzcode doctor --fix guard.human.principal",
   );
 }

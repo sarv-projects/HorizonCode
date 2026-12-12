@@ -60,9 +60,17 @@ import * as path from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import type { ProviderEvent, ProviderRequest, ToolSpec, Usage } from "../contracts";
+import { newId } from "../contracts";
 import { sha256Hex } from "./canon";
 import { sanitizeForDistill } from "./distill-sanitize";
 import type { CurateRefusal } from "./curator";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import {
+  effectHostKernelMode,
+  tryKernelWriteRoute,
+} from "./effect-kernel-mutation-route";
+import { effectHostUiCliMutationRefusal } from "./effect-host-posture";
+import { KernelClient } from "./kernel";
 import {
   closeReviewForkJobGuarded,
   openReviewForkJobGuarded,
@@ -914,7 +922,6 @@ export async function spawnDetachedReviewFork(deps: DetachedReviewForkDeps): Pro
     journalJobId: journalRef.jobId,
   };
   const jobsDir = path.join(deps.stateDir, "review-fork-jobs");
-  mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
   const jobPath = path.join(jobsDir, `${jobId}.ndjson`);
   // Under-admission (ruling 589): Guard fs.write before the worker job file.
   const { admitPredsOutWrite } = await import("./preds-writer");
@@ -941,7 +948,79 @@ export async function spawnDetachedReviewFork(deps: DetachedReviewForkDeps): Pro
     deps.onNotice?.(`review fork: job file refused: ${jobRefused}`);
     return { status: "refused", reason: "guard-refused", detail: jobRefused };
   }
-  writeFileSync(jobPath, `${JSON.stringify(job)}\n`, { mode: 0o600 });
+  const jobBody = `${JSON.stringify(job)}\n`;
+  mkdirSync(jobsDir, { recursive: true, mode: 0o700 });
+  // Ruling 1165: under EffectHost-on prefer OwnerLog fs.write for the job file;
+  // never fall through to ambient Bun writeFileSync when EffectHost is on.
+  if (effectHostKernelMode(process.env) !== "off") {
+    const rel = path.relative(deps.workspace, jobPath);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      const detail =
+        "[effect-host-kernel] review fork job refused: path outside workspace cannot ambient Bun-write under EffectHost";
+      try {
+        await closeReviewForkJobGuarded(
+          deps.stateDir,
+          journalRef,
+          { kind: "failed", reason: detail },
+          deps.now,
+          deps.stateDir,
+        );
+      } catch {
+        /* best effort */
+      }
+      try {
+        deps.spend.release(reservationId);
+      } catch {
+        /* best effort */
+      }
+      deps.onNotice?.(`review fork: job file refused: ${detail}`);
+      return { status: "refused", reason: "guard-refused", detail };
+    }
+    const writeArgs: Record<string, unknown> = { path: rel, content: jobBody };
+    const kernel = new KernelClient({ workspace: deps.workspace });
+    try {
+      await kernel.start();
+      const routed = await tryKernelWriteRoute(
+        kernel,
+        deps.workspace,
+        journalRef.jobId,
+        newId(),
+        writeArgs,
+      );
+      if (routed?.result.ok !== true) {
+        const detail =
+          effectHostUiCliMutationRefusal("write", writeArgs) ??
+          routed?.result.error ??
+          routed?.result.output ??
+          "[effect-host-kernel] review fork job refused: kernel write route unavailable; ambient Bun blocked under EffectHost";
+        try {
+          await closeReviewForkJobGuarded(
+            deps.stateDir,
+            journalRef,
+            { kind: "failed", reason: detail },
+            deps.now,
+            deps.stateDir,
+          );
+        } catch {
+          /* best effort */
+        }
+        try {
+          deps.spend.release(reservationId);
+        } catch {
+          /* best effort */
+        }
+        deps.onNotice?.(`review fork: job file refused: ${detail}`);
+        return { status: "refused", reason: "guard-refused", detail };
+      }
+    } finally {
+      await kernel.close().catch(() => undefined);
+    }
+  } else {
+    // P0-3/1041: Bun R170 fence around review-fork job file persist (EffectHost off only).
+    withEffectR170BunMutationFenceSync(deps.workspace, () => {
+      writeFileSync(jobPath, jobBody, { mode: 0o600 });
+    });
+  }
 
   try {
     const spawned = (deps.spawnWorker ?? defaultReviewForkWorkerSpawner)(job, jobPath);

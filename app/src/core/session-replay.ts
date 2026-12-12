@@ -13,6 +13,8 @@ import type { ChatMsg, Receipt } from "../contracts";
 import { reloadFromDisk } from "../tools/change-journal";
 import { listCheckpoints, type CheckpointRecord } from "./checkpoints";
 import { maskSecrets } from "./compaction";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { verifyReceiptChainSync, type ReceiptChainVerifyVerdict } from "./receipt-chain-verify";
 import { SessionStore } from "./session";
 import { receiptsPath } from "./session-kernel-reconcile";
@@ -381,9 +383,18 @@ ${checkpoints
 `;
 
   if (opts.outPath) {
+    // Ruling 1161: under EffectHost-on refuse ambient Bun outPath write (use `hzcode share` OwnerLog **1160**).
+    if (effectHostKernelMode(process.env) !== "off") {
+      throw new Error(
+        "[effect-host-kernel] exportSessionReplayHtml({ outPath }) refused: ambient Bun write blocked under EffectHost; use hzcode share",
+      );
+    }
     const resolvedOut = path.resolve(opts.outPath);
-    mkdirSync(path.dirname(resolvedOut), { recursive: true });
-    writeFileSync(resolvedOut, html, "utf8");
+    // P0-3/1042: Bun R170 fence when replay HTML lands under workspace state (EffectHost off only).
+    withEffectR170BunMutationFenceSyncForStateFile(resolvedOut, () => {
+      mkdirSync(path.dirname(resolvedOut), { recursive: true });
+      writeFileSync(resolvedOut, html, "utf8");
+    });
   }
 
   return {

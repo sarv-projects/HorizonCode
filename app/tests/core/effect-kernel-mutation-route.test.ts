@@ -145,7 +145,17 @@ describe("kernel shell argv route", () => {
   test("shell eligibility refuses compound shell strings", () => {
     expect(shellArgsEligibleForKernelRoute({ command: "true" })).toBe(true);
     expect(shellArgsEligibleForKernelRoute({ command: "echo a | wc" })).toBe(false);
-    expect(shellArgsEligibleForKernelRoute({ command: "echo a", timeoutMs: 1000 })).toBe(false);
+    // Finite timeoutMs in [1000, 600000] is OwnerLog-eligible (**997**).
+    expect(shellArgsEligibleForKernelRoute({ command: "echo a", timeoutMs: 1000 })).toBe(true);
+    expect(shellArgsEligibleForKernelRoute({ command: "echo a", timeoutMs: 999 })).toBe(false);
+    // Optional stdin for tee (**1236**); oversized refuses the kernel route.
+    expect(shellArgsEligibleForKernelRoute({ command: "tee out.txt", stdin: "hi\n" })).toBe(true);
+    expect(
+      shellArgsEligibleForKernelRoute({
+        command: "tee out.txt",
+        stdin: "x".repeat(64 * 1024 + 1),
+      }),
+    ).toBe(false);
   });
 
   test("shell via local kernel fallback", async () => {
@@ -178,6 +188,40 @@ describe("kernel shell argv route", () => {
     });
     expect(out?.result.ok).toBe(false);
     expect(out?.result.output).toContain("transport down");
+  });
+
+  test("shell route forwards capped UTF-8 stdin for tee (**1233**)", async () => {
+    let seen: Record<string, unknown> | undefined;
+    const kernel = {
+      mode: "trusted",
+      makeLease: async () => ({ leaseId: "lease-tee", expiry: "2099-01-01T00:00:00.000Z" }),
+      executeEffect: async (req: { dispatch: { kind: string; spec: Record<string, unknown> } }) => {
+        seen = req.dispatch.spec;
+        return {
+          verdict: "settled",
+          exitCode: 0,
+          stdout: "hi\n",
+          stderr: "",
+          stdoutDigest: "a".repeat(64),
+          resultDigestStable: true,
+        };
+      },
+    } as unknown as KernelClient;
+    const out = await tryKernelShellRoute(
+      kernel,
+      workspace,
+      "eff-tee-stdin",
+      { command: "tee out.txt", stdin: "hi\n" },
+      { sessionId: "s-tee", admittedByLoop: true },
+    );
+    expect(out?.result.ok).toBe(true);
+    expect(seen?.argv).toEqual(["tee", "out.txt"]);
+    expect(seen?.stdin).toBe("hi\n");
+    const over = await tryKernelShellRoute(kernel, workspace, "eff-tee-over", {
+      command: "tee out.txt",
+      stdin: "x".repeat(64 * 1024 + 1),
+    });
+    expect(over).toBeUndefined();
   });
 });
 

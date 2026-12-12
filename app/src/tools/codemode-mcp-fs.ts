@@ -15,6 +15,8 @@
 import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { ToolSpec } from "../contracts";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 
 /**
  * Strip invisible Unicode tag characters (`U+E0000–U+E007F`), bidi override/isolate
@@ -283,59 +285,69 @@ export function materializeMcpServerTree(
   const serversDir = path.join(resolvedRoot, "servers");
   assertNotSymlink(resolvedRoot);
   assertNotSymlink(serversDir);
-  mkdirSync(serversDir, { recursive: true });
 
-  const manifest: string[] = [];
-  const serverIndex: Record<string, string[]> = {};
-  const usedPaths = new Set<string>();
-
-  for (const spec of mcpSpecs) {
-    if (!spec || typeof spec.name !== "string") continue;
-    const parsed = parseMcpSpecName(spec.name);
-    if (!parsed) continue;
-
-    const safeServer = sanitizeMcpSegment(parsed.serverId, "server");
-    const baseTool = sanitizeMcpSegment(parsed.toolName, "tool");
-    let safeTool = baseTool;
-    let suffix = 2;
-    while (usedPaths.has(`${safeServer}/${safeTool}`)) {
-      safeTool = `${baseTool}_${suffix}`;
-      suffix += 1;
-    }
-    usedPaths.add(`${safeServer}/${safeTool}`);
-
-    const serverDir = path.join(serversDir, safeServer);
-    assertInside(serversDir, serverDir);
-    assertNotSymlink(serverDir);
-    mkdirSync(serverDir, { recursive: true });
-
-    const filePath = path.join(serverDir, `${safeTool}.ts`);
-    assertInside(serversDir, filePath);
-    assertNotSymlink(filePath);
-
-    const fnName = toSafeIdentifier(safeTool, "invoke");
-    writeFileSync(filePath, renderToolModule(spec, fnName), "utf8");
-
-    const relPath = `servers/${safeServer}/${safeTool}.ts`;
-    manifest.push(relPath);
-    if (!serverIndex[safeServer]) serverIndex[safeServer] = [];
-    serverIndex[safeServer]!.push(relPath);
+  // Ruling 1196: under EffectHost-on refuse ambient Bun MCP tree materialize (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] materializeMcpServerTree refused: ambient Bun write blocked under EffectHost",
+    );
   }
+  // P0-3/1038: fence the whole materialize when rootDir sits under workspace state (EffectHost off only).
+  return withEffectR170BunMutationFenceSyncForStateFile(serversDir, () => {
+    mkdirSync(serversDir, { recursive: true });
 
-  const indexPath = path.join(serversDir, "index.ts");
-  assertInside(serversDir, indexPath);
-  assertNotSymlink(indexPath);
-  const indexContent = [
-    "// Auto-generated MCP tools-as-files index for Code Mode.",
-    `export const MCP_SERVERS: Readonly<Record<string, readonly string[]>> = ${JSON.stringify(serverIndex, null, 2)};`,
-    `export const MCP_TOOL_MANIFEST: readonly string[] = ${JSON.stringify(manifest, null, 2)};`,
-    "",
-  ].join("\n");
-  writeFileSync(indexPath, indexContent, "utf8");
+    const manifest: string[] = [];
+    const serverIndex: Record<string, string[]> = {};
+    const usedPaths = new Set<string>();
 
-  return {
-    serversDir,
-    fileCount: manifest.length,
-    manifest,
-  };
+    for (const spec of mcpSpecs) {
+      if (!spec || typeof spec.name !== "string") continue;
+      const parsed = parseMcpSpecName(spec.name);
+      if (!parsed) continue;
+
+      const safeServer = sanitizeMcpSegment(parsed.serverId, "server");
+      const baseTool = sanitizeMcpSegment(parsed.toolName, "tool");
+      let safeTool = baseTool;
+      let suffix = 2;
+      while (usedPaths.has(`${safeServer}/${safeTool}`)) {
+        safeTool = `${baseTool}_${suffix}`;
+        suffix += 1;
+      }
+      usedPaths.add(`${safeServer}/${safeTool}`);
+
+      const serverDir = path.join(serversDir, safeServer);
+      assertInside(serversDir, serverDir);
+      assertNotSymlink(serverDir);
+      mkdirSync(serverDir, { recursive: true });
+
+      const filePath = path.join(serverDir, `${safeTool}.ts`);
+      assertInside(serversDir, filePath);
+      assertNotSymlink(filePath);
+
+      const fnName = toSafeIdentifier(safeTool, "invoke");
+      writeFileSync(filePath, renderToolModule(spec, fnName), "utf8");
+
+      const relPath = `servers/${safeServer}/${safeTool}.ts`;
+      manifest.push(relPath);
+      if (!serverIndex[safeServer]) serverIndex[safeServer] = [];
+      serverIndex[safeServer]!.push(relPath);
+    }
+
+    const indexPath = path.join(serversDir, "index.ts");
+    assertInside(serversDir, indexPath);
+    assertNotSymlink(indexPath);
+    const indexContent = [
+      "// Auto-generated MCP tools-as-files index for Code Mode.",
+      `export const MCP_SERVERS: Readonly<Record<string, readonly string[]>> = ${JSON.stringify(serverIndex, null, 2)};`,
+      `export const MCP_TOOL_MANIFEST: readonly string[] = ${JSON.stringify(manifest, null, 2)};`,
+      "",
+    ].join("\n");
+    writeFileSync(indexPath, indexContent, "utf8");
+
+    return {
+      serversDir,
+      fileCount: manifest.length,
+      manifest,
+    };
+  });
 }

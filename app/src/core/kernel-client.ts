@@ -5,7 +5,7 @@
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import type { Writable } from "node:stream";
@@ -34,9 +34,14 @@ import {
 } from "./effect-evidence";
 import { deleteFileInSandbox } from "./effect-host-atomic-delete";
 import { renameFileInSandbox } from "./effect-host-atomic-rename";
-import { writeBytesAtomicInSandbox } from "./effect-host-atomic-write";
+import {
+  writeBytesAtomicInSandbox,
+  type PathIdentity,
+} from "./effect-host-atomic-write";
 import { renderKernelFsEditReplacement, resolveKernelFsEditOldString } from "./effect-host-edit-repair";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
 import { applyGuardG1Wire } from "./guard-g1-wire";
+import { assertHumanCryptoSigForMint } from "./human-approval-principal-honesty";
 import { assertHumanApprovalPathAttestationForMint } from "./human-approval-principal-strict";
 import { assertSupervisorBinarySeal } from "./kernel-binary-seal";
 import { assessPostimageObservation, observePostimageDigest } from "./receipt-postimage";
@@ -394,7 +399,10 @@ export class KernelClient {
             this.stateDir,
             `hzk.launch.${process.pid}.${randomUUID()}.control`,
           );
-          writeFileSync(launchControlFile, `${controlSecret}\n`, { mode: 0o600 });
+          // P0-3/1070: Bun R170 fence around one-shot Windows launch control seal.
+          withEffectR170BunMutationFenceSyncForStateFile(launchControlFile, () => {
+            writeFileSync(launchControlFile!, `${controlSecret}\n`, { mode: 0o600 });
+          });
           this.windowsLaunchControlFile = launchControlFile;
         }
       }
@@ -1006,15 +1014,23 @@ export class KernelClient {
             payload: Buffer;
             expectedPreimageDigest?: string | null;
             opKind: "fs.write" | "fs.edit";
+            /** Read-time leaf pin for disk-backed edits (**1075** / kernel disk_edit_identity). */
+            expectedLeaf?: PathIdentity;
+            /** Plan-time parent-dir pin (**1078** / Bun expectedParent parity). */
+            expectedParent?: PathIdentity;
           };
           type BatchRename = {
             from: string;
             to: string;
             expectedPreimageDigest?: string | null;
+            /** Plan-time source leaf pin (**1076**). */
+            expectedSource?: PathIdentity;
           };
           type BatchDelete = {
             path: string;
             expectedPreimageDigest?: string;
+            /** Plan-time leaf pin (**1076**). */
+            expectedLeaf?: PathIdentity;
           };
           const planned: BatchWrite[] = [];
           const plannedRenames: BatchRename[] = [];
@@ -1110,6 +1126,7 @@ export class KernelClient {
               }
               const candidate = pathInsideSandbox(sandboxRoot, rawPath, "fs.edit");
               let content = stagedContent.get(rawPath);
+              let editLeaf: PathIdentity | undefined;
               if (content === undefined) {
                 if (!existsSync(candidate)) {
                   return Promise.reject(
@@ -1118,6 +1135,23 @@ export class KernelClient {
                     ),
                   );
                 }
+                // P0-3/1075: pin leaf at disk read so commit refuses alias swap.
+                const leafMeta = lstatSync(candidate);
+                if (leafMeta.isSymbolicLink()) {
+                  return Promise.reject(
+                    new Error(
+                      "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.edit refuses symlink (O_NOFOLLOW)",
+                    ),
+                  );
+                }
+                if (!leafMeta.isFile()) {
+                  return Promise.reject(
+                    new Error(
+                      "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.edit requires an existing file",
+                    ),
+                  );
+                }
+                editLeaf = { dev: leafMeta.dev, ino: leafMeta.ino };
                 content = readFileSync(candidate, "utf8");
               }
               const resolvedOld = resolveKernelFsEditOldString(content, oldString, process.env);
@@ -1134,6 +1168,33 @@ export class KernelClient {
                 content.slice(resolvedOld.end);
               payload = Buffer.from(updated, "utf8");
               stagedContent.set(rawPath, updated);
+              const entry: BatchWrite = {
+                path: rawPath,
+                payload,
+                opKind: "fs.edit",
+                ...(editLeaf !== undefined ? { expectedLeaf: editLeaf } : {}),
+              };
+              if ("expectedPreimageDigest" in op) {
+                entry.expectedPreimageDigest =
+                  op.expectedPreimageDigest === null
+                    ? null
+                    : typeof op.expectedPreimageDigest === "string"
+                      ? op.expectedPreimageDigest
+                      : undefined;
+                if (
+                  entry.expectedPreimageDigest !== null &&
+                  entry.expectedPreimageDigest !== undefined &&
+                  !/^[a-f0-9]{64}$/.test(entry.expectedPreimageDigest)
+                ) {
+                  return Promise.reject(
+                    new Error(
+                      "HZ_PRECONDITION_FAILED: expectedPreimageDigest must be lowercase sha256 hex (or null for new fs.write)",
+                    ),
+                  );
+                }
+              }
+              planned.push(entry);
+              continue;
             } else if (typeof op.text === "string") {
               payload = Buffer.from(op.text, "utf8");
               stagedContent.set(rawPath, op.text);
@@ -1200,12 +1261,68 @@ export class KernelClient {
                 );
               }
             }
+            // P0-3/1077: pin overwrite leaf at plan time when the path already exists
+            // (edit pins at disk-read; write overwrite needs the same plan→commit bridge).
+            if (entry.expectedLeaf === undefined && existsSync(candidate)) {
+              try {
+                const leafMeta = lstatSync(candidate);
+                if (leafMeta.isSymbolicLink()) {
+                  return Promise.reject(
+                    new Error(
+                      `HZ_PRECONDITION_FAILED: effect.execute fs.batch ${entry.opKind} refuses symlink (O_NOFOLLOW)`,
+                    ),
+                  );
+                }
+                if (leafMeta.isFile()) {
+                  entry.expectedLeaf = { dev: leafMeta.dev, ino: leafMeta.ino };
+                }
+              } catch {
+                /* commit path reports missing/race */
+              }
+            }
+            // P0-3/1078: pin parent directory at plan time for write/edit commit.
+            if (entry.expectedParent === undefined) {
+              try {
+                const parentPath = path.dirname(candidate);
+                const parentMeta = lstatSync(parentPath);
+                if (!parentMeta.isSymbolicLink() && parentMeta.isDirectory()) {
+                  entry.expectedParent = { dev: parentMeta.dev, ino: parentMeta.ino };
+                }
+              } catch {
+                /* mkdir-on-commit / missing parent handled by writer */
+              }
+            }
           }
           for (const ren of plannedRenames) {
             const fromCandidate = pathInsideSandbox(sandboxRoot, ren.from, "fs.rename");
             const toCandidate = pathInsideSandbox(sandboxRoot, ren.to, "fs.rename");
             assertNotProtectedTarget(fromCandidate);
             assertNotProtectedTarget(toCandidate);
+            // P0-3/1076: pin source leaf at plan time for commit recheck.
+            try {
+              const srcMeta = lstatSync(fromCandidate);
+              if (srcMeta.isSymbolicLink()) {
+                return Promise.reject(
+                  new Error(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.rename refuses symlink source (O_NOFOLLOW)",
+                  ),
+                );
+              }
+              if (!srcMeta.isFile()) {
+                return Promise.reject(
+                  new Error(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.rename requires an existing source file",
+                  ),
+                );
+              }
+              ren.expectedSource = { dev: srcMeta.dev, ino: srcMeta.ino };
+            } catch {
+              return Promise.reject(
+                new Error(
+                  "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.rename requires an existing source file",
+                ),
+              );
+            }
             if (typeof ren.expectedPreimageDigest === "string") {
               const primary = observePostimageDigest(fromCandidate);
               const confirm = observePostimageDigest(fromCandidate);
@@ -1220,6 +1337,31 @@ export class KernelClient {
           for (const del of plannedDeletes) {
             const delCandidate = pathInsideSandbox(sandboxRoot, del.path, "fs.delete");
             assertNotProtectedTarget(delCandidate);
+            // P0-3/1076: pin leaf at plan time for commit recheck.
+            try {
+              const delMeta = lstatSync(delCandidate);
+              if (delMeta.isSymbolicLink()) {
+                return Promise.reject(
+                  new Error(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.delete refuses symlink (O_NOFOLLOW)",
+                  ),
+                );
+              }
+              if (!delMeta.isFile()) {
+                return Promise.reject(
+                  new Error(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.delete requires an existing file",
+                  ),
+                );
+              }
+              del.expectedLeaf = { dev: delMeta.dev, ino: delMeta.ino };
+            } catch {
+              return Promise.reject(
+                new Error(
+                  "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.delete requires an existing file",
+                ),
+              );
+            }
             if (typeof del.expectedPreimageDigest === "string") {
               const primary = observePostimageDigest(delCandidate);
               const confirm = observePostimageDigest(delCandidate);
@@ -1232,6 +1374,7 @@ export class KernelClient {
             }
           }
           // Same-path edits: keep only the final staged payload per path (ruling 553).
+          // Preserve the first disk-read expectedLeaf/parent pins across collapses (**1075**/**1078**).
           const collapsed: BatchWrite[] = [];
           const lastIndexByPath = new Map<string, number>();
           for (const entry of planned) {
@@ -1240,7 +1383,13 @@ export class KernelClient {
               lastIndexByPath.set(entry.path, collapsed.length);
               collapsed.push(entry);
             } else {
-              collapsed[prev] = entry;
+              const priorLeaf = collapsed[prev]?.expectedLeaf;
+              const priorParent = collapsed[prev]?.expectedParent;
+              collapsed[prev] = {
+                ...entry,
+                ...(priorLeaf !== undefined ? { expectedLeaf: priorLeaf } : {}),
+                ...(priorParent !== undefined ? { expectedParent: priorParent } : {}),
+              };
             }
           }
           return (async () => {
@@ -1252,7 +1401,18 @@ export class KernelClient {
                 entry.opKind === "fs.edit" ? "fs.edit" : "fs.write",
               );
               assertNotProtectedTarget(candidate);
-              await writeBytesAtomicInSandbox(sandboxRoot, candidate, entry.payload);
+              const pins =
+                entry.expectedLeaf !== undefined || entry.expectedParent !== undefined
+                  ? {
+                      ...(entry.expectedLeaf !== undefined
+                        ? { expectedLeaf: entry.expectedLeaf }
+                        : {}),
+                      ...(entry.expectedParent !== undefined
+                        ? { expectedParent: entry.expectedParent }
+                        : {}),
+                    }
+                  : undefined;
+              await writeBytesAtomicInSandbox(sandboxRoot, candidate, entry.payload, pins);
               resolvedPaths.push(candidate);
             }
             for (const ren of plannedRenames) {
@@ -1260,7 +1420,14 @@ export class KernelClient {
               const toPath = pathInsideSandbox(sandboxRoot, ren.to, "fs.rename");
               assertNotProtectedTarget(fromPath);
               assertNotProtectedTarget(toPath);
-              await renameFileInSandbox(sandboxRoot, fromPath, toPath);
+              await renameFileInSandbox(
+                sandboxRoot,
+                fromPath,
+                toPath,
+                ren.expectedSource !== undefined
+                  ? { expectedSource: ren.expectedSource }
+                  : undefined,
+              );
               // Prefer observing rename destinations; drop the source write path if renamed.
               const srcIdx = resolvedPaths.indexOf(fromPath);
               if (srcIdx >= 0) resolvedPaths[srcIdx] = toPath;
@@ -1269,7 +1436,11 @@ export class KernelClient {
             for (const del of plannedDeletes) {
               const delPath = pathInsideSandbox(sandboxRoot, del.path, "fs.delete");
               assertNotProtectedTarget(delPath);
-              await deleteFileInSandbox(sandboxRoot, delPath);
+              await deleteFileInSandbox(
+                sandboxRoot,
+                delPath,
+                del.expectedLeaf !== undefined ? { expectedLeaf: del.expectedLeaf } : undefined,
+              );
               resolvedPaths.push(delPath);
             }
             const contentDigests: Array<string | null> = [];
@@ -1369,6 +1540,30 @@ export class KernelClient {
               new Error("HZ_PRECONDITION_FAILED: effect.execute fs.edit requires an existing file"),
             );
           }
+          // P0-3/1075: pin leaf at read so writeBytesAtomic refuses alias swap.
+          const leafMeta = lstatSync(candidate);
+          if (leafMeta.isSymbolicLink()) {
+            return Promise.reject(
+              new Error(
+                "HZ_PRECONDITION_FAILED: effect.execute fs.edit refuses symlink (O_NOFOLLOW)",
+              ),
+            );
+          }
+          if (!leafMeta.isFile()) {
+            return Promise.reject(
+              new Error("HZ_PRECONDITION_FAILED: effect.execute fs.edit requires an existing file"),
+            );
+          }
+          const expectedLeaf: PathIdentity = { dev: leafMeta.dev, ino: leafMeta.ino };
+          let expectedParent: PathIdentity | undefined;
+          try {
+            const parentMeta = lstatSync(path.dirname(candidate));
+            if (!parentMeta.isSymbolicLink() && parentMeta.isDirectory()) {
+              expectedParent = { dev: parentMeta.dev, ino: parentMeta.ino };
+            }
+          } catch {
+            expectedParent = undefined;
+          }
           const content = readFileSync(candidate, "utf8");
           const resolvedOld = resolveKernelFsEditOldString(content, oldString, process.env);
           if (resolvedOld.ok === false) {
@@ -1383,7 +1578,10 @@ export class KernelClient {
             renderKernelFsEditReplacement(newString, resolvedOld, content) +
             content.slice(resolvedOld.end);
           const payload = Buffer.from(updated, "utf8");
-          return writeBytesAtomicInSandbox(sandboxRoot, candidate, payload)
+          return writeBytesAtomicInSandbox(sandboxRoot, candidate, payload, {
+            expectedLeaf,
+            ...(expectedParent !== undefined ? { expectedParent } : {}),
+          })
             .then(() => {
               const primary = observePostimageDigest(candidate);
               const confirm = observePostimageDigest(candidate);
@@ -1438,7 +1636,16 @@ export class KernelClient {
           const candidate = pathInsideSandbox(sandboxRoot, rawPath, "fs.delete");
           assertNotProtectedTarget(candidate);
           const missing = (): boolean => !existsSync(candidate);
-          return deleteFileInSandbox(sandboxRoot, candidate)
+          let deletePins: { expectedLeaf: PathIdentity } | undefined;
+          try {
+            const delMeta = lstatSync(candidate);
+            if (!delMeta.isSymbolicLink() && delMeta.isFile()) {
+              deletePins = { expectedLeaf: { dev: delMeta.dev, ino: delMeta.ino } };
+            }
+          } catch {
+            /* deleteFileInSandbox reports missing */
+          }
+          return deleteFileInSandbox(sandboxRoot, candidate, deletePins)
             .then(() => {
               const observationStable = missing() && missing();
               const emptyDigest = sha256Hex("");
@@ -1489,7 +1696,16 @@ export class KernelClient {
           const toCandidate = pathInsideSandbox(sandboxRoot, rawTo, "fs.rename");
           assertNotProtectedTarget(fromCandidate);
           assertNotProtectedTarget(toCandidate);
-          return renameFileInSandbox(sandboxRoot, fromCandidate, toCandidate)
+          let renamePins: { expectedSource: PathIdentity } | undefined;
+          try {
+            const srcMeta = lstatSync(fromCandidate);
+            if (!srcMeta.isSymbolicLink() && srcMeta.isFile()) {
+              renamePins = { expectedSource: { dev: srcMeta.dev, ino: srcMeta.ino } };
+            }
+          } catch {
+            /* renameFileInSandbox reports missing */
+          }
+          return renameFileInSandbox(sandboxRoot, fromCandidate, toCandidate, renamePins)
             .then(() => {
               const primary = observePostimageDigest(toCandidate);
               const confirm = observePostimageDigest(toCandidate);
@@ -1892,6 +2108,7 @@ export class KernelClient {
     opts?: LeaseMintOpts,
   ): Promise<Lease> {
     assertHumanApprovalPathAttestationForMint(opts);
+    assertHumanCryptoSigForMint(opts, { kind, target: pattern, sessionId, ttlMs });
     return this.rpc("guard.lease", {
       kind,
       pattern,
@@ -1920,6 +2137,7 @@ export class KernelClient {
     opts?: LeaseMintOpts,
   ): Promise<Lease> {
     assertHumanApprovalPathAttestationForMint(opts);
+    assertHumanCryptoSigForMint(opts, { kind, target: pattern, sessionId, ttlMs });
     const grant = await this.rpc("guard.grant", {
       kind,
       pattern,

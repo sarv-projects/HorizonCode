@@ -18,6 +18,8 @@
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex } from "../contracts";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import type { PostmortemEvalCase } from "./evals";
 
 /** Host-owned train / held-out partition recorded with an approval. */
@@ -670,6 +672,12 @@ export interface AppendRatchetDecisionResult {
  * An identical record is an idempotent no-op; a prior `revert` may be re-decided.
  */
 export function appendRatchetDecision(logPath: string, record: RatchetDecisionRecord): AppendRatchetDecisionResult {
+  // Ruling 1183: under EffectHost-on refuse ambient Bun ratchet append (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] appendRatchetDecision refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   // Re-validate before touching disk (callers may hand us a hand-built record).
   parseRatchetDecisionRecord(JSON.stringify(record), logPath);
   const log = loadRatchetDecisions(logPath);
@@ -687,8 +695,11 @@ export function appendRatchetDecision(logPath: string, record: RatchetDecisionRe
       );
     }
   }
-  mkdirSync(path.dirname(logPath), { recursive: true });
-  appendFileSync(logPath, `${canonicalJson(record)}\n`, "utf8");
+  // P0-3/1048: Bun R170 fence when ratchet decision log is under workspace state (EffectHost off only).
+  withEffectR170BunMutationFenceSyncForStateFile(logPath, () => {
+    mkdirSync(path.dirname(logPath), { recursive: true });
+    appendFileSync(logPath, `${canonicalJson(record)}\n`, "utf8");
+  });
   return { path: logPath, appended: true };
 }
 

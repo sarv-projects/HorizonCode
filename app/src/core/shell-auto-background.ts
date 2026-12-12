@@ -12,6 +12,8 @@
  */
 
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
 export const DEFAULT_SHELL_AUTO_BACKGROUND_MS = 45_000;
 /** Rolling in-memory cap for background capture (bytes). */
@@ -99,11 +101,16 @@ export function beginBackgroundCapture(entry: {
     signalCode: undefined,
   };
   captureByPid.set(entry.pid, cap);
-  try {
-    writeFileSync(entry.logPath, entry.initialOutput, { encoding: "utf8", mode: 0o600 });
-  } catch {
-    /* spill best-effort */
-  }
+  // Ruling 1195: under EffectHost-on skip ambient Bun background spill (in-memory keep; OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return;
+  // P0-3/1042: Bun R170 fence when background spill is under workspace state (EffectHost off only).
+  withEffectR170BunMutationFenceSyncForStateFile(entry.logPath, () => {
+    try {
+      writeFileSync(entry.logPath, entry.initialOutput, { encoding: "utf8", mode: 0o600 });
+    } catch {
+      /* spill best-effort */
+    }
+  });
 }
 
 /** Append streamed stdout/stderr while a background job is live. */
@@ -114,11 +121,15 @@ export function appendBackgroundCapture(pid: number, chunk: string): void {
     const room = BACKGROUND_CAPTURE_MAX_BYTES - row.buffer.length;
     row.buffer += chunk.slice(0, room);
   }
-  try {
-    appendFileSync(row.logPath, chunk, { encoding: "utf8" });
-  } catch {
-    /* spill best-effort */
-  }
+  // Ruling 1195: under EffectHost-on skip ambient Bun background spill append.
+  if (effectHostKernelMode(process.env) !== "off") return;
+  withEffectR170BunMutationFenceSyncForStateFile(row.logPath, () => {
+    try {
+      appendFileSync(row.logPath, chunk, { encoding: "utf8" });
+    } catch {
+      /* spill best-effort */
+    }
+  });
 }
 
 /** Record the child's exit status; the row stays until test reset or process exit cleanup. */

@@ -632,9 +632,17 @@ export class McpClient implements McpToolCaller {
   }
 
   private handleNotification(method: string): void {
+    // Ruling 1125: resources/prompts list_changed are recognized (notice);
+    // tools list_changed still triggers a best-effort re-list.
     if (method === "notifications/tools/list_changed") {
-      // Best effort: one re-list so the registry's view follows the server.
       void this.refreshTools();
+      return;
+    }
+    if (
+      method === "notifications/resources/list_changed" ||
+      method === "notifications/prompts/list_changed"
+    ) {
+      this.onNotice?.(`mcp server ${this.serverId}: ${method}`);
       return;
     }
     if (method.startsWith("notifications/") && this.onNotice !== undefined) {

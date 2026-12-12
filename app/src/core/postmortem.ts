@@ -42,6 +42,7 @@ import { chmod, mkdir, readdir, readFile, rename, writeFile } from "node:fs/prom
 import * as path from "node:path";
 import type { RunExit, TerminalState } from "../contracts";
 import { digestOf, sha256Hex } from "./canon";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
 /** The directory (under the state directory) that holds the records. */
 export const POSTMORTEM_DIR = "postmortems";
@@ -308,6 +309,12 @@ function normalizeToolCalls(input: unknown): Record<string, number> {
  * fresh shortid before failing.
  */
 export async function recordPostmortem(input: RecordPostmortemInput): Promise<PostmortemRecord> {
+  // Ruling 1202: under EffectHost-on refuse ambient Bun postmortem persist (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] recordPostmortem refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const stateDir = requireNonEmpty(input?.stateDir, "stateDir");
   const sessionId = requireNonEmpty(input?.sessionId, "sessionId");
   if (!isTerminal(input?.terminal)) {

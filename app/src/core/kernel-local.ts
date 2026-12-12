@@ -21,7 +21,14 @@ import type {
   Receipt,
   ReceiptInput,
 } from "../contracts";
-import { DEFAULT_POLICY, HUMAN_APPROVAL_PRINCIPAL, hashEnvelope, newId, nowIso } from "../contracts";
+import {
+  DEFAULT_POLICY,
+  HUMAN_APPROVAL_PRINCIPAL,
+  POLICY_ALLOW_PRINCIPAL,
+  hashEnvelope,
+  newId,
+  nowIso,
+} from "../contracts";
 import { canonicalJson, sha256Hex } from "./canon";
 import {
   observeCapturedShellStreamDigest,
@@ -33,8 +40,10 @@ import { deleteFileInSandbox } from "./effect-host-atomic-delete";
 import { renameFileInSandbox } from "./effect-host-atomic-rename";
 import { writeBytesAtomicInSandbox } from "./effect-host-atomic-write";
 import { renderKernelFsEditReplacement, resolveKernelFsEditOldString } from "./effect-host-edit-repair";
+import { withEffectR170BunMutationFenceForStateFile } from "./effect-r170-bun-mutation-fence";
 import { withFileLock } from "./file-lock";
 import { applyGuardG1Wire } from "./guard-g1-wire";
+import { assertHumanCryptoSigForMint } from "./human-approval-principal-honesty";
 import { assertHumanApprovalPathAttestationForMint } from "./human-approval-principal-strict";
 import {
   BOUND_LEASE_MS,
@@ -233,13 +242,17 @@ export class LocalKernel {
    * The integrity anchor written beside every chain file: seq and hash of the
    * last record. `verify` compares the chain against it, so tail truncation
    * (deleting whole trailing records) can no longer pass silently.
+   * P0-3/1079: Bun R170 fence when the chain path maps under a workspace
+   * (parity with sync writeJsonlHeadSync **1044**; appendChain already fenced).
    */
   private async writeHead(file: string, seq: number, hash: string): Promise<void> {
-    const tmp = `${file}.head.tmp`;
-    await writeFile(tmp, canonicalJson({ hash, seq }) + "\n", "utf8");
-    await privateFile(tmp);
-    await rename(tmp, this.headPath(file));
-    await privateFile(this.headPath(file));
+    await withEffectR170BunMutationFenceForStateFile(file, async () => {
+      const tmp = `${file}.head.tmp`;
+      await writeFile(tmp, canonicalJson({ hash, seq }) + "\n", "utf8");
+      await privateFile(tmp);
+      await rename(tmp, this.headPath(file));
+      await privateFile(this.headPath(file));
+    });
   }
 
   /** The anchor of `file`, "corrupt" when present but unreadable, undefined when absent. */
@@ -711,6 +724,7 @@ export class LocalKernel {
       return wire({
         decision: "ask",
         leaseId,
+        principal: POLICY_ALLOW_PRINCIPAL,
         reason: `policy allow: ${allow.kind} @ ${allow.scope} (action ${action.kind} on ${action.target}; minted one-use lease ${leaseId})`,
       });
     }
@@ -742,6 +756,7 @@ export class LocalKernel {
       throw new Error("guard.lease.ttlMs must be a number");
     }
     assertHumanApprovalPathAttestationForMint(opts);
+    assertHumanCryptoSigForMint(opts, { kind, target: pattern, sessionId, ttlMs });
     const ttl = Math.floor(ttlMs);
     const lease: OwnedLease = {
       leaseId: newId(),
@@ -786,6 +801,7 @@ export class LocalKernel {
       throw new Error("guard.grant.ttlMs must be a number");
     }
     assertHumanApprovalPathAttestationForMint(opts);
+    assertHumanCryptoSigForMint(opts, { kind, target: pattern, sessionId, ttlMs });
     const ttl = Math.floor(ttlMs);
     const grant: OwnedLease = {
       leaseId: newId(),

@@ -34,9 +34,9 @@
  *     and the file chmod 0600 after the rename (the ./change-journal.ts store
  *     convention; docs/03 D12). A failed write is reported, never thrown: the
  *     index is best-effort, and a failed save must not fail a map call.
- *   - concurrency, named honestly: there is no cross-process lock. Two writers
- *     each rename a complete file, so a reader never sees a torn index; the
- *     last rename wins and the loser's entries are simply reparsed next call.
+ *   - concurrency, named honestly: under EffectHost-on the write takes the
+ *     workspace Bun R170 fence (**1037**); without the fence two writers each
+ *     rename a complete file (reader never sees a torn index; last rename wins).
  *     The write is internal state bookkeeping (the change-journal convention),
  *     not a tool effect.
  */
@@ -44,6 +44,8 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { workspaceStateDir } from "../core/paths";
 
 /** Bumped whenever the persisted shape changes; an older tag means a rebuild. */
@@ -303,14 +305,27 @@ export function saveRepoMapIndex(
     stats.unchanged++;
     return { ok: true, written: false, kept, pruned };
   }
+  // Ruling 1194: under EffectHost-on refuse ambient Bun repo-map cache write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    stats.failed++;
+    return {
+      ok: false,
+      written: false,
+      kept,
+      pruned,
+      reason: "[effect-host-kernel] saveRepoMapIndex refused: ambient Bun write blocked under EffectHost",
+    };
+  }
   const tmp = path.join(dir, `.${path.basename(file)}.hz-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
   try {
-    ensureCacheDir(dir);
-    writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, file);
-    setOwnerOnly(file, 0o600);
-    stats.written++;
-    return { ok: true, written: true, kept, pruned };
+    return withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+      ensureCacheDir(dir);
+      writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, file);
+      setOwnerOnly(file, 0o600);
+      stats.written++;
+      return { ok: true, written: true, kept, pruned };
+    });
   } catch (e) {
     try {
       rmSync(tmp, { force: true });

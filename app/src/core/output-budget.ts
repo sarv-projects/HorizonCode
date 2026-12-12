@@ -25,6 +25,8 @@
 import * as path from "node:path";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { blobBodyPath, displayBlobBodyPath } from "./blobs";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { blobsDir } from "./paths";
 import { artifactUriForHash } from "./artifact-uri";
 import { sha256Hex } from "./canon";
@@ -144,21 +146,28 @@ function setOwnerOnly(target: string, mode: number): void {
  * name already holds exactly these bytes.
  */
 export function writeSpillFile(spill: { file: string; contents: string }): void {
-  const dir = path.dirname(spill.file);
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-    /* the caller's own write may still succeed */
+  // Ruling 1168: under EffectHost-on skip ambient Bun spill (best-effort; never throws; OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    return;
   }
-  setOwnerOnly(dir, 0o700);
-  try {
-    writeFileSync(spill.file, spill.contents, { encoding: "utf8", flag: "wx", mode: 0o600 });
-  } catch {
-    /* exists already, or the caller's own persist attempt will report it */
-  }
-  // Always applied: covers the file just created and tightens a pre-existing
-  // loose one the caller is about to reuse.
-  setOwnerOnly(spill.file, 0o600);
+  // P0-3/1041: Bun R170 fence when spill lands under workspace state (EffectHost off only).
+  withEffectR170BunMutationFenceSyncForStateFile(spill.file, () => {
+    const dir = path.dirname(spill.file);
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      /* the caller's own write may still succeed */
+    }
+    setOwnerOnly(dir, 0o700);
+    try {
+      writeFileSync(spill.file, spill.contents, { encoding: "utf8", flag: "wx", mode: 0o600 });
+    } catch {
+      /* exists already, or the caller's own persist attempt will report it */
+    }
+    // Always applied: covers the file just created and tightens a pre-existing
+    // loose one the caller is about to reuse.
+    setOwnerOnly(spill.file, 0o600);
+  });
 }
 
 /**

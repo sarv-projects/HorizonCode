@@ -29,6 +29,8 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { withFileLockSync } from "./file-lock";
 import { chmodPrivateFile, ensurePrivateDir, workspaceStateDir } from "./paths";
 
@@ -221,13 +223,22 @@ export class SpendLedger {
   }
 
   private writeUnlocked(record: SpendLedgerRecord): void {
+    // Ruling 1191: under EffectHost-on refuse ambient Bun spend-ledger write (fail-closed; OwnerLog route OPEN).
+    if (effectHostKernelMode(process.env) !== "off") {
+      throw new Error(
+        "[effect-host-kernel] SpendLedger write refused: ambient Bun write blocked under EffectHost",
+      );
+    }
     record.updatedAt = new Date().toISOString();
     const body = JSON.stringify(record, null, 2) + "\n";
     const tmp = `${this.file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
-    writeFileSync(tmp, body, { mode: 0o600 });
-    chmodPrivateFile(tmp);
-    renameSync(tmp, this.file);
-    chmodPrivateFile(this.file);
+    // P0-3/1040: Bun R170 fence nested with the ledger file lock (EffectHost off only).
+    withEffectR170BunMutationFenceSyncForStateFile(this.file, () => {
+      writeFileSync(tmp, body, { mode: 0o600 });
+      chmodPrivateFile(tmp);
+      renameSync(tmp, this.file);
+      chmodPrivateFile(this.file);
+    });
   }
 
   /** Read/expire under the cross-process lock. */

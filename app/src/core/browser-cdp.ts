@@ -12,6 +12,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import {
   admitVerificationFsWrite,
   resolveHzVerificationPath,
@@ -202,8 +204,20 @@ export async function captureBrowserScreenshot(
           finish({ ok: false, error: refused });
           return;
         }
-        mkdirSync(path.dirname(outPath), { recursive: true });
-        writeFileSync(outPath, bytes);
+        // Ruling 1195: under EffectHost-on refuse ambient Bun CDP screenshot write (OwnerLog route OPEN).
+        if (effectHostKernelMode(process.env) !== "off") {
+          finish({
+            ok: false,
+            error:
+              "[effect-host-kernel] captureBrowserScreenshot refused: ambient Bun write blocked under EffectHost",
+          });
+          return;
+        }
+        // P0-3/1042: Bun R170 fence around CDP screenshot persist (EffectHost off only).
+        withEffectR170BunMutationFenceSync(opts.workspace, () => {
+          mkdirSync(path.dirname(outPath), { recursive: true });
+          writeFileSync(outPath, bytes);
+        });
         const sha256 = createHash("sha256").update(bytes).digest("hex");
         finish({
           ok: true,

@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 
-pub const NESTED_OBSERVE_MAX_DEPTH: usize = 4;
-pub const NESTED_OBSERVE_MAX_NODES: usize = 64;
+/// Raised under rulings **997**/**1003** (still bounded; not universal nested R172).
+pub const NESTED_OBSERVE_MAX_DEPTH: usize = 12;
+pub const NESTED_OBSERVE_MAX_NODES: usize = 256;
 
 const RESIDUAL: &str =
     "full nested R172 authenticated issuer + universal child observe remain OPEN (not R172 closure)";
@@ -471,6 +472,14 @@ mod tests {
         assert_eq!(report["ok"], false);
         assert_eq!(report["refused"], 1);
         assert_eq!(report["nodes"][0]["classification"], "missing_in_ownerlog");
+    }
+
+    #[test]
+    fn nested_observe_budget_constants_raised_under_1003() {
+        assert_eq!(NESTED_OBSERVE_MAX_DEPTH, 12);
+        assert_eq!(NESTED_OBSERVE_MAX_NODES, 256);
+        let report = verify_nested_child_observe(&[], &BTreeMap::new(), &std::env::temp_dir());
+        assert_eq!(report["maxDepth"], 12);
     }
 
     #[test]

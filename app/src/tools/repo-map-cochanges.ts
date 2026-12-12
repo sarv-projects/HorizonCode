@@ -32,6 +32,8 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex } from "../core/canon";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { spawnOwned } from "../core/owned-spawn";
 import { workspaceHooksTrusted } from "../core/trust";
 import { repoMapCacheDir } from "./repo-map-cache";
@@ -184,6 +186,8 @@ function loadCochangeCache(file: string, key: string): Map<string, number> | und
 const isUnix = process.platform !== "win32";
 
 function saveCochangeCache(file: string, key: string, bonuses: ReadonlyMap<string, number>): void {
+  // Ruling 1194: under EffectHost-on skip ambient Bun cochange cache write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return;
   const body = canonicalJson({
     version: CACHE_VERSION,
     key,
@@ -193,11 +197,13 @@ function saveCochangeCache(file: string, key: string, bonuses: ReadonlyMap<strin
   const dir = path.dirname(file);
   const tmp = path.join(dir, `.${path.basename(file)}.hz-tmp-${process.pid}-${randomBytes(6).toString("hex")}`);
   try {
-    mkdirSync(dir, { recursive: true });
-    if (isUnix) chmodSync(dir, statSync(dir).mode & 0o700);
-    writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
-    renameSync(tmp, file);
-    if (isUnix) chmodSync(file, 0o600);
+    withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+      mkdirSync(dir, { recursive: true });
+      if (isUnix) chmodSync(dir, statSync(dir).mode & 0o700);
+      writeFileSync(tmp, body, { encoding: "utf8", mode: 0o600 });
+      renameSync(tmp, file);
+      if (isUnix) chmodSync(file, 0o600);
+    });
   } catch {
     try {
       rmSync(tmp, { force: true });

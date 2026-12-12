@@ -11,8 +11,16 @@
  * No dependency on config.ts; pure parse helper for tests.
  */
 
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { newId } from "../contracts";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import {
+  effectHostKernelMode,
+  tryKernelWriteRoute,
+} from "./effect-kernel-mutation-route";
+import { effectHostUiCliMutationRefusal } from "./effect-host-posture";
+import { KernelClient } from "./kernel";
 import { workspaceStateDir } from "./paths";
 
 const isUnix = process.platform !== "win32";
@@ -73,18 +81,55 @@ export async function markOnboardingSeen(workspace: string): Promise<string | un
   if (refused !== undefined) return refused;
   const file = onboardingSeenFile(workspace);
   const dir = path.dirname(file);
-  try {
-    mkdirSync(dir, { recursive: true });
-    if (isUnix) chmodSync(dir, 0o700);
-  } catch {
-    /* best effort */
+  const body = JSON.stringify({ version: ONBOARDING_SEEN_VERSION, seen: true });
+  // Ruling 1174: under EffectHost-on prefer OwnerLog fs.write (parity with share/export).
+  if (effectHostKernelMode(process.env) !== "off") {
+    try {
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    } catch {
+      /* parent mkdir best effort */
+    }
+    const rel = path.relative(workspace, file);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      return "[effect-host-kernel] markOnboardingSeen refused: path outside workspace cannot ambient Bun-write under EffectHost";
+    }
+    const writeArgs: Record<string, unknown> = { path: rel, content: body };
+    const kernel = new KernelClient({ workspace });
+    try {
+      await kernel.start();
+      const routed = await tryKernelWriteRoute(kernel, workspace, "onboarding", newId(), writeArgs);
+      if (routed?.result.ok !== true) {
+        return (
+          effectHostUiCliMutationRefusal("write", writeArgs) ??
+          routed?.result.error ??
+          routed?.result.output ??
+          "[effect-host-kernel] markOnboardingSeen refused: kernel write route unavailable; ambient Bun blocked under EffectHost"
+        );
+      }
+    } finally {
+      await kernel.close().catch(() => undefined);
+    }
+    try {
+      if (isUnix) chmodSync(file, 0o600);
+    } catch {
+      /* best effort */
+    }
+    return undefined;
   }
-  try {
-    const body = JSON.stringify({ version: ONBOARDING_SEEN_VERSION, seen: true });
-    writeFileSync(file, body, { encoding: "utf8", mode: 0o600 });
-    if (isUnix) chmodSync(file, 0o600);
-  } catch {
-    /* best effort */
-  }
+  // P0-3/1041: Bun R170 fence around onboarding-seen persist (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    try {
+      mkdirSync(dir, { recursive: true });
+      if (isUnix) chmodSync(dir, 0o700);
+    } catch {
+      /* best effort */
+    }
+    try {
+      writeFileSync(file, body, { encoding: "utf8", mode: 0o600 });
+      if (isUnix) chmodSync(file, 0o600);
+    } catch {
+      /* best effort */
+    }
+  });
   return undefined;
 }

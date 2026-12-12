@@ -67,6 +67,8 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { withFileLockSync } from "./file-lock";
 import { chmodSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { appendJsonlSync } from "./jsonl-append";
@@ -301,12 +303,20 @@ function ensureStateDir(dir: string): void {
 }
 
 /** One whole `record\n` append; owner-only mode applied after it. */
-function appendRecordToDisk(file: string, record: unknown): void {
+function appendRecordToDisk(workspace: string, file: string, record: unknown): void {
+  // Ruling 1190: under EffectHost-on refuse ambient Bun checkpoint append (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] checkpoint append refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   ensureStateDir(path.dirname(file));
-  // Cross-process: serialized against another process's append (file-lock.ts).
-  withFileLockSync(`${file}.lock`, () => {
-    appendJsonlSync(file, JSON.stringify(record) + "\n");
-    setOwnerOnly(file, 0o600);
+  // Outer Bun R170 fence (**1004**; EffectHost off only) + per-file lock.
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    withFileLockSync(`${file}.lock`, () => {
+      appendJsonlSync(file, JSON.stringify(record) + "\n");
+      setOwnerOnly(file, 0o600);
+    });
   });
 }
 
@@ -456,13 +466,15 @@ export function recordCheckpoint(
 
   const state = stateFor(workspace);
   const line = persistedRecord(record);
-  const persist = () => appendRecordToDisk(state.file, line);
+  const persist = () => appendRecordToDisk(workspace, state.file, line);
   try {
     persist();
   } catch (err) {
+    if (err instanceof Error && err.message.includes("bun-mutation-r170 fence")) throw err;
     try {
       persist();
-    } catch {
+    } catch (err2) {
+      if (err2 instanceof Error && err2.message.includes("bun-mutation-r170 fence")) throw err2;
       state.pending.push(record);
       opts.onAppendFailure?.(`checkpoint not persisted to disk (${msg(err)}); kept for this process only`);
     }

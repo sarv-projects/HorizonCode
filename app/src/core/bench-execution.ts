@@ -11,6 +11,8 @@
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import {
   appendBatchJobRows,
   executeBatchJob,
@@ -138,10 +140,20 @@ function mergeArmRows(file: string, arms: readonly BenchmarkArmSpec[]): BatchJob
   }
 
   if (fresh.length > 0) {
-    const dir = path.dirname(file);
-    mkdirSync(dir, { recursive: true });
-    if (!existsSync(file)) writeFileSync(file, "", "utf8");
-    appendBatchJobRows(file, fresh);
+    // Ruling 1198: refuse before ambient mkdir/empty-file create under EffectHost-on
+    // (appendBatchJobRows already refuses — **1184** — but mkdir/writeFile ran first).
+    if (effectHostKernelMode(process.env) !== "off") {
+      throw new Error(
+        "[effect-host-kernel] mergeArmRows refused: ambient Bun write blocked under EffectHost",
+      );
+    }
+    // P0-3/1045: Bun R170 fence when bench job file is under workspace state (EffectHost off only).
+    withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+      const dir = path.dirname(file);
+      mkdirSync(dir, { recursive: true });
+      if (!existsSync(file)) writeFileSync(file, "", "utf8");
+      appendBatchJobRows(file, fresh);
+    });
   }
   return [...byId.values()];
 }

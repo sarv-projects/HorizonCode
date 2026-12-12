@@ -28,6 +28,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
 export interface HumanKeyPair {
   /** SPKI DER, hex. */
@@ -123,51 +125,68 @@ function atomicPlaceKeyFile(tmpPath: string, destPath: string): boolean {
 /** Load the local pair, creating it once with 0700 dir / 0600 files. */
 export function loadOrCreateHumanKeyPair(home: string = homedir()): HumanKeyPair {
   const resolvedHome = path.resolve(home);
-  const configDir = path.join(resolvedHome, ".config");
-  const horizonDir = path.join(configDir, "horizon");
   const paths = humanKeyPaths(resolvedHome);
-  for (const p of [resolvedHome, configDir, horizonDir, paths.dir, paths.privateKey, paths.publicKey]) {
-    assertNotSymlinkPath(p);
+  // Ruling 1182: under EffectHost-on allow load of existing keys; refuse ambient create/write.
+  if (
+    effectHostKernelMode(process.env) !== "off" &&
+    !(existsSync(paths.privateKey) && existsSync(paths.publicKey))
+  ) {
+    throw new Error(
+      "[effect-host-kernel] loadOrCreateHumanKeyPair refused: ambient Bun key create blocked under EffectHost",
+    );
   }
-  mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
-  for (const p of [configDir, horizonDir, paths.dir, paths.privateKey, paths.publicKey]) {
-    assertNotSymlinkPath(p);
-  }
-  if (existsSync(paths.privateKey) && existsSync(paths.publicKey)) {
+  // P0-3/1042: Bun R170 fence keyed on home around human key load/create (create EffectHost off only).
+  return withEffectR170BunMutationFenceSync(resolvedHome, () => {
+    const configDir = path.join(resolvedHome, ".config");
+    const horizonDir = path.join(configDir, "horizon");
+    for (const p of [resolvedHome, configDir, horizonDir, paths.dir, paths.privateKey, paths.publicKey]) {
+      assertNotSymlinkPath(p);
+    }
+    mkdirSync(paths.dir, { recursive: true, mode: 0o700 });
+    for (const p of [configDir, horizonDir, paths.dir, paths.privateKey, paths.publicKey]) {
+      assertNotSymlinkPath(p);
+    }
+    if (existsSync(paths.privateKey) && existsSync(paths.publicKey)) {
+      const privateKeyHex = readFileSync(paths.privateKey, "utf8").trim();
+      const publicKeyHex = readFileSync(paths.publicKey, "utf8").trim();
+      fromHex(privateKeyHex);
+      fromHex(publicKeyHex);
+      return { privateKeyHex, publicKeyHex };
+    }
+    if (effectHostKernelMode(process.env) !== "off") {
+      throw new Error(
+        "[effect-host-kernel] loadOrCreateHumanKeyPair refused: ambient Bun key create blocked under EffectHost",
+      );
+    }
+    const pair = generateHumanKeyPair();
+    const suffix = `${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
+    const privTmp = path.join(paths.dir, `.human-approval.key.${suffix}`);
+    const pubTmp = path.join(paths.dir, `.human-approval.pub.${suffix}`);
+    try {
+      writeFileSync(privTmp, `${pair.privateKeyHex}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      writeFileSync(pubTmp, `${pair.publicKeyHex}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      const wonPrivate = atomicPlaceKeyFile(privTmp, paths.privateKey);
+      if (wonPrivate) {
+        // Only the process that created the private key atomically publishes the matching public key.
+        renameSync(pubTmp, paths.publicKey);
+      } else if (!existsSync(paths.publicKey)) {
+        atomicPlaceKeyFile(pubTmp, paths.publicKey);
+      }
+    } finally {
+      for (const tmp of [privTmp, pubTmp]) {
+        try {
+          if (existsSync(tmp)) unlinkSync(tmp);
+        } catch {
+          /* best-effort cleanup */
+        }
+      }
+    }
     const privateKeyHex = readFileSync(paths.privateKey, "utf8").trim();
     const publicKeyHex = readFileSync(paths.publicKey, "utf8").trim();
     fromHex(privateKeyHex);
     fromHex(publicKeyHex);
     return { privateKeyHex, publicKeyHex };
-  }
-  const pair = generateHumanKeyPair();
-  const suffix = `${process.pid}.${randomBytes(8).toString("hex")}.tmp`;
-  const privTmp = path.join(paths.dir, `.human-approval.key.${suffix}`);
-  const pubTmp = path.join(paths.dir, `.human-approval.pub.${suffix}`);
-  try {
-    writeFileSync(privTmp, `${pair.privateKeyHex}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    writeFileSync(pubTmp, `${pair.publicKeyHex}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    const wonPrivate = atomicPlaceKeyFile(privTmp, paths.privateKey);
-    if (wonPrivate) {
-      // Only the process that created the private key atomically publishes the matching public key.
-      renameSync(pubTmp, paths.publicKey);
-    } else if (!existsSync(paths.publicKey)) {
-      atomicPlaceKeyFile(pubTmp, paths.publicKey);
-    }
-  } finally {
-    for (const tmp of [privTmp, pubTmp]) {
-      try {
-        if (existsSync(tmp)) unlinkSync(tmp);
-      } catch {
-        /* best-effort cleanup */
-      }
-    }
-  }
-  const privateKeyHex = readFileSync(paths.privateKey, "utf8").trim();
-  const publicKeyHex = readFileSync(paths.publicKey, "utf8").trim();
-  fromHex(privateKeyHex);
-  fromHex(publicKeyHex);
-  return { privateKeyHex, publicKeyHex };
+  });
 }
 
 export interface HumanApprovalPayloadInput {

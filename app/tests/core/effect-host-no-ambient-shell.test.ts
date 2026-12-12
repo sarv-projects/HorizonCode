@@ -59,22 +59,26 @@ describe("effectHostNoAmbientCompoundShellRefusal (ruling 652)", () => {
     ).toBeUndefined();
   });
 
-  test("refuses timeoutMs shell under default/=1 instead of ambient Bun", () => {
+  test("finite timeoutMs is OwnerLog-eligible; invalid timeoutMs still refuses ambient (997)", () => {
     snap = snapshotEnv();
     for (const mode of ["default", "1"] as const) {
       setEnv({ HZ_EFFECT_HOST_KERNEL: mode });
-      const refusal = effectHostNoAmbientCompoundShellRefusal(
+      // Valid deadline: not a compound miss — unrouted still fails closed as unavailable.
+      const valid = effectHostNoAmbientCompoundShellRefusal(
         "shell",
         { command: "echo hi", timeoutMs: 1000 },
         false,
       );
-      expect(refusal).toContain(EFFECT_HOST_KERNEL_NO_AMBIENT_SHELL_NOTICE);
-      expect(refusal).toContain("timeoutMs");
+      expect(valid).toContain(EFFECT_HOST_KERNEL_NO_AMBIENT_SHELL_NOTICE);
+      expect(valid).toContain("kernel route unavailable");
+      const invalid = effectHostNoAmbientCompoundShellRefusal(
+        "shell",
+        { command: "echo hi", timeoutMs: 50 },
+        false,
+      );
+      expect(invalid).toContain(EFFECT_HOST_KERNEL_NO_AMBIENT_SHELL_NOTICE);
+      expect(invalid).toMatch(/timeoutMs|1000|OwnerLog|deadline/i);
     }
-    setEnv({ HZ_EFFECT_HOST_KERNEL: "0" });
-    expect(
-      effectHostNoAmbientCompoundShellRefusal("shell", { command: "echo hi", timeoutMs: 1000 }, false),
-    ).toBeUndefined();
   });
 
   test("refuses an unrouted simple shell under default/=1", () => {

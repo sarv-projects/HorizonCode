@@ -12,7 +12,14 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, chmodSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { ChatMsg, ContextUsage, GuardAction, RunExit, Runtime } from "../contracts";
+import { newId } from "../contracts";
 import { modelsForProvider } from "../core/catalog/list-models";
+import { withEffectR170BunMutationFenceSync } from "../core/effect-r170-bun-mutation-fence";
+import {
+  effectHostKernelMode,
+  tryKernelWriteRoute,
+} from "../core/effect-kernel-mutation-route";
+import { effectHostUiCliMutationRefusal } from "../core/effect-host-posture";
 import { formatModelsNotice, isModelsRefreshCommand, runModelsSlashRefresh } from "./models-slash";
 import { formatDidYouMean, suggestModelIds } from "../core/catalog/model-suggest";
 import { BUILTIN_COMMANDS, loadCommands, resolveCommandForMessage } from "../core/commands";
@@ -359,18 +366,21 @@ export async function rememberHistory(
   const refused = await admitHistoryWrite(file, workspace);
   if (refused !== undefined) return refused;
   try {
-    appendFileSync(file, text.replace(/\s+/g, " ") + "\n");
-    // Applied after the append: covers a fresh file and tightens a loose one.
-    setHistoryOwnerOnly(file);
-    if (statSync(file).size > 512 * 1024) {
-      const kept = readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => line.trim() !== "")
-        .slice(-HISTORY_LIMIT)
-        .join("\n");
-      writeFileSync(file, kept + "\n");
+    // P0-3/1047: Bun R170 fence around readline history persist.
+    withEffectR170BunMutationFenceSync(workspace, () => {
+      appendFileSync(file, text.replace(/\s+/g, " ") + "\n");
+      // Applied after the append: covers a fresh file and tightens a loose one.
       setHistoryOwnerOnly(file);
-    }
+      if (statSync(file).size > 512 * 1024) {
+        const kept = readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => line.trim() !== "")
+          .slice(-HISTORY_LIMIT)
+          .join("\n");
+        writeFileSync(file, kept + "\n");
+        setHistoryOwnerOnly(file);
+      }
+    });
   } catch {
     /* history is a convenience, never a reason to fail */
   }
@@ -1169,18 +1179,59 @@ export async function runConvoCommand(
         };
         const dir = path.join(stateRoot(workspace), "exports");
         const file = path.join(dir, `${runtime.sessionId.replace(/[^A-Za-z0-9._-]/g, "_")}.${format}`);
+        const content = maskSecrets(
+          format === "json" ? renderExportJson(h, meta) : renderExportHtml(h, meta),
+        );
         // Under-admission (ruling 572): Guard fs.write before json/html export write.
         const action: GuardAction = { kind: "fs.write", target: file };
         const kernel = new KernelClient({ workspace });
-        let decision;
         try {
           await kernel.start();
-          decision = await kernel.checkGuard(action, scopeFor(action, workspace));
-        } catch (err) {
-          renderer.notice(
-            `export refused: the guard could not decide (${err instanceof Error ? err.message : String(err)})`,
-          );
-          return true;
+          let decision;
+          try {
+            decision = await kernel.checkGuard(action, scopeFor(action, workspace));
+          } catch (err) {
+            renderer.notice(
+              `export refused: the guard could not decide (${err instanceof Error ? err.message : String(err)})`,
+            );
+            return true;
+          }
+          if (!guardEffectivelyAllows(decision)) {
+            const why =
+              decision.decision === "ask"
+                ? "unattended export never self-approves; allow the path in policy"
+                : `denied by policy: ${decision.reason !== undefined && decision.reason !== "" ? decision.reason : "no reason given"}`;
+            renderer.notice(`export refused: ${why}`);
+            return true;
+          }
+          mkdirSync(dir, { recursive: true });
+          // Ruling 1163: under EffectHost-on prefer OwnerLog fs.write (parity with hzcode share **1160**);
+          // never fall through to ambient Bun writeFileSync when EffectHost is on.
+          if (effectHostKernelMode(process.env) !== "off") {
+            const rel = path.relative(workspace, file) || file;
+            const writeArgs: Record<string, unknown> = { path: rel, content };
+            const routed = await tryKernelWriteRoute(
+              kernel,
+              workspace,
+              runtime.sessionId,
+              newId(),
+              writeArgs,
+            );
+            if (routed?.result.ok !== true) {
+              const reason =
+                effectHostUiCliMutationRefusal("write", writeArgs) ??
+                routed?.result.error ??
+                routed?.result.output ??
+                "[effect-host-kernel] /export refused: kernel write route unavailable; ambient Bun blocked under EffectHost";
+              renderer.notice(`export refused: ${reason}`);
+              return true;
+            }
+          } else {
+            // P0-3/1047: Bun R170 fence around /export persist (EffectHost off only).
+            withEffectR170BunMutationFenceSync(workspace, () => {
+              writeFileSync(file, content, { mode: 0o600 });
+            });
+          }
         } finally {
           try {
             await kernel.close();
@@ -1188,17 +1239,6 @@ export async function runConvoCommand(
             /* ignore */
           }
         }
-        if (!guardEffectivelyAllows(decision)) {
-          const why =
-            decision.decision === "ask"
-              ? "unattended export never self-approves; allow the path in policy"
-              : `denied by policy: ${decision.reason !== undefined && decision.reason !== "" ? decision.reason : "no reason given"}`;
-          renderer.notice(`export refused: ${why}`);
-          return true;
-        }
-        mkdirSync(dir, { recursive: true });
-        // The export leaves the guarded state tree as a shareable file: mask secret-like values.
-        writeFileSync(file, maskSecrets(format === "json" ? renderExportJson(h, meta) : renderExportHtml(h, meta)), { mode: 0o600 });
         renderer.notice(`exported ${h.length} message(s) to ${shortenPath(file)} (${chainLine(chain)})`);
         // H-7 (ruling 574): force-evaluate contracts; human notice unchanged.
         void convoExportPublication({ messageCount: h.length, format });
@@ -2207,7 +2247,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
             const n = await refresh(target);
             renderer.notice(
               n > 0
-                ? `MCP kernel-listed refresh: ${n} server(s) re-listed (oneshot snapshot; list_changed not live)`
+                ? `MCP kernel-listed refresh: ${n} server(s) re-listed (oneshot snapshot; list_changed polled on invoke; push not live)`
                 : "MCP kernel-listed refresh: no kernel-listed servers refreshed",
             );
           }

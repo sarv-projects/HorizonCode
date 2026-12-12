@@ -7,6 +7,8 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import * as path from "node:path";
 import { canonicalJson } from "./canon";
 import { DURABLE_TODOS, handoffDbPath, resolveHandoffBranch, withHandoffDb } from "./memory/handoff";
@@ -93,14 +95,18 @@ export function readLastDurableBranch(workspace: string): string | undefined {
 }
 
 function persistLastDurableBranch(workspace: string, branch: string): void {
+  // Ruling 1186: under EffectHost-on skip ambient Bun branch-track write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return;
   const b = branch.trim();
   if (b === "") return;
-  const dir = stateRoot(workspace);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const fp = branchTrackPath(workspace);
-  const tmp = `${fp}.tmp.${process.pid}`;
-  writeFileSync(tmp, canonicalJson({ version: 1, lastBranch: b } satisfies DurableBranchTrackFile) + "\n", { mode: 0o600 });
-  renameSync(tmp, fp);
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    const dir = stateRoot(workspace);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const fp = branchTrackPath(workspace);
+    const tmp = `${fp}.tmp.${process.pid}`;
+    writeFileSync(tmp, canonicalJson({ version: 1, lastBranch: b } satisfies DurableBranchTrackFile) + "\n", { mode: 0o600 });
+    renameSync(tmp, fp);
+  });
 }
 
 /** Under-admission (ruling 599): Guard before durable-todo-branch.json persist. */
@@ -245,14 +251,18 @@ function saveBranchTodosSqlite(workspace: string, branch: string, rows: DurableT
 
 /** Test-only: write legacy JSON (not used at runtime when durable store is on). */
 export function saveBranchTodosLegacyJson(workspace: string, branch: string, rows: DurableTodoRow[]): void {
-  const dir = stateRoot(workspace);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const fp = legacyJsonPath(workspace);
-  const data: DurableTodoFile = parseLegacyFile(workspace);
-  data.branches[branch] = normalizeRows(rows);
-  const tmp = `${fp}.tmp.${process.pid}`;
-  writeFileSync(tmp, canonicalJson(data) + "\n", { mode: 0o600 });
-  renameSync(tmp, fp);
+  // Ruling 1186: under EffectHost-on skip ambient Bun legacy durable-todo write.
+  if (effectHostKernelMode(process.env) !== "off") return;
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    const dir = stateRoot(workspace);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const fp = legacyJsonPath(workspace);
+    const data: DurableTodoFile = parseLegacyFile(workspace);
+    data.branches[branch] = normalizeRows(rows);
+    const tmp = `${fp}.tmp.${process.pid}`;
+    writeFileSync(tmp, canonicalJson(data) + "\n", { mode: 0o600 });
+    renameSync(tmp, fp);
+  });
 }
 
 export function branchKeyForWorkspace(workspace: string, override?: string): string {
@@ -267,6 +277,8 @@ export function loadBranchTodos(workspace: string, branch?: string): DurableTodo
 
 export function saveBranchTodos(workspace: string, branch: string, rows: DurableTodoRow[]): void {
   if (!durableTodosEnabled()) return;
+  // Ruling 1186: under EffectHost-on skip ambient Bun durable-todo mutate (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return;
   saveBranchTodosSqlite(workspace, branch, rows);
   persistLastDurableBranch(workspace, branch);
 }

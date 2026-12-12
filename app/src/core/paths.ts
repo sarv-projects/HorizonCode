@@ -44,6 +44,11 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
+import {
+  withEffectR170BunMutationFenceSync,
+  withEffectR170BunMutationFenceSyncForStateFile,
+} from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
 /** The shipped workspace state dir: honoured in place wherever it exists. */
 export const LEGACY_WORKSPACE_DIR = ".hzcode";
@@ -277,18 +282,24 @@ export function ensureWorkspaceStateDir(workspace: string): string {
  * it); the state path initializers call it before their first write.
  */
 export function ensureHarnessGitignore(workspace: string): string {
-  const dir = path.join(path.resolve(workspace), CANONICAL_WORKSPACE_DIR);
+  const resolved = path.resolve(workspace);
+  const dir = path.join(resolved, CANONICAL_WORKSPACE_DIR);
   const file = path.join(dir, ".gitignore");
+  // Ruling 1204: under EffectHost-on skip ambient Bun harness .gitignore persist.
+  if (effectHostKernelMode(process.env) !== "off") return file;
   try {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: STATE_DIR_MODE });
-    let current: string | undefined;
-    try {
-      current = readFileSync(file, "utf8");
-    } catch {
-      /* absent or unreadable: (re)write below */
-    }
-    if (current !== "*\n") writeFileSync(file, "*\n", { mode: STATE_FILE_MODE });
-    chmodPrivateFile(file);
+    // P0-3/1069: Bun R170 fence around harness `.hz/.gitignore` persist (EffectHost off only).
+    withEffectR170BunMutationFenceSync(resolved, () => {
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: STATE_DIR_MODE });
+      let current: string | undefined;
+      try {
+        current = readFileSync(file, "utf8");
+      } catch {
+        /* absent or unreadable: (re)write below */
+      }
+      if (current !== "*\n") writeFileSync(file, "*\n", { mode: STATE_FILE_MODE });
+      chmodPrivateFile(file);
+    });
   } catch {
     /* best effort: a read-only config dir must not take the runtime down */
   }
@@ -319,15 +330,20 @@ export function existingWorkspaceStateFile(workspace: string, name: string): str
 
 function migrateLegacyFile(legacy: string, target: string): void {
   if (existsSync(target) || !existsSync(legacy)) return;
+  // Ruling 1204: under EffectHost-on skip ambient Bun legacy→canonical state copy.
+  if (effectHostKernelMode(process.env) !== "off") return;
   try {
-    ensurePrivateDir(path.dirname(target));
-    copyFileSync(legacy, target);
-    chmodPrivateFile(target);
-    for (const suffix of ["-wal", "-shm"]) {
-      if (!existsSync(`${legacy}${suffix}`)) continue;
-      copyFileSync(`${legacy}${suffix}`, `${target}${suffix}`);
-      chmodPrivateFile(`${target}${suffix}`);
-    }
+    // P0-3/1072: Bun R170 fence around legacy→canonical state-file copy (EffectHost off only).
+    withEffectR170BunMutationFenceSyncForStateFile(target, () => {
+      ensurePrivateDir(path.dirname(target));
+      copyFileSync(legacy, target);
+      chmodPrivateFile(target);
+      for (const suffix of ["-wal", "-shm"]) {
+        if (!existsSync(`${legacy}${suffix}`)) continue;
+        copyFileSync(`${legacy}${suffix}`, `${target}${suffix}`);
+        chmodPrivateFile(`${target}${suffix}`);
+      }
+    });
   } catch {
     /* best effort: an unreadable legacy file leaves the caller on a fresh state file */
   }

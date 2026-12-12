@@ -103,6 +103,191 @@ pub fn verify_fd_contained_in_sandbox(
     recheck_path_in_sandbox(sandbox_root, opened_path, expected_resolved).map(|_| ())
 }
 
+/// `(device, inode)` of a regular (non-symlink) leaf — used to detect alias swaps
+/// between read and commit (P0-3 / ruling **999**).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PathIdentity {
+    pub device: u64,
+    pub inode: u64,
+}
+
+/// Refuse symlink leaves; return stable identity for a later recheck.
+pub fn path_identity_nofollow(path: &Path) -> Result<PathIdentity, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: mutation path lstat failed: {e}")
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: mutation path refuses symlink (O_NOFOLLOW)".to_string(),
+        );
+    }
+    if !meta.is_file() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: mutation path requires an existing regular file".to_string(),
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(PathIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(PathIdentity {
+            device: 0,
+            inode: meta.len(),
+        })
+    }
+}
+
+pub fn assert_path_identity_unchanged(path: &Path, expected: PathIdentity) -> Result<(), String> {
+    let now = path_identity_nofollow(path)?;
+    if now != expected {
+        return Err(
+            "HZ_PRECONDITION_FAILED: mutation path identity changed (alias swap between read and write)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// `(device, inode)` of a non-symlink directory — used to pin rename destination
+/// parents against intermediate-directory swaps (P0-3 / ruling **1008**).
+pub fn dir_identity_nofollow(path: &Path) -> Result<PathIdentity, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: mutation directory lstat failed: {e}")
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: mutation directory refuses symlink (O_NOFOLLOW)".to_string(),
+        );
+    }
+    if !meta.is_dir() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: mutation directory requires an existing directory".to_string(),
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(PathIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(PathIdentity {
+            device: 0,
+            inode: meta.len(),
+        })
+    }
+}
+
+pub fn assert_dir_identity_unchanged(path: &Path, expected: PathIdentity) -> Result<(), String> {
+    let now = dir_identity_nofollow(path)?;
+    if now != expected {
+        return Err(
+            "HZ_PRECONDITION_FAILED: mutation directory identity changed (alias swap between pin and rename)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Pin rename destination parent (always) and destination leaf when it already
+/// exists as a regular file; refuse a destination symlink.
+pub fn pin_rename_destination_endpoints(
+    to_resolved: &Path,
+) -> Result<(PathIdentity, Option<PathIdentity>), String> {
+    let parent = to_resolved.parent().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: fs.rename destination has no parent directory".to_string()
+    })?;
+    let parent_identity = dir_identity_nofollow(parent)?;
+    let dest_leaf = match fs::symlink_metadata(to_resolved) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(
+                "HZ_PRECONDITION_FAILED: fs.rename destination refuses symlink (O_NOFOLLOW)"
+                    .to_string(),
+            );
+        }
+        Ok(meta) if meta.is_file() => Some(path_identity_nofollow(to_resolved)?),
+        Ok(_) => {
+            return Err(
+                "HZ_PRECONDITION_FAILED: fs.rename destination must be absent or a regular file"
+                    .to_string(),
+            );
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: fs.rename destination lstat failed: {e}"
+            ));
+        }
+    };
+    Ok((parent_identity, dest_leaf))
+}
+
+pub fn assert_rename_destination_endpoints_unchanged(
+    to_resolved: &Path,
+    parent_identity: PathIdentity,
+    dest_leaf: Option<PathIdentity>,
+) -> Result<(), String> {
+    let parent = to_resolved.parent().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: fs.rename destination has no parent directory".to_string()
+    })?;
+    assert_dir_identity_unchanged(parent, parent_identity)?;
+    if let Some(expected) = dest_leaf {
+        assert_path_identity_unchanged(to_resolved, expected)?;
+    } else if to_resolved.exists() {
+        // Absent-at-pin → present-before-commit is an alias race.
+        return Err(
+            "HZ_PRECONDITION_FAILED: fs.rename destination appeared between pin and commit"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Read UTF-8 file bytes without following a final-component symlink.
+/// Closes the P0-3 alias window where `fs.edit` previously used `read_to_string`
+/// (which follows leaf symlinks) before the atomic write. Also returns the
+/// leaf `(dev,ino)` so the caller can recheck before commit (**999**).
+pub fn read_utf8_file_nofollow_in_sandbox(
+    sandbox_root: &Path,
+    resolved: &Path,
+) -> Result<(String, PathIdentity), String> {
+    recheck_path_in_sandbox(sandbox_root, resolved, Some(resolved))?;
+    let identity = path_identity_nofollow(resolved)?;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+        let mut file = opts.open(resolved).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: O_NOFOLLOW open failed: {e}")
+        })?;
+        verify_fd_contained_in_sandbox(&file, sandbox_root, resolved, Some(resolved))?;
+        let mut buf = String::new();
+        file.read_to_string(&mut buf).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: O_NOFOLLOW read failed: {e}")
+        })?;
+        Ok((buf, identity))
+    }
+    #[cfg(not(unix))]
+    {
+        let buf = fs::read_to_string(resolved).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: mutation path read failed: {e}")
+        })?;
+        Ok((buf, identity))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,6 +301,77 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn path_identity_detects_inode_swap() {
+        let sandbox = fresh_sandbox("ino");
+        let path = sandbox.join("t.txt");
+        let other = sandbox.join("other.txt");
+        fs::write(&path, b"v1").unwrap();
+        fs::write(&other, b"v2").unwrap();
+        let id = path_identity_nofollow(&path).unwrap();
+        let other_id = path_identity_nofollow(&other).unwrap();
+        assert_ne!(id, other_id, "fixture files must be distinct inodes");
+        assert_path_identity_unchanged(&path, id).unwrap();
+        // Rename replaces the leaf with a different inode (unlink+create can
+        // reuse inodes on tmpfs, so rename is the reliable swap).
+        fs::rename(&other, &path).unwrap();
+        let err = assert_path_identity_unchanged(&path, id).unwrap_err();
+        assert!(err.contains("identity changed"), "{err}");
+        let link = sandbox.join("link.txt");
+        symlink(&path, &link).unwrap();
+        assert!(path_identity_nofollow(&link).unwrap_err().contains("symlink"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn dir_identity_detects_parent_swap() {
+        let sandbox = fresh_sandbox("dir-ino");
+        let parent = sandbox.join("dest");
+        let other = sandbox.join("other");
+        fs::create_dir_all(&parent).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let id = dir_identity_nofollow(&parent).unwrap();
+        let other_id = dir_identity_nofollow(&other).unwrap();
+        assert_ne!(id, other_id, "fixture dirs must be distinct inodes");
+        assert_dir_identity_unchanged(&parent, id).unwrap();
+        // Replace the parent directory with a different inode (rename aside + rename in).
+        fs::rename(&parent, sandbox.join("old-parent")).unwrap();
+        fs::rename(&other, &parent).unwrap();
+        let err = assert_dir_identity_unchanged(&parent, id).unwrap_err();
+        assert!(err.contains("identity changed"), "{err}");
+        let link = sandbox.join("link-dir");
+        symlink(&parent, &link).unwrap();
+        assert!(dir_identity_nofollow(&link).unwrap_err().contains("symlink"));
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pin_rename_destination_refuses_symlink_leaf() {
+        let sandbox = fresh_sandbox("rename-dst");
+        let dest_dir = sandbox.join("d");
+        fs::create_dir_all(&dest_dir).unwrap();
+        let real = dest_dir.join("real.txt");
+        fs::write(&real, b"x").unwrap();
+        let link = dest_dir.join("link.txt");
+        symlink(&real, &link).unwrap();
+        let err = pin_rename_destination_endpoints(&link).unwrap_err();
+        assert!(err.contains("symlink"), "{err}");
+        let (parent_id, leaf) = pin_rename_destination_endpoints(&real).unwrap();
+        assert!(leaf.is_some());
+        assert_rename_destination_endpoints_unchanged(&real, parent_id, leaf).unwrap();
+        let missing = dest_dir.join("missing.txt");
+        let (parent_id2, leaf2) = pin_rename_destination_endpoints(&missing).unwrap();
+        assert!(leaf2.is_none());
+        assert_rename_destination_endpoints_unchanged(&missing, parent_id2, leaf2).unwrap();
+        fs::write(&missing, b"race").unwrap();
+        let err = assert_rename_destination_endpoints_unchanged(&missing, parent_id2, leaf2)
+            .unwrap_err();
+        assert!(err.contains("appeared"), "{err}");
+        let _ = fs::remove_dir_all(&sandbox);
     }
 
     #[test]

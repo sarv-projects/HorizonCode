@@ -1,10 +1,15 @@
 /**
- * Sandboxed atomic rename for EffectHost local kernel fallback (ruling **297**).
+ * Sandboxed atomic rename for EffectHost local kernel fallback (ruling 297).
+ * Optional caller source pin (1076) mirrors kernel expected source identity.
  */
 
 import { rename } from "node:fs/promises";
 import path from "node:path";
 import { lstatSync, realpathSync, statSync } from "node:fs";
+
+export type RenamePins = {
+  expectedSource?: { dev: number; ino: number };
+};
 
 function normalizeForCompare(p: string): string {
   return process.platform === "win32" ? p.toLowerCase() : p;
@@ -30,6 +35,7 @@ export async function renameFileInSandbox(
   sandboxRoot: string,
   fromResolved: string,
   toResolved: string,
+  pins?: RenamePins,
 ): Promise<void> {
   let realRoot: string;
   try {
@@ -78,29 +84,99 @@ export async function renameFileInSandbox(
     throw new Error("HZ_PRECONDITION_FAILED: effect.execute fs.rename requires an existing source file");
   }
 
+  if (!(await sameDevice(safeFrom, realToParent))) {
+    throw new Error(
+      "HZ_PRECONDITION_FAILED: fs.rename refused: source and destination parent on different devices (cross-device rename)",
+    );
+  }
+  // P0-3/1067 Bun LocalKernel: pin source + dest parent/leaf before rename.
+  const sourceIdentity = { dev: fromStat.dev, ino: fromStat.ino };
+  if (pins?.expectedSource !== undefined) {
+    if (
+      sourceIdentity.dev !== pins.expectedSource.dev ||
+      sourceIdentity.ino !== pins.expectedSource.ino
+    ) {
+      throw new Error(
+        "HZ_PRECONDITION_FAILED: fs.rename refused: source identity does not match caller expectedSource",
+      );
+    }
+  }
+  const destParentMeta = lstatSync(realToParent);
+  if (destParentMeta.isSymbolicLink() || !destParentMeta.isDirectory()) {
+    throw new Error(
+      "HZ_PRECONDITION_FAILED: fs.rename destination parent must be a real directory (O_NOFOLLOW)",
+    );
+  }
+  const destParentIdentity = { dev: destParentMeta.dev, ino: destParentMeta.ino };
+  let destLeafIdentity: { dev: number; ino: number } | undefined;
   try {
     const toStat = lstatSync(safeTo);
     if (toStat.isSymbolicLink()) {
-      let realToLeaf: string;
-      try {
-        realToLeaf = realpathSync(safeTo);
-      } catch {
-        throw new Error("HZ_PRECONDITION_FAILED: fs.rename refuses dangling or unresolvable destination symlink");
-      }
-      if (!realPathInsideRoot(realRoot, realToLeaf)) {
-        throw new Error("HZ_PRECONDITION_FAILED: fs.rename refuses destination symlink pointing outside sandboxRoot");
-      }
+      throw new Error(
+        "HZ_PRECONDITION_FAILED: effect.execute fs.rename refuses symlink destination (O_NOFOLLOW)",
+      );
+    }
+    if (toStat.isFile()) {
+      destLeafIdentity = { dev: toStat.dev, ino: toStat.ino };
+    } else {
+      throw new Error(
+        "HZ_PRECONDITION_FAILED: fs.rename destination must be absent or a regular file",
+      );
     }
   } catch (err) {
     if ((err as NodeJS.ErrnoException | null)?.code !== "ENOENT") {
       throw err;
     }
   }
-
-  if (!(await sameDevice(safeFrom, realToParent))) {
+  const sourceNow = lstatSync(safeFrom);
+  if (
+    sourceNow.isSymbolicLink() ||
+    !sourceNow.isFile() ||
+    sourceNow.dev !== sourceIdentity.dev ||
+    sourceNow.ino !== sourceIdentity.ino
+  ) {
     throw new Error(
-      "HZ_PRECONDITION_FAILED: fs.rename refused: source and destination parent on different devices (cross-device rename)",
+      "HZ_PRECONDITION_FAILED: fs.rename refused: source identity changed before rename",
     );
+  }
+  const destParentNow = lstatSync(realToParent);
+  if (
+    destParentNow.isSymbolicLink() ||
+    !destParentNow.isDirectory() ||
+    destParentNow.dev !== destParentIdentity.dev ||
+    destParentNow.ino !== destParentIdentity.ino
+  ) {
+    throw new Error(
+      "HZ_PRECONDITION_FAILED: fs.rename refused: destination parent identity changed before rename",
+    );
+  }
+  try {
+    const toNow = lstatSync(safeTo);
+    if (destLeafIdentity === undefined) {
+      throw new Error(
+        "HZ_PRECONDITION_FAILED: fs.rename destination appeared between pin and commit",
+      );
+    }
+    if (
+      toNow.isSymbolicLink() ||
+      !toNow.isFile() ||
+      toNow.dev !== destLeafIdentity.dev ||
+      toNow.ino !== destLeafIdentity.ino
+    ) {
+      throw new Error(
+        "HZ_PRECONDITION_FAILED: fs.rename refused: destination leaf identity changed before rename",
+      );
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+      if (destLeafIdentity !== undefined) {
+        throw new Error(
+          "HZ_PRECONDITION_FAILED: fs.rename refused: destination leaf disappeared before rename",
+        );
+      }
+    } else {
+      throw err;
+    }
   }
   await rename(safeFrom, safeTo);
 }

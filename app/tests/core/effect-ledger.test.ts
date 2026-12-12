@@ -5,12 +5,17 @@ import * as path from "node:path";
 import { EffectHost, createEffectId } from "../../src/core/effect-host";
 import {
   WorkspaceEffectLedger,
+  effectLedgerWriteIsOwnerLog,
   effectsLedgerPath,
   loadEffectLedger,
   recordToLedgerLine,
 } from "../../src/core/effect-ledger";
 
 describe("effect-ledger", () => {
+  test("spine Bun effect-ledger write is not OwnerLog (ruling 1254)", () => {
+    expect(effectLedgerWriteIsOwnerLog()).toBe(false);
+  });
+
   test("persists snapshots and reloads latest per effectId", () => {
     const ws = mkdtempSync(path.join(tmpdir(), "hz-eff-ledger-"));
     try {

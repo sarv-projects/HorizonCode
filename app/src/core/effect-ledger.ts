@@ -13,6 +13,14 @@ import { kernelStateDir } from "./paths";
 
 export const EFFECTS_LEDGER_FILE = "effects.jsonl";
 
+/**
+ * Ruling 1254: spine Bun effect-ledger / reconcile-latch writers (1215) are not
+ * product OwnerLog. Always false until a kernel OwnerLog ledger route exists.
+ */
+export function effectLedgerWriteIsOwnerLog(): boolean {
+  return false;
+}
+
 export interface EffectLedgerLine {
   v: 1;
   effectId: string;

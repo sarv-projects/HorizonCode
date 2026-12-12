@@ -123,6 +123,9 @@ describe("RC-18 learn / goal / session.moved", () => {
     const first = mkdtempSync(path.join(tmpdir(), "hz-moved-a-"));
     const runtime = await createRuntime({ workspace: first, mock: true });
     const sessionId = runtime.sessionId;
+    // P0-3/1068: session-location sidecar lands under the Bun R170 fence.
+    const locA = path.join(stateRoot(first), "session-locations", `${sessionId}.txt`);
+    expect(readFileSync(locA, "utf8").trim()).toBe(path.resolve(first));
     await runtime.close();
 
     // Copy state to a new absolute path (simulates relocated checkout).
@@ -145,6 +148,8 @@ describe("RC-18 learn / goal / session.moved", () => {
       expect(moved.length).toBeGreaterThanOrEqual(1);
       expect(moved[0]?.payload?.movedFrom?.directory).toBe(path.resolve(first));
       expect(moved[0]?.payload?.movedTo?.directory).toBe(path.resolve(workspace));
+      const locB = path.join(stateRoot(workspace), "session-locations", `${sessionId}.txt`);
+      expect(readFileSync(locB, "utf8").trim()).toBe(path.resolve(workspace));
     } finally {
       await resumed.close();
     }

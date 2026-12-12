@@ -498,13 +498,17 @@ export async function classifyApplyPatchKernelProjectionMiss(
         }
       }
 
-      if (classifyApplyPatchChunkKernelFuzz(before, chunk) === "bun_fuzz_only") {
+      const fuzzClass = classifyApplyPatchChunkKernelFuzz(before, chunk);
+      if (fuzzClass === "bun_fuzz_only") {
         return applyPatchFirstHitScoreFuzzBunOwned(before, chunk)
           ? "bun_first_hit_score_fuzz"
           : "bun_fuzz_only";
       }
       const resolvedEdit = resolveKernelApplyPatchChunkEdit(before, chunk, env);
-      if (!resolvedEdit) return "fuzz_unresolved";
+      // Ruling 1231: mixed-score first-hit needs EDIT_REPAIR; otherwise name Bun first-hit refuse.
+      if (!resolvedEdit) {
+        return fuzzClass === "first_hit_levenshtein" ? "bun_first_hit_score_fuzz" : "fuzz_unresolved";
+      }
       resolvedCount += 1;
     }
   }
@@ -527,7 +531,7 @@ export function applyPatchProjectionMissRequireDetail(reason: ApplyPatchProjecti
     case "bun_fuzz_only":
       return "apply_patch chunk needs Bun-only fuzz (below-threshold / ambiguous) — refused under require";
     case "bun_first_hit_score_fuzz":
-      return "apply_patch chunk needs Bun position-ordered first-hit score fuzz (not kernel-unique / tied-equal band) — refused under require";
+      return "apply_patch chunk needs Bun position-ordered first-hit score fuzz (not kernel-unique / tied-equal band) — refused under require without HZ_EFFECT_HOST_EDIT_REPAIR (**1231**)";
     case "fuzz_unresolved":
       return "apply_patch fuzzy chunk ambiguous or unresolved under HZ_EFFECT_HOST_EDIT_REPAIR";
     case "resolve_mismatch":

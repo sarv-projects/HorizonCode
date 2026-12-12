@@ -16,7 +16,186 @@
 
 **Ruling 350 (2026-11-14):** `effect.owner.postimage.verify` provides independently observed **latest** settled file state replay under the kernel OwnerLog lock after cross-linked receipt-chain verification. New hashed settlement postimages cover direct fs.write/edit/delete and both rename endpoints. Legacy records and shell/process effects are explicitly unverifiable; overwritten history, ambient entrypoints and external TOCTOU remain OPEN. The OwnerLog gains partial RC-7 terminal fields: succeeded/failed for settled effects (including nonzero shell), unknown for unsafe execution, interrupted for a verified prepare-only crash. This is NOT complete EffectReceiptV1, nested streaming, RC-18 canonical event emission or universal P0-2 verification.
 
-**Ruling 349 (2026-11-14):** v2 OwnerLog records a separate durable `owner.executing` before any primitive; `effect.owner.recover` can release a PREPARE-only crash while holding the same OS lock, but NOT a v1 orphan or an executing/UNKNOWN effect. Trusted kernel refusals and lost effect.execute replies now prevent ambient Bun retries; verified OwnerLog preflight narrows the Bun guard (no atomic Bun execution). Every multi-step apply_patch projection refuses before the first effect until kernel fs.batch, while direct file projections can send an additive `expectedPreimageDigest` checked independently twice. This is *not* full runtime R170, default Bun effect ownership, independently verified shell-network confinement, historical receipt postimage replay, or release of an executing UNKNOWN after a crash. Never call shell-net `enforced` on this evidence. **OS confinement is PARTIAL / TESTED on Linux:** `hz-sandbox-exec` applies seccomp + rlimits + userns/netns + Landlock FS (when the host canary succeeds); `kernel_applied_mechanisms()` reports all four dimensions true for that helper path, and `sandbox.report` may list matching dimensions `enforced` with named backends (rulings 140–150). Still DESIGN ONLY / open: MITM egress proxy, macOS/seatbelt and Windows backends, EffectHost + independent postimage settlement, evidence gate, Trusted Host State, secrets vault, Starlark. **Workspace trust** ships as digest-bound `trust.json` for hooks/skills/agents/MCP/providers (rulings 102–113); Grok `trust.rs` parity remains open. Guardian is advisory/deterministic; speculative execution is unwired (ruling 65). Section 10 lists what is shipped; Provenance deferrals E1–E10 name the rest.
+**Ruling 349 (2026-11-14):** v2 OwnerLog records a separate durable `owner.executing` before any primitive; `effect.owner.recover` can release a PREPARE-only crash while holding the same OS lock, but NOT a v1 orphan or an executing/UNKNOWN effect. Trusted kernel refusals and lost effect.execute replies now prevent ambient Bun retries; verified OwnerLog preflight narrows the Bun guard (no atomic Bun execution). Every multi-step apply_patch projection refuses before the first effect until kernel fs.batch, while direct file projections can send an additive `expectedPreimageDigest` checked independently twice. This is *not* full runtime R170, default Bun effect ownership, independently verified shell-network confinement, historical receipt postimage replay, or release of an executing UNKNOWN after a crash. Never call shell-net `enforced` on this evidence.
+
+**Ruling 1116 (2026-12-11):** Under `HZ_EFFECT_HOST_KERNEL_EXTENDED=1`, `shell_session` `start`/`write`/`close` may route through kernel OwnerLog as piped `bash -lc` (stdin held; log drain). Never shell-net `enforced`. Without EXTENDED, EffectHost-on still refuses ambient Bun start/write (**1109** close registry-only).
+
+**Ruling 1118 (2026-12-11):** Extends **1116**: when util-linux `script` is on PATH and `HZ_NO_PTY` is unset, `shell_session.start` may use `script -qec` (real PTY; result `pty:true`, `ptyBackend:"script"`). `HZ_NO_PTY=1` forces the piped path. Never shell-net `enforced`.
+
+**Ruling 1119 (2026-12-11):** Extends **1118**: prefer native `posix_openpt` PTY (`ptyBackend:"posix_openpt"`) before `script`; `HZ_PTY_BACKEND=script` skips native; `HZ_PTY_BACKEND=pipe` / `HZ_NO_PTY=1` force piped. Windows ConPTY OwnerLog still OPEN (piped honesty **1210**); never shell-net `enforced`.
+
+**Ruling 1120 (2026-12-11):** Extends **1119**: optional `cols`/`rows` on `shell_session.start` apply `TIOCSWINSZ` on the native PTY master (`winsizeApplied:true`). Script/piped do not apply winsize. Live resize-after-start still OPEN; never shell-net `enforced`.
+ **OS confinement is PARTIAL / TESTED on Linux:** `hz-sandbox-exec` applies seccomp + rlimits + userns/netns + Landlock FS (when the host canary succeeds); `kernel_applied_mechanisms()` reports all four dimensions true for that helper path, and `sandbox.report` may list matching dimensions `enforced` with named backends (rulings 140–150). Still DESIGN ONLY / open: MITM egress proxy, macOS/seatbelt and Windows backends, EffectHost + independent postimage settlement, evidence gate, Trusted Host State, secrets vault, Starlark. **Workspace trust** ships as digest-bound `trust.json` for hooks/skills/agents/MCP/providers (rulings 102–113); Grok `trust.rs` parity remains open. Guardian is advisory/deterministic; speculative execution is unwired (ruling 65). Section 10 lists what is shipped; Provenance deferrals E1–E10 name the rest.
+
+**Ruling 1122 (2026-12-11):** Extends **1120**: `shell_session` `mode:resize` under EXTENDED applies live `TIOCSWINSZ` on native posix_openpt sessions; script/piped refuse. Never shell-net `enforced`.
+
+**Ruling 1124 (2026-12-11):** Extends **1122**: after `TIOCSWINSZ`, send `SIGWINCH` to the session process group (`sigwinchSent`). Never shell-net `enforced`.
+
+**Ruling 1128 (2026-12-11):** Extends **1120**/**1124**: native `shell_session.start` also sends `SIGWINCH` after start-time winsize (`sigwinchSent` on start). Never shell-net `enforced`.
+
+**Ruling 1138 (2026-12-11):** Extends **1128**: Bun `tryKernelShellSessionStartRoute` surfaces `sigwinchSent` (and tags the OwnerLog header). Never shell-net `enforced`.
+
+**Ruling 1139 (2026-12-11):** Extends **1124**/**1138**: Bun `tryKernelShellSessionResizeRoute` returns typed `winsizeApplied`/`sigwinchSent`/`cols`/`rows`. Never shell-net `enforced`.
+
+**Ruling 1142 (2026-12-11):** Extends **1138**/**1139**: kernel shell_session registry retains PTY/winsize/SIGWINCH stamps across start/resize. Never shell-net `enforced`.
+
+**Ruling 1144 (2026-12-11):** Extends **1122**/**1142**: tool-path `shell_session` `mode:resize` routes registered kernel OwnerLog sessions (parity with close; not loop-only). Never shell-net `enforced`.
+
+**Ruling 1145 (2026-12-11):** Extends **1116**/**1144**: tool-path `shell_session` `mode:write` routes registered kernel OwnerLog sessions (parity with close/resize; not ambient Bun map). Never shell-net `enforced`.
+
+**Ruling 1146 (2026-12-11):** Extends **1116**/**1145**: tool-path `shell_session` `mode:start` prefers kernel OwnerLog when EXTENDED + KernelClient, then registers the session (ambient Bun spawn remains fallback). Never shell-net `enforced`.
+
+**Ruling 1147 (2026-12-11):** Extends **1106**/**1107**: tool-path `preview` `action:start` prefers kernel OwnerLog when EXTENDED + KernelClient, then registers the preview (ambient Bun spawn remains fallback). Never shell-net `enforced`.
+
+**Ruling 1149 (2026-12-11):** Extends **1146**/**1147**: under EffectHost-on + EXTENDED + KernelClient, tool-path `shell_session.start` / `preview.start` refuse ambient Bun spawn when the OwnerLog route misses. Never shell-net `enforced`.
+
+**Ruling 1155 (2026-12-11):** Extends **1149**: EffectHost-on tool-path `shell_session.start` / `preview.start` never ambient-spawn unless OwnerLog succeeded (missing KernelClient / missing EXTENDED / route miss all refuse). Never shell-net `enforced`.
+
+**Ruling 1157 (2026-12-11):** Extends **997**: `grow --apply --yes` under EffectHost-on prefers OwnerLog `fs.write` and refuses ambient Bun `writeAtomic` on miss. Never shell-net `enforced`.
+
+**Ruling 1158 (2026-12-11):** Extends **1157**: `grow --dream` plan persist under EffectHost-on prefers OwnerLog `fs.write` and refuses ambient Bun `writeFileSync` on miss. Never shell-net `enforced`.
+
+**Ruling 1159 (2026-12-11):** Extends **1158**: `grow --dream` consolidation (`HZ_MEMORY_DREAM=1`) under EffectHost-on prefers OwnerLog `fs.write` and refuses ambient Bun persist on miss. Never shell-net `enforced`.
+
+**Ruling 1160 (2026-12-11):** Extends **997**: `hzcode share` under EffectHost-on prefers OwnerLog `fs.write` (workspace-relative) and refuses ambient Bun `writeFileSync` on miss / out-of-workspace. Never shell-net `enforced`.
+
+**Ruling 1161 (2026-12-11):** Extends **1160**: `exportSessionReplayHtml({ outPath })` under EffectHost-on refuses ambient Bun write (use `hzcode share`). Never shell-net `enforced`.
+
+**Ruling 1162 (2026-12-11):** Extends **1158**/**1159**: library `writeDreamPlan` / non-dry `runDreamConsolidation` under EffectHost-on refuse ambient Bun write (use `grow --dream`). Never shell-net `enforced`.
+
+**Ruling 1163 (2026-12-11):** Extends **1160**: TUI `/export` json|html under EffectHost-on prefers OwnerLog `fs.write` and refuses ambient Bun `writeFileSync` on miss. Never shell-net `enforced`.
+
+**Ruling 1164 (2026-12-11):** Extends **1163**: `.hzs` `writeSessionArchiveGuarded` under EffectHost-on prefers OwnerLog `fs.write`; library `writeSessionArchive` refuses ambient Bun. Never shell-net `enforced`.
+
+**Ruling 1165 (2026-12-11):** Extends **997**: review-fork job NDJSON persist under EffectHost-on prefers OwnerLog `fs.write` (workspace-relative) and refuses ambient Bun on miss / out-of-workspace. Never shell-net `enforced`.
+
+**Ruling 1166 (2026-12-11):** Extends **1150**-style honesty: `docs/09` `write` names UI/CLI OwnerLog stack (**1157**–**1165**). Never shell-net `enforced`.
+
+**Ruling 1167 (2026-12-11):** Extends **1161**/**1162**-style library refuse: `upsertPredsRecord` under EffectHost-on refuses ambient Bun write. Never shell-net `enforced`.
+
+**Ruling 1168 (2026-12-11):** Extends **1167**: `writeSpillFile` under EffectHost-on skips ambient Bun write (best-effort; OwnerLog spill route OPEN). Never shell-net `enforced`.
+
+**Ruling 1169 (2026-12-11):** Extends **1167**/**1168**: doctor/posture name preds/spill library refuse/skip. Never shell-net `enforced`.
+
+**Ruling 1170 (2026-12-11):** Extends **1168**: `bumpOAuthRefreshGeneration` under EffectHost-on skips ambient Bun home-path write. Never shell-net `enforced`.
+
+**Ruling 1171 (2026-12-11):** Extends **1170**: `writeCatalogCache` / `writeCatalogCacheMeta` under EffectHost-on refuse ambient Bun home-path write. Never shell-net `enforced`.
+
+**Ruling 1172 (2026-12-11):** Extends **1171**: `saveTrustStore` under EffectHost-on refuses ambient Bun home-path write. Never shell-net `enforced`.
+
+**Ruling 1173 (2026-12-11):** Extends **1172**: `persistThemeMode` / `persistNotifyConfig` under EffectHost-on refuse ambient Bun home-path write. Never shell-net `enforced`.
+
+**Ruling 1174 (2026-12-11):** Extends **1173**-style honesty: `markOnboardingSeen` under EffectHost-on routes OwnerLog `fs.write` (or refuses ambient Bun). Never shell-net `enforced`.
+
+**Ruling 1175 (2026-12-11):** Extends **1173**: `saveUserEnvVar` under EffectHost-on refuses ambient Bun home-path `env` write. Never shell-net `enforced`.
+
+**Ruling 1176 (2026-12-11):** Extends **1174**: session-location sidecar under EffectHost-on routes OwnerLog `fs.write` (or skips ambient Bun). Never shell-net `enforced`.
+
+**Ruling 1177 (2026-12-11):** Extends **1175**: TUI `saveSessionPreferences` / `saveModelPreferences` under EffectHost-on refuse ambient Bun home-path write. Never shell-net `enforced`.
+
+**Ruling 1178 (2026-12-11):** Extends **1174**/**1176**: TUI composer draft / handoff under EffectHost-on route OwnerLog `fs.write` (or refuse ambient Bun). Never shell-net `enforced`.
+
+**Ruling 1179 (2026-12-11):** Extends **1168**: `appendAnalyticsEvent` under EffectHost-on skips ambient Bun NDJSON append. Never shell-net `enforced`.
+
+**Ruling 1180 (2026-12-11):** Extends **1175**: OAuth credential-db write/delete/migrate under EffectHost-on refuse/skip ambient Bun home-path mutate. Never shell-net `enforced`.
+
+**Ruling 1181 (2026-12-11):** Extends **1179**: `maybeDumpProviderRequest` under EffectHost-on skips ambient Bun append. Never shell-net `enforced`.
+
+**Ruling 1182 (2026-12-11):** Extends **1180**: `loadOrCreateHumanKeyPair` under EffectHost-on loads existing keys but refuses ambient create. Never shell-net `enforced`.
+
+**Ruling 1183 (2026-12-11):** Extends **1179**: `writeH2HReport` / `appendRatchetDecision` under EffectHost-on refuse ambient Bun write. Never shell-net `enforced`.
+
+**Ruling 1184 (2026-12-11):** Extends **1183**: batch-job `upsertBatchJobRow` / `appendBatchJobRows` under EffectHost-on refuse ambient Bun JSONL mutate. Never shell-net `enforced`.
+
+**Ruling 1185 (2026-12-11):** Extends **1183**: `writeSessionGoal` / `saveVerifiedSkill` under EffectHost-on refuse ambient Bun write. Never shell-net `enforced`.
+
+**Ruling 1186 (2026-12-11):** Extends **1168**: durable-todos / branch-track under EffectHost-on skip ambient Bun mutate. Never shell-net `enforced`.
+
+**Ruling 1187 (2026-12-11):** Extends **1183**: `writeVerificationArtifact` / `writeUnknownEvidenceBundle` under EffectHost-on refuse ambient Bun write. Never shell-net `enforced`.
+
+**Ruling 1188 (2026-12-11):** Extends **1179**: markdown transcript sync/append under EffectHost-on skip ambient Bun. Never shell-net `enforced`.
+
+**Ruling 1189 (2026-12-11):** Extends **1187**: `putBlob` / saved-allows SQL+JSON under EffectHost-on refuse/skip ambient Bun. Never shell-net `enforced`.
+
+**Ruling 1190 (2026-12-11):** Extends **1187**: checkpoint JSONL append under EffectHost-on refuses ambient Bun. Never shell-net `enforced`.
+
+**Ruling 1191 (2026-12-11):** Extends **1187**: `SpendLedger` under EffectHost-on refuses ambient Bun persist (fail-closed reserve). Never shell-net `enforced`.
+
+**Ruling 1192 (2026-12-11):** Extends **1162**: MEMORY.md remembered-fact append skips / `writeAutoDreamState` refuses under EffectHost-on. Never shell-net `enforced`.
+
+**Ruling 1193 (2026-12-11):** Extends **1190**: change-journal append / codemode-kv flush under EffectHost-on refuse ambient Bun. Never shell-net `enforced`.
+
+**Ruling 1194 (2026-12-11):** Extends **1193**: repo-map/symbol-graph/cochange cache under EffectHost-on refuse/skip ambient Bun. Never shell-net `enforced`.
+
+**Ruling 1195 (2026-12-11):** Extends **1168**/**1187**: shell-auto-background disk spill skips / CDP screenshot refuses under EffectHost-on. Never shell-net `enforced`.
+
+**Ruling 1196 (2026-12-11):** Extends **1184**: `writeBatchRunnerConfig` / eval seed / `materializeMcpServerTree` under EffectHost-on refuse ambient Bun. Never shell-net `enforced`.
+
+**Ruling 1197 (2026-12-11):** Extends **1196**: eval-run `--metrics-out` / `--write-approval` under EffectHost-on refuse ambient Bun. Never shell-net `enforced`.
+**Ruling 1198 (2026-12-11):** Extends **1157**/**1184**: grow `--apply` skips ambient mkdir + change-journal after OwnerLog write; bench `mergeArmRows` refuses before mkdir; memory-notes mkdir skips. Never shell-net `enforced`.
+**Ruling 1199 (2026-12-11):** Extends **1180**: `writeOAuthToken` refuses before legacy-dir mkdir. Never shell-net `enforced`.
+**Ruling 1200 (2026-12-11):** Compaction ledger append skips under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1201 (2026-12-11):** Curator `curate` / `appendArchiveArtifacts` refuse ambient Bun under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1202 (2026-12-11):** `recordPostmortem` refuses ambient Bun under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1203 (2026-12-11):** Extends **1165**: review-fork journal append refuses ambient Bun under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1204 (2026-12-11):** Extends **1069**/**1072**: harness `.gitignore` persist and legacy state migrate skip under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1205 (2026-12-11):** owned-spawn ledger append skips under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1206 (2026-12-11):** bounded egress CONNECT audit disk skip under EffectHost-on (in-memory/`onRecord` remain). Never shell-net `enforced`.
+**Ruling 1207 (2026-12-11):** doctor/posture name remaining ambient infrastructure (SessionStore/jsonl/kernel/effect-ledger/apply-patch Bun fence). Never shell-net `enforced`.
+**Ruling 1208 (2026-12-11):** `applyPatchTool.execute` refuses ambient Bun under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1209 (2026-12-11):** code_mode skips ambient Bun kv/MCP materialize mkdir under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1210 (2026-12-11):** Windows shell_session OwnerLog is piped-only (no ConPTY); winsize clamp is platform-shared. Never shell-net `enforced`.
+**Ruling 1211 (2026-12-11):** MCP list_changed stamp-dir skips ambient Bun mkdir under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1212 (2026-12-11):** Bun ambient shell_session win32 never claims util-linux/`script` PTY (matches kernel **1210**). Never shell-net `enforced`.
+**Ruling 1213 (2026-12-11):** doctor/posture name SessionStore Bun R170 fence (**1007**–**1010**) ≠ OwnerLog. Never shell-net `enforced`.
+**Ruling 1214 (2026-12-11):** doctor/posture name jsonl-append/jsonl-chain-head as spine Bun JSONL ≠ product OwnerLog. Never shell-net `enforced`.
+**Ruling 1215 (2026-12-11):** doctor/posture name kernel control/receipt + effect-ledger/reconcile-latch as spine Bun ≠ OwnerLog. Never shell-net `enforced`.
+**Ruling 1216 (2026-12-11):** hermetic TLS intercept CA ambient Bun write refuse under EffectHost-on. Never shell-net `enforced`.
+**Ruling 1217 (2026-12-11):** process.spawn OwnerLog wait under EXTENDED (stream-only argv; not code_mode framed IPC yet). Never shell-net `enforced`.
+**Ruling 1218 (2026-12-11):** Bun tryKernelProcessSpawnRoute under EXTENDED (code_mode product route still OPEN). Never shell-net `enforced`.
+**Ruling 1219 (2026-12-11):** doctor/posture name code_mode framed-IPC OwnerLog still OPEN despite process.spawn helper. Never shell-net `enforced`.
+**Ruling 1220 (2026-12-11):** process.spawn detach/write/close under EXTENDED (code_mode framed-IPC product route still OPEN). Never shell-net `enforced`.
+**Ruling 1221 (2026-12-11):** process.spawn detach env forward (HZ_/LANG/TERM; code_mode frame key). Never shell-net `enforced`.
+**Ruling 1222 (2026-12-11):** process.spawn.read detach log polling under EXTENDED. Never shell-net `enforced`.
+**Ruling 1223 (2026-12-11):** code_mode OwnerLog detach spawn under EXTENDED+KernelClient (bun/node runner carve; EffectHost-off ambient Bun). Never shell-net `enforced`.
+**Ruling 1224 (2026-12-11):** code_mode OwnerLog framed E2E under EffectHost+EXTENDED. Never shell-net `enforced`.
+**Ruling 1225 (2026-12-11):** code_mode OwnerLog write-chain + Landlock+Bun residual honesty. Never shell-net `enforced`.
+**Ruling 1226 (2026-12-11):** code_mode runner materialize via kernel fs.write under EffectHost. Never shell-net `enforced`.
+**Ruling 1227 (2026-12-11):** code_mode OwnerLog close drains write-chain. Never shell-net `enforced`.
+**Ruling 1228 (2026-12-11):** SessionStore mutation ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1229 (2026-12-11):** code_mode Landlock stdin poll (hz-sandbox-exec O_NONBLOCK + readSync keep-alive). Never shell-net `enforced`.
+**Ruling 1230 (2026-12-11):** MCP resources/prompts catalog retention on report (not subscribe). Never shell-net `enforced`.
+**Ruling 1258 (2026-12-11):** process killers classify ArbitraryFs (`kill`/`pkill`). Never shell-net `enforced`.
+**Ruling 1257 (2026-12-11):** stream-only process/socket inspect argv (`ps`/`ss`/`lsof`). Never shell-net `enforced`.
+**Ruling 1256 (2026-12-11):** stream-only calculator argv (`bc`/`expr`/`numfmt`). Never shell-net `enforced`.
+**Ruling 1255 (2026-12-11):** stream-only structured query argv (`jq`/`yq`/`tidy`). Never shell-net `enforced`.
+**Ruling 1254 (2026-12-11):** effect-ledger write ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1253 (2026-12-11):** jsonl-append ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1252 (2026-12-11):** SessionStore ≠ OwnerLog pin named in doctor posture. Never shell-net `enforced`.
+**Ruling 1251 (2026-12-11):** stream-only search/diff/uniq argv (`grep`/`diff`/`uniq`). Never shell-net `enforced`.
+**Ruling 1250 (2026-12-11):** MCP live push subscribe ≠ supported API pin. Never shell-net `enforced`.
+**Ruling 1249 (2026-12-11):** Windows ConPTY ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1248 (2026-12-11):** stream-only text-filter argv (`tr`/`cut`/`sort`). Never shell-net `enforced`.
+**Ruling 1247 (2026-12-11):** `tee -i` / `--ignore-interrupts` reduced FS + observe-settle. Never shell-net `enforced`.
+**Ruling 1246 (2026-12-11):** MCP tools/subscribe honesty refuse + report stamp. Never shell-net `enforced`.
+**Ruling 1245 (2026-12-11):** stream-only system/status argv (`df`/`du`/`printenv`). Never shell-net `enforced`.
+**Ruling 1244 (2026-12-11):** stream-only `date`/`cal`. Never shell-net `enforced`.
+**Ruling 1243 (2026-12-11):** stream-only identity/inspect argv (`uname`/`stat`/`xxd`). Never shell-net `enforced`.
+**Ruling 1242 (2026-12-11):** stream-only digest/codec argv (`sha256sum`/`base64`). Never shell-net `enforced`.
+**Ruling 1241 (2026-12-11):** doctor posture names tee reduced + MCP subscribe residuals. Never shell-net `enforced`.
+**Ruling 1240 (2026-12-11):** MCP prompts/subscribe honesty refuse + report stamp. Never shell-net `enforced`.
+**Ruling 1239 (2026-12-11):** MCP resources/subscribe honesty refuse + report stamp. Never shell-net `enforced`.
+**Ruling 1238 (2026-12-11):** shell UNKNOWN observe-settle multi-path tee postimage evidence. Never shell-net `enforced`.
+**Ruling 1237 (2026-12-11):** shell UNKNOWN observe-settle tee -a postimage evidence. Never shell-net `enforced`.
+**Ruling 1236 (2026-12-11):** shell tool optional stdin for kernel-routed tee. Never shell-net `enforced`.
+**Ruling 1235 (2026-12-11):** multi-path `tee`/`tee -a` in-kernel write + postimages. Never shell-net `enforced`.
+**Ruling 1234 (2026-12-11):** shell UNKNOWN observe-settle tee postimage evidence. Never shell-net `enforced`.
+**Ruling 1233 (2026-12-11):** tryKernelShellRoute optional stdin ferry for tee. Never shell-net `enforced`.
+**Ruling 1232 (2026-12-11):** one-path `tee`/`tee -a` in-kernel write + postimage + stdin echo. Never shell-net `enforced`.
+**Ruling 1231 (2026-12-11):** apply_patch mixed-score first-hit under EDIT_REPAIR. Never shell-net `enforced`.
+
+
+
 
 ---
 
@@ -169,7 +348,7 @@ Numbered, individually testable. `MUST` = a violation is a defect; `SHOULD` = a 
 ### 2.2 Guard (G)
 
 - **G1** `authorize()` **MUST** return exactly one of `Ask` or `Deny`. There is no `Allow` variant: admission is always an `Ask` that a lease (plus a matching approval or a bounded grant) resolves. *(T-G1)* **Reduced (ruling 637):** frozen wire still emits `decision:"allow"` for compatibility with `contracts.ts` `GuardDecisionValue`; additive `g1:"ask"|"deny"` carries the Ask/Deny-only vocabulary (`allow` → `g1:"ask"` with required `leaseId` per H-4 / **624**). Opt-in **`HZ_GUARD_G1_WIRE=1`** (ruling **680**) also projects the primary `decision` field (`allow` → `ask`) while keeping `leaseId`; trusted product `createRuntime` defaults it on when unset (ruling **719**), with `HZ_GUARD_G1_WIRE=0` for legacy primary `allow`. Removing frozen `allow` from `contracts.ts` remains a protocol-V2 breaking change. Doctor `guard.g1.wire` (rulings **716**/**719**) WARNs on untrusted/legacy posture; product startup/mismatch notices name residuals.
-- **Human approval principal (reduced, rulings 682, 712, 717, 720):** TUI/runtime approval mints may set `principal:"human"` on `guard.lease`/`guard.grant` and owner `human:<sessionId>`. This is session-attested attribution only — **not** cryptographic human identity; fd-3 still proves Bun parent control (not a human), and raw RPC mint without the parent channel is still refused. Trusted-kernel parent mints without `principal:"human"` are stamped `principal:"parent"` (**720**). Opt-in **`HZ_HUMAN_PRINCIPAL_STRICT=1`** refuses raw lease/grant mint without the approval-path human stamp on Bun and the trusted kernel (**717**/**720**). `hzcode doctor` check `guard.human.principal` names residuals; `HZ_HUMAN_CRYPTO_PRINCIPAL=1` without a shipped verifier FAILs closed.
+- **Human approval principal (reduced, rulings 682, 712, 717, 720, 1080–1088, 1098):** TUI/runtime approval mints may set `principal:"human"` on `guard.lease`/`guard.grant` and owner `human:<sessionId>`. This is session-attested attribution only — **not** cryptographic human identity; fd-3 still proves Bun parent control (not a human), and raw RPC mint without the parent channel is still refused. Trusted-kernel parent mints without `principal:"human"` are stamped `principal:"parent"` (**720**). Policy/allowlist/egress allow citations stamp `principal:"policy"` with `principalVerified:false` (**1098**) — attributable admission, not human/parent. Opt-in **`HZ_HUMAN_PRINCIPAL_STRICT=1`** refuses raw lease/grant mint without the approval-path human stamp on Bun and the trusted kernel (**717**/**720**). Runtime ensure+default for `HZ_HUMAN_CRYPTO_PRINCIPAL` when a local key is present (**1083**/**1084**/**1088**). `hzcode doctor` check `guard.human.principal` names residuals; `HZ_HUMAN_CRYPTO_PRINCIPAL=1` without a shipped verifier FAILs closed.
 - **H-31 workspace identity (reduced, rulings 623, 629, 636, 674, 734):** mutating kernel `effect.execute` and Guard `intentDigest` bind `(workspace root, device, inode)`. Held leases may stamp `workspaceBinding` and burn on remount/rename-swap. Bun file tools (`write`/`edit`/`atomic-write` + EffectHost atomic write) capture the same identity at Guard time via `workspace-binding.ts` and refuse drift before bytes land (**734**). Intermediate-component / non-Linux create-race TOCTOU remains OPEN — not full H-31 done-bar.
 - **P0-3 observe-settle (reduced, rulings 714, 722, 733):** executed-UNKNOWN recovery may independently re-observe disk under OwnerLog flock and settle `fs.write` / `fs.edit` / `fs.delete` when `argsDigest` matches prepare and postimage/absence proves intent — never silent auto-settle. Shell / `fs.batch` / `fs.rename` observe-settle still OPEN.
 - **G2** Every `Deny` **MUST** carry a stable `reason_code` from the closed set in §5.1. *(T-G2)*

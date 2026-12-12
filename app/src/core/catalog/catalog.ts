@@ -48,6 +48,8 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson, sha256Hex } from "../canon";
+import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { userConfigDir } from "../paths";
 import curatedSnapshot from "./models-dev.curated.json";
 import { metricContract } from "../metrics";
@@ -960,22 +962,32 @@ export function invalidateCatalogMemoryCache(): void {
 
 /** Write only the lightweight cache metadata sidecar (used on 304 / unchanged SHA-256 digest). */
 export function writeCatalogCacheMeta(meta: CatalogCacheMeta, home: string = homedir()): string {
-  const file = catalogCacheMetaPath(home);
-  const dir = path.dirname(file);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Ruling 1171: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeCatalogCacheMeta refused: ambient Bun write blocked under EffectHost",
+    );
+  }
+  const resolvedHome = path.resolve(home);
+  const file = catalogCacheMetaPath(resolvedHome);
   const updatedAt =
     typeof meta.updatedAt === "number" && Number.isFinite(meta.updatedAt)
       ? meta.updatedAt
       : Date.parse(meta.fetchedAt) || Date.now();
   const payload: CatalogCacheMeta = { ...meta, updatedAt };
   const tmp = file + ".tmp";
-  writeFileSync(tmp, canonicalJson(payload) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    /* best effort */
-  }
+  // P0-3/1043: Bun R170 fence keyed on home around catalog cache meta persist.
+  withEffectR170BunMutationFenceSync(resolvedHome, () => {
+    const dir = path.dirname(file);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, canonicalJson(payload) + "\n", { mode: 0o600 });
+    renameSync(tmp, file);
+    try {
+      chmodSync(file, 0o600);
+    } catch {
+      /* best effort */
+    }
+  });
   return file;
 }
 
@@ -1007,9 +1019,14 @@ export function readCatalogCacheMeta(home: string = homedir()): CatalogCacheMeta
 }
 
 export function writeCatalogCache(catalog: Catalog, meta: Omit<CatalogCacheMeta, "providerCount" | "modelCount">, home: string = homedir()): string {
-  const file = catalogCachePath(home);
-  const dir = path.dirname(file);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Ruling 1171: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeCatalogCache refused: ambient Bun write blocked under EffectHost",
+    );
+  }
+  const resolvedHome = path.resolve(home);
+  const file = catalogCachePath(resolvedHome);
   const updatedAt =
     typeof meta.updatedAt === "number" && Number.isFinite(meta.updatedAt)
       ? meta.updatedAt
@@ -1025,15 +1042,20 @@ export function writeCatalogCache(catalog: Catalog, meta: Omit<CatalogCacheMeta,
     catalog,
   };
   const tmp = file + ".tmp";
-  writeFileSync(tmp, canonicalJson(payload) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  // P0-3/1043: Bun R170 fence keyed on home around catalog cache persist.
+  withEffectR170BunMutationFenceSync(resolvedHome, () => {
+    const dir = path.dirname(file);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(tmp, canonicalJson(payload) + "\n", { mode: 0o600 });
+    renameSync(tmp, file);
+    try {
+      chmodSync(file, 0o600);
+    } catch {
+      /* best effort */
+    }
+  });
   try {
-    chmodSync(file, 0o600);
-  } catch {
-    /* best effort */
-  }
-  try {
-    writeCatalogCacheMeta(fullMeta, home);
+    writeCatalogCacheMeta(fullMeta, resolvedHome);
   } catch {
     /* best effort */
   }

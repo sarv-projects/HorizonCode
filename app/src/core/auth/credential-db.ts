@@ -10,6 +10,8 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync } from "nod
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { canonicalJson } from "../canon";
+import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { withFileLockSync } from "../file-lock";
 import { userConfigDir } from "../paths";
 export interface StoredOAuthToken {
@@ -115,55 +117,61 @@ function legacyOauthDir(home: string): string {
 
 /** Import flat `oauth/<provider>.json` files when the row is absent. */
 export function migrateLegacyOAuthJsonFiles(home: string): number {
+  // Ruling 1180: under EffectHost-on skip ambient Bun home-path credential migrate.
+  if (effectHostKernelMode(process.env) !== "off") return 0;
   const dir = legacyOauthDir(home);
   if (!existsSync(dir)) return 0;
   let imported = 0;
-  withFileLockSync(oauthCredentialsLockPath(home), () => {
-    const db = openCredentialsDb(home);
-    try {
-      const insert = db.prepare(`
-        INSERT OR IGNORE INTO oauth_token(
-          provider, access_token, refresh_token, expires_at, obtained_at, payload, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const name of readdirSync(dir)) {
-        if (!name.endsWith(".json") || name.endsWith(".tmp")) continue;
-        const provider = name.slice(0, -".json".length);
-        if (provider === "") continue;
-        const exists = db.query(`SELECT 1 FROM oauth_token WHERE provider=?`).get(provider);
-        if (exists) continue;
-        try {
-          const raw = readFileSync(path.join(dir, name), "utf8");
-          const parsed = JSON.parse(raw) as StoredOAuthToken;
-          if (typeof parsed.accessToken !== "string" || parsed.accessToken === "") continue;
-          const now = new Date().toISOString();
-          const payload = canonicalJson({
-            provider: parsed.provider || provider,
-            accessToken: parsed.accessToken,
-            refreshToken: parsed.refreshToken,
-            expiresAt: parsed.expiresAt,
-            obtainedAt: parsed.obtainedAt || now,
-            accountId: parsed.accountId,
-            credentialPinHash: parsed.accountId ? oauthCredentialPinHash(parsed.provider || provider, parsed.accountId) : undefined,
-          });
-          insert.run(
-            parsed.provider || provider,
-            parsed.accessToken,
-            parsed.refreshToken ?? null,
-            parsed.expiresAt ?? null,
-            parsed.obtainedAt || now,
-            payload,
-            now,
-          );
-          imported += 1;
-        } catch {
-          /* corrupt legacy file — skip */
+  const resolvedHome = path.resolve(home);
+  // P0-3/1048: Bun R170 fence keyed on home around OAuth credential SQLite migrate (EffectHost off only).
+  withEffectR170BunMutationFenceSync(resolvedHome, () => {
+    withFileLockSync(oauthCredentialsLockPath(resolvedHome), () => {
+      const db = openCredentialsDb(resolvedHome);
+      try {
+        const insert = db.prepare(`
+          INSERT OR IGNORE INTO oauth_token(
+            provider, access_token, refresh_token, expires_at, obtained_at, payload, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const name of readdirSync(dir)) {
+          if (!name.endsWith(".json") || name.endsWith(".tmp")) continue;
+          const provider = name.slice(0, -".json".length);
+          if (provider === "") continue;
+          const exists = db.query(`SELECT 1 FROM oauth_token WHERE provider=?`).get(provider);
+          if (exists) continue;
+          try {
+            const raw = readFileSync(path.join(dir, name), "utf8");
+            const parsed = JSON.parse(raw) as StoredOAuthToken;
+            if (typeof parsed.accessToken !== "string" || parsed.accessToken === "") continue;
+            const now = new Date().toISOString();
+            const payload = canonicalJson({
+              provider: parsed.provider || provider,
+              accessToken: parsed.accessToken,
+              refreshToken: parsed.refreshToken,
+              expiresAt: parsed.expiresAt,
+              obtainedAt: parsed.obtainedAt || now,
+              accountId: parsed.accountId,
+              credentialPinHash: parsed.accountId ? oauthCredentialPinHash(parsed.provider || provider, parsed.accountId) : undefined,
+            });
+            insert.run(
+              parsed.provider || provider,
+              parsed.accessToken,
+              parsed.refreshToken ?? null,
+              parsed.expiresAt ?? null,
+              parsed.obtainedAt || now,
+              payload,
+              now,
+            );
+            imported += 1;
+          } catch {
+            /* corrupt legacy file — skip */
+          }
         }
+      } finally {
+        db.close();
+        ensureDbMode0600(oauthCredentialsDbPath(resolvedHome));
       }
-    } finally {
-      db.close();
-      ensureDbMode0600(oauthCredentialsDbPath(home));
-    }
+    });
   });
   return imported;
 }
@@ -197,54 +205,69 @@ export function readOAuthTokenDb(provider: string, home: string): StoredOAuthTok
 }
 
 export function writeOAuthTokenDb(token: StoredOAuthToken, home: string): void {
-  withFileLockSync(oauthCredentialsLockPath(home), () => {
-    const db = openCredentialsDb(home);
-    try {
-      const now = new Date().toISOString();
-      const payload = canonicalJson({
-        provider: token.provider,
-        accessToken: token.accessToken,
-        refreshToken: token.refreshToken,
-        expiresAt: token.expiresAt,
-        obtainedAt: token.obtainedAt,
-        accountId: token.accountId,
-        credentialPinHash: token.accountId ? oauthCredentialPinHash(token.provider, token.accountId) : undefined,
-      });
-      db.prepare(
-        `INSERT INTO oauth_token(
-          provider, access_token, refresh_token, expires_at, obtained_at, payload, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(provider) DO UPDATE SET
-          access_token=excluded.access_token,
-          refresh_token=excluded.refresh_token,
-          expires_at=excluded.expires_at,
-          obtained_at=excluded.obtained_at,
-          payload=excluded.payload,
-          updated_at=excluded.updated_at`,
-      ).run(
-        token.provider,
-        token.accessToken,
-        token.refreshToken ?? null,
-        token.expiresAt ?? null,
-        token.obtainedAt,
-        payload,
-        now,
-      );
-    } finally {
-      db.close();
-      ensureDbMode0600(oauthCredentialsDbPath(home));
-    }
+  // Ruling 1180: under EffectHost-on refuse ambient Bun home-path credential write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeOAuthTokenDb refused: ambient Bun write blocked under EffectHost",
+    );
+  }
+  const resolvedHome = path.resolve(home);
+  // P0-3/1048: Bun R170 fence keyed on home around OAuth credential SQLite write (EffectHost off only).
+  withEffectR170BunMutationFenceSync(resolvedHome, () => {
+    withFileLockSync(oauthCredentialsLockPath(resolvedHome), () => {
+      const db = openCredentialsDb(resolvedHome);
+      try {
+        const now = new Date().toISOString();
+        const payload = canonicalJson({
+          provider: token.provider,
+          accessToken: token.accessToken,
+          refreshToken: token.refreshToken,
+          expiresAt: token.expiresAt,
+          obtainedAt: token.obtainedAt,
+          accountId: token.accountId,
+          credentialPinHash: token.accountId ? oauthCredentialPinHash(token.provider, token.accountId) : undefined,
+        });
+        db.prepare(
+          `INSERT INTO oauth_token(
+            provider, access_token, refresh_token, expires_at, obtained_at, payload, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(provider) DO UPDATE SET
+            access_token=excluded.access_token,
+            refresh_token=excluded.refresh_token,
+            expires_at=excluded.expires_at,
+            obtained_at=excluded.obtained_at,
+            payload=excluded.payload,
+            updated_at=excluded.updated_at`,
+        ).run(
+          token.provider,
+          token.accessToken,
+          token.refreshToken ?? null,
+          token.expiresAt ?? null,
+          token.obtainedAt,
+          payload,
+          now,
+        );
+      } finally {
+        db.close();
+        ensureDbMode0600(oauthCredentialsDbPath(resolvedHome));
+      }
+    });
   });
 }
 
 export function deleteOAuthTokenDb(provider: string, home: string): boolean {
-  return withFileLockSync(oauthCredentialsLockPath(home), () => {
-    const db = openCredentialsDb(home);
-    try {
-      const info = db.prepare(`DELETE FROM oauth_token WHERE provider=?`).run(provider);
-      return info.changes > 0;
-    } finally {
-      db.close();
-    }
-  });
+  // Ruling 1180: under EffectHost-on refuse ambient Bun home-path credential delete.
+  if (effectHostKernelMode(process.env) !== "off") return false;
+  const resolvedHome = path.resolve(home);
+  return withEffectR170BunMutationFenceSync(resolvedHome, () =>
+    withFileLockSync(oauthCredentialsLockPath(resolvedHome), () => {
+      const db = openCredentialsDb(resolvedHome);
+      try {
+        const info = db.prepare(`DELETE FROM oauth_token WHERE provider=?`).run(provider);
+        return info.changes > 0;
+      } finally {
+        db.close();
+      }
+    }),
+  );
 }

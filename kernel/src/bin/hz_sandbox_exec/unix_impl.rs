@@ -2,7 +2,7 @@
 //!
 //! Order: `PR_SET_NO_NEW_PRIVS` → rlimits → user+net isolation
 //! (fresh netns, or `HZ_SANDBOX_VETH_JOIN=1` join + userns only when child net off) → seccomp
-//! deny-list → Landlock FS (+ TCP net when ABI≥4) → exec.
+//! deny-list → Landlock FS (+ TCP net when ABI≥4) → stdin `O_NONBLOCK` (ruling **1229**) → exec.
 //!
 //! **Reduced in-wrapper join (324):** when `HZ_SANDBOX_VETH_JOIN=1` and
 //! `HZ_SANDBOX_CHILD_NET` is off, join a parent-prepared netns via
@@ -904,6 +904,19 @@ fn apply_landlock(fs_root: &Path, mode: FsMode, deny_net: bool) -> io::Result<()
             landlock_add_rw_excluding(ruleset, fs_root, &ro_paths, handled_fs);
         }
     }
+    // Ruling **1223**: absolute HZ_SANDBOX_FS_RO_PATHS outside the workspace
+    // (code_mode runner / bun install tree) need ACCESS_RO so landlock can exec
+    // them. In-workspace RO entries are handled above as write exclusions.
+    for ro in &ro_paths {
+        if path_is_or_under(ro, fs_root) {
+            continue;
+        }
+        if ro.is_dir() && !ro.is_symlink() {
+            landlock_add_ro_tree(ruleset, ro, handled_fs);
+        } else if !ro.is_symlink() {
+            let _ = landlock_add_path(ruleset, ro, ACCESS_RO, handled_fs);
+        }
+    }
     // System prefixes so dynamic loaders / interpreters can run.
     // Never grant broad `/tmp` ACCESS_RW (protects hz-ephemeral-ca-*.pem and
     // hz-stream-*.bin in /tmp); allow /dev/null RW in workspace-write mode so
@@ -963,6 +976,23 @@ fn resolve_fs_root() -> io::Result<PathBuf> {
     Ok(canon)
 }
 
+/// Best-effort: mark stdin nonblocking before exec.
+///
+/// Bun under Landlock aborts on `process.stdin.on` / `Bun.stdin.stream` after the
+/// handshake (ruling **1229**). The code_mode runner polls with `readSync(0)` and
+/// needs `O_NONBLOCK` so tool RPCs can still progress. Reopening `/proc/self/fd/0`
+/// fails with ENXIO on Bun.spawn socketpairs, and `bun:ffi` is refused (no JIT),
+/// so the wrapper sets the flag here.
+fn set_stdin_nonblocking_best_effort() {
+    unsafe {
+        let flags = libc::fcntl(0, libc::F_GETFL);
+        if flags < 0 {
+            return;
+        }
+        let _ = libc::fcntl(0, libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+}
+
 fn pre_exec_confine() -> io::Result<()> {
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
@@ -976,6 +1006,7 @@ fn pre_exec_confine() -> io::Result<()> {
     let fs_root = resolve_fs_root()?;
     let fs_mode = resolve_fs_mode()?;
     apply_landlock(&fs_root, fs_mode, deny_net)?;
+    set_stdin_nonblocking_best_effort();
     Ok(())
 }
 

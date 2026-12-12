@@ -126,8 +126,8 @@ describe("R170 reconcile.gate client method", () => {
   });
 });
 
-describe("Code Mode + EffectHost seam (HZ_CODEMODE_EFFECT_HOST)", () => {
-  test("effectHostNoAmbientToolPreflight refuses code_mode by default; admits when HZ_CODEMODE_EFFECT_HOST=1", () => {
+describe("Code Mode + EffectHost seam (HZ_CODEMODE_EFFECT_HOST / rulings 997+1108)", () => {
+  test("effectHostNoAmbientToolPreflight refuses code_mode unless HZ_CODEMODE_EFFECT_HOST=1", () => {
     delete process.env.HZ_CODEMODE_EFFECT_HOST;
 
     const refusedDefault = effectHostNoAmbientToolPreflight("code_mode", {
@@ -143,14 +143,15 @@ describe("Code Mode + EffectHost seam (HZ_CODEMODE_EFFECT_HOST)", () => {
     expect(refusedOptOut).toBeDefined();
     expect(refusedOptOut).toContain("code_mode");
 
-    const admittedExplicit = effectHostNoAmbientToolPreflight("code_mode", {
+    // Ruling 1108: flag restores EffectHost admit (Bun sandbox spawn; not OwnerLog).
+    const admitted = effectHostNoAmbientToolPreflight("code_mode", {
       HZ_EFFECT_HOST_KERNEL: "1",
       HZ_CODEMODE_EFFECT_HOST: "1",
     });
-    expect(admittedExplicit).toBeUndefined();
+    expect(admitted).toBeUndefined();
   });
 
-  test("effectHostKernelRequirePreflight and effectHostKernelRequireRefusal refuse code_mode by default; admit when HZ_CODEMODE_EFFECT_HOST=1", () => {
+  test("effectHostKernelRequirePreflight and Refusal admit code_mode when HZ_CODEMODE_EFFECT_HOST=1", () => {
     process.env.HZ_EFFECT_HOST_KERNEL = "require";
     delete process.env.HZ_CODEMODE_EFFECT_HOST;
 

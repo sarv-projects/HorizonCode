@@ -28,6 +28,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { canonicalJson, digestOf } from "./canon";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { withFileLockSync } from "./file-lock";
 import { appendJsonlSync } from "./jsonl-append";
 import { chmodPrivateFile, ensurePrivateDir } from "./paths";
@@ -121,6 +122,12 @@ export async function admitReviewForkJournalWrite(
 
 /** Append one canonical-JSON row, fsync'd, owner-only (no rewrite of prior rows). */
 export function appendJournalEvent(stateDir: string, event: ReviewForkJournalEvent): void {
+  // Ruling 1203: under EffectHost-on refuse ambient Bun review-fork journal append.
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] appendJournalEvent refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const file = reviewForkJournalPath(stateDir);
   ensurePrivateDir(path.dirname(file));
   appendJsonlSync(file, `${canonicalJson(event)}\n`);

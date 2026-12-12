@@ -1,10 +1,10 @@
 # Goal progress — HorizonCode prototype honesty
 
-> **Overall goal: NOT COMPLETE** (2026-12-03). Working tree through ruling **996** (kernel persistent MCP session; **995** interactive /mcp refresh; **994** TUI /mcp refresh; **993** Runtime.refreshMcp; **992** McpManager.refreshKernelListed; **991** kernel oneshot McpToolCaller; **990** McpManager kernel listOnly register; **989** kernel MCP tools/list oneshot; **988** MCP config env/cwd into kernel oneshot; **987** product loop MCP config argv → kernel stdio; **986** kernel MCP stdio tools/call; **985** MCP metadata-admit on EffectHost refuse; **984** hooks.json kernel hook.exec + stdin; **983** tryKernelMcpInvokeRoute; **982** tryKernelHookExecRoute; **981** EffectHost-on R172 keyed default; **980** pin-matching rustKernelPath + rate-limit flood harden; **979** R170-on widen rolled back; **978** EffectHost-on NO_AMBIENT default; **977** EXTENDED MCP ambient honesty; **976** EXTENDED hook-suppress + WSL gate hang/latency; **975** no-ambient under require; **974** R172 keyed under require; **973** R170 SQLite barrier under require; **972** scrubEnv GIT_CONFIG + allowUntrusted×EffectHost + reconcile strict; **971** UI/CLI EffectHost parity, cross-platform require, EXTENDED/code_mode refuse-by-default; plus 2026-11-25 Waves 1-3 audit remediation). Latest `bash ops/gates.sh` run (WSL Ubuntu 24.04, 2026-12-03) passed **9/9** gates after **996** (kernel persistent MCP session).
+> **Overall goal: NOT COMPLETE** (2026-12-12). Working tree through ruling **1258** (**1258** kill/pkill ArbitraryFs; **1257** stream-only ps/ss/lsof; **1256** stream-only bc/expr/numfmt; **1255** stream-only jq/yq/tidy; **1254** effect-ledger ≠ OwnerLog pin; **1253** jsonl-append ≠ OwnerLog pin; **1252** SessionStore ≠ OwnerLog posture pin; **1251** stream-only search/diff/uniq; **1250** MCP live push subscribe ≠ supported pin; **1249** Windows ConPTY ≠ OwnerLog pin; **1248** stream-only text filters; **1247** tee -i reduced FS + observe-settle; **1246** MCP tools subscribe honesty; **1245** stream-only df/printenv; **1244** stream-only date/cal; **1243** stream-only inspect; **1242** stream-only digest/codec; **1241** tee/MCP posture honesty; **1240** MCP prompts subscribe honesty; **1239** MCP resources subscribe honesty; **1238** multi-path tee observe-settle; **1237** tee -a observe-settle; **1236** shell tool stdin; **1235** multi-path tee; **1234** tee observe-settle; **1233** shell route stdin ferry; **1232** reduced tee/tee -a postimage; **1231** apply_patch first-hit EDIT_REPAIR; **1230** MCP catalog retention; **1229** Landlock stdin poll; **1228** SessionStore ≠ OwnerLog pin; **1227** code_mode OwnerLog close drains write-chain; **1226** code_mode runner OwnerLog materialize; **1225** code_mode OwnerLog write-chain; **1224** code_mode OwnerLog framed E2E; **1223** code_mode OwnerLog detach; **1222** process.spawn.read; **1221** process.spawn detach env; **1220** process.spawn detach/write/close; **1219** code_mode framed-IPC residual honesty; **1218** tryKernelProcessSpawnRoute; **1217** process.spawn OwnerLog EXTENDED; **1216** hermetic TLS CA refuse; **1215** kernel/ledger spine ≠ OwnerLog honesty; **1214** jsonl spine ≠ OwnerLog honesty; **1213** SessionStore Bun fence ≠ OwnerLog honesty; **1212** Bun ambient shell_session win32 piped honesty; **1211** MCP list_changed stamp mkdir skip; **1210** Windows shell_session piped honesty; **1209** code_mode ambient mkdir skip; **1208** apply_patch Bun execute refuse; **1207** doctor/posture name remaining ambient infra; **1206** egress audit disk skip; **1205** spawn-ledger skip; **1204** harness gitignore/legacy migrate skip; **1203** review-fork journal refuse; **1202** postmortem refuse; **1201** curator/archive refuse; **1200** compaction skip; **1199** OAuth store early refuse; **1198** grow mkdir/journal skip + bench merge early refuse; **1197** eval-run metrics/approval refuse; **1196** batch-cfg/eval-seed/MCP-materialize refuse; **1195** shell-bg/CDP refuse; **1194** repo-map/symbol-graph refuse; **1193** journal/codemode-kv refuse; **1192** memory/auto-dream refuse; **1191** spend-ledger refuse; **1190** checkpoint append refuse; **1189** blob/saved-allows refuse; **1188** markdown transcript skip; **1187** verification/unknown refuse; **1186** durable-todos skip; **1185** session-goal/skill refuse; **1184** batch-job mutate refuse; **1183** H2H/ratchet refuse; **1182** human-key create refuse; **1181** request-dump skip; **1180** oauth credential-db refuse; **1179** analytics append skip; **1178** TUI draft/handoff OwnerLog; **1177** TUI session/model prefs refuse; **1176** session-location OwnerLog; **1175** saveUserEnvVar refuse; **1174** markOnboardingSeen OwnerLog; **1173** user-config theme/notify refuse; **1172** saveTrustStore ambient refuse; **1171** writeCatalogCache/meta ambient refuse; **1170** bumpOAuthRefreshGeneration ambient skip; **1169** doctor/posture name preds/spill refuse; **1168** writeSpillFile ambient skip; **1167** upsertPredsRecord library ambient refuse; **1166** docs/09 write UI/CLI OwnerLog honesty; **1165** review-fork job OwnerLog under EffectHost; **1164** .hzs writeSessionArchiveGuarded OwnerLog; **1163** TUI /export OwnerLog under EffectHost; **1162** writeDreamPlan/runDreamConsolidation library ambient refuse; **1161** exportSessionReplayHtml outPath ambient refuse; **1160** hzcode share OwnerLog write under EffectHost; **1159** grow --dream consolidation OwnerLog under EffectHost; **1158** grow --dream OwnerLog write under EffectHost; **1157** grow --apply OwnerLog write under EffectHost; **1156** GOAL-PROGRESS P0-1 matrix EffectHost-on start OwnerLog; **1155** EffectHost-on tool-path start requires OwnerLog; **1154** preview ambient start refuse evidence; **1153** tools report listKind on register; **1152** prompts report listKind parity; **1151** GOAL-PROGRESS P0-1 matrix tool-path OwnerLog; **1150** docs/09 MCP report listKind honesty; **1149** refuse ambient Bun start under EffectHost+EXTENDED; **1148** McpManager.report listKind; **1147** tool-path preview.start OwnerLog; **1146** tool-path shell_session.start OwnerLog; **1145** tool-path shell_session.write OwnerLog; **1144** tool-path shell_session.resize OwnerLog; **1143** doctor/posture name MCP listKind evidence; **1142** shell_session registry PTY/SIGWINCH stamps; **1141** kernel prompts listKind cargo evidence; **1140** Bun mcp.invoke surfaces listKind; **1139** Bun shell_session.resize typed SIGWINCH; **1138** Bun shell_session.start sigwinchSent; **1137** prompts list_changed listKind parity; **1136** docs/09 shell_session SIGWINCH honesty; **1135** MCP listOnly listKind resources/prompts; **1134** MCP spawn/RPC listChangedMethod kind; **1133** doctor/posture name shell_session SIGWINCH; **1132** MCP list_changed method-gated tools refresh; **1131** Bun surfaces MCP listChangedMethod; **1130** MCP drainOnly listChangedMethod; **1129** docs/11 shell_session start SIGWINCH honesty; **1128** shell_session native start SIGWINCH; **1127** docs/09 MCP resources/prompts list_changed honesty; **1126** doctor/posture name MCP resources/prompts list_changed; **1125** MCP resources/prompts list_changed drain; **1124** shell_session.resize SIGWINCH; **1123** doctor/posture name shell_session.resize; **1122** shell_session.resize OwnerLog; **1121** loop/schema forward shell_session cols/rows; **1120** shell_session native PTY TIOCSWINSZ; **1119** shell_session native posix_openpt PTY; **1118** shell_session OwnerLog PTY via util-linux script; **1117** docs/11 shell_session OwnerLog honesty; **1116** shell_session start/write/close OwnerLog under EXTENDED; **1115** no-ambient-fallback registry-only args carve; **1114** best_of_n EffectHost-admit; **1113** docs/09 shell_session EffectHost honesty; **1112** doctor/posture name code_mode createRuntime default; **1111** docs/09 code_mode EffectHost honesty; **1110** EffectHost-on defaults HZ_CODEMODE_EFFECT_HOST=1; **1109** shell_session close registry carve; **1108** code_mode EffectHost-admit under HZ_CODEMODE_EFFECT_HOST=1; **1107** agent EffectHost-admit + preview.stop OwnerLog; **1106** preview.start OwnerLog EXTENDED; **1105** MCP list_changed push-wake; **1104** MCP list_changed peer poll kick; **1103** docs/09 MCP list_changed honesty; **1102** McpManager.report listChangedGeneration; **1101** doctor/posture name MCP sticky generation; **1100** MCP list_changed sticky generation; **1099** LocalKernel+docs/11 policy-allow principal:policy parity; **1098** policy-allow citations stamp principal:policy; **1097** shell install -d UNKNOWN observe-settle evidence; **1096** MCP list_changed poll resolve without createRuntime apply; **1095** EffectHost-on defaults MCP list_changed poll 500ms; **1094** shell symlink ln -s UNKNOWN observe-settle evidence; **1093** shell install UNKNOWN observe-settle evidence; **1092** shell mv UNKNOWN observe-settle evidence; **1091** shell cp UNKNOWN observe-settle evidence; **1090** shell hardlink ln UNKNOWN observe-settle evidence; **1089** shell truncate UNKNOWN observe-settle evidence; **1088** ensure local key then default crypto mint; **1087** shell rmdir UNKNOWN observe-settle evidence; **1086** shell rm UNKNOWN observe-settle evidence; **1085** shell chmod UNKNOWN observe-settle evidence; **1084** crypto mint defaults whenever local key present; **1083** EffectHost-on defaults crypto mint when key present; **1082** humanSig mint gate under crypto flag; **1081** shell touch UNKNOWN observe-settle evidence; **1080** human crypto verifier honesty; **1079** LocalKernel JSONL .head Bun fence; **1078** LocalKernel write/edit expectedParent plan pin; **1079** LocalKernel JSONL .head Bun fence; **1077** LocalKernel batch overwrite plan-time leaf pin; **1078** LocalKernel write/edit expectedParent plan pin; **1076** LocalKernel delete/rename plan-time pins; **1077** LocalKernel batch overwrite plan-time leaf pin; **1075** LocalKernel edit/batch read-time leaf pin; **1076** LocalKernel delete/rename plan-time pins; **1074** MCP list_changed drainOnly + background poll; **1073** Bun LocalKernel atomic identity pins; **1075** LocalKernel edit/batch read-time leaf pin; **1072** legacy state migrate Bun fence; **1071** delete/rename race-hook evidence; **1070** kernel control-seal Bun fence; **1069** harness gitignore Bun fence; **1068** session-location Bun fence; **1067** kernel rename source/dest pins; **1066** kernel delete expected_leaf/expected_parent; **1065** kernel atomic write expected_leaf/expected_parent; **1064** kernel overwrite leaf `(dev,ino)` pin; **1063** kernel create-path raced-leaf refuse; **1062** expectedParent wired; **1061** writeAtomic expectedParent; **1060** Bun create-path raced-leaf refuse; **1059** grow/rewind expectedLeaf; **1058** apply_patch/ast_edit/undo expectedLeaf; **1057** edit expectedLeaf; **1056** writeAtomic/write expectedLeaf; **1055** undo create-reversal pin; **1054** apply_patch fence preimage recheck; **1053** parent pin; **1052** leaf pin; **1051** Bun writeAtomic symlink-leaf refuse; **1050** overwrite leaf pin; **1049** share-replay; **1048** oauth-credential-db/request-dump/ratchet; **1047** env/history/export/grow-dream; **1046** TUI draft/handoff/prefs; **1045** eval-seed/bench/head-to-head; **1044** JSONL-.head/batch-runner; **1043** catalog-cache/oauth-refresh; **1042** JSONL/shell-bg/trust/human-keys; **1041** onboarding/archive/spill; **1040** spend-ledger/blobs/transcript; **1039** skills/memory; **1026** delete parent pin; **1025** rename parent pin; **1024** atomic write parent pin; **1023** atomic write refuses symlink; **1022** rename refuses symlink; **1021** delete refuses symlink; **1020** fs.delete identity pin; **1019** shellPostimages created stamp; **1018** mkdir -p created-delta; **1017** in-kernel ln race recheck; **1016** in-kernel touch identity; **1015** in-kernel rmdir identity; **1014** in-kernel rm identity; **1013** chmod/truncate fd identity; **1012** install/cp dest race recheck; **1011** in-kernel mv identity recheck; **1010** SessionStore mutator Bun fences; **1009** appendMessage; **1008** rename dest parent/leaf pin; **1007** session migrate fence; **1006** rename source pin; **1005** `install -d` mkdir-parents; **1004** checkpoints Bun fence; **1003** nested observe 12/256; **1002** saved-allows Bun fence; **1001** change-journal Bun fence; **1000** in-kernel `cp`/`chmod` + write pin; **999** edit `(dev,ino)` pin; **998** MCP list_changed drain/poll; **997** P0 spine reduce; **996**… prior). Latest full `bash ops/gates.sh` still recorded **9/9** after **996** (2026-12-03); re-run after **1026** before claiming VERIFIED.
 >
 > **Next agent:** [`../AGENTS.md`](../AGENTS.md) → [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). **LICENSE deferred** — [`LICENSE-STATUS.md`](LICENSE-STATUS.md).
 >
-> Authoritative levels: `docs/28-implementation-status.md` §3 (through ruling **996**). Wave matrix: `docs/MASTER-BACKLOG-ALL.md`. Build/run: `docs/33-handoff.md`. Critique verification: [`audit/architecture-critique-verification-2026-11-19.md`](audit/architecture-critique-verification-2026-11-19.md). Deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md). Competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md).
+> Authoritative levels: `docs/28-implementation-status.md` §3 (through ruling **1258**). Wave matrix: `docs/MASTER-BACKLOG-ALL.md`. Build/run: `docs/33-handoff.md`. Critique verification: [`audit/architecture-critique-verification-2026-11-19.md`](audit/architecture-critique-verification-2026-11-19.md). Deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md). Competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md).
 >
 > **Stop-of-day inventory:** [`STOP-OF-DAY-2026-11-20.md`](STOP-OF-DAY-2026-11-20.md).
 >
@@ -216,6 +216,256 @@ A code-reading pass found thirteen defects that no backlog row named. The origin
 - **964:** A `mkdir -p` receipt observation lists every resultant directory from the first component through the leaf, and a stable observation binds those rows into the v2 receipt. Plain `mkdir` stays one directory. The rows are not proof that each parent was newly created. A chain longer than 64 components is not a reduced postimage.
 - **965:** `kernel/kernel.sha256` and `app/kernel.sha256` now match `cargo build --release --locked --bin hz-kernel` on this WSL host (`e1898934a85a3e44884a398825ddd148726b35e4f6438c18fe5108960f8e256c`). The previous pin did not match the on-disk release binary, and that binary was not this tree's fresh release build. Trusted startup is restored for that binary. This is not a claim that every trusted test or `ops/gates.sh` passed.
 - **966:** A trusted kernel under EffectHost default keeps a mixed-score `apply_patch` (`alpha beta` against `alfa beta` lines) from changing the file. Doctor text for default and opt-in now says that path does not Bun-apply. An unprojected patch can still reach Bun. Hooks/MCP OwnerLog and universal P0-1 remain OPEN.
+- **997:** P0 spine reduce — EffectHost NO_AMBIENT force under `=default`/`=1`; finite shell `timeoutMs` OwnerLog; multi-path + `ln`/`ln -s` in-kernel observe/execute; `fs.batch` write→edit / edit→delete settle; `fs.edit` O_NOFOLLOW read; OpenSSL TLS terminate E2E verified when present. P0 done-bars still OPEN.
+- **998:** MCP `list_changed` drain-on-RPC under kernel persist + poll-on-invoke `refreshKernelListed` (not live push). Extended by **1074** drainOnly + interval. P0-1 residual shrinks; done-bar still OPEN.
+- **999:** `fs.edit` / disk-backed `fs.batch` edit pin `(dev,ino)` across read→commit; refuse identity swap. P0-3 residual shrinks; full barrier still OPEN.
+- **1000:** in-kernel `cp` (atomic) + reduced octal `chmod` observe/execute; `fs.write` / batch write overwrite `(dev,ino)` pin. P0-2/P0-3 residuals shrink; done-bars still OPEN.
+- **1001:** change-journal append/compaction under workspace Bun R170 fence (fail-closed timeout). P0-3 residual shrinks; MCP/hooks/SQLite barrier still OPEN.
+- **1002:** saved-allows SQLite upsert/import under workspace Bun R170 fence. P0-3 residual shrinks; session DB/MCP/hooks still OPEN.
+- **1003:** nested OwnerLog observe budgets raised to depth 12 / 256 nodes (still bounded). P0-2 residual shrinks; universal nested R172 still OPEN.
+- **1004:** checkpoints append under workspace Bun R170 fence (fail-closed timeout). P0-3 residual shrinks; session DB/MCP/hooks still OPEN.
+- **1005:** `install -d` reduced as mkdir-parents observe/execute. P0-2 residual shrinks.
+- **1006:** `fs.rename` / batch rename source `(dev,ino)` pin before commit. P0-3 residual shrinks.
+- **1007:** SessionStore open/migrate under Bun R170 fence (**1009**/**1010** cover mutators). P0-3 residual shrinks.
+- **1008:** `fs.rename` / batch rename destination parent (+ existing leaf) `(dev,ino)` pin; refuse dest symlink / appeared-after-pin. P0-3 residual shrinks.
+- **1009:** SessionStore `appendMessage` under Bun R170 fence (other mutators follow **1010**). P0-3 residual shrinks.
+- **1010:** remaining SessionStore mutators (create/fork/touch/truncate/repair/fold) under Bun R170 fence. P0-3 residual shrinks.
+- **1011:** in-kernel `mv` source/dest identity recheck before renameat. P0-2/P0-3 residual shrinks.
+- **1012:** in-kernel `install`/`cp` destination race recheck before renameat. P0-2/P0-3 residual shrinks.
+- **1013:** in-kernel `chmod`/`truncate` fd identity recheck before mutate. P0-3 residual shrinks.
+- **1014:** in-kernel `rm` leaf identity recheck before unlinkat. P0-3 residual shrinks.
+- **1015:** in-kernel `rmdir` directory identity recheck before unlinkat. P0-3 residual shrinks.
+- **1016:** in-kernel `touch` overwrite identity recheck before futimens. P0-3 residual shrinks.
+- **1017:** in-kernel `ln`/`ln -s` source/dest race recheck before linkat/symlinkat. P0-3 residual shrinks.
+- **1018:** in-kernel `mkdir -p` created-delta in receipt `src_path`. P0-2 residual shrinks.
+- **1019:** shellPostimages `created` stamp from in-kernel mkdir -p delta. P0-2 residual shrinks.
+- **1020:** `fs.delete` / batch delete `(dev,ino)` pin before unlink. P0-3 residual shrinks.
+- **1021:** `delete_file_in_sandbox` refuses symlink leaves (lstat). P0-3 residual shrinks.
+- **1022:** `rename_file_in_sandbox` refuses symlink endpoints (lstat). P0-3 residual shrinks.
+- **1023:** atomic write refuses symlink target before rename. P0-3 residual shrinks.
+- **1024:** atomic write pins destination parent `(dev,ino)` before rename. P0-3 residual shrinks.
+- **1025:** `rename_file_in_sandbox` pins destination parent `(dev,ino)`. P0-3 residual shrinks.
+- **1026:** `delete_file_in_sandbox` pins parent `(dev,ino)` before unlink. P0-3 residual shrinks.
+- **1027:** spawn-path `mkdir -p` created-delta via pre-exist set + `shellPostimages.created` stamp. P0-2 residual shrinks.
+- **1028:** `fs.delete` parent `(dev,ino)` pin across leaf→unlink + widened atomic delete window. P0-3 residual shrinks.
+- **1029:** `fs.edit` / `fs.write` execute-path parent `(dev,ino)` pin. P0-3 residual shrinks.
+- **1030:** `fs.batch` write/edit/delete parent `(dev,ino)` pin. P0-3 residual shrinks.
+- **1031:** in-kernel single `mkdir` created-delta via receipt `src_path`. P0-2 residual shrinks.
+- **1032:** `fs.batch` O_NOFOLLOW symlink leaf refuse + nofollow preimage snapshots. P0-3 residual shrinks.
+- **1033:** standalone `fs.write`/`edit`/`delete`/`rename` refuse symlink leaf before resolve. P0-3 residual shrinks.
+- **1034:** `fs.batch` rename refuse symlink endpoints before resolve. P0-3 residual shrinks.
+- **1035:** reduced shell FS executed-UNKNOWN observe-settle via postimage (no re-mutate). P0-3 residual shrinks.
+- **1036:** Code Mode session KV flush under Bun R170 fence. P0-3 residual shrinks.
+- **1037:** repo-map / symbol-graph / cochange cache writers under Bun R170 fence. P0-3 residual shrinks.
+- **1038:** Code Mode MCP tools-as-files materialize under Bun R170 fence. P0-3 residual shrinks.
+- **1039:** skills / durable-todos / preds / memory state writers under Bun R170 fence. P0-3 residual shrinks.
+- **1040:** spend-ledger / session-goal / unknown-evidence / blobs / markdown-transcript / verification-artifact under Bun R170 fence. P0-3 residual shrinks.
+- **1041:** onboarding-seen / archive export / review-fork job / saved-allows.json / output spill under Bun R170 fence. P0-3 residual shrinks.
+- **1042:** JSONL append / shell-bg spill / CDP screenshot / session-replay / trust.json / human-keys / user-config under Bun R170 fence. P0-3 residual shrinks.
+- **1043:** models catalog cache + OAuth refresh.gen under Bun R170 fence. P0-3 residual shrinks.
+- **1044:** JSONL `.head` anchors + batch-runner job/config writers under Bun R170 fence. P0-3 residual shrinks.
+- **1045:** eval seed / bench job create / head-to-head report under Bun R170 fence. P0-3 residual shrinks.
+- **1046:** TUI composer-draft / handoff / session-prefs / model-prefs under Bun R170 fence. P0-3 residual shrinks.
+- **1047:** saveUserEnvVar / TUI history+/export / grow --dream plan / eval-run metrics+approval under Bun R170 fence. P0-3 residual shrinks.
+- **1048:** OAuth credential SQLite / request-dump / eval ratchet log under Bun R170 fence. P0-3 residual shrinks.
+- **1049:** `hzcode share` session-replay HTML export under Bun R170 fence. P0-3 residual shrinks.
+- **1050:** Bun `writeAtomic` overwrite leaf `(dev,ino)` pin before rename. P0-3 residual shrinks.
+- **1051:** Bun `writeAtomic` refuses symlink leaf before rename (create + overwrite). P0-3 residual shrinks.
+- **1064:** kernel atomic write overwrite leaf `(dev,ino)` pin + symlink refuse before resolve. P0-3 residual shrinks.
+- **1065:** kernel atomic write caller expected_leaf/expected_parent pins. P0-3 residual shrinks.
+- **1066:** kernel delete caller expected_leaf/expected_parent + in-deleter leaf pin. P0-3 residual shrinks.
+- **1067:** kernel rename caller source/dest pins + in-renamer identity recheck. P0-3 residual shrinks.
+- **1068:** session-location sidecar under Bun R170 fence. P0-3 residual shrinks.
+- **1069:** harness `.hz/.gitignore` under Bun R170 fence. P0-3 residual shrinks.
+- **1070:** kernel detach/control seal writers under Bun R170 fence. P0-3 residual shrinks.
+- **1071:** delete/rename pre-commit identity-swap race hooks. P0-3 residual shrinks.
+- **1072:** legacy→canonical state-file migrate under Bun R170 fence. P0-3 residual shrinks.
+- **1073:** Bun LocalKernel atomic write/delete/rename identity pins. P0-3 residual shrinks.
+- **1074:** MCP list_changed drainOnly peek + background poll (not live push). P0-1 residual shrinks.
+- **1075:** Bun LocalKernel edit/batch read-time leaf pin. P0-3 residual shrinks.
+- **1076:** Bun LocalKernel delete/rename plan-time caller pins. P0-3 residual shrinks.
+- **1077:** Bun LocalKernel fs.batch overwrite plan-time leaf pin. P0-3 residual shrinks.
+- **1078:** Bun LocalKernel write/edit expectedParent plan pin. P0-3 residual shrinks.
+- **1079:** LocalKernel JSONL .head under Bun R170 fence. P0-3 residual shrinks.
+- **1080:** human crypto verifier honesty when local keypair present. P0-1 residual shrinks.
+- **1081:** shell UNKNOWN observe-settle touch postimage evidence. P0-3 residual shrinks.
+- **1082:** humanSig required on product mint when crypto principal on. P0-1 residual shrinks.
+- **1083:** EffectHost-on defaults `HZ_HUMAN_CRYPTO_PRINCIPAL=1` when local verifier key present. P0-1 residual shrinks.
+- **1084:** crypto mint gate defaults whenever local verifier key present (EffectHost not required). P0-1 residual shrinks.
+- **1085:** shell UNKNOWN settle for reduced chmod postimage. P0-3 residual shrinks.
+- **1086:** shell UNKNOWN settle for reduced rm postimage. P0-3 residual shrinks.
+- **1087:** shell UNKNOWN settle for reduced rmdir postimage. P0-3 residual shrinks.
+- **1088:** ensure local key then default crypto mint gate. P0-1 residual shrinks.
+- **1089:** shell UNKNOWN settle for reduced truncate postimage. P0-3 residual shrinks.
+- **1090:** shell UNKNOWN settle for reduced hardlink ln postimage. P0-3 residual shrinks.
+- **1091:** shell UNKNOWN settle for reduced cp postimage. P0-3 residual shrinks.
+- **1092:** shell UNKNOWN settle for reduced mv postimage. P0-3 residual shrinks.
+- **1093:** shell UNKNOWN settle for reduced install postimage. P0-3 residual shrinks.
+- **1094:** shell UNKNOWN settle for reduced symlink ln -s postimage. P0-3 residual shrinks.
+- **1095:** EffectHost-on defaults MCP list_changed poll to 500ms. P0-1 residual shrinks (still not push).
+- **1096:** MCP list_changed poll resolve defaults 500ms under EffectHost-on without createRuntime apply. P0-1 residual shrinks (still not push).
+- **1097:** shell UNKNOWN settle for reduced install -d postimage. P0-3 residual shrinks.
+- **1098:** policy-allow citations stamp principal:policy. P0-1 residual shrinks.
+- **1099:** LocalKernel + docs/11 policy-allow principal:policy parity. P0-1 residual shrinks.
+- **1100:** MCP list_changed sticky generation; Bun skips re-list when gen unchanged. Still not live push. P0-1 residual shrinks.
+- **1101:** doctor/posture name MCP list_changed sticky generation. P0-1 residual shrinks (still not push).
+- **1102:** McpManager.report surfaces sticky listChangedGeneration. P0-1 residual shrinks (still not push).
+- **1103:** docs/09 MCP EffectHost list_changed honesty (not live push). P0-1 residual shrinks.
+- **1104:** MCP list_changed near-immediate peer poll kick after refresh. Still not live push. P0-1 residual shrinks.
+- **1105:** MCP list_changed push-wake (idle drain stamp + Bun fs.watch). Not a full MCP client subscription. P0-1 residual shrinks.
+- **1106:** preview.start OwnerLog under EXTENDED; status/stop registry carve. Agent route still OPEN. P0-1 residual shrinks.
+- **1107:** agent EffectHost-admit (nested inherits spine; not process.spawn OwnerLog) + Bun preview.stop via kernel. code_mode/shell_session still OPEN. P0-1 residual shrinks.
+- **1108:** code_mode EffectHost-admit under `HZ_CODEMODE_EFFECT_HOST=1` (Bun sandbox spawn; not process.spawn OwnerLog). shell_session start/write still OPEN. P0-1 residual shrinks.
+- **1109:** shell_session `mode:close` registry carve under EffectHost (start/write still refused). P0-1 residual shrinks.
+- **1110:** EffectHost-on defaults `HZ_CODEMODE_EFFECT_HOST=1` when unset (`=0` opts out; Bun sandbox spawn, not OwnerLog). P0-1 residual shrinks.
+- **1111:** docs/09 `code_mode` EffectHost honesty (admit + createRuntime default; not OwnerLog spawn). P0-1 residual shrinks.
+- **1112:** doctor/posture name code_mode createRuntime default (**1110**). P0-1 residual shrinks.
+- **1113:** docs/09 `shell_session` EffectHost honesty (close carve; start/write still refused). P0-1 residual shrinks.
+- **1114:** best_of_n EffectHost-admit (worktree via shell tool; not worktree OwnerLog). P0-1 residual shrinks.
+- **1115:** no-ambient-fallback registry-only args carve (preview status/stop + shell_session close). P0-1 residual shrinks.
+- **1116:** shell_session start/write/close OwnerLog under EXTENDED (piped; not PTY). P0-1 residual shrinks.
+- **1117:** docs/11 + doctor/posture name shell_session piped OwnerLog (**1116**). P0-1 residual shrinks.
+- **1118:** shell_session OwnerLog prefers util-linux `script` PTY when available (`HZ_NO_PTY=1` forces piped). P0-1 residual shrinks.
+- **1119:** shell_session OwnerLog prefers native posix_openpt PTY (`ptyBackend:"posix_openpt"`; script/pipe fallbacks). P0-1 residual shrinks.
+- **1120:** shell_session native PTY applies TIOCSWINSZ for cols/rows (default 80x24). P0-1 residual shrinks.
+- **1121:** loop/schema forward shell_session cols/rows to OwnerLog start (**1120**). P0-1 residual shrinks.
+- **1122:** shell_session.resize OwnerLog TIOCSWINSZ on native PTY. P0-1 residual shrinks.
+- **1123:** doctor/posture name shell_session.resize (**1122**). P0-1 residual shrinks.
+- **1124:** shell_session.resize sends SIGWINCH after TIOCSWINSZ. P0-1 residual shrinks.
+- **1125:** MCP drain resources/prompts list_changed like tools (sticky gen/wake). P0-1 residual shrinks.
+- **1126:** doctor/posture name MCP resources/prompts list_changed (**1125**). P0-1 residual shrinks.
+- **1127:** docs/09 MCP resources/prompts list_changed honesty (**1125**). P0-1 residual shrinks.
+- **1128:** shell_session native start SIGWINCH after TIOCSWINSZ. P0-1 residual shrinks.
+- **1129:** docs/11 shell_session start SIGWINCH honesty (**1128**). P0-1 residual shrinks.
+- **1130:** MCP drainOnly surfaces listChangedMethod (tools/resources/prompts). P0-1 residual shrinks.
+- **1131:** Bun surfaces MCP listChangedMethod on route/report/drainKernelListed. P0-1 residual shrinks.
+- **1132:** MCP list_changed method-gated tools refresh (resources/prompts skip tools/list). P0-1 residual shrinks.
+- **1133:** doctor/posture name shell_session SIGWINCH after winsize. P0-1 residual shrinks.
+- **1134:** MCP spawn/RPC listChangedMethod kind (no hardcode tools). P0-1 residual shrinks.
+- **1135:** MCP listOnly listKind resources/prompts + Bun notice. P0-1 residual shrinks.
+- **1136:** docs/09 shell_session SIGWINCH honesty. P0-1 residual shrinks.
+- **1137:** prompts list_changed listKind parity evidence. P0-1 residual shrinks.
+- **1138:** Bun surfaces shell_session.start sigwinchSent. P0-1 residual shrinks.
+- **1139:** Bun shell_session.resize typed winsize/SIGWINCH. P0-1 residual shrinks.
+- **1140:** Bun mcp.invoke surfaces listKind. P0-1 residual shrinks.
+- **1141:** kernel prompts listKind cargo evidence. P0-1 residual shrinks.
+- **1142:** shell_session registry retains PTY/SIGWINCH stamps. P0-1 residual shrinks.
+- **1143:** doctor/posture name MCP listKind Bun/kernel evidence. P0-1 residual shrinks.
+- **1144:** tool-path shell_session.resize OwnerLog (parity with close). P0-1 residual shrinks.
+- **1145:** tool-path shell_session.write OwnerLog (parity with close/resize). P0-1 residual shrinks.
+- **1146:** tool-path shell_session.start OwnerLog (EXTENDED + KernelClient; ambient fallback). P0-1 residual shrinks.
+- **1147:** tool-path preview.start OwnerLog (EXTENDED + KernelClient; ambient fallback). P0-1 residual shrinks.
+- **1148:** McpManager.report surfaces listKind. P0-1 residual shrinks (still not full MCP client subscription).
+- **1149:** refuse ambient Bun shell_session/preview start under EffectHost+EXTENDED+KernelClient. P0-1 residual shrinks.
+- **1150:** docs/09 MCP report listKind honesty. P0-1 residual shrinks (still not full MCP client subscription).
+- **1151:** GOAL-PROGRESS P0-1 matrix names tool-path OwnerLog stack (**1144**–**1150**). P0-1 residual shrinks; done-bar still OPEN.
+- **1152:** prompts McpManager.report listKind parity. P0-1 residual shrinks (still not full MCP client subscription).
+- **1153:** tools McpManager.report listKind on kernel list register. P0-1 residual shrinks (still not full MCP client subscription).
+- **1154:** preview ambient Bun start refuse evidence (parity with shell_session **1149**). P0-1 residual shrinks.
+- **1155:** EffectHost-on tool-path start never ambient Bun without OwnerLog. P0-1 residual shrinks.
+- **1156:** GOAL-PROGRESS P0-1 matrix names EffectHost-on start OwnerLog require (**1155**). P0-1 residual shrinks; done-bar still OPEN.
+- **1157:** grow --apply OwnerLog write under EffectHost (refuse ambient Bun). P0-1 residual shrinks.
+- **1158:** grow --dream OwnerLog write under EffectHost (refuse ambient Bun plan persist). P0-1 residual shrinks.
+- **1159:** grow --dream consolidation OwnerLog under EffectHost (refuse ambient Bun). P0-1 residual shrinks.
+- **1160:** hzcode share OwnerLog write under EffectHost (refuse ambient Bun). P0-1 residual shrinks.
+- **1161:** exportSessionReplayHtml outPath ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1162:** writeDreamPlan/runDreamConsolidation library ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1163:** TUI /export json|html OwnerLog under EffectHost (refuse ambient Bun). P0-1 residual shrinks.
+- **1164:** .hzs writeSessionArchiveGuarded OwnerLog under EffectHost (library writeSessionArchive refuse). P0-1 residual shrinks.
+- **1165:** review-fork job OwnerLog under EffectHost (refuse ambient Bun). P0-1 residual shrinks.
+- **1166:** docs/09 write EffectHost honesty for UI/CLI OwnerLog stack (**1157**–**1165**). P0-1 residual shrinks.
+- **1167:** upsertPredsRecord library ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1168:** writeSpillFile ambient skip under EffectHost (best-effort). P0-1 residual shrinks.
+- **1169:** doctor/posture name preds/spill library refuse/skip (**1167**/**1168**). P0-1 residual shrinks.
+- **1170:** bumpOAuthRefreshGeneration ambient skip under EffectHost. P0-1 residual shrinks.
+- **1171:** writeCatalogCache/meta ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1172:** saveTrustStore ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1173:** persistThemeMode/persistNotifyConfig ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1174:** markOnboardingSeen OwnerLog under EffectHost. P0-1 residual shrinks.
+- **1175:** saveUserEnvVar ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1176:** session-location sidecar OwnerLog under EffectHost. P0-1 residual shrinks.
+- **1177:** TUI session/model prefs ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1178:** TUI composer draft/handoff OwnerLog under EffectHost. P0-1 residual shrinks.
+- **1179:** appendAnalyticsEvent ambient skip under EffectHost. P0-1 residual shrinks.
+- **1180:** OAuth credential-db ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1181:** maybeDumpProviderRequest ambient skip under EffectHost. P0-1 residual shrinks.
+- **1182:** human-key create refuse under EffectHost. P0-1 residual shrinks.
+- **1183:** writeH2HReport/appendRatchetDecision ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1184:** batch-job upsert/append ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1185:** writeSessionGoal/saveVerifiedSkill ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1186:** durable-todos/branch-track ambient skip under EffectHost. P0-1 residual shrinks.
+- **1187:** writeVerificationArtifact/writeUnknownEvidenceBundle ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1188:** markdown transcript sync/append ambient skip under EffectHost. P0-1 residual shrinks.
+- **1189:** putBlob/saved-allows ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1190:** checkpoint append ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1191:** SpendLedger ambient write refuse under EffectHost. P0-1 residual shrinks.
+- **1192:** MEMORY.md append skip / writeAutoDreamState refuse under EffectHost. P0-1 residual shrinks.
+- **1193:** change-journal/codemode-kv ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1194:** repo-map/symbol-graph/cochange ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1195:** shell-auto-background spill skip / CDP screenshot refuse under EffectHost. P0-1 residual shrinks.
+- **1196:** writeBatchRunnerConfig/eval-seed/MCP-materialize ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1197:** eval-run metrics-out/write-approval ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1198:** grow ambient mkdir/journal skip + bench mergeArmRows early refuse + memory-notes mkdir skip under EffectHost. P0-1 residual shrinks.
+- **1199:** writeOAuthToken early refuse before legacy-dir mkdir under EffectHost. P0-1 residual shrinks.
+- **1200:** appendCompactionRecord ambient skip under EffectHost. P0-1 residual shrinks.
+- **1201:** curator curate / appendArchiveArtifacts ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1202:** recordPostmortem ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1203:** review-fork journal append ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1204:** ensureHarnessGitignore / legacy state migrate ambient skip under EffectHost. P0-1 residual shrinks.
+- **1205:** owned-spawn ledger ambient skip under EffectHost. P0-1 residual shrinks.
+- **1206:** egress CONNECT audit disk skip under EffectHost. P0-1 residual shrinks.
+- **1207:** doctor/posture name remaining ambient infrastructure under EffectHost. P0-1 residual shrinks.
+- **1208:** apply_patch Bun execute ambient refuse under EffectHost. P0-1 residual shrinks.
+- **1209:** code_mode ambient kv/MCP materialize mkdir skip under EffectHost. P0-1 residual shrinks.
+- **1210:** Windows shell_session OwnerLog piped-only + shared winsize clamp. P0-1 residual shrinks.
+- **1211:** MCP list_changed stamp-dir ambient mkdir skip under EffectHost. P0-1 residual shrinks.
+- **1212:** Bun ambient shell_session win32 never claims script PTY. P0-1 residual shrinks.
+- **1213:** doctor/posture name SessionStore Bun R170 fence ≠ OwnerLog. P0-1 residual shrinks.
+- **1214:** doctor/posture name jsonl-append/jsonl-chain-head spine ≠ product OwnerLog. P0-1 residual shrinks.
+- **1215:** doctor/posture name kernel control/receipt + effect-ledger/reconcile-latch spine ≠ OwnerLog. P0-1 residual shrinks.
+- **1216:** hermetic TLS intercept CA ambient Bun write refuse under EffectHost. P0-1 residual shrinks.
+- **1217:** process.spawn OwnerLog wait under EXTENDED (code_mode product route still OPEN). P0-1 residual shrinks.
+- **1218:** Bun tryKernelProcessSpawnRoute under EXTENDED. P0-1 residual shrinks.
+- **1219:** doctor/posture name code_mode OwnerLog detach shipped **1223** (SessionStore/ConPTY/full MCP subscription still OPEN). P0-1 residual shrinks.
+- **1220:** process.spawn detach/write/close under EXTENDED. P0-1 residual shrinks.
+- **1221:** process.spawn detach env forward for code_mode frame key. P0-1 residual shrinks.
+- **1222:** process.spawn.read detach log polling under EXTENDED. P0-1 residual shrinks.
+- **1223:** code_mode OwnerLog detach under EXTENDED+KernelClient (bun/node runner carve). P0-1 residual shrinks.
+- **1224:** code_mode OwnerLog framed E2E under EffectHost+EXTENDED. P0-1 residual shrinks.
+- **1225:** code_mode OwnerLog write-chain + Landlock residual honesty. P0-1 residual shrinks.
+- **1226:** code_mode runner OwnerLog materialize via fs.write under EffectHost. P0-1 residual shrinks.
+- **1227:** code_mode OwnerLog close drains write-chain. P0-1 residual shrinks.
+- **1228:** SessionStore mutation ≠ OwnerLog API pin. P0-1 residual shrinks.
+- **1229:** code_mode Landlock stdin poll (sandbox O_NONBLOCK + readSync keep-alive). P0-1 residual shrinks.
+- **1230:** MCP resources/prompts catalog retention on kernel-listed list_changed. P0-1 residual shrinks (still not full client subscription).
+- **1231:** apply_patch mixed-score first-hit under EDIT_REPAIR. P0-1 residual shrinks.
+- **1232:** one-path `tee`/`tee -a` in-kernel write + postimage + stdin echo. P0-2 residual shrinks.
+- **1233:** product tryKernelShellRoute stdin ferry for reduced tee. P0-2 residual shrinks.
+- **1234:** shell UNKNOWN observe-settle tee postimage evidence. P0-3 residual shrinks.
+- **1235:** multi-path `tee`/`tee -a` in-kernel write + postimages. P0-2 residual shrinks.
+- **1236:** shell tool optional stdin for kernel-routed tee. P0-2 residual shrinks.
+- **1237:** shell UNKNOWN observe-settle tee -a postimage evidence. P0-3 residual shrinks.
+- **1238:** shell UNKNOWN observe-settle multi-path tee postimage evidence. P0-3 residual shrinks.
+- **1239:** MCP resources/subscribe honesty refuse + report stamp. P0-1 residual shrinks (still not full client subscription).
+- **1240:** MCP prompts/subscribe honesty refuse + report stamp. P0-1 residual shrinks (still not full client subscription).
+- **1241:** doctor posture names tee reduced + MCP subscribe residuals. P0-1 residual shrinks.
+- **1242:** stream-only digest/codec argv (`sha256sum`/`base64`). P0-2 residual shrinks.
+- **1243:** stream-only identity/inspect argv (`uname`/`stat`/`xxd`). P0-2 residual shrinks.
+- **1244:** stream-only `date`/`cal`. P0-2 residual shrinks.
+- **1245:** stream-only system/status argv (`df`/`du`/`printenv`). P0-2 residual shrinks.
+- **1246:** MCP tools/subscribe honesty refuse + report stamp. P0-1 residual shrinks (still not full client subscription).
+- **1247:** `tee -i` / `--ignore-interrupts` reduced FS + observe-settle. P0-2/P0-3 residual shrinks (unknown tee flags still ArbitraryFs).
+- **1248:** stream-only text-filter argv (`tr`/`cut`/`sort`; `sort -o` ArbitraryFs). P0-2 residual shrinks.
+- **1249:** Windows ConPTY ≠ OwnerLog API pin. P0-1 residual shrinks (real ConPTY OwnerLog still OPEN).
+- **1250:** MCP live push subscribe ≠ supported API pin. P0-1 residual shrinks (full client subscription still OPEN).
+- **1251:** stream-only search/diff/uniq argv (`grep`/`diff`/`uniq`). P0-2 residual shrinks.
+- **1252:** SessionStore ≠ OwnerLog pin named in doctor posture. P0-1 residual shrinks (real OwnerLog still OPEN).
+- **1253:** jsonl-append ≠ OwnerLog API pin. P0-1 residual shrinks (JSONL OwnerLog still OPEN).
+- **1254:** effect-ledger write ≠ OwnerLog API pin. P0-1 residual shrinks (ledger OwnerLog still OPEN).
+- **1255:** stream-only structured query argv (`jq`/`yq`/`tidy`; `tidy -m` ArbitraryFs). P0-2 residual shrinks.
+- **1256:** stream-only calculator argv (`bc`/`expr`/`numfmt`). P0-2 residual shrinks.
+- **1257:** stream-only process/socket inspect argv (`ps`/`ss`/`lsof`). P0-2 residual shrinks.
+- **1258:** process killers classify ArbitraryFs (`kill`/`pkill`). P0-2 residual shrinks.
 - **967:** Kernel `shell.exec` refuses `arbitrary_fs` and `likely_net` argv before spawn. `ln -s` does not create the link, and `curl --version` does not run. Reduced shell shapes and stream-only programs such as `echo` still run. Unknown basenames still execute without a complete postimage. The release pin is `dace184b6e08b22cb7c0d40b15cffd0091e622a7c02bd283c37a97bc63bb59f9`. This is not shell-net `enforced`, and P0-2 stays OPEN.
 - **968:** Kernel `shell.exec` also refuses `unknown` argv before spawn. `date` no longer prints a clock string. Reduced shapes and the stream-only allowlist still run. The release pin is `dbca4de0c09bf8fb794d5c67976baaefa7d51db8a4cae28ed37e668c8446243b`. Refused classes are not observed, and P0-2 stays OPEN.
 - **969:** A reduced `cp` onto a symlink that points outside the sandbox is refused before spawn, so the outside file keeps its original bytes. An in-sandbox `cp` of the same source still replaces the destination. The check is not atomic with the process start. The release pin is `8044fa25292df57ce0eda033b34ec04ecfa17a1a696125bd7dc99e27485b6f56`.
@@ -235,10 +485,10 @@ Gates **9/9** prove the repository CI contract. They do **not** prove a shippabl
 
 | # | Blocker | What “done” still requires | Partial today |
 |---:|---|---|---|
-| **P0-1** | Universal EffectHost | Kernel owns **or refuses** every mutation path (write/edit/shell/apply_patch/ast_edit **and** ambient Bun: MCP, hooks, undo, preview, agent, code_mode); no silent Bun fallback under honesty gate | Reduced `fs.batch` + `EDIT_REPAIR` (**539**–**646**); `=require` auto on trusted Linux (**540**); **649**–**653**/**702**/**721** require preflight + undo route + hooks suppress + compound shell refuse + never-routable + MCP spawn refuse + mutating `mcp.invoke` fail-closed under EffectHost-on; hooks.json kernel-routed under EXTENDED (**984**); MCP metadata-admit on refuse (**985**); kernel MCP stdio tools/call with optional `command` (**986**); product loop config argv → stdio execute (**987**); MCP config env/cwd into kernel oneshot (**988**); kernel MCP tools/list oneshot (**989**); McpManager kernel listOnly register (**990**); kernel oneshot McpToolCaller (**991**); refreshKernelListed (**992**); Runtime.refreshMcp (**993**); TUI /mcp refresh (**994**); interactive /mcp refresh (**995**); kernel persistent MCP session (**996**); read-only mcp.invoke refused under `=default`/`=1` (**956**); first-hit mixed-score refuse under require (**687**); tied-equal kernel route; shape-ineligible write/edit/apply_patch/ast_edit refuse under EffectHost-on (**667**, **937**); **945** refuses invalid-UTF-8 ast_edit projection misses under default/=1; **946** wires the opt-in no-ambient fallback refusal before untrusted local execution; **952** refuses unrouted shape-eligible ast_edit under default/=1; **953** refuses write/edit/apply_patch when the Rust kernel is untrusted; **954** refuses shell when the Rust kernel is untrusted; **955** refuses undo when the Rust kernel is untrusted; **956** refuses read-only mcp.invoke under default/=1 even when HZ_EFFECT_HOST_MCP_READONLY_STRICT=0; **957** refuses timeoutMs shell under default/=1; **958** treats an unrouted simple shell and a thrown kernel error as final; mixed-score apply_patch with a trusted kernel does not Bun-apply (**966**); an unprojected patch can still reach Bun under non-require |
-| **P0-2** | Full postimage / Rust observe | Rust observes **every** effect class; complete historical replay (not only latest file postimage / shell streamEvidence) | Latest-file replay (**350**); CAS superseded (**356**); shell stdout/stderr streamChecked (**542**); **654** superseded CAS overwrite replay; **669**/**686**/**920**/**921**/**943** named shell argv FS postimages, **949** bounded resultant `mkdir -p` parent directory rows (not created-delta proof) (`rm`/`rm -f`/`touch`/`mkdir -p`/`cp`/`mv`/`truncate`/`install`/one-path `rmdir` reduced argv only); **698** bounded nested `childEffectIds` OwnerLog observe on postimage verify; **700** independent absence classify + signed absence-fact replay (partial); **709** named `legacyClassify` for rows without digest/CAS/stream (partial); **752**/**767**/**816** CAS deleted-byte reconstruction incl. all superseded versions; bounded TS workspace snapshot now reports incomplete on depth/count caps and scan errors (**940**); `arbitrary_fs`, `likely_net`, and `unknown` shell argv refused before spawn (**967**/**968**); reduced shell paths that resolve outside the sandbox are refused before spawn (**969**); reduced `cp` uses in-kernel `O_NOFOLLOW` (**970**); deep universal nested observe still OPEN |
-| **P0-3** | Full R170 | Kernel-owned mandatory cross-process barrier for Bun/SQLite/MCP/hooks; UNKNOWN recovery that is not prepare-only | TS latch + reduced `=resource` spine (**344**/**538**); OwnerLog flock for **direct** kernel effects (**348**+); prepare-only recover (**349**); **655** attested abandon; **714** fs.write + **722** fs.edit + **733** fs.delete observe-settle (partial); **749**/**750**/**766**/**771**/**777** rename/batch/shell observe-settle; **816** same-path write→rename in `fs.batch`; **673** Bun mutation fence (partial); **683** MCP + **690** SQLite mutator fail-closed (partial); **691** preTool + **718** observation hooks reconcile-barrier (partial); **695** hardlink `(dev,ino)` overlap + lstat fail-closed (partial); **699** dangling-symlink overlap fail-closed + named honesty (partial); **935** in-run `shell_bg kill` refusal; **941** refuses unclassified executed-UNKNOWN shell replay before spawn; **942** rejects path-qualified shell executable names before basename allowlisting; **950** binds rename recovery to the pinned source digest for direct/batch operations. Full alias-race TOCTOU + mandatory hooks/kernel OwnerLog barrier / session lifecycle still OPEN |
-| **P0-4** | Product routed egress | Product netns path that confines child egress without ever advertising shell-net **`enforced`** | Decider + probes + optional CONNECT (**315**–**341**, **533**); **656** CREATE prove; **672** default-on when capable; **715** WSL/CAP/userns gap honesty; **947** explicit CREATE-off preserved in product env merge only; **948** OpenSSL-required TLS E2E tests skip when unavailable (not verified here); never `enforced` |
+| **P0-1** | Universal EffectHost | Kernel owns **or refuses** every mutation path (write/edit/shell/apply_patch/ast_edit **and** ambient Bun: MCP, hooks, undo, preview, agent, code_mode); no silent Bun fallback under honesty gate | Through **1246** ambient refuse/skip sweep + code_mode OwnerLog detach (**1167**–**1209**) + Windows piped honesty (**1210**) + MCP stamp mkdir skip (**1211**) + Bun win32 PTY honesty (**1212**) + **996** MCP persist + prior refuse spine; **997** forces NO_AMBIENT under EffectHost-on (`=0` cannot reopen), defaults EDIT_REPAIR/HUMAN_PRINCIPAL_STRICT/EXTENDED, UI/CLI OwnerLog routes, finite `timeoutMs` OwnerLog-eligible, unprojected patches refuse ambient Bun. Residuals: live MCP `list_changed` push (drain/poll **998** + drainOnly/interval **1074** + EffectHost poll default **1095**/**1096** + sticky generation **1100** + report surface **1102** + peer poll kick **1104** + push-wake **1105** shipped; not a full MCP client subscription), crypto human principal ensure+default when unset (**1080**/**1082**/**1083**/**1084**/**1088**); policy-allow citations stamp principal:policy (**1098**/**1099**), preview OwnerLog under EXTENDED (**1106**/**1107**/**1147** tool-path start; **1149** no ambient fallback); code_mode flag-admit (**1108**) + createRuntime default (**1110**; Bun sandbox spawn, not OwnerLog); agent EffectHost-admit (**1107**; not process.spawn OwnerLog); code_mode OwnerLog framed path under EXTENDED (**1223**–**1227**/**1229** Landlock stdin; SessionStore/ConPTY/full MCP still OPEN); shell_session OwnerLog under EXTENDED (**1116**/**1118**/**1119**/**1120**/**1122**/**1124**/**1142** native-or-script-PTY-or-piped+winsize+SIGWINCH; tool-path start/write/resize/close **1144**–**1146**/**1149**/**1155** EffectHost-on requires OwnerLog; Windows ConPTY OwnerLog still OPEN — piped honesty **1210**/**1212**); grow --apply/--dream/consolidation + hzcode share + TUI /export/.hzs + review-fork job OwnerLog under EffectHost (**1157**/**1158**/**1159**/**1160**/**1163**/**1164**/**1165**; replay outPath refuse **1161**; dream library refuse **1162**); MCP listKind report (**1148**/**1150**; still not full client subscription) |
+| **P0-2** | Full postimage / Rust observe | Rust observes **every** effect class; complete historical replay (not only latest file postimage / shell streamEvidence) | Through **971** in-kernel reduced shapes + **967**/**968** refuse unobserved argv; **997** multi-path + `ln`; **1003** nested observe budgets; **1000** in-kernel atomic `cp` + reduced octal `chmod`; **1003** nested observe 12/256; **1011** in-kernel mv identity recheck; **1012** install/cp dest race recheck; **1013** chmod/truncate fd identity; **1014** in-kernel rm identity; **1015** in-kernel rmdir identity; **1016** in-kernel touch identity; **1017** in-kernel ln race recheck; **1018**/**1019**/**1027**/**1031** mkdir created-delta (in-kernel -p/single + spawn-path) + shellPostimages stamp; **1020**–**1026**/**1028**–**1034** fs.delete/rename/write/edit/batch symlink refuse + parent/leaf identity pins. **1232**/**1235**/**1247** tee/tee -a/tee -i (incl. multi-path + ignore-interrupts) in-kernel + postimage + stdin echo. Residuals: shell tool pipe stage→stdin; arbitrary FS/net observe forever-refuse; (**1027** closed spawn-path mkdir -p created stamp) |
+| **P0-3** | Full R170 | Kernel-owned mandatory cross-process barrier for Bun/SQLite/MCP/hooks; UNKNOWN recovery that is not prepare-only | Through **950** rename pin + prior observe-settle; **997** fs.batch write→edit / edit→delete settle + O_NOFOLLOW edit read; **999** edit `(dev,ino)` pin; **1000** `fs.write` overwrite pin; **1001**/**1002**/**1004** Bun fences; **1006** rename source pin; **1008** rename dest parent/leaf pin; **1009**/**1010** SessionStore Bun fences; **1011** in-kernel mv identity recheck; **1035**/**1081**/**1085**/**1086**/**1087**/**1089**/**1090**/**1091**/**1092**/**1093**/**1094**/**1097**/**1234**/**1237**/**1247** reduced shell FS observe-settle (mkdir+touch+chmod+rm+rmdir+truncate+tee+tee-a+tee-i+ln+cp+mv+install+ln-s+install-d evidence); **1036**–**1049**/**1068**–**1072** ambient Bun state/home writer fence sweep; **1050**/**1051** Bun writeAtomic overwrite leaf pin + symlink-leaf refuse; **1052**–**1055** apply_patch/undo pins; **1056**–**1062** writeAtomic expectedLeaf/Parent wiring; **1060**/**1063** create-path raced-leaf refuse (Bun+kernel); **1064**–**1067**/**1071** kernel atomic write/delete/rename leaf/parent pins + race-hook evidence; **1073** Bun LocalKernel atomic identity pins; **1061**/**1062** expectedParent through writers (advisory, not full R170 barrier). Residuals: mandatory Bun/SQLite/MCP **kernel** barrier; full admit-time alias-race TOCTOU; arbitrary shell UNKNOWN settle |
+| **P0-4** | Product routed egress | Product netns path that confines child egress without ever advertising shell-net **`enforced`** | Decider + probes + optional CONNECT (**315**–**341**, **533**); **656** CREATE prove; **672** default-on when capable; **715** WSL/CAP/userns gap honesty; **947** CREATE-off preserved; **948**/**997** OpenSSL TLS terminate E2E verified when OpenSSL present (skip when absent); never `enforced` |
 
 ### Wave-0 / trust residuals that still block a “strict” release
 
@@ -246,7 +496,7 @@ Gates **9/9** prove the repository CI contract. They do **not** prove a shippabl
 |---|---|
 | **R172** | Authenticated receipt issuer; keyed cross-process attestation (nested replay **456**/**478**; **657** `parentReceiptId`; **688** kernel `issuerStamp`; **725** TS chain/doctor keyed verify — human issuer + full attestation still OPEN) |
 | **G1** | **719** trusted product default-on V2 projection (`HZ_GUARD_G1_WIRE=1` when unset; `=0` legacy); **637** additive `g1`; **716** doctor honesty; Wave B (`FULL-BACKLOG` §Z `Z-P0-6`) removed `"allow"` from `GuardDecisionValue` in `app/src/contracts.ts` and kernel/TS runtime (`ask` with `leaseId` / `deny`); untrusted-path default-on + legacy raw lease/grant residuals still OPEN |
-| **Human approval principal** | **720** fd-3 mints stamp `principal:"parent"`; **717**/**720** `HZ_HUMAN_PRINCIPAL_STRICT=1` refuses Bun + kernel raw mint without `principal:"human"`; doctor **712** names fd-3 (**352**) ≠ human; Wave A (`FULL-BACKLOG` §Z `Z-P0-6`) implemented Rust Ed25519 verification (`kernel/src/human_principal.rs`, `principalVerified: true`) and TS canonical signing (`human-principal-keys.ts`, `human-approval-principal.ts`); default-on enforcement across all hosts + policy-allow internal mint residuals remain OPEN |
+| **Human approval principal** | **720** fd-3 mints stamp `principal:"parent"`; **717**/**720** `HZ_HUMAN_PRINCIPAL_STRICT=1` refuses Bun + kernel raw mint without `principal:"human"`; doctor **712** names fd-3 (**352**) ≠ human; Wave A (`FULL-BACKLOG` §Z `Z-P0-6`) implemented Rust Ed25519 verification (`kernel/src/human_principal.rs`, `principalVerified: true`) and TS canonical signing (`human-principal-keys.ts`, `human-approval-principal.ts`); **1080** local verifier honesty; **1082** humanSig mint gate under crypto flag; **1083**/**1084**/**1088** runtime ensures key then defaults crypto flag; **1098** policy-allow citations stamp principal:policy |
 | **H-29 / H-30 / CB-6** | Detach/socket/epoch/lease/host flock + **710** `hzk.binary` reattach seal + **724** Windows `LockFileEx` (**625**–**638**/**647**/**703**/**710**/**724**); Windows peer honesty (**696**); Windows `--socket`/SO_PEERCRED detach still OPEN |
 | **H-31** | Workspace `(dev,ino)` bind + digest + held-lease remount + Bun capture/drift (**623**/**629**/**636**/**674**/**734**); verified write rechecks every ancestor through the workspace root (**959**). The post-stat window and a kernel-owned open remain OPEN |
 | **Speculation** | Opt-in wired (**670**) + prep-discard/doctor (**730**); default-off; segment/hook residuals OPEN |
@@ -482,8 +732,7 @@ Partial §7 rows still carrying live residuals (FULL-BACKLOG §C): **B-4** full 
 2. `docs/MASTER-BACKLOG-ALL.md` — consolidated matrix  
 3. `docs/research/steal-little-coder-aider.md` — local-model + git steal queue (not implemented)
 
-**Working tree:** rulings through **996** and Wave A–C / §Z remediation changes may exist only as **uncommitted** local changes — verify with `git status` before citing VERIFIED levels.
+**Working tree:** rulings through **1026** and Wave A–C / §Z remediation changes may exist only as **uncommitted** local changes — verify with `git status` before citing VERIFIED levels.
 
 Do not mark the overall goal complete until P0 §1 done bars in the handoff doc are proven (LICENSE excluded this sprint).
 - **P0-1…4 done bars still OPEN.** Never shell-net `enforced`. Speculation opt-in wired (**670**). LICENSE deferred.
-

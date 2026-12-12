@@ -36,7 +36,7 @@ export {
 } from "./effect-host-mcp-invoke";
 
 const APPLY_PATCH_FIRST_HIT_RESIDUAL =
-  "Bun apply_patch position-ordered first-hit score fuzz when qualifying scores differ remains Bun-only under require (**685** names `bun_first_hit_score_fuzz`); kernel routes tied-equal qualifying band via first-hit tied Levenshtein when HZ_EFFECT_HOST_EDIT_REPAIR=1";
+  "Bun apply_patch position-ordered first-hit score fuzz when qualifying scores differ routes under HZ_EFFECT_HOST_EDIT_REPAIR=1 (**1231**); without repair remains Bun-only under require (**685** names `bun_first_hit_score_fuzz`); tied-equal qualifying band uses first-hit tied Levenshtein (**687**)";
 
 const EDIT_REPAIR_FIX_LINE =
   "export HZ_EFFECT_HOST_EDIT_REPAIR=1   # kernel fs.edit relative-indent, trim three-way, anchored unique line patch (opt-in) + apply_patch unique dominant score ≥0.97 Δ0.08 and Levenshtein ≥0.66 (first-hit score fuzz remains Bun-only)";
@@ -72,18 +72,25 @@ function effectHostEditRepairFixLines(
 export const EFFECT_HOST_KERNEL_NO_AMBIENT_FALLBACK_NOTICE =
   "[effect-host-kernel] HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1: refused — unrouted mutation would fall back to ambient Bun";
 
-/** Opt-in P0-1 reduction: no silent Bun fallback when a kernel route is missed. */
+/**
+ * P0-1 / ruling **997**: under EffectHost `=default`/`=1`, unrouted mutations
+ * always refuse ambient Bun — `HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=0` cannot
+ * reopen silent fallback. Explicit `=1` / `HZ_EFFECT_HOST_STRICT=1` still
+ * enable the gate when EffectHost is off (test helpers).
+ */
 export function effectHostNoAmbientFallbackEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
+  const mode = effectHostKernelMode(env);
+  if (mode === "default" || mode === "opt-in") return true;
   return env.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK === "1" || env.HZ_EFFECT_HOST_STRICT === "1";
 }
 
 /**
- * Opt-in Code Mode + EffectHost seam (release **971**): default OFF so
- * `code_mode` stays never-routable under EffectHost-on. Set
- * `HZ_CODEMODE_EFFECT_HOST=1` to admit code_mode through the ambient/require
- * gates (inner `tools.call` RPCs still go through EffectHost when admitted).
+ * Code Mode + EffectHost opt-in (**971**, restored **1108**). When set,
+ * `code_mode` may run under EffectHost-on/`=require` as nested orchestration
+ * (tools.call still hits Guard + kernel routes). Child spawn remains Bun
+ * sandbox `spawnOwned` — not kernel `process.spawn` OwnerLog.
  */
 export function codeModeEffectHostEnabled(
   env: Record<string, string | undefined> = process.env,
@@ -98,6 +105,7 @@ export function effectHostNoAmbientFallbackRefusal(
   tool: string,
   kernelRouted: boolean,
   env: Record<string, string | undefined> = process.env,
+  args?: Record<string, unknown>,
 ): string | undefined {
   const mode = effectHostKernelMode(env);
   if (mode !== "default" && mode !== "opt-in") return undefined;
@@ -105,8 +113,26 @@ export function effectHostNoAmbientFallbackRefusal(
   if (kernelRouted) return undefined;
   // Mirror the require-mode boundary: only explicitly local, non-host-effect
   // tools may run ambiently. Never-routable and newly registered tools must
-  // not slip through the strict default gate.
+  // not slip through the strict default gate (code_mode included — **997**).
   if (REQUIRE_LOCAL_ONLY_TOOLS.has(tool)) return undefined;
+  // Ruling **1115**: registry-only preview status/stop + shell_session close
+  // match preflight carves (**1106**/**1109**) so untrusted-kernel fallback
+  // does not refuse them after preflight admitted.
+  if (tool === "preview") {
+    const action = typeof args?.action === "string" ? args.action.trim() : "";
+    if (action === "status" || action === "stop") return undefined;
+  }
+  if (tool === "shell_session") {
+    const modeArg = typeof args?.mode === "string" ? args.mode.trim() : "";
+    if (modeArg === "close") return undefined;
+  }
+  // Ruling **1107**: agent nested loop inherits EffectHost; not an ambient FS
+  // spawn. Still not process.spawn OwnerLog.
+  if (tool === "agent") return undefined;
+  // Ruling **1114**: best_of_n race orchestration; worktree shell goes through
+  // the shell tool (EffectHost refuse/route). Not process.spawn / worktree OwnerLog.
+  if (tool === "best_of_n") return undefined;
+  // Ruling **1108**: code_mode admit under HZ_CODEMODE_EFFECT_HOST=1 only.
   if (tool === "code_mode" && codeModeEffectHostEnabled(env)) return undefined;
   return `${EFFECT_HOST_KERNEL_NO_AMBIENT_FALLBACK_NOTICE} (${tool})`;
 }
@@ -122,8 +148,8 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
   const mcpStrictPosture =
     "read-only mcp.invoke refused under =default/=1 (**956**; HZ_EFFECT_HOST_MCP_READONLY_STRICT=0 does not restore ambient invoke)";
   const fallbackPosture = effectHostNoAmbientFallbackEnabled(env)
-    ? "unrouted mutations refuse instead of Bun-fallback (HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1)"
-    : "kernel-unavailable mutations can still reach Bun when the route returns no outcome (createRuntime defaults HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1 under EffectHost-on — **978**; set =0 to opt out)";
+    ? "unrouted mutations refuse instead of Bun-fallback (EffectHost-on always; =0 cannot reopen — **997**)"
+    : "kernel-unavailable mutations can still reach Bun when EffectHost is off";
   const covered =
     "kernel `effect.execute` covers eligible workspace `write` (path+content), `edit` (exact old→new, no anchors), " +
     "argv-only `shell` (no shell metachar/interpreter), one-step Add/exact-Update/Delete/exact-Move `apply_patch`, " +
@@ -133,7 +159,7 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
     ? `kernel fs.edit + apply_patch projection: trim/newline + fs.edit relative-indent replacement rebase (**345**), reindented trim three-way and unique anchored line-patch (**347**) + trimEnd + per-line trim + per-line unicode-fold line-windows (**335**/**337**/**339**) + apply_patch trimEnd + per-line trim (3-way merge) + relative-indent + unicode-fold + unique line-patch anchors + unique dominant score (≥0.97, Δ0.08) + unique max-score Levenshtein (≥0.66) when \`HZ_EFFECT_HOST_EDIT_REPAIR=1\`; ${APPLY_PATCH_FIRST_HIT_RESIDUAL}`
     : `kernel repair + apply_patch trim/indent/fold/Levenshtein rungs off unless \`HZ_EFFECT_HOST_EDIT_REPAIR=1\`; fuzz-needed patches stay Bun-owned at kernel route; ${APPLY_PATCH_FIRST_HIT_RESIDUAL}`;
   const shellResidual =
-    "shell: argv-only simple commands may kernel-route via hz-sandbox-exec when helper resolves (**675**); `HZ_SANDBOX_REQUIRE=1`/`HZ_SHELL_EXEC_REQUIRE_WRAP=1` refuse bare kernel argv when helper missing (**732** — doctor `kernel.shell.exec`); compound/interpreter/metachar refused when EffectHost on (**652**); `timeoutMs` shell refused under `=default`/`=1` (**957**); an unrouted simple shell and a thrown kernel error are final under `=default`/`=1` (**958**); reduced OwnerLog postimages `rm`/`rm -f`/`touch`/`mkdir -p`/`cp`/`mv` (**669**/**686**/**961**); `arbitrary_fs`, `likely_net`, and `unknown` argv refused before spawn (**967**/**968**); reduced shell paths that resolve outside the sandbox, including a symlink, are refused before spawn (**969**); reduced `cp`/`touch`/`rm`/`mv`/`install`/`mkdir`/`mkdir -p`/`rmdir`/`truncate` run in-kernel when `HZ_EFFECT_HOST_IN_KERNEL_FS` is default-on (**970**/**971**); `HZ_EFFECT_HOST_KERNEL_EXTENDED` refuse-by-default for mcp.invoke/hook.exec (**971**); never shell-net enforced";
+    "shell: argv-only simple commands may kernel-route via hz-sandbox-exec when helper resolves (**675**); `HZ_SANDBOX_REQUIRE=1`/`HZ_SHELL_EXEC_REQUIRE_WRAP=1` refuse bare kernel argv when helper missing (**732** — doctor `kernel.shell.exec`); compound/interpreter/metachar refused when EffectHost on (**652**); finite `timeoutMs` (1000..600000) is OwnerLog-eligible (**997**; invalid timeout still refuses — **957**); an unrouted simple shell and a thrown kernel error are final under `=default`/`=1` (**958**); reduced OwnerLog postimages `rm`/`rm -f`/`touch`/`mkdir -p`/`cp`/`mv`/`ln`/`ln -s`/octal `chmod`/`install -d`/`tee`/`tee -a`/`tee -i` (**669**/**686**/**961**/**997**/**1000**/**1005**/**1232**/**1235**/**1236**/**1247**); `arbitrary_fs`, `likely_net`, and `unknown` argv refused before spawn (**967**/**968**); reduced shell paths that resolve outside the sandbox, including a symlink, are refused before spawn (**969**); reduced `cp`/`touch`/`rm`/`mv`/`install`/`install -d`/`mkdir`/`mkdir -p`/`rmdir`/`truncate`/`tee`/`tee -a`/`tee -i`/`ln`/`ln -s`/`chmod` run in-kernel when `HZ_EFFECT_HOST_IN_KERNEL_FS` is default-on (**970**/**971**/**997**/**1000**/**1005**/**1232**/**1247**); nested OwnerLog observe budgets 12/256 (**1003**); `HZ_EFFECT_HOST_KERNEL_EXTENDED` refuse-by-default for mcp.invoke/hook.exec (**971**); never shell-net enforced";
   const multiChunkResidual =
     "apply_patch residual: a same-file exact multi-hunk Update can collapse into ONE preimage-pinned atomic kernel fs.write (ruling **353**); " +
     "multi-file exact Add/Update/Move/Delete plans route via reduced kernel `fs.batch` under one OwnerLog lock (rulings 539, 548, 552, 553, 630, 631 — not full patch parity); " +
@@ -143,7 +169,7 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
   const shapeMutationResidual =
     "write/edit/apply_patch/ast_edit: shape-ineligible args refused when EffectHost is on (`=1`/`=default`/`=require`) — no ambient Bun fallback (**667**/**937**); untrusted write/edit/apply_patch refused under `=default`/`=1` (**953**); Bun-only fuzz with a trusted kernel still Bun under non-require";
   const ambientResidual =
-    "ambient residual: never-routable tools (`code_mode`, preview, agent, shell_session, …) refused when EffectHost is on (`=1`/`=default`/`=require`) before Guard (**649**/**653**); mutating `mcp.invoke` refused under EffectHost-on ambient Bun (**721**/**977**; EXTENDED metadata-admit **983**/**985** or config-argv stdio execute **986**/**987** via `tryKernelMcpOnEffectHostRefuse` with env/cwd forward **988**, tools/list oneshot **989**, McpManager kernel listOnly schema register **990** + oneshot caller **991** + persistent stdio session **996** — ambient Bun stay suppressed); read-only mcp.invoke refused under `=default`/`=1` even if HZ_EFFECT_HOST_MCP_READONLY_STRICT=0 (**956**); MCP stdio server spawn/reconnect refused under EffectHost-on (**702**/**977**); `undo` kernel-routes (**650**); user hooks suppressed whenever EffectHost is on (**651**/**666**/**976** — ambient Bun; EXTENDED + stdin kernel-routes hooks.json via `tryKernelHookExecRoute` **982**/**984**); compound/interpreter shell refused when EffectHost is on (**652**); mixed-score first-hit fuzz refused under require (**687**); universal P0-1 still OPEN";
+    "ambient residual: never-routable tools refused when EffectHost is on (`=1`/`=default`/`=require`) before Guard (**649**/**653**; preview status/stop registry-only + preview.start/stop OwnerLog under EXTENDED **1106**/**1107**/**1147**/**1149**/**1155** (tool-path start; EffectHost-on requires OwnerLog); shell_session close registry-only **1109** + start/write/resize/close OwnerLog under EXTENDED **1116**/**1118**/**1119**/**1120**/**1122**/**1124**/**1128**/**1138**/**1139**/**1142**/**1144**/**1145**/**1146**/**1149**/**1155**/**1210** — native posix_openpt (+SIGWINCH after winsize; Bun surfaces sigwinchSent; tool-path start/write/resize/close; EffectHost-on start requires OwnerLog) then `script` else piped (`HZ_NO_PTY=1`/`HZ_PTY_BACKEND=pipe` forces piped; Windows OwnerLog piped-only — no ConPTY **1210**/**1249** (`shellSessionWindowsConPtyIsOwnerLog` always false); Bun ambient win32 never claims script PTY **1212**); agent nested loop inherits EffectHost **1107** — not process.spawn OwnerLog; `best_of_n` race orchestration admits **1114** (worktree via shell tool; not worktree OwnerLog); `code_mode` admits under `HZ_CODEMODE_EFFECT_HOST=1` **1108** + createRuntime default when unset **1110**/**1112** — OwnerLog detach spawn under EXTENDED+KernelClient **1223** + framed E2E **1224** (EffectHost-off ambient Bun spawnOwned); kernel `process.spawn` wait under EXTENDED **1217** + Bun helper **1218** + detach/write/close **1220** + detach env **1221** + spawn.read **1222** + bun/node runner carve **1223**; mutating `mcp.invoke` refused under EffectHost-on ambient Bun (**721**/**977**; EXTENDED metadata-admit **983**/**985** or config-argv stdio execute **986**/**987** via `tryKernelMcpOnEffectHostRefuse` with env/cwd forward **988**, tools/list oneshot **989**, McpManager kernel listOnly schema register **990** + oneshot caller **991** + persistent stdio session **996** + list_changed drain/poll **998** + sticky generation **1100** + push-wake stamp/watch **1105**/**1211** + resources/prompts list_changed drain **1125** + listChangedMethod **1130**/**1131**/**1134** + method-gated tools refresh **1132** + listKind resources/prompts **1135**/**1140**/**1141**/**1148** report — ambient Bun stay suppressed; not a full MCP client subscription); read-only mcp.invoke refused under `=default`/`=1` even if HZ_EFFECT_HOST_MCP_READONLY_STRICT=0 (**956**); MCP stdio server spawn/reconnect refused under EffectHost-on (**702**/**977**); `undo` kernel-routes (**650**); user hooks suppressed whenever EffectHost is on (**651**/**666**/**976** — ambient Bun; EXTENDED + stdin kernel-routes hooks.json via `tryKernelHookExecRoute` **982**/**984**); compound/interpreter shell refused when EffectHost is on (**652**); mixed-score first-hit fuzz refused under require (**687**); grow --apply/--dream/consolidation + hzcode share + TUI /export/.hzs + review-fork job OwnerLog under EffectHost **1157**/**1158**/**1159**/**1160**/**1163**/**1164**/**1165** + replay outPath refuse **1161** + dream library refuse **1162** + preds/spill library refuse/skip **1167**/**1168** + oauth refresh.gen skip **1170** + catalog cache refuse **1171** + trust-store refuse **1172** + user-config theme/notify refuse **1173** + onboarding-seen OwnerLog **1174** + saveUserEnvVar refuse **1175** + session-location OwnerLog **1176** + TUI prefs refuse **1177** + TUI draft/handoff OwnerLog **1178** + analytics skip **1179** + oauth credential-db refuse **1180** + request-dump skip **1181** + human-key create refuse **1182** + H2H/ratchet refuse **1183** + batch-job mutate refuse **1184** + session-goal/skill refuse **1185** + durable-todos skip **1186** + verification/unknown refuse **1187** + markdown transcript skip **1188** + blob/saved-allows refuse **1189** + checkpoint append refuse **1190** + SpendLedger refuse **1191** + MEMORY/auto-dream refuse **1192** + journal/codemode-kv refuse **1193** + repo-map/symbol-graph refuse **1194** + shell-bg/CDP refuse **1195** + batch-cfg/eval-seed/MCP-materialize refuse **1196** + eval-run metrics/approval refuse **1197** + grow mkdir/journal skip + bench merge early refuse **1198** + OAuth store early refuse **1199** + compaction skip **1200** + curator/archive refuse **1201** + postmortem refuse **1202** + review-fork journal refuse **1203** + harness gitignore/legacy migrate skip **1204** + spawn-ledger skip **1205** + egress audit disk skip **1206**; remaining ambient infrastructure still named (**1207**/**1213**/**1214**/**1215**): SessionStore SQLite mutators (Bun R170 fence **1007**–**1010**; `sessionStoreMutationIsOwnerLog` always false **1228**/**1252**; OwnerLog still OPEN), jsonl-append/jsonl-chain-head primitives (spine Bun JSONL — not product OwnerLog **1214**; `jsonlAppendIsOwnerLog` always false **1253**), kernel control/receipt writers + effect-ledger/reconcile-latch (spine Bun — not OwnerLog **1215**; `effectLedgerWriteIsOwnerLog` always false **1254**), apply-patch Bun execute refused (**1208**; fence last-resort closed) + code_mode ambient mkdir skip **1209** + Windows shell_session piped honesty **1210** + MCP list_changed stamp mkdir skip **1211** + Bun win32 shell_session PTY honesty **1212** + hermetic TLS CA refuse **1216** + process.spawn OwnerLog EXTENDED **1217**/**1218**/**1220**/**1221**/**1222** + code_mode OwnerLog detach **1223** + framed E2E **1224** + OwnerLog write-chain **1225** + runner OwnerLog materialize **1226**; Landlock+Bun real-sandbox code_mode runner crash residual named **1225** — SessionStore SQLite / Windows ConPTY / full MCP client subscription OwnerLog still OPEN; universal P0-1 still OPEN";
   const astResidual =
     "ast_edit residual: shape-ineligible args refuse under `=default`/`=1` (**937**); variadic `$$$` kernel-routes only when rewriteMatches unique-projects to one old→new; " +
     "unrouted shape-eligible ast_edit (projection miss or kernel-unavailable unique/multi plan) refuses under `=default`/`=1` (**945**/**952**) — no ambient Bun rewrite; " +
@@ -166,7 +192,7 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
   if (mode === "require") {
     return {
       mode: "require",
-      detail: `HZ_EFFECT_HOST_KERNEL=require: fail-closed honesty gate — ${covered}; undo kernel-routes (**650**); user hooks suppressed (**651**); never-routable tools (code_mode/MCP/preview/agent/…) refused (**649**/**653**)`,
+      detail: `HZ_EFFECT_HOST_KERNEL=require: fail-closed honesty gate — ${covered}; undo kernel-routes (**650**); user hooks suppressed (**651**); never-routable tools (MCP/preview start without EXTENDED/…) refused (**649**/**653**; shell_session close **1109** + start/write/resize/close OwnerLog under EXTENDED **1116**/**1118**/**1119**/**1120**/**1122**/**1124**/**1128**/**1138**/**1139**/**1142**/**1144**/**1145**/**1146**/**1149**/**1155**/**1210** native-or-script-PTY-or-piped+winsize+SIGWINCH+tool-path-start/write/resize/close+EffectHost-requires-OwnerLog+Windows-piped-honesty+Bun-win32-**1212**; agent **1107**; best_of_n **1114**; code_mode under HZ_CODEMODE_EFFECT_HOST=1 **1108** + createRuntime default **1110**/**1112** + OwnerLog detach **1223**; process.spawn OwnerLog EXTENDED **1217**/**1218**/**1220**/**1221**/**1222**/**1223**)`,
       hint: `${residual}; loop refuses write/edit/shell/code_mode that cannot reach kernel`,
     };
   }
@@ -176,10 +202,11 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
       mode: "default",
       detail:
         `HZ_EFFECT_HOST_KERNEL=default: recommended prototype posture — routes ${covered}; ` +
-        "never-routable ambient tools refused (**653**); mutating mcp.invoke refused (**721**); MCP stdio spawn refused (**702**); compound/interpreter shell refused (**652**); " +
+        "never-routable ambient tools refused (**653**; shell_session close **1109** + start/write/resize/close OwnerLog under EXTENDED **1116**/**1118**/**1119**/**1120**/**1122**/**1124**/**1128**/**1138**/**1139**/**1142**/**1144**/**1145**/**1146**/**1149**/**1155**/**1210** native-or-script-PTY-or-piped+winsize+SIGWINCH+tool-path-start/write/resize/close+EffectHost-requires-OwnerLog+Windows-piped-honesty+Bun-win32-**1212**; agent **1107**; best_of_n **1114**; code_mode under HZ_CODEMODE_EFFECT_HOST **1108** + createRuntime default **1110**/**1112** + OwnerLog detach **1223**; process.spawn OwnerLog EXTENDED **1217**/**1218**/**1220**/**1221**/**1222**/**1223**); mutating mcp.invoke refused (**721**); MCP stdio spawn refused (**702**); compound/interpreter shell refused (**652**); " +
         "shape-ineligible write/edit/apply_patch/ast_edit refused (**667**/**937**); unrouted shape-eligible ast_edit refused (**952**); untrusted write/edit/apply_patch refused instead of ambient Bun (**953**); untrusted shell refused (**954**); untrusted undo refused (**955**); user hooks suppressed (**666**); mixed-score apply_patch does not Bun-apply (**966**); " +
         `${mcpStrictPosture}; ${fallbackPosture}; ` +
-        shellResidual,
+        shellResidual +
+        "; remaining ambient infrastructure named (**1207**/**1213**/**1214**/**1215**): SessionStore SQLite mutators (Bun R170 fence **1007**–**1010**; `sessionStoreMutationIsOwnerLog` always false **1228**/**1252**; OwnerLog still OPEN), jsonl-append/jsonl-chain-head primitives (spine Bun JSONL — not product OwnerLog **1214**; `jsonlAppendIsOwnerLog` always false **1253**), kernel control/receipt writers + effect-ledger/reconcile-latch (spine Bun — not OwnerLog **1215**; `effectLedgerWriteIsOwnerLog` always false **1254**), apply-patch Bun execute refused (**1208**; fence last-resort closed) + code_mode ambient mkdir skip **1209** + Windows shell_session piped honesty **1210** + MCP list_changed stamp mkdir skip **1211** + Bun win32 shell_session PTY honesty **1212** + hermetic TLS CA refuse **1216** + process.spawn OwnerLog EXTENDED **1217**/**1218**/**1220**/**1221**/**1222** + code_mode OwnerLog detach **1223** + framed E2E **1224** + OwnerLog write-chain **1225** + runner OwnerLog materialize **1226** + Landlock stdin poll **1229** (hz-sandbox-exec O_NONBLOCK + readSync/setTimeout keep-alive; passwd-home probe — not scrubbed `$HOME`) + MCP resources/prompts catalog retention **1230** + subscribe honesty refuse **1239**/**1240**/**1246** (report surface; not live push) + `mcpLivePushSubscribeIsSupported` always false **1250** (not full client subscription) + apply_patch mixed-score first-hit under EDIT_REPAIR **1231** — SessionStore/ConPTY/full MCP subscription OwnerLog still OPEN",
       hint: honestyHint
         ? `${honestyHint}; ambient fallback residual: ${multiChunkResidual}`
         : `use =require for fail-closed honesty gate; ${multiChunkResidual}`,
@@ -187,7 +214,7 @@ export function effectHostDoctorPosture(env: Record<string, string | undefined> 
   }
   return {
     mode: "opt-in",
-    detail: `HZ_EFFECT_HOST_KERNEL=1: opt-in routes ${covered}; shape-ineligible write/edit/apply_patch/ast_edit refused (**667**/**937**); unrouted shape-eligible ast_edit refused (**952**); untrusted write/edit/apply_patch refused (**953**); untrusted shell refused (**954**); untrusted undo refused (**955**); user hooks suppressed (**666**); ${mcpStrictPosture}; mixed-score apply_patch does not Bun-apply (**966**); an unprojected patch still falls back to Bun`,
+    detail: `HZ_EFFECT_HOST_KERNEL=1: opt-in routes ${covered}; shape-ineligible write/edit/apply_patch/ast_edit refused (**667**/**937**); unrouted shape-eligible ast_edit refused (**952**); untrusted write/edit/apply_patch refused (**953**); untrusted shell refused (**954**); untrusted undo refused (**955**); user hooks suppressed (**666**); ${mcpStrictPosture}; mixed-score apply_patch does not Bun-apply (**966**); unprojected patches refuse ambient Bun under EffectHost-on (**997** NO_AMBIENT)`,
     hint: residual,
   };
 }
@@ -281,14 +308,18 @@ export function effectHostMcpAmbientSpawnRefusal(
 }
 
 /**
- * P0-1 / ruling **653**: under `=default`/`=1`, refuse tools that can never
- * kernel-route (preview/agent/code_mode/MCP/shell_session/…) before Guard/hooks
- * — same never-routable set as require (**649**); shape-ineligible write/edit/
- * apply_patch refusal under =default/=1 is **667** (not here).
+ * P0-1 / ruling **653** / **1106**: under `=default`/`=1`, refuse tools that can
+ * never kernel-route (preview/agent/code_mode/MCP/shell_session/…) before
+ * Guard/hooks — same never-routable set as require (**649**); shape-ineligible
+ * write/edit/apply_patch refusal under =default/=1 is **667** (not here).
+ * Preview `status`/`stop` are registry-only (no spawn) and may proceed (**1106**);
+ * `preview` `start` still refuses here (loop may defer under EXTENDED for
+ * kernel `preview.start`).
  */
 export function effectHostNoAmbientToolPreflight(
   tool: string,
   env: Record<string, string | undefined> = process.env,
+  args?: Record<string, unknown>,
 ): string | undefined {
   const mode = effectHostKernelMode(env);
   if (mode !== "default" && mode !== "opt-in") return undefined;
@@ -300,6 +331,25 @@ export function effectHostNoAmbientToolPreflight(
     return undefined;
   }
   if (tool === "present") return undefined;
+  // Ruling **1106**: preview status/stop touch only the in-process registry.
+  if (tool === "preview") {
+    const action = typeof args?.action === "string" ? args.action.trim() : "";
+    if (action === "status" || action === "stop") return undefined;
+  }
+  // Ruling **1109**: shell_session close only kills a registry entry (no spawn).
+  if (tool === "shell_session") {
+    const mode = typeof args?.mode === "string" ? args.mode.trim() : "";
+    if (mode === "close") return undefined;
+  }
+  // Ruling **1107**: `agent` is nested-loop orchestration; the child LoopDeps
+  // inherits the parent's EffectHost spine so mutations stay refuse/route.
+  // Not kernel process.spawn OwnerLog — still not a claim that agent.spawn is
+  // OwnerLog-admitted. shell_session start|write stay refused.
+  if (tool === "agent") return undefined;
+  // Ruling **1114**: best_of_n race orchestration; worktree via shell tool.
+  if (tool === "best_of_n") return undefined;
+  // Ruling **1108**: code_mode admits under HZ_CODEMODE_EFFECT_HOST=1 (Bun
+  // sandbox spawn; not kernel process.spawn OwnerLog). Unset/0 stays refuse.
   if (tool === "code_mode" && codeModeEffectHostEnabled(env)) return undefined;
   if (REQUIRE_MUTATION_TOOLS.has(tool)) return undefined;
   const mcpMutating = effectHostMcpInvokeMutatingRefusal(tool, env);
@@ -373,6 +423,21 @@ export function effectHostKernelRequirePreflight(
     return undefined;
   }
   if (tool === "present") return undefined;
+  // Ruling **1106**: preview status/stop are registry-only under require too.
+  if (tool === "preview") {
+    const action = typeof args.action === "string" ? args.action.trim() : "";
+    if (action === "status" || action === "stop") return undefined;
+  }
+  // Ruling **1109**: shell_session close is registry-only under require too.
+  if (tool === "shell_session") {
+    const mode = typeof args.mode === "string" ? args.mode.trim() : "";
+    if (mode === "close") return undefined;
+  }
+  // Ruling **1107**: agent nested loop inherits EffectHost (not process.spawn OwnerLog).
+  if (tool === "agent") return undefined;
+  // Ruling **1114**: best_of_n race orchestration (worktree via shell tool).
+  if (tool === "best_of_n") return undefined;
+  // Ruling **1108**: code_mode admits under HZ_CODEMODE_EFFECT_HOST=1.
   if (tool === "code_mode" && codeModeEffectHostEnabled()) return undefined;
   const mcpMutatingPreflight = effectHostMcpInvokeMutatingRefusal(tool);
   if (mcpMutatingPreflight !== undefined) return mcpMutatingPreflight;
@@ -432,6 +497,21 @@ export function effectHostKernelRequireRefusal(
     return undefined;
   }
   if (tool === "present") return undefined;
+  // Ruling **1106**: preview status/stop are registry-only under require too.
+  if (tool === "preview") {
+    const action = typeof args.action === "string" ? args.action.trim() : "";
+    if (action === "status" || action === "stop") return undefined;
+  }
+  // Ruling **1109**: shell_session close is registry-only under require too.
+  if (tool === "shell_session") {
+    const mode = typeof args.mode === "string" ? args.mode.trim() : "";
+    if (mode === "close") return undefined;
+  }
+  // Ruling **1107**: agent nested loop inherits EffectHost (not process.spawn OwnerLog).
+  if (tool === "agent") return undefined;
+  // Ruling **1114**: best_of_n race orchestration (worktree via shell tool).
+  if (tool === "best_of_n") return undefined;
+  // Ruling **1108**: code_mode admits under HZ_CODEMODE_EFFECT_HOST=1.
   if (tool === "code_mode" && codeModeEffectHostEnabled()) return undefined;
   const mcpMutatingPost = effectHostMcpInvokeMutatingRefusal(tool);
   if (mcpMutatingPost !== undefined) return mcpMutatingPost;
@@ -439,7 +519,7 @@ export function effectHostKernelRequireRefusal(
     return `${EFFECT_HOST_KERNEL_REQUIRE_NOTICE} (no kernel EffectHost route for read-only ${tool})`;
   }
   // New or dynamically contributed tools are effectful until proven otherwise.
-  // In particular shell_session, code_mode, preview, MCP and agent must
+  // In particular shell_session, preview, MCP must
   // not acquire ambient Bun execution merely by avoiding the routed names.
   if (!REQUIRE_MUTATION_TOOLS.has(tool)) {
     return `${EFFECT_HOST_KERNEL_REQUIRE_NOTICE} (no kernel EffectHost route for ${tool})`;

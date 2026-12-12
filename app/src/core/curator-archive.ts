@@ -35,6 +35,7 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex } from "./canon";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { withFileLockSync } from "./file-lock";
 import { appendJsonlSync } from "./jsonl-append";
 
@@ -192,7 +193,11 @@ export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024;
 /** Bounded read view: the newest N rows (the file keeps every row). */
 export const MAX_ARCHIVE_VIEW_ROWS = 200;
 
-export type ArchiveStoreErrorReason = "invalid-archive-dir" | "archive-corrupt" | "archive-write-failed";
+export type ArchiveStoreErrorReason =
+  | "invalid-archive-dir"
+  | "archive-corrupt"
+  | "archive-write-failed"
+  | "effect-host";
 
 /** A typed refusal from the persistence layer — never a silent empty archive. */
 export class ArchiveStoreError extends Error {
@@ -653,6 +658,13 @@ export interface ArchiveAppendResult {
  * plus all of this batch's lines — never a half line.
  */
 export function appendArchiveArtifacts(stateDir: string, delta: ArchiveAppendDelta): ArchiveAppendResult {
+  // Ruling 1201: under EffectHost-on refuse ambient Bun curator-archive append.
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new ArchiveStoreError(
+      "effect-host",
+      "[effect-host-kernel] appendArchiveArtifacts refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const dir = requireStateDir(stateDir);
   mkdirSync(dir, { recursive: true });
   if (isUnix) {

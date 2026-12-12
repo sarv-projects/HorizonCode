@@ -83,7 +83,10 @@ describe("ruling ceiling consistency", () => {
       // Only the HEADER is a claim about the current ceiling; ruling bodies
       // legitimately cite historical numbers (668, 736, 803, 822, ...).
       const text = read(doc).split(/\r?\n/).slice(0, 40).join("\n");
-      const cited = [...text.matchAll(/through (?:ruling )?\*{0,2}(\d{3})/g)].map((m) => Number(m[1]));
+      // 3–4 digit ceilings (ruling **1000**+); do not truncate `1000` to `100`.
+      const cited = [...text.matchAll(/through (?:ruling )?\*{0,2}(\d{3,4})\*{0,2}/g)].map((m) =>
+        Number(m[1]),
+      );
       expect(cited.length).toBeGreaterThan(0);
       const rows = text.split(/\r?\n/);
       for (const n of cited) {

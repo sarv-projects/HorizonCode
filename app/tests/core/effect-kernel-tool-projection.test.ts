@@ -12,7 +12,9 @@ import {
   astEditKernelAtomicMultiProjection,
   classifyAstEditKernelProjectionMiss,
   classifyApplyPatchKernelProjectionMiss,
+  resolveApplyPatchKernelProjections,
 } from "../../src/core/effect-kernel-tool-projection";
+import { restoreEnv, setEnv, snapshotEnv } from "./helpers";
 
 const ADD_PATCH = `*** Begin Patch
 *** Add File: new.txt
@@ -275,7 +277,7 @@ describe("classifyApplyPatchKernelProjectionMiss (ruling 323)", () => {
     expect(applyPatchProjectionMissRequireDetail("shape_ineligible")).toContain("kernel-eligible");
   });
 
-  test("names bun_first_hit_score_fuzz when mixed qualifying scores (ruling 687)", async () => {
+  test("names bun_first_hit_score_fuzz when mixed qualifying scores without EDIT_REPAIR (ruling 687)", async () => {
     writeFileSync(path.join(workspace, "src.txt"), "alfa betz\nalfa beta\nalfa beta\n", "utf8");
     const patch = `*** Begin Patch
 *** Update File: src.txt
@@ -287,6 +289,30 @@ describe("classifyApplyPatchKernelProjectionMiss (ruling 323)", () => {
     expect(await classifyApplyPatchKernelProjectionMiss(workspace, { input: patch })).toBe(
       "bun_first_hit_score_fuzz",
     );
+  });
+
+  test("mixed-score first-hit resolves under EDIT_REPAIR (ruling 1231)", async () => {
+    writeFileSync(path.join(workspace, "src.txt"), "alfa betz\nalfa beta\nalfa beta\n", "utf8");
+    const patch = `*** Begin Patch
+*** Update File: src.txt
+@@
+-alpha beta
++alpha beta fixed
+*** End Patch`;
+    const snap = snapshotEnv();
+    try {
+      setEnv({ HZ_EFFECT_HOST_EDIT_REPAIR: "1" });
+      expect(await classifyApplyPatchKernelProjectionMiss(workspace, { input: patch })).toBeUndefined();
+      const projs = await resolveApplyPatchKernelProjections(workspace, { input: patch });
+      expect(projs?.length).toBe(1);
+      expect(projs?.[0]?.kind).toBe("edit");
+      if (projs?.[0]?.kind === "edit") {
+        expect(projs[0].old).toBe("alfa betz");
+        expect(projs[0].new).toBe("alpha beta fixed");
+      }
+    } finally {
+      restoreEnv(snap);
+    }
   });
 
   test("names bun_fuzz_only when chunk is below Levenshtein threshold", async () => {

@@ -9,6 +9,8 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { userConfigDir } from "../paths";
 
 export function oauthRefreshNotifyPath(provider: string, home: string = homedir()): string {
@@ -48,14 +50,22 @@ export async function bumpOAuthRefreshGeneration(
   provider: string,
   home: string = homedir(),
 ): Promise<number | undefined> {
+  // Ruling 1170: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    return undefined;
+  }
   const refused = await admitOAuthRefreshNotifyWrite(provider, home);
   if (refused !== undefined) return undefined;
-  const file = oauthRefreshNotifyPath(provider, home);
-  const dir = path.dirname(file);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const next = readOAuthRefreshGeneration(provider, home) + 1;
-  const tmp = `${file}.tmp.${process.pid}`;
-  writeFileSync(tmp, `${next}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
-  return next;
+  const resolvedHome = path.resolve(home);
+  const file = oauthRefreshNotifyPath(provider, resolvedHome);
+  // P0-3/1043: Bun R170 fence keyed on home around oauth refresh.gen bump (EffectHost off only).
+  return withEffectR170BunMutationFenceSync(resolvedHome, () => {
+    const dir = path.dirname(file);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const next = readOAuthRefreshGeneration(provider, resolvedHome) + 1;
+    const tmp = `${file}.tmp.${process.pid}`;
+    writeFileSync(tmp, `${next}\n`, { mode: 0o600 });
+    renameSync(tmp, file);
+    return next;
+  });
 }

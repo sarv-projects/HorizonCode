@@ -21,6 +21,7 @@ use ring::signature::{UnparsedPublicKey, ED25519};
 
 pub const HUMAN_APPROVAL_PRINCIPAL: &str = "human";
 pub const PARENT_CONTROL_PRINCIPAL: &str = "parent";
+pub const POLICY_ALLOW_PRINCIPAL: &str = "policy";
 const HUMAN_PRINCIPAL_STRICT_ENV: &str = "HZ_HUMAN_PRINCIPAL_STRICT";
 const HUMAN_PRINCIPAL_PUBKEY_ENV: &str = "HZ_HUMAN_PRINCIPAL_PUBKEY_HEX";
 

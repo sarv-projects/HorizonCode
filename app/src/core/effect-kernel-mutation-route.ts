@@ -135,9 +135,25 @@ export function editArgsEligibleForKernelRoute(args: Record<string, unknown>): b
   );
 }
 
+function shellTimeoutMsForKernelRoute(timeoutMs: unknown): number | undefined {
+  if (timeoutMs === undefined) return undefined;
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) return undefined;
+  const ms = Math.floor(timeoutMs);
+  if (ms < 1_000 || ms > 600_000) return undefined;
+  return ms;
+}
+
 export function shellArgsEligibleForKernelRoute(args: Record<string, unknown>): boolean {
   if (typeof args.command !== "string" || args.command.trim() === "") return false;
-  if (args.timeoutMs !== undefined) return false;
+  // Ruling 997: finite timeoutMs is kernel-owned (OwnerLog shell.exec deadline).
+  if (args.timeoutMs !== undefined && shellTimeoutMsForKernelRoute(args.timeoutMs) === undefined) {
+    return false;
+  }
+  // Ruling **1236**: optional UTF-8 stdin (tee etc.); oversized/non-string refuse route.
+  if (args.stdin !== undefined) {
+    if (typeof args.stdin !== "string") return false;
+    if (args.stdin.length > KERNEL_HOOK_EXEC_STDIN_MAX) return false;
+  }
   return simpleShellArgvFromCommand(args.command) !== undefined;
 }
 
@@ -154,7 +170,9 @@ export function classifyShellKernelRouteMiss(
   command: string,
   opts?: { timeoutMs?: unknown },
 ): { reason: ShellKernelRouteMissReason; unparsedSubreason?: string } | undefined {
-  if (opts?.timeoutMs !== undefined) return { reason: "timeout_arg" };
+  if (opts?.timeoutMs !== undefined && shellTimeoutMsForKernelRoute(opts.timeoutMs) === undefined) {
+    return { reason: "timeout_arg" };
+  }
   const trimmed = command.trim();
   if (trimmed === "") return { reason: "empty" };
   const analysis = analyzeShellCompound(trimmed);
@@ -175,7 +193,7 @@ export function shellKernelRouteMissRequireDetail(
     case "empty":
       return "empty shell command cannot kernel-route";
     case "timeout_arg":
-      return "shell timeoutMs is Bun-owned — cannot kernel-route under require";
+      return "shell timeoutMs must be a finite 1000..600000 ms OwnerLog deadline — cannot kernel-route";
     case "compound":
       return "compound shell command cannot kernel-route (ambient Bun shell refused under require)";
     case "unparsed":
@@ -198,6 +216,7 @@ const SHELL_NO_AMBIENT_MISS = new Set<ShellKernelRouteMissReason>([
   "metachar",
   "inline_env",
   "interpreter",
+  // Invalid timeoutMs only — finite 1000..600000 is OwnerLog-eligible (997).
   "timeout_arg",
   "empty",
 ]);
@@ -284,6 +303,14 @@ export type KernelMutationRouteOutcome = {
   issuedLease?: { leaseId: string; kind: string; target: string; expiresAt: string };
   /** Raw kernel mcp.invoke `result` (tools/list or tools/call) when present (989). */
   mcpResult?: unknown;
+  /** Kernel drained tools/resources/prompts list_changed during this RPC (998/1125). */
+  listChanged?: boolean;
+  /** Sticky list_changed generation on the persisted MCP session (1100). */
+  listChangedGeneration?: number;
+  /** Last drained list_changed family: tools|resources|prompts (1130/1131). */
+  listChangedMethod?: "tools" | "resources" | "prompts";
+  /** listOnly catalog family echoed from kernel (1135/1140). */
+  listKind?: "tools" | "resources" | "prompts";
 };
 
 function workspaceRelPath(workspace: string, rawPath: string): string | undefined {
@@ -1435,11 +1462,21 @@ export async function tryKernelShellRoute(
 ): Promise<KernelMutationRouteOutcome | undefined> {
   const argv = simpleShellArgvFromCommand(String(args.command));
   if (!argv) return undefined;
+  const timeoutMs = shellTimeoutMsForKernelRoute(args.timeoutMs);
+  if (args.timeoutMs !== undefined && timeoutMs === undefined) return undefined;
   const cwdRel =
     typeof args.cwd === "string" && args.cwd !== "" ? workspaceRelPath(workspace, args.cwd) : undefined;
   if (typeof args.cwd === "string" && args.cwd !== "" && cwdRel === undefined) return undefined;
+  // Ruling **1233**: optional UTF-8 stdin (same 64 KiB cap as hook.exec) for
+  // reduced shapes that read stdin (e.g. tee). Oversized / non-string ⇒ no route.
+  if (args.stdin !== undefined) {
+    if (typeof args.stdin !== "string") return undefined;
+    if (args.stdin.length > KERNEL_HOOK_EXEC_STDIN_MAX) return undefined;
+  }
   const spec: Record<string, unknown> = { argv };
   if (cwdRel !== undefined && cwdRel !== ".") spec.cwd = cwdRel;
+  if (timeoutMs !== undefined) spec.timeoutMs = timeoutMs;
+  if (typeof args.stdin === "string") spec.stdin = args.stdin;
   try {
     // The loop has already completed Guard/check/approval/hooks. The Rust
     // EffectHost now independently checks Guard *inside* OwnerLog. Transfer
@@ -1491,6 +1528,221 @@ export async function tryKernelShellRoute(
       ),
       ...(issuedLease !== undefined ? { issuedLease } : {}),
     };
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+
+/**
+ * P0-1 / rulings 1217, 1218, 1220, and 1223: opt-in kernel `process.spawn` under
+ * EXTENDED — OwnerLog argv wait (default) or detach (`wait: false`) with
+ * spawnId/pid/logPath. code_mode prefers this detach path under EffectHost-on
+ * + EXTENDED + trusted KernelClient (**1223**); EffectHost-off keeps spawnOwned.
+ */
+export type KernelProcessSpawnDetachRouteOutcome = KernelMutationRouteOutcome & {
+  spawnId: string;
+  pid: number;
+  logPath: string;
+};
+
+export async function tryKernelProcessSpawnRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: {
+    argv: string[];
+    cwd?: string;
+    timeoutMs?: number;
+    wait?: boolean;
+    /** Ruling 1221: detach-only HZ_/LANG/TERM env (code_mode frame key). */
+    env?: Record<string, string>;
+  },
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelMutationRouteOutcome | KernelProcessSpawnDetachRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  if (!Array.isArray(args.argv) || args.argv.length === 0) return undefined;
+  if (!args.argv.every((a) => typeof a === "string" && a !== "" && !/[\0\n\r]/.test(a))) {
+    return undefined;
+  }
+  const wait = args.wait !== false;
+  const timeoutMs = shellTimeoutMsForKernelRoute(args.timeoutMs);
+  if (args.timeoutMs !== undefined && timeoutMs === undefined) return undefined;
+  const cwdRel =
+    typeof args.cwd === "string" && args.cwd !== "" ? workspaceRelPath(workspace, args.cwd) : undefined;
+  if (typeof args.cwd === "string" && args.cwd !== "" && cwdRel === undefined) return undefined;
+  const spec: Record<string, unknown> = { argv: [...args.argv], wait };
+  if (cwdRel !== undefined && cwdRel !== ".") spec.cwd = cwdRel;
+  if (timeoutMs !== undefined) spec.timeoutMs = timeoutMs;
+  if (!wait && args.env !== undefined && typeof args.env === "object" && !Array.isArray(args.env)) {
+    spec.env = { ...args.env };
+  }
+  const target = args.argv.join(" ");
+  try {
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (approval?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("shell.exec", target, 60_000, approval.sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "shell.exec",
+        target,
+        expiresAt: permit.expiry,
+      };
+    }
+    const startedAt = Date.now();
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
+      dispatch: { kind: "process.spawn", spec },
+    });
+    if (!wait) {
+      const record = result as { spawnId?: unknown; pid?: unknown; logPath?: unknown };
+      const spawnId = typeof record.spawnId === "string" ? record.spawnId : "";
+      const pid = typeof record.pid === "number" ? record.pid : Number(record.pid);
+      const logPath = typeof record.logPath === "string" ? record.logPath : "";
+      if (spawnId === "" || !Number.isFinite(pid) || pid <= 0 || logPath === "") {
+        return refusedKernelRoute(
+          new Error("kernel process.spawn detach missing spawnId/pid/logPath"),
+          true,
+        );
+      }
+      return {
+        ...outcomeFromExecuteResult(
+          result,
+          `${KERNEL_ROUTE_TAG} kernel process.spawn detach (${spawnId}; pid ${pid})`,
+          `${KERNEL_ROUTE_TAG} kernel process.spawn ${result.verdict}`,
+          { journalSkipped: true },
+        ),
+        spawnId,
+        pid,
+        logPath,
+        ...(issuedLease !== undefined ? { issuedLease } : {}),
+      };
+    }
+    const exit = result.exitCode ?? -1;
+    const elapsed = Date.now() - startedAt;
+    const stdout = typeof result.stdout === "string" ? result.stdout : "";
+    const stderr = typeof result.stderr === "string" ? result.stderr : "";
+    const body = [stdout.replace(/\n+$/, ""), stderr.replace(/\n+$/, "")].filter((part) => part !== "").join("\n");
+    const okOutput =
+      stdout !== "" || stderr !== ""
+        ? formatExecOutputForModel({
+            exitCode: result.exitCode ?? null,
+            wallMs: elapsed,
+            body,
+            outputTruncated: result.stdoutTruncated === true || result.stderrTruncated === true,
+          })
+        : `${KERNEL_ROUTE_TAG} exit ${exit} (kernel process.spawn argv; stdout digest ${result.stdoutDigest ?? "?"})`;
+    return {
+      ...outcomeFromExecuteResult(
+        result,
+        okOutput,
+        `${KERNEL_ROUTE_TAG} kernel process.spawn ${result.verdict}`,
+        { journalSkipped: true },
+      ),
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+
+/** Ruling 1220: write stdin of a detached kernel process.spawn session. */
+export async function tryKernelProcessSpawnWriteRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: { spawnId: string; input?: string },
+): Promise<KernelMutationRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const spawnId = typeof args.spawnId === "string" ? args.spawnId.trim() : "";
+  if (spawnId === "") return undefined;
+  const input = typeof args.input === "string" ? args.input : "";
+  try {
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      dispatch: { kind: "process.spawn.write", spec: { spawnId, input } },
+    });
+    const output = typeof result.output === "string" ? result.output : "";
+    return outcomeFromExecuteResult(
+      result,
+      output !== "" ? output : `${KERNEL_ROUTE_TAG} kernel process.spawn.write ${spawnId}`,
+      `${KERNEL_ROUTE_TAG} kernel process.spawn.write ${result.verdict}`,
+      { journalSkipped: true },
+    );
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+
+/** Ruling 1222: read drained log of a detached kernel process.spawn session. */
+export async function tryKernelProcessSpawnReadRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: { spawnId: string; sinceOffset?: number },
+): Promise<(KernelMutationRouteOutcome & { nextOffset: number }) | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const spawnId = typeof args.spawnId === "string" ? args.spawnId.trim() : "";
+  if (spawnId === "") return undefined;
+  const sinceOffset =
+    typeof args.sinceOffset === "number" && Number.isFinite(args.sinceOffset) && args.sinceOffset >= 0
+      ? Math.floor(args.sinceOffset)
+      : 0;
+  try {
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      dispatch: { kind: "process.spawn.read", spec: { spawnId, sinceOffset } },
+    });
+    const record = result as { output?: unknown; nextOffset?: unknown };
+    const output = typeof record.output === "string" ? record.output : "";
+    const nextOffset =
+      typeof record.nextOffset === "number" && Number.isFinite(record.nextOffset)
+        ? Math.floor(record.nextOffset)
+        : sinceOffset + output.length;
+    return {
+      ...outcomeFromExecuteResult(
+        result,
+        output !== "" ? output : `${KERNEL_ROUTE_TAG} kernel process.spawn.read ${spawnId}`,
+        `${KERNEL_ROUTE_TAG} kernel process.spawn.read ${result.verdict}`,
+        { journalSkipped: true },
+      ),
+      nextOffset,
+    };
+  } catch (error) {
+    return refusedKernelRoute(error, true) as
+      | (KernelMutationRouteOutcome & { nextOffset: number })
+      | undefined;
+  }
+}
+
+/** Ruling 1220: close/kill a detached kernel process.spawn session. */
+export async function tryKernelProcessSpawnCloseRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: { spawnId: string },
+): Promise<KernelMutationRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const spawnId = typeof args.spawnId === "string" ? args.spawnId.trim() : "";
+  if (spawnId === "") return undefined;
+  try {
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      dispatch: { kind: "process.spawn.close", spec: { spawnId } },
+    });
+    return outcomeFromExecuteResult(
+      result,
+      `${KERNEL_ROUTE_TAG} kernel process.spawn.close ${spawnId}`,
+      `${KERNEL_ROUTE_TAG} kernel process.spawn.close ${result.verdict}`,
+      { journalSkipped: true },
+    );
   } catch (error) {
     return refusedKernelRoute(error, true);
   }
@@ -1592,6 +1844,393 @@ export async function tryKernelHookExecRoute(
   }
 }
 
+/**
+ * P0-1 / ruling **1106**: opt-in kernel `preview.start` under EXTENDED —
+ * detached OwnerLog spawn (bash -lc). Returns previewId/pid/logPath for Bun
+ * registry. Ambient Bun spawnOwned stays refused under EffectHost-on.
+ */
+export type KernelPreviewStartRouteOutcome = KernelMutationRouteOutcome & {
+  previewId: string;
+  pid: number;
+  logPath: string;
+  command: string;
+};
+
+export async function tryKernelPreviewStartRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: { command: string; cwd?: string },
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelPreviewStartRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const command = typeof args.command === "string" ? args.command.trim() : "";
+  if (command === "") return undefined;
+  const spec: Record<string, unknown> = { command };
+  if (typeof args.cwd === "string" && args.cwd.trim() !== "") {
+    const cwdRel = workspaceRelPath(workspace, args.cwd);
+    if (cwdRel === undefined) return undefined;
+    if (cwdRel !== ".") spec.cwd = cwdRel;
+  }
+  try {
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (approval?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("shell.exec", command, 60_000, approval.sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "shell.exec",
+        target: command,
+        expiresAt: permit.expiry,
+      };
+    }
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
+      dispatch: { kind: "preview.start", spec },
+    });
+    const resultRecord = result as {
+      previewId?: unknown;
+      pid?: unknown;
+      logPath?: unknown;
+      command?: unknown;
+      admission?: unknown;
+    };
+    const previewId = typeof resultRecord.previewId === "string" ? resultRecord.previewId : "";
+    const pid = typeof resultRecord.pid === "number" ? resultRecord.pid : Number(resultRecord.pid);
+    const logPath = typeof resultRecord.logPath === "string" ? resultRecord.logPath : "";
+    if (previewId === "" || !Number.isFinite(pid) || pid <= 0 || logPath === "") {
+      return undefined;
+    }
+    const header = `${KERNEL_ROUTE_TAG} kernel preview.start (${previewId}; pid ${pid})`;
+    const base = outcomeFromExecuteResult(
+      result,
+      header,
+      `${KERNEL_ROUTE_TAG} kernel preview.start ${result.verdict}`,
+      { journalSkipped: true },
+    );
+    return {
+      ...base,
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+      previewId,
+      pid: Math.trunc(pid),
+      logPath,
+      command: typeof resultRecord.command === "string" ? resultRecord.command : command,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * P0-1 / ruling **1106**: kernel `preview.stop` under EXTENDED.
+ */
+export async function tryKernelPreviewStopRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  previewId: string,
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelMutationRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const id = previewId.trim();
+  if (id === "") return undefined;
+  try {
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      dispatch: { kind: "preview.stop", spec: { previewId: id } },
+    });
+    const header = `${KERNEL_ROUTE_TAG} kernel preview.stop (${id})`;
+    return outcomeFromExecuteResult(result, header, `${KERNEL_ROUTE_TAG} kernel preview.stop ${result.verdict}`, {
+      journalSkipped: true,
+    });
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+
+/**
+ * P0-1 / rulings 1116, 1118, 1119, and 1138: opt-in kernel `shell_session.start`
+ * under EXTENDED — prefer native posix_openpt, else util-linux `script`, else
+ * piped bash -lc. Returns sessionId/pid/logPath/output/pty/ptyBackend and
+ * native winsize/SIGWINCH stamps when applied.
+ */
+export type KernelShellSessionStartRouteOutcome = KernelMutationRouteOutcome & {
+  sessionId: string;
+  pid: number;
+  logPath: string;
+  command: string;
+  pty: boolean;
+  ptyBackend: "posix_openpt" | "script" | null;
+  cols: number;
+  rows: number;
+  winsizeApplied: boolean;
+  /** Native start SIGWINCH after TIOCSWINSZ (1128/1138). */
+  sigwinchSent: boolean;
+};
+
+export async function tryKernelShellSessionStartRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: { command: string; cwd?: string; cols?: number; rows?: number },
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelShellSessionStartRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const command = typeof args.command === "string" ? args.command.trim() : "";
+  if (command === "") return undefined;
+  const spec: Record<string, unknown> = { command };
+  if (typeof args.cwd === "string" && args.cwd.trim() !== "") {
+    const cwdRel = workspaceRelPath(workspace, args.cwd);
+    if (cwdRel === undefined) return undefined;
+    if (cwdRel !== ".") spec.cwd = cwdRel;
+  }
+  if (typeof args.cols === "number" && Number.isFinite(args.cols) && args.cols > 0) {
+    spec.cols = Math.trunc(args.cols);
+  }
+  if (typeof args.rows === "number" && Number.isFinite(args.rows) && args.rows > 0) {
+    spec.rows = Math.trunc(args.rows);
+  }
+  try {
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (approval?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("shell.exec", command, 60_000, approval.sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "shell.exec",
+        target: command,
+        expiresAt: permit.expiry,
+      };
+    }
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
+      dispatch: { kind: "shell_session.start", spec },
+    });
+    const resultRecord = result as {
+      sessionId?: unknown;
+      pid?: unknown;
+      logPath?: unknown;
+      command?: unknown;
+      output?: unknown;
+      pty?: unknown;
+      ptyBackend?: unknown;
+      cols?: unknown;
+      rows?: unknown;
+      winsizeApplied?: unknown;
+      sigwinchSent?: unknown;
+    };
+    const sessionId = typeof resultRecord.sessionId === "string" ? resultRecord.sessionId : "";
+    const pid = typeof resultRecord.pid === "number" ? resultRecord.pid : Number(resultRecord.pid);
+    const logPath = typeof resultRecord.logPath === "string" ? resultRecord.logPath : "";
+    if (sessionId === "" || !Number.isFinite(pid) || pid <= 0 || logPath === "") {
+      return undefined;
+    }
+    const pty = resultRecord.pty === true;
+    const ptyBackendRaw =
+      typeof resultRecord.ptyBackend === "string" ? resultRecord.ptyBackend.trim() : "";
+    const ptyBackend =
+      ptyBackendRaw === "posix_openpt" || ptyBackendRaw === "script" ? ptyBackendRaw : null;
+    const colsRaw = typeof resultRecord.cols === "number" ? resultRecord.cols : Number(resultRecord.cols);
+    const rowsRaw = typeof resultRecord.rows === "number" ? resultRecord.rows : Number(resultRecord.rows);
+    const cols = Number.isFinite(colsRaw) && colsRaw > 0 ? Math.trunc(colsRaw) : 80;
+    const rows = Number.isFinite(rowsRaw) && rowsRaw > 0 ? Math.trunc(rowsRaw) : 24;
+    const winsizeApplied = resultRecord.winsizeApplied === true;
+    const sigwinchSent = resultRecord.sigwinchSent === true;
+    const outputText =
+      typeof resultRecord.output === "string" && resultRecord.output.trim() !== ""
+        ? resultRecord.output
+        : `Session: ${sessionId}\n`;
+    const ptyTag = ptyBackend !== null ? `; pty=${ptyBackend}` : pty ? "; pty" : "";
+    const sizeTag = winsizeApplied ? `; ${cols}x${rows}` : "";
+    const sigTag = sigwinchSent ? "; SIGWINCH" : "";
+    const header = `${KERNEL_ROUTE_TAG} kernel shell_session.start (${sessionId}; pid ${pid}${ptyTag}${sizeTag}${sigTag})`;
+    const base = outcomeFromExecuteResult(
+      result,
+      `${header}\n${outputText}`,
+      `${KERNEL_ROUTE_TAG} kernel shell_session.start ${result.verdict}`,
+      { journalSkipped: true },
+    );
+    return {
+      ...base,
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+      sessionId,
+      pid: Math.trunc(pid),
+      logPath,
+      command: typeof resultRecord.command === "string" ? resultRecord.command : command,
+      pty,
+      ptyBackend,
+      cols,
+      rows,
+      winsizeApplied,
+      sigwinchSent,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** P0-1 / ruling **1116**: kernel `shell_session.write` under EXTENDED. */
+export async function tryKernelShellSessionWriteRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: { sessionId: string; input: string },
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelMutationRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const sessionId = args.sessionId.trim();
+  if (sessionId === "") return undefined;
+  try {
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (approval?.admittedByLoop && kernel.mode === "trusted") {
+      const target = args.input.trim() !== "" ? args.input : "(empty poll)";
+      const permit = await kernel.makeLease("shell.exec", target, 60_000, approval.sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "shell.exec",
+        target,
+        expiresAt: permit.expiry,
+      };
+    }
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
+      dispatch: {
+        kind: "shell_session.write",
+        spec: { sessionId, input: args.input },
+      },
+    });
+    const output =
+      typeof (result as { output?: unknown }).output === "string"
+        ? (result as { output: string }).output
+        : "";
+    const header = `${KERNEL_ROUTE_TAG} kernel shell_session.write (${sessionId})`;
+    const base = outcomeFromExecuteResult(
+      result,
+      output !== "" ? `${header}\n${output}` : header,
+      `${KERNEL_ROUTE_TAG} kernel shell_session.write ${result.verdict}`,
+      { journalSkipped: true },
+    );
+    return {
+      ...base,
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+
+/** P0-1 / rulings 1122 and 1139: kernel `shell_session.resize` under EXTENDED (native PTY). */
+export type KernelShellSessionResizeRouteOutcome = KernelMutationRouteOutcome & {
+  cols: number;
+  rows: number;
+  winsizeApplied: boolean;
+  sigwinchSent: boolean;
+};
+
+export async function tryKernelShellSessionResizeRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  args: { sessionId: string; cols?: number; rows?: number },
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelShellSessionResizeRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const sessionId = args.sessionId.trim();
+  if (sessionId === "") return undefined;
+  const spec: Record<string, unknown> = { sessionId };
+  if (typeof args.cols === "number" && Number.isFinite(args.cols) && args.cols > 0) {
+    spec.cols = Math.trunc(args.cols);
+  }
+  if (typeof args.rows === "number" && Number.isFinite(args.rows) && args.rows > 0) {
+    spec.rows = Math.trunc(args.rows);
+  }
+  try {
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      dispatch: { kind: "shell_session.resize", spec },
+    });
+    const resultRecord = result as {
+      cols?: unknown;
+      rows?: unknown;
+      winsizeApplied?: unknown;
+      sigwinchSent?: unknown;
+    };
+    const cols =
+      typeof resultRecord.cols === "number" ? Math.trunc(resultRecord.cols) : 80;
+    const rows =
+      typeof resultRecord.rows === "number" ? Math.trunc(resultRecord.rows) : 24;
+    const winsizeApplied = resultRecord.winsizeApplied === true;
+    const sigwinchSent = resultRecord.sigwinchSent === true;
+    const sigTag = sigwinchSent ? "; SIGWINCH" : "";
+    const header = `${KERNEL_ROUTE_TAG} kernel shell_session.resize (${sessionId}; ${cols}x${rows}${sigTag})`;
+    const base = outcomeFromExecuteResult(
+      result,
+      header,
+      `${KERNEL_ROUTE_TAG} kernel shell_session.resize ${result.verdict}`,
+      { journalSkipped: true },
+    );
+    return {
+      ...base,
+      cols,
+      rows,
+      winsizeApplied,
+      sigwinchSent,
+    };
+  } catch (error) {
+    return {
+      ...refusedKernelRoute(error, true),
+      cols: 80,
+      rows: 24,
+      winsizeApplied: false,
+      sigwinchSent: false,
+    };
+  }
+}
+
+/** P0-1 / ruling 1116: kernel `shell_session.close` under EXTENDED. */
+export async function tryKernelShellSessionCloseRoute(
+  kernel: KernelClient,
+  workspace: string,
+  effectId: string,
+  sessionId: string,
+  approval?: { sessionId: string; admittedByLoop: true },
+): Promise<KernelMutationRouteOutcome | undefined> {
+  if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
+  const id = sessionId.trim();
+  if (id === "") return undefined;
+  try {
+    const result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: workspace,
+      ...(approval ? { sessionId: approval.sessionId } : {}),
+      dispatch: { kind: "shell_session.close", spec: { sessionId: id } },
+    });
+    const header = `${KERNEL_ROUTE_TAG} kernel shell_session.close (${id})`;
+    return outcomeFromExecuteResult(result, header, `${KERNEL_ROUTE_TAG} kernel shell_session.close ${result.verdict}`, {
+      journalSkipped: true,
+    });
+  } catch (error) {
+    return refusedKernelRoute(error, true);
+  }
+}
+
 /** Flatten MCP tools/call `result` into model-visible text (**986**). */
 function formatMcpToolsCallResultText(result: unknown): string {
   if (result === null || result === undefined) return "";
@@ -1644,28 +2283,49 @@ export async function tryKernelMcpInvokeRoute(
     cwd?: string;
     /** When true with command, kernel runs tools/list instead of tools/call (989). */
     listOnly?: boolean;
+    /** listOnly catalog family: tools|resources|prompts (1135; default tools). */
+    listKind?: "tools" | "resources" | "prompts";
     /** Keep MCP stdio child for reuse under EXTENDED (996). */
     persist?: boolean;
     /** Tear down a persisted kernel MCP session (996). */
     disconnect?: boolean;
+    /** Peek persisted stdout for list_changed without tools/call|list (1074). */
+    drainOnly?: boolean;
+    /** Optional drain poll budget in ms (kernel clamps 1..2000; default 50). */
+    drainBudgetMs?: number;
   },
   approval?: { sessionId: string; admittedByLoop: true },
 ): Promise<KernelMutationRouteOutcome | undefined> {
   if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return undefined;
   const listOnly = args.listOnly === true;
+  const listKind =
+    args.listKind === "resources" || args.listKind === "prompts" || args.listKind === "tools"
+      ? args.listKind
+      : undefined;
   const disconnect = args.disconnect === true;
+  const drainOnly = args.drainOnly === true;
   if (!args.serverId.trim()) return undefined;
-  if (!disconnect && !listOnly && !args.toolName.trim()) return undefined;
+  if (!disconnect && !listOnly && !drainOnly && !args.toolName.trim()) return undefined;
   const toolName = disconnect
     ? args.toolName.trim() !== ""
       ? args.toolName.trim()
       : "*disconnect*"
-    : listOnly
+    : drainOnly
       ? args.toolName.trim() !== ""
         ? args.toolName.trim()
-        : "*list*"
-      : args.toolName.trim();
+        : "*drain*"
+      : listOnly
+        ? args.toolName.trim() !== ""
+          ? args.toolName.trim()
+          : "*list*"
+        : args.toolName.trim();
   const persist = args.persist === true;
+  const drainBudgetMs =
+    typeof args.drainBudgetMs === "number" &&
+    Number.isFinite(args.drainBudgetMs) &&
+    args.drainBudgetMs > 0
+      ? Math.floor(args.drainBudgetMs)
+      : undefined;
   const command =
     Array.isArray(args.command) &&
     args.command.length > 0 &&
@@ -1708,8 +2368,11 @@ export async function tryKernelMcpInvokeRoute(
           toolName,
           args: args.args ?? {},
           ...(listOnly ? { listOnly: true } : {}),
+          ...(listOnly && listKind !== undefined ? { listKind } : {}),
           ...(persist ? { persist: true } : {}),
           ...(disconnect ? { disconnect: true } : {}),
+          ...(drainOnly ? { drainOnly: true } : {}),
+          ...(drainBudgetMs !== undefined ? { drainBudgetMs } : {}),
           ...(command ? { command } : {}),
           ...(env ? { env } : {}),
           ...(cwd ? { cwd } : {}),
@@ -1722,6 +2385,10 @@ export async function tryKernelMcpInvokeRoute(
       result?: unknown;
       reused?: unknown;
       persisted?: unknown;
+      listChanged?: unknown;
+      listChangedGeneration?: unknown;
+      listChangedMethod?: unknown;
+      listKind?: unknown;
     };
     const digest = typeof resultRecord.resultDigest === "string" ? String(resultRecord.resultDigest) : "?";
     const admission =
@@ -1729,11 +2396,13 @@ export async function tryKernelMcpInvokeRoute(
         ? String(resultRecord.admission)
         : disconnect
           ? "stdio-disconnected"
-          : command
-            ? listOnly
-              ? "stdio-listed"
-              : "stdio-executed"
-            : "metadata";
+          : drainOnly
+            ? "stdio-drained"
+            : command
+              ? listOnly
+                ? "stdio-listed"
+                : "stdio-executed"
+              : "metadata";
     const modeLabel =
       admission === "stdio-listed"
         ? "stdio-listed"
@@ -1741,10 +2410,45 @@ export async function tryKernelMcpInvokeRoute(
           ? "stdio-executed"
           : admission === "stdio-disconnected"
             ? "stdio-disconnected"
-            : "metadata-admitted";
+            : admission === "stdio-drained"
+              ? "stdio-drained"
+              : "metadata-admitted";
     const reuseTag =
       resultRecord.reused === true ? "; reused" : resultRecord.persisted === true ? "; persisted" : "";
-    const header = `${KERNEL_ROUTE_TAG} kernel mcp.invoke ${modeLabel}${reuseTag} (${args.serverId}/${toolName}; digest ${digest})`;
+    const listChanged = resultRecord.listChanged === true;
+    const listChangedGeneration =
+      typeof resultRecord.listChangedGeneration === "number" &&
+      Number.isFinite(resultRecord.listChangedGeneration)
+        ? Math.trunc(resultRecord.listChangedGeneration)
+        : undefined;
+    const listChangedMethodRaw =
+      typeof resultRecord.listChangedMethod === "string"
+        ? resultRecord.listChangedMethod.trim()
+        : "";
+    const listChangedMethod =
+      listChangedMethodRaw === "tools" ||
+      listChangedMethodRaw === "resources" ||
+      listChangedMethodRaw === "prompts"
+        ? listChangedMethodRaw
+        : undefined;
+    const listKindRaw =
+      typeof resultRecord.listKind === "string" ? resultRecord.listKind.trim() : listKind ?? "";
+    const surfacedListKind =
+      listKindRaw === "tools" || listKindRaw === "resources" || listKindRaw === "prompts"
+        ? listKindRaw
+        : undefined;
+    const listChangedTag = listChanged
+      ? listChangedGeneration !== undefined
+        ? `; listChanged gen=${listChangedGeneration}${listChangedMethod !== undefined ? `/${listChangedMethod}` : ""}`
+        : "; listChanged"
+      : listChangedGeneration !== undefined
+        ? `; listChangedGen=${listChangedGeneration}${listChangedMethod !== undefined ? `/${listChangedMethod}` : ""}`
+        : "";
+    const listKindTag =
+      listOnly && surfacedListKind !== undefined && surfacedListKind !== "tools"
+        ? `; listKind=${surfacedListKind}`
+        : "";
+    const header = `${KERNEL_ROUTE_TAG} kernel mcp.invoke ${modeLabel}${reuseTag}${listChangedTag}${listKindTag} (${args.serverId}/${toolName}; digest ${digest})`;
     const body =
       admission === "stdio-executed" || admission === "stdio-listed"
         ? formatMcpToolsCallResultText(resultRecord.result)
@@ -1756,6 +2460,10 @@ export async function tryKernelMcpInvokeRoute(
       }),
       ...(issuedLease !== undefined ? { issuedLease } : {}),
       ...(resultRecord.result !== undefined ? { mcpResult: resultRecord.result } : {}),
+      ...(listChanged ? { listChanged: true } : {}),
+      ...(listChangedGeneration !== undefined ? { listChangedGeneration } : {}),
+      ...(listChangedMethod !== undefined ? { listChangedMethod } : {}),
+      ...(surfacedListKind !== undefined ? { listKind: surfacedListKind } : {}),
     };
   } catch (error) {
     return refusedKernelRoute(error, true);

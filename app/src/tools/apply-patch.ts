@@ -45,6 +45,7 @@
  * follow-up.
  */
 
+import type { Stats } from "node:fs";
 import { lstat, mkdir, readFile, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
@@ -58,8 +59,9 @@ import {
   isWorkspaceBindingError,
   refuseWorkspaceIdentityDrift,
 } from "../core/workspace-binding";
-import { isRefused, writeAtomic } from "./atomic-write";
+import { isRefused, sameIdentity, writeAtomic } from "./atomic-write";
 import { withEffectR170BunMutationFence } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { acquireLock, targetLockPath } from "../core/file-lock";
 import { recordChangeGuarded } from "./change-journal";
 import { canonicalize, parse, type FileOp, type PatchChunk } from "./apply-patch-parser";
@@ -462,6 +464,91 @@ async function guardAndPreimage(
   return { ok: true, before };
 }
 
+/**
+ * Ruling 1052: pin the delete / move-source leaf by `(dev,ino)` after
+ * guard/preimage so unlink/rm cannot hit a swapped inode the content sha
+ * never covered. Symlink leaves remain deletable (unlink the alias inode);
+ * directories stay refused at effect time.
+ */
+async function pinRemoveLeaf(
+  pathToPin: string,
+  rel: string,
+): Promise<{ ok: true; pin: Stats; parentPin: Stats; parentPath: string } | { ok: false; error: string }> {
+  const parentPath = path.dirname(pathToPin);
+  try {
+    const parentPin = await lstat(parentPath);
+    if (!parentPin.isDirectory() || parentPin.isSymbolicLink()) {
+      return {
+        ok: false,
+        error:
+          `HZ_PRECONDITION_FAILED: apply_patch refused: remove parent is not a real directory ` +
+          `(${rel}); nothing was deleted`,
+      };
+    }
+    const pin = await lstat(pathToPin);
+    if (pin.isDirectory() && !pin.isSymbolicLink()) {
+      return {
+        ok: false,
+        error: `apply_patch: refusing to delete directory: ${rel}`,
+      };
+    }
+    return { ok: true, pin, parentPin, parentPath };
+  } catch (e) {
+    return { ok: false, error: `apply_patch: remove target vanished before pin (${rel}): ${msg(e)}` };
+  }
+}
+
+function removeLeafIdentityDrift(pin: Stats, now: Stats, rel: string): string | undefined {
+  if (now.isDirectory() && !now.isSymbolicLink()) {
+    return `apply_patch: refusing to delete directory: ${rel}`;
+  }
+  if (Boolean(pin.isSymbolicLink()) !== Boolean(now.isSymbolicLink())) {
+    return (
+      `HZ_PRECONDITION_FAILED: apply_patch refused: remove leaf kind changed ` +
+      `before unlink (${rel}); nothing was deleted`
+    );
+  }
+  if (!sameIdentity(pin, now)) {
+    return (
+      `HZ_PRECONDITION_FAILED: apply_patch refused: remove leaf identity changed ` +
+      `(${rel}: expected ${String(pin.dev)}:${String(pin.ino)}; ` +
+      `actual ${String(now.dev)}:${String(now.ino)}); nothing was deleted`
+    );
+  }
+  return undefined;
+}
+
+/** Ruling 1053: Bun parity with kernel **1028** — parent dir pin across remove. */
+async function assertRemoveParentUnchanged(
+  parentPath: string,
+  parentPin: Stats,
+  rel: string,
+): Promise<string | undefined> {
+  let now: Stats;
+  try {
+    now = await lstat(parentPath);
+  } catch (e) {
+    return (
+      `HZ_PRECONDITION_FAILED: apply_patch refused: remove parent vanished before unlink ` +
+      `(${rel}): ${msg(e)}`
+    );
+  }
+  if (!now.isDirectory() || now.isSymbolicLink()) {
+    return (
+      `HZ_PRECONDITION_FAILED: apply_patch refused: remove parent is not a real directory ` +
+      `before unlink (${rel}); nothing was deleted`
+    );
+  }
+  if (!sameIdentity(parentPin, now)) {
+    return (
+      `HZ_PRECONDITION_FAILED: apply_patch refused: remove parent identity changed ` +
+      `(${rel}: expected ${String(parentPin.dev)}:${String(parentPin.ino)}; ` +
+      `actual ${String(now.dev)}:${String(now.ino)}); nothing was deleted`
+    );
+  }
+  return undefined;
+}
+
 async function applyOp(
   op: FileOp,
   ctx: ToolContext,
@@ -521,7 +608,15 @@ async function applyOpLocked(
     const content = op.addBody.join("\n") + (op.addBody.length > 0 ? "\n" : "");
     const outcome = await withEffectR170BunMutationFence(ctx.workspace, async () => {
       await mkdir(path.dirname(real), { recursive: true });
-      return writeAtomic(real, content, ctx, real, wsBinding);
+      // Ruling 1061: pin parent after mkdir for writeAtomic expectedParent.
+      let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] } | undefined;
+      try {
+        const parentSt = await lstat(path.dirname(real));
+        expectedParent = { dev: parentSt.dev, ino: parentSt.ino };
+      } catch {
+        expectedParent = undefined;
+      }
+      return writeAtomic(real, content, ctx, real, wsBinding, undefined, expectedParent);
     });
     if (isRefused(outcome)) return { ok: false, error: outcome.refusal };
     // D-4: journal the real target (see write.ts).
@@ -541,15 +636,19 @@ async function applyOpLocked(
     const guarded = await guardAndPreimage(target, rel, "Delete", true, ctx, held, wsBinding);
     if (guarded.ok !== true) return { ok: false, error: guarded.error };
     const checkpointNote = dirtyCheckpointPrefix(ctx, rel);
+    // Ruling 1052/1053: pin leaf + parent `(dev,ino)` after content preimage; recheck in fence.
+    const pinned = await pinRemoveLeaf(resolved, rel);
+    if (pinned.ok !== true) return { ok: false, error: pinned.error };
     // The removal only runs after the full guard + approval + protectedTarget +
-    // preimage + workspace-drift checks above; inspect via lstat so symlinks are
-    // unlinked safely (never following them or deleting a directory).
+    // preimage + workspace-drift + leaf/parent-identity checks above; inspect via lstat
+    // so symlinks are unlinked safely (never following them or deleting a directory).
     const delErr = await withEffectR170BunMutationFence(ctx.workspace, async (): Promise<string | undefined> => {
       try {
+        const parentDrift = await assertRemoveParentUnchanged(pinned.parentPath, pinned.parentPin, rel);
+        if (parentDrift !== undefined) return parentDrift;
         const st = await lstat(resolved);
-        if (st.isDirectory()) {
-          return `apply_patch: refusing to delete directory: ${rel}`;
-        }
+        const drift = removeLeafIdentityDrift(pinned.pin, st, rel);
+        if (drift !== undefined) return drift;
         if (st.isSymbolicLink()) {
           if (realpathish(resolved) !== target.real) {
             return `HZ_PRECONDITION_FAILED: apply_patch refused: symlink ${rel} drifted before delete`;
@@ -591,8 +690,39 @@ async function applyOpLocked(
   }
 
   if (op.movePath === undefined) {
+    // Ruling 1058/1062: pin overwrite leaf + parent after content preimage.
+    let updateLeaf: { dev: Stats["dev"]; ino: Stats["ino"] };
+    let updateParent: { dev: Stats["dev"]; ino: Stats["ino"] };
+    try {
+      const st = await lstat(real);
+      updateLeaf = { dev: st.dev, ino: st.ino };
+      const parent = await lstat(path.dirname(real));
+      updateParent = { dev: parent.dev, ino: parent.ino };
+    } catch (e) {
+      return { ok: false, error: `apply_patch: update target vanished after preimage (${rel}): ${msg(e)}` };
+    }
     const checkpointNote = dirtyCheckpointPrefix(ctx, rel);
-    const outcome = await withEffectR170BunMutationFence(ctx.workspace, () => writeAtomic(real, after, ctx, real, wsBinding));
+    // Ruling 1054: re-verify content preimage inside the fence immediately
+    // before writeAtomic so a cross-lock mutator cannot land different bytes
+    // under the same path after guardAndPreimage's sha check.
+    const preSha = sha256Hex(before);
+    const outcome = await withEffectR170BunMutationFence(ctx.workspace, async () => {
+      let actual = "absent";
+      try {
+        actual = sha256Hex((await readFile(real)).toString("utf8"));
+      } catch {
+        actual = "unreadable";
+      }
+      if (actual !== preSha) {
+        return {
+          ok: false as const,
+          refusal:
+            `HZ_PRECONDITION_FAILED: apply_patch refused: preimage changed before write: ${rel} ` +
+            `(expected sha256 ${preSha}; actual sha256 ${actual}; re-read the file and retry)`,
+        };
+      }
+      return writeAtomic(real, after, ctx, real, wsBinding, updateLeaf, updateParent);
+    });
     if (isRefused(outcome)) return { ok: false, error: outcome.refusal };
     await recordChangeGuarded(ctx.sessionId, { workspace: ctx.workspace, path: real, rel, before, afterSha256: sha256Hex(after), at: Date.now(), tool: "edit" });
     noteRead(ctx, real);
@@ -618,17 +748,66 @@ async function applyOpLocked(
   const destGuarded = await guardAndPreimage(destTarget, destRel, "Create", destExists, ctx, held, wsBinding);
   if (destGuarded.ok !== true) return { ok: false, error: destGuarded.error };
   const destBefore = destGuarded.before; // the clobbered file's real preimage, or null for a new file
+  // Ruling 1058/1062: when Move overwrites an existing dest, pin leaf; always pin parent.
+  let destLeaf: { dev: Stats["dev"]; ino: Stats["ino"] } | undefined;
+  let destParent: { dev: Stats["dev"]; ino: Stats["ino"] } | undefined;
+  if (destExists) {
+    try {
+      const st = await lstat(destReal);
+      destLeaf = { dev: st.dev, ino: st.ino };
+    } catch (e) {
+      return { ok: false, error: `apply_patch: move destination vanished after preimage (${destRel}): ${msg(e)}` };
+    }
+  }
   // E-1: both the move destination (possibly overwritten) and the source
   // (about to be removed) get the same opt-in checkpoint before either effect.
   const checkpointNote = dirtyCheckpointPrefix(ctx, destRel) + dirtyCheckpointPrefix(ctx, rel);
+  // Ruling 1052/1053: pin move-source leaf + parent before dest write + cleanup.
+  const sourcePin = await pinRemoveLeaf(resolved, rel);
+  if (sourcePin.ok !== true) {
+    const pinErr = sourcePin.error;
+    return {
+      ok: false,
+      error: pinErr.includes("refusing to delete directory")
+        ? `apply_patch: refusing to remove directory during move: ${rel}`
+        : pinErr,
+    };
+  }
+  const sourcePreSha = sha256Hex(before);
   const moveErr = await withEffectR170BunMutationFence(ctx.workspace, async (): Promise<string | undefined> => {
+    // Ruling 1054: source preimage must still match before dest write + cleanup.
+    let sourceActual = "absent";
+    try {
+      sourceActual = sha256Hex((await readFile(real)).toString("utf8"));
+    } catch {
+      sourceActual = "unreadable";
+    }
+    if (sourceActual !== sourcePreSha) {
+      return (
+        `HZ_PRECONDITION_FAILED: apply_patch refused: preimage changed before move write: ${rel} ` +
+        `(expected sha256 ${sourcePreSha}; actual sha256 ${sourceActual}; re-read the file and retry)`
+      );
+    }
     await mkdir(path.dirname(destReal), { recursive: true });
-    const outcome = await writeAtomic(destReal, after, ctx, destReal, wsBinding);
+    try {
+      const parentSt = await lstat(path.dirname(destReal));
+      destParent = { dev: parentSt.dev, ino: parentSt.ino };
+    } catch {
+      destParent = undefined;
+    }
+    const outcome = await writeAtomic(destReal, after, ctx, destReal, wsBinding, destLeaf, destParent);
     if (isRefused(outcome)) return outcome.refusal;
     try {
+      const parentDrift = await assertRemoveParentUnchanged(sourcePin.parentPath, sourcePin.parentPin, rel);
+      if (parentDrift !== undefined) {
+        return `apply_patch: moved content to ${destRel} but could not remove ${rel}: ${parentDrift}`;
+      }
       const st = await lstat(resolved);
-      if (st.isDirectory()) {
-        return `apply_patch: refusing to remove directory during move: ${rel}`;
+      const drift = removeLeafIdentityDrift(sourcePin.pin, st, rel);
+      if (drift !== undefined) {
+        return drift.includes("refusing to delete directory")
+          ? `apply_patch: refusing to remove directory during move: ${rel}`
+          : `apply_patch: moved content to ${destRel} but could not remove ${rel}: ${drift}`;
       }
       if (realpathish(resolved) !== real) {
         return `HZ_PRECONDITION_FAILED: apply_patch refused: source ${rel} drifted before move cleanup`;
@@ -682,6 +861,14 @@ export const applyPatchTool: Tool = {
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     try {
+      // Ruling 1208: Bun apply_patch execute is last-resort ambient — under
+      // EffectHost-on refuse here (loop kernel route + NO_AMBIENT already gate;
+      // this closes direct library/tool.execute reopen).
+      if (effectHostKernelMode(process.env) !== "off") {
+        return fail(
+          "[effect-host-kernel] apply_patch Bun path refused: ambient Bun write blocked under EffectHost",
+        );
+      }
       // B-2: the patch text names its file targets ("Update File: ...") — record
       // them as "files in context" for the repo-map budget.
       noteToolContext(ctx.sessionId, args);

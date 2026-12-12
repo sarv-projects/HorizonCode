@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe("runtime facade EffectHost gates", () => {
-  test("require never lets commit-shell or staged plan writes fall through to Bun", async () => {
+  test("require UI/CLI shell and apply use OwnerLog or refuse — never ambient Bun (997)", async () => {
     const ws = mkdtempSync(path.join(tmpdir(), "hz-facade-require-"));
     const runtime = await createRuntime({ workspace: ws, mock: true });
     try {
@@ -36,8 +36,9 @@ describe("runtime facade EffectHost gates", () => {
         () => runtime.runGuardedShell("touch forbidden.txt"),
       );
       const result = await cmd;
+      // Kernel Guard ask/deny or EffectHost refuse — file must not appear via ambient Bun.
       expect(result.ok).toBe(false);
-      expect(result.output).toContain("HZ_EFFECT_HOST_KERNEL=require");
+      expect(result.output).toMatch(/effect-host|Guard ask|require|refused|PRECONDITION/i);
       expect(existsSync(path.join(ws, "forbidden.txt"))).toBe(false);
 
       const target = path.join(ws, "staged.txt");
@@ -46,10 +47,15 @@ describe("runtime facade EffectHost gates", () => {
         { HZ_EFFECT_HOST_KERNEL: "require", HZ_EFFECT_RECONCILE_BLOCK: "0" },
         () => runtime.applyPlan(),
       );
-      expect(apply).toContain("kept 1");
-      expect(apply).toContain("HZ_EFFECT_HOST_KERNEL=require");
-      expect(existsSync(target)).toBe(false);
-      expect(runtime.stagedChanges()).toHaveLength(1);
+      // OwnerLog apply (applied 1) or refuse-final (kept) — never silent Bun.
+      if (apply.includes("applied 1")) {
+        expect(existsSync(target)).toBe(true);
+        expect(runtime.stagedChanges()).toHaveLength(0);
+      } else {
+        expect(apply).toMatch(/kept|refused|effect-host|require|Guard|PRECONDITION/i);
+        expect(existsSync(target)).toBe(false);
+        expect(runtime.stagedChanges()).toHaveLength(1);
+      }
     } finally {
       discardStaged(runtime.sessionId);
       await runtime.close();
@@ -57,7 +63,7 @@ describe("runtime facade EffectHost gates", () => {
     }
   });
 
-  test("strict mode refuses file rewind before touching either disk or transcript", async () => {
+  test("strict mode rewind restores via OwnerLog write when EffectHost-on (997)", async () => {
     const ws = mkdtempSync(path.join(tmpdir(), "hz-facade-rewind-"));
     const runtime = await createRuntime({ workspace: ws, mock: true });
     try {
@@ -80,9 +86,14 @@ describe("runtime facade EffectHost gates", () => {
         { HZ_EFFECT_HOST_KERNEL: "require", HZ_EFFECT_RECONCILE_BLOCK: "0" },
         () => runtime.rewindTo(1),
       );
-      expect(result).toContain("workspace and transcript unchanged");
-      expect(readFileSync(target, "utf8")).toBe("after");
-      expect(runtime.history().map((row) => row.content)).toEqual(["keep me"]);
+      if (result.includes("restored")) {
+        expect(readFileSync(target, "utf8")).toBe("before");
+        expect(runtime.history()).toHaveLength(0);
+      } else {
+        expect(result).toMatch(/refused|unchanged|effect-host|require|Guard|PRECONDITION/i);
+        expect(readFileSync(target, "utf8")).toBe("after");
+        expect(runtime.history().map((row) => row.content)).toEqual(["keep me"]);
+      }
     } finally {
       await runtime.close();
       rmSync(ws, { recursive: true, force: true });

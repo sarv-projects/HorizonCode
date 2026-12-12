@@ -7,6 +7,8 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { stateRoot } from "./paths";
 
 export type SessionGoalStatus = "active" | "achieved" | "abandoned" | "blocked";
@@ -48,6 +50,12 @@ export function writeSessionGoal(
   statement: string,
   status: SessionGoalStatus = "active",
 ): SessionGoal {
+  // Ruling 1185: under EffectHost-on refuse ambient Bun session-goal write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeSessionGoal refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const trimmed = statement.replace(/\s+/g, " ").trim().slice(0, 500);
   if (trimmed === "") throw new Error("goal statement is required");
   const prev = readSessionGoal(workspace, sessionId);
@@ -58,7 +66,10 @@ export function writeSessionGoal(
     revision: (prev?.revision ?? 0) + 1,
     updatedAt: new Date().toISOString(),
   };
-  mkdirSync(goalsDir(workspace), { recursive: true });
-  writeFileSync(goalPath(workspace, sessionId), JSON.stringify(next) + "\n", { mode: 0o600 });
+  // P0-3/1040: Bun R170 fence around session goal persist (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    mkdirSync(goalsDir(workspace), { recursive: true });
+    writeFileSync(goalPath(workspace, sessionId), JSON.stringify(next) + "\n", { mode: 0o600 });
+  });
   return next;
 }

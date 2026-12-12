@@ -66,6 +66,14 @@ import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { guardEffectivelyAllows } from "../core/guard-g1-wire";
 import { newId } from "../contracts";
 import { sha256Hex } from "../core/canon";
+import {
+  effectHostKernelMode,
+  tryKernelShellSessionCloseRoute,
+  tryKernelShellSessionResizeRoute,
+  tryKernelShellSessionStartRoute,
+  tryKernelShellSessionWriteRoute,
+} from "../core/effect-kernel-mutation-route";
+import type { KernelClient } from "../core/kernel";
 import { kernelStateDir, spawnOwned, type OwnedProc } from "../core/owned-spawn";
 import { kernelEnforcesProcessSandbox } from "../core/sandbox-spawn";
 import { planToolOutputCap, writeSpillFile } from "../core/output-budget";
@@ -100,7 +108,7 @@ async function settleMsFor(ctx: ToolContext): Promise<number> {
 /** Opt-out env var: `HZ_NO_PTY=1` disables the PTY backend (cf. oh-my-pi PI_NO_PTY). */
 export const NO_PTY_ENV = "HZ_NO_PTY";
 
-type SessionMode = "start" | "write" | "close";
+type SessionMode = "start" | "write" | "resize" | "close";
 
 /** One live interactive session. */
 interface Session {
@@ -141,9 +149,103 @@ interface Session {
 /** The process-wide session registry (bounded by MAX_SESSIONS). */
 const sessions = new Map<string, Session>();
 
+/** Kernel-OwnerLog sessions under EXTENDED (1116) — close prefers kernel route. */
+type KernelShellSessionEntry = {
+  id: string;
+  pid: number;
+  command: string;
+  ownerSessionId: string;
+  workspace: string;
+  logPath: string;
+  kernelClient: KernelClient;
+  /** Native/script/piped stamps from start (1138/1142). */
+  pty: boolean;
+  ptyBackend: "posix_openpt" | "script" | null;
+  cols: number;
+  rows: number;
+  winsizeApplied: boolean;
+  sigwinchSent: boolean;
+};
+const kernelSessions = new Map<string, KernelShellSessionEntry>();
+
+/**
+ * Rulings 1116-1119/1142: register a kernel-OwnerLog-started shell_session so
+ * write/close/resize can prefer kernel routes and retain PTY/SIGWINCH stamps.
+ */
+export function registerKernelShellSession(args: {
+  id: string;
+  pid: number;
+  command: string;
+  ownerSessionId: string;
+  workspace: string;
+  logPath: string;
+  kernel: KernelClient;
+  pty?: boolean;
+  ptyBackend?: "posix_openpt" | "script" | null;
+  cols?: number;
+  rows?: number;
+  winsizeApplied?: boolean;
+  sigwinchSent?: boolean;
+}): void {
+  kernelSessions.set(args.id, {
+    id: args.id,
+    pid: args.pid,
+    command: args.command,
+    ownerSessionId: args.ownerSessionId,
+    workspace: args.workspace,
+    logPath: args.logPath,
+    kernelClient: args.kernel,
+    pty: args.pty === true,
+    ptyBackend: args.ptyBackend === "posix_openpt" || args.ptyBackend === "script" ? args.ptyBackend : null,
+    cols: typeof args.cols === "number" && Number.isFinite(args.cols) && args.cols > 0 ? Math.trunc(args.cols) : 80,
+    rows: typeof args.rows === "number" && Number.isFinite(args.rows) && args.rows > 0 ? Math.trunc(args.rows) : 24,
+    winsizeApplied: args.winsizeApplied === true,
+    sigwinchSent: args.sigwinchSent === true,
+  });
+}
+
+export function isKernelShellSession(sessionId: string): boolean {
+  return kernelSessions.has(sessionId);
+}
+
+/** Ruling 1142: PTY/winsize/SIGWINCH stamps for a kernel-listed shell_session. */
+export function kernelShellSessionPtyInfo(sessionId: string): {
+  pty: boolean;
+  ptyBackend: "posix_openpt" | "script" | null;
+  cols: number;
+  rows: number;
+  winsizeApplied: boolean;
+  sigwinchSent: boolean;
+} | undefined {
+  const entry = kernelSessions.get(sessionId);
+  if (entry === undefined) return undefined;
+  return {
+    pty: entry.pty,
+    ptyBackend: entry.ptyBackend,
+    cols: entry.cols,
+    rows: entry.rows,
+    winsizeApplied: entry.winsizeApplied,
+    sigwinchSent: entry.sigwinchSent,
+  };
+}
+
+/** Ruling 1142: refresh winsize/SIGWINCH after a kernel resize. */
+export function updateKernelShellSessionWinsize(
+  sessionId: string,
+  args: { cols: number; rows: number; winsizeApplied: boolean; sigwinchSent: boolean },
+): boolean {
+  const entry = kernelSessions.get(sessionId);
+  if (entry === undefined) return false;
+  entry.cols = args.cols;
+  entry.rows = args.rows;
+  entry.winsizeApplied = args.winsizeApplied;
+  entry.sigwinchSent = args.sigwinchSent;
+  return true;
+}
+
 /** Non-exited `shell_session` count for run-level terminal.run snapshots (ruling **298**). */
 export function activeShellSessionCount(): number {
-  let n = 0;
+  let n = kernelSessions.size;
   for (const s of sessions.values()) {
     if (!s.exited) n += 1;
   }
@@ -172,6 +274,12 @@ export interface PtyCapabilityOptions {
   backendAvailable: boolean;
   /** The opt-out env value (`process.env.HZ_NO_PTY`); "1" disables the PTY. */
   noPtyEnv?: string | undefined;
+  /**
+   * Ruling **1212**: platform for Windows honesty. Injected in tests; live
+   * probe passes `process.platform`. `win32` never claims util-linux/`script`
+   * PTY (no ConPTY ambient Bun path — matches kernel OwnerLog **1210**).
+   */
+  platform?: NodeJS.Platform;
 }
 
 /**
@@ -181,13 +289,28 @@ export interface PtyCapabilityOptions {
  * tests force PTY-vs-piped without a real tty.
  */
 export function canUseInteractivePty(opts: PtyCapabilityOptions): boolean {
+  if (opts.platform === "win32") return false;
   if (opts.noPtyEnv === "1") return false;
   return opts.backendAvailable === true;
 }
 
+/**
+ * Ruling **1249**: Windows ConPTY is **not** a kernel OwnerLog shell_session
+ * path. Kernel OwnerLog on win32 is piped-only (**1210**); Bun ambient never
+ * claims util-linux/`script` PTY (**1212**). Always false until a ConPTY
+ * OwnerLog route exists.
+ */
+export function shellSessionWindowsConPtyIsOwnerLog(): boolean {
+  return false;
+}
+
 /** Live capability probe: `script` present on PATH and not opted out. */
 function ptyAvailableNow(): boolean {
-  return canUseInteractivePty({ backendAvailable: Bun.which("script") !== null, noPtyEnv: process.env[NO_PTY_ENV] });
+  return canUseInteractivePty({
+    backendAvailable: Bun.which("script") !== null,
+    noPtyEnv: process.env[NO_PTY_ENV],
+    platform: process.platform,
+  });
 }
 
 /**
@@ -429,6 +552,20 @@ function interactiveCompoundRefusal(command: string): string | undefined {
   return shellCompoundRefusal(stripped);
 }
 
+/** Duck-type ToolContext.kernel when the runtime passed a real KernelClient. */
+function kernelClientFromCtx(ctx: ToolContext): KernelClient | undefined {
+  const candidate = ctx.kernel as unknown;
+  if (
+    candidate !== null &&
+    typeof candidate === "object" &&
+    typeof (candidate as KernelClient).executeEffect === "function" &&
+    typeof (candidate as KernelClient).makeLease === "function"
+  ) {
+    return candidate as KernelClient;
+  }
+  return undefined;
+}
+
 async function startSession(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   if (typeof args.command !== "string" || args.command.trim() === "") return fail("command is required");
   const command = args.command;
@@ -474,6 +611,70 @@ async function startSession(args: Record<string, unknown>, ctx: ToolContext): Pr
     if (!approved) return fail("declined by user");
   }
   if (ctx.signal.aborted) return fail("aborted");
+
+  // Ruling 1146/1149/1155: tool-path mode:start OwnerLog under EXTENDED + KernelClient;
+  // EffectHost-on never falls through to ambient Bun spawn.
+  const kernel = kernelClientFromCtx(ctx);
+  const extended = (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1";
+  let startedMissDetail: string | undefined;
+  if (kernel !== undefined && extended) {
+    const colsRaw = args.cols;
+    const rowsRaw = args.rows;
+    const cols =
+      typeof colsRaw === "number" && Number.isFinite(colsRaw) && colsRaw > 0
+        ? Math.trunc(colsRaw)
+        : undefined;
+    const rows =
+      typeof rowsRaw === "number" && Number.isFinite(rowsRaw) && rowsRaw > 0
+        ? Math.trunc(rowsRaw)
+        : undefined;
+    const cwdArg =
+      typeof args.cwd === "string" && args.cwd.trim() !== "" ? args.cwd.trim() : undefined;
+    const started = await tryKernelShellSessionStartRoute(
+      kernel,
+      ctx.workspace,
+      `shell-session-start-${Date.now().toString(36)}`,
+      {
+        command,
+        ...(cwdArg !== undefined ? { cwd: cwdArg } : {}),
+        ...(cols !== undefined ? { cols } : {}),
+        ...(rows !== undefined ? { rows } : {}),
+      },
+      { sessionId: ctx.sessionId, admittedByLoop: true },
+    );
+    if (started?.result.ok === true) {
+      registerKernelShellSession({
+        id: started.sessionId,
+        pid: started.pid,
+        command: started.command,
+        ownerSessionId: ctx.sessionId,
+        workspace: ctx.workspace,
+        logPath: started.logPath,
+        kernel,
+        pty: started.pty,
+        ptyBackend: started.ptyBackend,
+        cols: started.cols,
+        rows: started.rows,
+        winsizeApplied: started.winsizeApplied,
+        sigwinchSent: started.sigwinchSent,
+      });
+      return { ok: true, output: started.result.output };
+    }
+    startedMissDetail =
+      started?.result.error ??
+      started?.result.output ??
+      "kernel shell_session.start refused";
+  }
+  if (effectHostKernelMode(process.env) !== "off") {
+    const output =
+      startedMissDetail ??
+      (kernel === undefined
+        ? "shell_session.start requires KernelClient under EffectHost (no ambient Bun fallback)"
+        : !extended
+          ? "shell_session.start requires HZ_EFFECT_HOST_KERNEL_EXTENDED=1 under EffectHost (no ambient Bun fallback)"
+          : "kernel shell_session.start refused (no ambient Bun fallback under EffectHost)");
+    return fail(output);
+  }
 
   // Prune any exited/timed-out sessions so 4 exits never permanently exhaust MAX_SESSIONS.
   for (const existing of [...sessions.values()]) {
@@ -615,9 +816,54 @@ async function admitInput(session: Session, input: string, ctx: ToolContext): Pr
   return undefined;
 }
 
+async function writeKernelSession(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  if (ctx.signal.aborted) return fail("aborted");
+  if (typeof args.sessionId !== "string" || args.sessionId === "") return fail("sessionId is required");
+  const kernelEntry = kernelSessions.get(args.sessionId);
+  if (kernelEntry === undefined) {
+    return fail("mode:write requires a kernel OwnerLog shell_session (EXTENDED)");
+  }
+  if (kernelEntry.ownerSessionId !== ctx.sessionId) {
+    return fail("session belongs to a different chat session");
+  }
+  const rawInput = typeof args.input === "string" ? args.input : "";
+  const input = rawInput.replace(/\r\n|\r/g, "\n");
+  if (CONTROL_CHARS.test(input)) {
+    return fail("control characters are not allowed in shell_session input (only tab and newline)");
+  }
+  const invisible = invisibleUnicodeError(input, "shell_session input");
+  if (invisible !== undefined) return fail(invisible);
+  const sentLines = input.endsWith("\n") ? input.slice(0, -1).split("\n") : input.split("\n");
+  if (sentLines.length > MAX_WRITE_LINES || Buffer.byteLength(input, "utf8") > MAX_WRITE_BYTES) {
+    return fail(`input too large for one write (max ${MAX_WRITE_LINES} lines and ${MAX_WRITE_BYTES / 1024} KiB); send it in smaller writes`);
+  }
+  if (sentLines.some((l) => Buffer.byteLength(l, "utf8") > MAX_LINE)) {
+    return fail(`input line too long (max ${MAX_LINE} bytes per line); send shorter lines`);
+  }
+  if (ctx.signal.aborted) return fail("aborted");
+  // Ruling 1145: tool-path mode:write routes kernel sessions (parity with close/resize).
+  const wrote = await tryKernelShellSessionWriteRoute(
+    kernelEntry.kernelClient,
+    kernelEntry.workspace,
+    `shell-session-write-${Date.now().toString(36)}`,
+    { sessionId: kernelEntry.id, input },
+    { sessionId: ctx.sessionId, admittedByLoop: true },
+  );
+  if (wrote?.result.ok !== true) {
+    const output =
+      wrote?.result.error ?? wrote?.result.output ?? "kernel shell_session.write refused";
+    return fail(output);
+  }
+  return { ok: true, output: wrote.result.output };
+}
+
 async function writeToSession(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   if (ctx.signal.aborted) return fail("aborted");
   if (typeof args.sessionId !== "string" || args.sessionId === "") return fail("sessionId is required");
+  // Ruling 1145: registered kernel OwnerLog sessions write via kernel (not ambient Bun map).
+  if (kernelSessions.has(args.sessionId)) {
+    return await writeKernelSession(args, ctx);
+  }
   const session = sessions.get(args.sessionId);
   if (session === undefined) return fail(`no such session: ${args.sessionId}`);
   if (session.ownerSessionId !== ctx.sessionId) return fail("session belongs to a different chat session");
@@ -685,8 +931,82 @@ async function writeToSession(args: Record<string, unknown>, ctx: ToolContext): 
   return { ok: true, output: render(ctx, session, "running", body) };
 }
 
+async function resizeKernelSession(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  if (typeof args.sessionId !== "string" || args.sessionId === "") return fail("sessionId is required");
+  const kernelEntry = kernelSessions.get(args.sessionId);
+  if (kernelEntry === undefined) {
+    return fail("mode:resize requires a kernel OwnerLog shell_session (EXTENDED native PTY)");
+  }
+  if (kernelEntry.ownerSessionId !== ctx.sessionId) {
+    return fail("session belongs to a different chat session");
+  }
+  const colsRaw = args.cols;
+  const rowsRaw = args.rows;
+  const cols =
+    typeof colsRaw === "number" && Number.isFinite(colsRaw) && colsRaw > 0
+      ? Math.trunc(colsRaw)
+      : undefined;
+  const rows =
+    typeof rowsRaw === "number" && Number.isFinite(rowsRaw) && rowsRaw > 0
+      ? Math.trunc(rowsRaw)
+      : undefined;
+  const resized = await tryKernelShellSessionResizeRoute(
+    kernelEntry.kernelClient,
+    kernelEntry.workspace,
+    `shell-session-resize-${Date.now().toString(36)}`,
+    {
+      sessionId: kernelEntry.id,
+      ...(cols !== undefined ? { cols } : {}),
+      ...(rows !== undefined ? { rows } : {}),
+    },
+    { sessionId: ctx.sessionId, admittedByLoop: true },
+  );
+  if (resized?.result.ok !== true) {
+    const output =
+      resized?.result.error ??
+      resized?.result.output ??
+      "kernel shell_session.resize refused";
+    return fail(output);
+  }
+  updateKernelShellSessionWinsize(kernelEntry.id, {
+    cols: resized.cols,
+    rows: resized.rows,
+    winsizeApplied: resized.winsizeApplied,
+    sigwinchSent: resized.sigwinchSent,
+  });
+  return { ok: true, output: resized.result.output };
+}
+
 async function closeSession(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
   if (typeof args.sessionId !== "string" || args.sessionId === "") return fail("sessionId is required");
+  const kernelEntry = kernelSessions.get(args.sessionId);
+  if (kernelEntry !== undefined) {
+    if (kernelEntry.ownerSessionId !== ctx.sessionId) {
+      return fail("session belongs to a different chat session");
+    }
+    const closed = await tryKernelShellSessionCloseRoute(
+      kernelEntry.kernelClient,
+      kernelEntry.workspace,
+      `shell-session-close-${Date.now().toString(36)}`,
+      kernelEntry.id,
+      { sessionId: ctx.sessionId, admittedByLoop: true },
+    );
+    kernelSessions.delete(kernelEntry.id);
+    if (closed?.result.ok === true) {
+      return { ok: true, output: `Session ${kernelEntry.id} closed (terminated via kernel).` };
+    }
+    // Fall through to local kill if kernel close missed (process may still live).
+    try {
+      process.kill(-kernelEntry.pid, "SIGTERM");
+    } catch {
+      try {
+        process.kill(kernelEntry.pid, "SIGTERM");
+      } catch {
+        /* already gone */
+      }
+    }
+    return { ok: true, output: `Session ${kernelEntry.id} closed (terminated).` };
+  }
   const session = sessions.get(args.sessionId);
   if (session === undefined) return fail(`no such session: ${args.sessionId}`);
   if (session.ownerSessionId !== ctx.sessionId) return fail("session belongs to a different chat session");
@@ -699,19 +1019,21 @@ async function closeSession(args: Record<string, unknown>, ctx: ToolContext): Pr
 export const interactiveExecTool: Tool = {
   name: "shell_session",
   description:
-    "Drive an interactive terminal session: start a command in a persistent PTY-backed session (mode:start), feed it stdin (mode:write), or terminate it (mode:close). Unlike the one-shot shell tool, this is the explicit opt-in for interactive programs. Every start, and every input line written later, is authorized as its own shell.exec effect.",
+    "Drive an interactive terminal session: start a command in a persistent PTY-backed session (mode:start), feed it stdin (mode:write), resize a native OwnerLog PTY (mode:resize), or terminate it (mode:close). Unlike the one-shot shell tool, this is the explicit opt-in for interactive programs. Every start, and every input line written later, is authorized as its own shell.exec effect.",
   parameters: {
     type: "object",
     properties: {
       mode: {
         type: "string",
-        enum: ["start", "write", "close"],
-        description: "start a new session, write stdin to a running one, or close it.",
+        enum: ["start", "write", "resize", "close"],
+        description: "start a new session, write stdin, resize native PTY, or close it.",
       },
       command: { type: "string", description: "The command line to run (mode:start)." },
       input: { type: "string", description: "Text to feed to the session's stdin (mode:write). Include a trailing newline to submit a line." },
-      sessionId: { type: "string", description: "The session id returned by a start (mode:write / mode:close)." },
+      sessionId: { type: "string", description: "The session id returned by a start (mode:write / mode:resize / mode:close)." },
       cwd: { type: "string", description: "Working directory relative to the workspace (mode:start; default: workspace)." },
+      cols: { type: "number", description: "PTY columns (mode:start / mode:resize; default 80; TIOCSWINSZ on native posix_openpt OwnerLog)." },
+      rows: { type: "number", description: "PTY rows (mode:start / mode:resize; default 24; TIOCSWINSZ on native posix_openpt OwnerLog)." },
       timeoutMs: { type: "number", description: `Overall wall-clock budget in ms (mode:start; default ${DEFAULT_TIMEOUT_MS}, max ${MAX_TIMEOUT_MS}).` },
       idleMs: { type: "number", description: `Idle timeout in ms with no read/write before the session is killed (mode:start; default ${DEFAULT_IDLE_MS}).` },
     },
@@ -727,7 +1049,9 @@ export const interactiveExecTool: Tool = {
       if (mode === "start") return await startSession(args, ctx);
       if (mode === "write") return await writeToSession(args, ctx);
       if (mode === "close") return await closeSession(args, ctx);
-      return fail('mode is required (one of "start", "write", "close")');
+      // Ruling 1144: kernel-listed sessions resize via OwnerLog (parity with close).
+      if (mode === "resize") return await resizeKernelSession(args, ctx);
+      return fail('mode is required (one of "start", "write", "resize", "close")');
     } catch (e) {
       tunnelPermissionError(e);
       return fail(msg(e));
@@ -756,5 +1080,17 @@ export function resetSessionsForTest(): void {
   for (const session of [...sessions.values()]) {
     if (!session.exited) killSession(session);
     dropSession(session);
+  }
+  for (const entry of [...kernelSessions.values()]) {
+    try {
+      process.kill(-entry.pid, "SIGKILL");
+    } catch {
+      try {
+        process.kill(entry.pid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    }
+    kernelSessions.delete(entry.id);
   }
 }

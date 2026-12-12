@@ -14,6 +14,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { canonicalJson } from "./canon";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
 export const VERIFICATION_ARTIFACT_SCHEMA = "hz.verification.artifact.v1" as const;
 
@@ -162,10 +164,19 @@ export async function writeVerificationArtifact(
   const fileName = opts.fileName ?? `artifact-${artifact.artifactDigest.slice(0, 16)}.json`;
   const out = path.join(dir, safeVerificationBaseName(fileName));
   assertUnderDir(dir, out);
+  // Ruling 1187: under EffectHost-on refuse ambient Bun verification write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeVerificationArtifact refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const refused = await admitVerificationFsWrite(out, workspace);
   if (refused !== undefined) throw new Error(refused);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(out, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
+  // P0-3/1040: Bun R170 fence around verification artifact persist (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(out, `${JSON.stringify(artifact, null, 2)}\n`, "utf8");
+  });
   return out;
 }
 

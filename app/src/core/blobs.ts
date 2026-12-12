@@ -21,6 +21,8 @@ import {
   writeSync,
 } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { blobsDir } from "./paths";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/i;
@@ -71,32 +73,40 @@ function sha256Of(buf: Buffer): string {
  * removed and rewritten (S-57).
  */
 export function putBlob(root: string, body: Buffer | string): PutBlobResult {
+  // Ruling 1189: under EffectHost-on refuse ambient Bun blob write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] putBlob refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const buf = typeof body === "string" ? Buffer.from(body, "utf8") : body;
   const hash = sha256Of(buf);
   const target = blobBodyPath(root, hash);
   if (target === undefined) throw new Error(`invalid blob hash: ${hash}`);
 
-  if (existsSync(target)) {
-    const onDisk = readFileSync(target);
-    if (sha256Of(onDisk) === hash) return { hash, path: target, created: false };
-    unlinkSync(target);
-  }
+  return withEffectR170BunMutationFenceSyncForStateFile(target, () => {
+    if (existsSync(target)) {
+      const onDisk = readFileSync(target);
+      if (sha256Of(onDisk) === hash) return { hash, path: target, created: false };
+      unlinkSync(target);
+    }
 
-  const dir = path.dirname(target);
-  mkdirSync(dir, { recursive: true });
-  setOwnerOnly(dir, 0o700);
+    const dir = path.dirname(target);
+    mkdirSync(dir, { recursive: true });
+    setOwnerOnly(dir, 0o700);
 
-  const tmp = path.join(dir, `.${hash.slice(0, 12)}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
-  const fd = openSync(tmp, "wx", 0o600);
-  try {
-    writeSync(fd, buf);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, target);
-  setOwnerOnly(target, 0o600);
-  return { hash, path: target, created: true };
+    const tmp = path.join(dir, `.${hash.slice(0, 12)}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+    const fd = openSync(tmp, "wx", 0o600);
+    try {
+      writeSync(fd, buf);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, target);
+    setOwnerOnly(target, 0o600);
+    return { hash, path: target, created: true };
+  });
 }
 
 export type GetBlobResult = { ok: true; body: Buffer } | { ok: false; reason: "missing" | "hash_mismatch" };

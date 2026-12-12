@@ -13,6 +13,7 @@
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
 
 const CONTROL_SECRET_BYTES = 64;
 
@@ -37,12 +38,15 @@ export function writeKernelControlSecret(stateDir: string, secret: string): void
     throw new Error("HZ_PRECONDITION_FAILED: invalid kernel control secret for detach seal");
   }
   const file = kernelControlSecretPath(stateDir);
-  writeFileSync(file, `${secret}\n`, { encoding: "utf8", mode: 0o600 });
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    /* best-effort on platforms without chmod */
-  }
+  // P0-3/1070: Bun R170 fence when the control seal lands under workspace state.
+  withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+    writeFileSync(file, `${secret}\n`, { encoding: "utf8", mode: 0o600 });
+    try {
+      chmodSync(file, 0o600);
+    } catch {
+      /* best-effort on platforms without chmod */
+    }
+  });
 }
 
 /** Read a previously sealed control secret, or undefined if absent/invalid. */

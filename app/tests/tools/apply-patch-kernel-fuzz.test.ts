@@ -191,16 +191,19 @@ describe("apply-patch kernel fuzz (ruling 299)", () => {
     expect(resolveKernelApplyPatchChunkEdit(before, chunk, { HZ_EFFECT_HOST_EDIT_REPAIR: "1" })).toBeDefined();
   });
 
-  test("mixed-score first-hit stays Bun-only under require honesty", () => {
+  test("mixed-score first-hit refuses without EDIT_REPAIR; routes under repair (ruling 1231)", () => {
     const before = "alfa betz\nalfa beta\nalfa beta\n";
     const chunk = {
       oldLines: ["alpha beta"],
       newLines: ["alpha beta fixed"],
       eofAnchored: false,
     };
-    expect(classifyApplyPatchChunkKernelFuzz(before, chunk)).toBe("bun_fuzz_only");
+    expect(classifyApplyPatchChunkKernelFuzz(before, chunk)).toBe("first_hit_levenshtein");
     expect(applyPatchFirstHitScoreFuzzBunOwned(before, chunk)).toBe(true);
-    expect(resolveKernelApplyPatchChunkEdit(before, chunk, { HZ_EFFECT_HOST_EDIT_REPAIR: "1" })).toBeUndefined();
+    expect(resolveKernelApplyPatchChunkEdit(before, chunk, {})).toBeUndefined();
+    const resolved = resolveKernelApplyPatchChunkEdit(before, chunk, { HZ_EFFECT_HOST_EDIT_REPAIR: "1" });
+    expect(resolved?.old).toBe("alfa betz");
+    expect(resolved?.new).toBe("alpha beta fixed");
   });
 
   test("tied-equal first-hit score fuzz kernel-routes with EDIT_REPAIR (ruling 687)", () => {

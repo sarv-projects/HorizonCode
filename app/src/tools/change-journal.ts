@@ -44,15 +44,16 @@
  *
  * Concurrency, named honestly: every record is one whole `record\n` write
  * through O_APPEND, so two processes interleave whole records, never the bytes
- * of one record. There is no cross-process lock: compaction is blind to a
- * concurrent append that lands between its read and its rename (that append
- * can be lost), a reader racing a writer can see a torn tail (handled above),
- * and tombstones from one process are applied when the other next reloads.
- * Last writer wins; kernel file locking is future work (the OS-level fix is
- * NF-016).
+ * of one record. Per-journal `.lock` serializes append/compaction among
+ * cooperating writers (**63**); under EffectHost-on / `HZ_EFFECT_R170_BUN=1`
+ * the workspace Bun R170 fence also serializes journal I/O against write/edit
+ * (**1001**, advisory — not kernel OwnerLog). Residuals: non-cooperating
+ * writers, MCP/hooks/SQLite still outside this fence; full R170 OPEN.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
+import { withEffectR170BunMutationFenceSync } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { withFileLockSync } from "../core/file-lock";
 import { appendJsonlSync } from "../core/jsonl-append";
 import {
@@ -315,12 +316,20 @@ function ensureStateDir(dir: string): void {
 }
 
 /** One whole `record\n` append; owner-only mode applied after it. */
-function appendRecordToDisk(file: string, record: unknown): void {
+function appendRecordToDisk(workspace: string, file: string, record: unknown): void {
+  // Ruling 1193: under EffectHost-on refuse ambient Bun change-journal append (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] change-journal append refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   ensureStateDir(path.dirname(file));
-  // Cross-process: serialized against another process's append/compaction (core/file-lock.ts).
-  withFileLockSync(`${file}.lock`, () => {
-    appendJsonlSync(file, JSON.stringify(record) + "\n");
-    setOwnerOnly(file, 0o600);
+  // Outer Bun R170 fence + per-journal lock (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    withFileLockSync(`${file}.lock`, () => {
+      appendJsonlSync(file, JSON.stringify(record) + "\n");
+      setOwnerOnly(file, 0o600);
+    });
   });
 }
 
@@ -491,12 +500,14 @@ function maybeCompact(state: JournalState): void {
   }
   if (size <= JOURNAL_COMPACT_BYTES) return;
   try {
-    withFileLockSync(`${state.file}.lock`, () => {
-      // Another process may have appended (or compacted) since our last read: fold
-      // what is on disk, not our stale view, or its records would be rewritten away.
-      if (statSync(state.file).size <= JOURNAL_COMPACT_BYTES) return;
-      loadIntoState(state);
-      compactNow(state);
+    withEffectR170BunMutationFenceSync(state.workspace, () => {
+      withFileLockSync(`${state.file}.lock`, () => {
+        // Another process may have appended (or compacted) since our last read: fold
+        // what is on disk, not our stale view, or its records would be rewritten away.
+        if (statSync(state.file).size <= JOURNAL_COMPACT_BYTES) return;
+        loadIntoState(state);
+        compactNow(state);
+      });
     });
   } catch {
     /* lock timeout or vanished file: compaction is an optimisation, skip it */
@@ -537,8 +548,15 @@ export function recordChange(sessionId: string, entry: ChangeEntry): void {
   maybeCompact(state);
   state.entries = capEntries([...state.entries, full]);
   try {
-    appendRecordToDisk(state.file, persistedRecord(full));
-  } catch {
+    appendRecordToDisk(workspace, state.file, persistedRecord(full));
+  } catch (err) {
+    // Fence timeout is fail-closed (P0-3/1001); EffectHost refuse (**1193**) likewise.
+    if (
+      err instanceof Error &&
+      (err.message.includes("bun-mutation-r170 fence") || err.message.includes("effect-host-kernel"))
+    ) {
+      throw err;
+    }
     state.pending.push(full);
   }
 }
@@ -584,8 +602,9 @@ export function consumeEntry(workspace: string, entry: ChangeEntry): boolean {
   if (p !== -1) state.pending.splice(p, 1);
   const tombstone: ConsumeTombstone = { consume: removed.id };
   try {
-    appendRecordToDisk(state.file, tombstone);
-  } catch {
+    appendRecordToDisk(workspace, state.file, tombstone);
+  } catch (err) {
+    if (err instanceof Error && err.message.includes("bun-mutation-r170 fence")) throw err;
     /* memory-only removal; the entry can resurface after a restart */
   }
   return true;

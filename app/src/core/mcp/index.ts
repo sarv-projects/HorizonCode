@@ -32,6 +32,9 @@
  *    a successful reconnect re-registers them. There is no tool-call replay.
  */
 
+import { existsSync, mkdirSync, watch, type FSWatcher } from "node:fs";
+import { readFile } from "node:fs/promises";
+import * as path from "node:path";
 import type { ApprovalRequest, GuardAction, GuardDecision } from "../../contracts";
 import { canonicalJson, sha256Hex } from "../canon";
 import { parseMcpServer, type McpConfig, type McpServerConfig } from "../config";
@@ -45,8 +48,10 @@ import {
   McpProtocolError,
   McpTransportError,
   normalizeCallResult,
+  parseResourcesList,
   parseToolsList,
   type McpClientOptions,
+  type McpResourceInfo,
   type McpToolCaller,
 } from "./client";
 import { clearMcpTools, registerMcpTools } from "./registry";
@@ -73,13 +78,130 @@ export interface McpManagerOptions {
   maxInFlight?: number;
   maxReconnects?: number;
   reconnectBaseMs?: number;
+  /**
+   * Background drainOnly poll interval for kernel-listed servers (1074 and 1095).
+   * Zero disables. Default: HZ_MCP_LIST_CHANGED_POLL_MS, else 500 under
+   * EffectHost-on via runtime default (1095), else 2000 when unset.
+   * Still not a live push subscription.
+   */
+  listChangedPollMs?: number;
+  /**
+   * Kernel stamp-file push-wake for list_changed (1105). Undefined = resolve from
+   * HZ_MCP_LIST_CHANGED_PUSH_WAKE / EffectHost-on default. Explicit false disables.
+   * Event-driven refresh via fs.watch — still not a full MCP client subscription.
+   */
+  listChangedPushWake?: boolean;
   /** Configured server/tool destinations allowed to receive detokenized outbound PII args. */
   piiDetokenizeAllowlist?: readonly string[];
   /** Builds the client; tests substitute a fake transport here. */
   clientFactory?: (opts: McpClientOptions) => McpClient;
 }
 
+/** Exported for ruling 1096 evidence (EffectHost-on default poll when env unset). */
+export function resolveListChangedPollMs(opts: McpManagerOptions = {}): number {
+  if (typeof opts.listChangedPollMs === "number" && Number.isFinite(opts.listChangedPollMs)) {
+    return Math.max(0, Math.floor(opts.listChangedPollMs));
+  }
+  const raw = (process.env.HZ_MCP_LIST_CHANGED_POLL_MS ?? "").trim();
+  if (raw === "") {
+    // Ruling 1095/1096: EffectHost-on defaults tighter drainOnly poll even if
+    // createRuntime apply did not run (still not a live push).
+    const mode = (process.env.HZ_EFFECT_HOST_KERNEL ?? "").trim().toLowerCase();
+    if (mode === "require" || mode === "default" || mode === "1" || mode === "true" || mode === "yes" || mode === "opt-in") {
+      return 500;
+    }
+    return 2_000;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 2_000;
+  return Math.max(0, Math.floor(parsed));
+}
+
+function effectHostKernelOn(): boolean {
+  const mode = (process.env.HZ_EFFECT_HOST_KERNEL ?? "").trim().toLowerCase();
+  return (
+    mode === "require" ||
+    mode === "default" ||
+    mode === "1" ||
+    mode === "true" ||
+    mode === "yes" ||
+    mode === "opt-in"
+  );
+}
+
+/**
+ * Ruling 1105: push-wake defaults on under EffectHost-on when env unset.
+ * Explicit `HZ_MCP_LIST_CHANGED_PUSH_WAKE=0` / opts.listChangedPushWake=false wins.
+ */
+export function resolveListChangedPushWake(opts: McpManagerOptions = {}): boolean {
+  if (typeof opts.listChangedPushWake === "boolean") return opts.listChangedPushWake;
+  const raw = (process.env.HZ_MCP_LIST_CHANGED_PUSH_WAKE ?? "").trim().toLowerCase();
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
+  return effectHostKernelOn();
+}
+
+/** Stamp dir under kernel state for `{serverId}.gen` wake files (1105). */
+export function mcpListChangedStampDir(workspace: string): string {
+  return path.join(kernelStateDir(workspace), "mcp-list-changed");
+}
+
+/**
+ * Ruling **1211**: prepare stamp dir for fs.watch push-wake.
+ * Under EffectHost-on, skip ambient Bun mkdir — kernel `create_dir_all` owns the
+ * path when it stamps; watch only if the directory already exists. EffectHost-off
+ * keeps the prototype mkdir so push-wake can arm without a prior kernel write.
+ */
+export function prepareMcpListChangedStampDir(workspace: string): string | undefined {
+  const stampDir = mcpListChangedStampDir(workspace);
+  if (effectHostKernelOn()) {
+    return existsSync(stampDir) ? stampDir : undefined;
+  }
+  try {
+    mkdirSync(stampDir, { recursive: true });
+    return stampDir;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Ruling 1132: only tools list_changed (or unknown/absent method) should
+ * re-run tools/list. Resources/prompts advance sticky gen/method and notice —
+ * matching ambient McpClient.handleNotification (1125).
+ */
+export function shouldRefreshKernelTools(
+  method?: "tools" | "resources" | "prompts",
+): boolean {
+  return method === undefined || method === "tools";
+}
+
+function parseListChangedStamp(raw: string): {
+  generation?: number;
+  method?: "tools" | "resources" | "prompts";
+} {
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const genRaw = (lines[0] ?? "").trim();
+  const parsed = Number(genRaw);
+  const generation = Number.isFinite(parsed) ? Math.trunc(parsed) : undefined;
+  const methodRaw = (lines[1] ?? "").trim();
+  const method =
+    methodRaw === "tools" || methodRaw === "resources" || methodRaw === "prompts"
+      ? methodRaw
+      : undefined;
+  return {
+    ...(generation !== undefined ? { generation } : {}),
+    ...(method !== undefined ? { method } : {}),
+  };
+}
+
 export type McpServerState = "connected" | "failed" | "down" | "stopped";
+
+/** Prompt claim retained from kernel-listed `prompts/list` (**1230**; not a product invoke surface). */
+export interface McpPromptInfo {
+  name: string;
+  description?: string;
+}
 
 export interface McpServerReport {
   serverId: string;
@@ -87,6 +209,78 @@ export interface McpServerReport {
   tools: number;
   /** Set when the server never connected, or went down. */
   reason?: string;
+  /**
+   * Last applied sticky list_changed generation for kernel-listed servers (1100 and 1102).
+   * Absent (or 0) when never refreshed from a generation stamp; still not live push.
+   */
+  listChangedGeneration?: number;
+  /** Last drained list_changed family from kernel drainOnly (1130/1131). */
+  listChangedMethod?: "tools" | "resources" | "prompts";
+  /**
+   * Last listOnly catalog kind stamped for kernel-listed servers (1135/1140/1148).
+   * Absent until a resources/prompts/tools listOnly notice or tools refresh ran.
+   */
+  listKind?: "tools" | "resources" | "prompts";
+  /**
+   * Last retained `resources/list` claims for kernel-listed servers (**1230**).
+   * Catalog retention only — not `resources/subscribe` / full MCP client subscription.
+   */
+  resources?: McpResourceInfo[];
+  /**
+   * Last retained `prompts/list` claims for kernel-listed servers (**1230**).
+   * Catalog retention only — not prompt get/invoke product surface.
+   */
+  prompts?: McpPromptInfo[];
+  /**
+   * Ruling **1239**: always `unsupported` — catalog retention (**1230**) is not
+   * `resources/subscribe` / live push. Present so status surfaces cannot imply
+   * subscription from a retained `resources[]` list.
+   */
+  resourcesSubscribe?: "unsupported";
+  /**
+   * Ruling **1240**: always `unsupported` — retained `prompts[]` is not a live
+   * prompts subscription / push surface.
+   */
+  promptsSubscribe?: "unsupported";
+  /**
+   * Ruling **1246**: always `unsupported` — tools registry + list_changed drain
+   * is not a live tools/subscribe push surface.
+   */
+  toolsSubscribe?: "unsupported";
+}
+
+/** Cap retained catalog rows so list_changed churn cannot grow unbounded. */
+const MCP_CATALOG_RETENTION_CAP = 256;
+
+/**
+ * Ruling 1250: live MCP push subscribe (resources/prompts/tools) is not
+ * supported. Catalog retention + list_changed drain/poll (998/1230/1239/1240/1246)
+ * must not be read as a client subscription. Always false until a real
+ * push-subscribe OwnerLog path exists.
+ */
+export function mcpLivePushSubscribeIsSupported(): boolean {
+  return false;
+}
+
+/** Reduced prompts/list claims (name + optional description); junk rows skipped. */
+function parsePromptsListClaims(result: unknown): McpPromptInfo[] {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return [];
+  const list = (result as { prompts?: unknown }).prompts;
+  if (!Array.isArray(list)) return [];
+  const out: McpPromptInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const name = typeof raw.name === "string" ? raw.name.trim() : "";
+    if (name === "" || seen.has(name)) continue;
+    seen.add(name);
+    out.push({
+      name,
+      description: typeof raw.description === "string" ? raw.description : undefined,
+    });
+  }
+  return out;
 }
 
 interface ServerRecord {
@@ -96,6 +290,19 @@ interface ServerRecord {
   reason: string | undefined;
   /** The registered tool count at the last update, for the report. */
   tools: number;
+  /**
+   * Last sticky list_changed generation applied to registered schemas (1100).
+   * Poll/oneshot skip re-list when the kernel generation has not advanced.
+   */
+  listChangedGeneration: number;
+  /** Last drained list_changed family (1130/1131). */
+  listChangedMethod?: "tools" | "resources" | "prompts";
+  /** Last listOnly catalog kind (1135/1148). */
+  listKind?: "tools" | "resources" | "prompts";
+  /** Last retained resources catalog (**1230**). */
+  resources?: McpResourceInfo[];
+  /** Last retained prompts catalog (**1230**). */
+  prompts?: McpPromptInfo[];
 }
 
 /**
@@ -122,6 +329,15 @@ export function makeKernelMcpOneshotCaller(args: {
   command: string[];
   env?: Record<string, string>;
   cwd?: string;
+  /**
+   * Fired after a successful call when the kernel drained list_changed (998).
+   * Generation (1100) lets callers skip refresh when sticky gen has not advanced.
+   * Method (1130/1131) names tools|resources|prompts when the kernel stamped it.
+   */
+  onListChanged?: (info?: {
+    generation?: number;
+    method?: "tools" | "resources" | "prompts";
+  }) => void | Promise<void>;
 }): McpToolCaller {
   return {
     async callTool(name, toolArgs) {
@@ -159,6 +375,24 @@ export function makeKernelMcpOneshotCaller(args: {
           routed.result.error ?? routed.result.output ?? `kernel mcp.invoke failed for ${args.serverId}:${name}`,
         );
       }
+      if (routed.listChanged === true && args.onListChanged !== undefined) {
+        try {
+          const info =
+            routed.listChangedGeneration !== undefined || routed.listChangedMethod !== undefined
+              ? {
+                  ...(routed.listChangedGeneration !== undefined
+                    ? { generation: routed.listChangedGeneration }
+                    : {}),
+                  ...(routed.listChangedMethod !== undefined
+                    ? { method: routed.listChangedMethod }
+                    : {}),
+                }
+              : undefined;
+          await args.onListChanged(info);
+        } catch {
+          /* refresh failure keeps prior schemas; next manual refresh can recover */
+        }
+      }
       if (routed.mcpResult !== undefined) return normalizeCallResult(routed.mcpResult);
       return { isError: false, text: routed.result.output, raw: routed.result.output };
     },
@@ -170,6 +404,10 @@ export class McpManager {
   private readonly opts: McpManagerOptions;
   private hooks: McpManagerHooks | undefined;
   private started = false;
+  private listChangedPollTimer: ReturnType<typeof setInterval> | undefined;
+  private listChangedPollInFlight = false;
+  private listChangedPushWatcher: FSWatcher | undefined;
+  private listChangedPushWakeInFlight = false;
 
   constructor(opts: McpManagerOptions = {}) {
     this.opts = opts;
@@ -204,6 +442,8 @@ export class McpManager {
       }
       await this.connectServer(parsed, hooks);
     }
+    this.ensureListChangedPoll();
+    this.ensureListChangedPushWake();
     return this;
   }
 
@@ -325,6 +565,46 @@ export class McpManager {
       ...(typeof server.cwd === "string" && server.cwd.trim() !== ""
         ? { cwd: server.cwd.trim() }
         : {}),
+      onListChanged: async (info) => {
+        const current = this.servers.get(server.id);
+        if (current !== undefined && info?.method !== undefined) {
+          current.listChangedMethod = info.method;
+        }
+        if (
+          current !== undefined &&
+          typeof info?.generation === "number" &&
+          info.generation <= current.listChangedGeneration
+        ) {
+          return;
+        }
+        // Ruling 1132/1135: resources/prompts advance sticky state without tools/list;
+        // still kind-list + notice the matching catalog.
+        if (!shouldRefreshKernelTools(info?.method)) {
+          if (current !== undefined && typeof info?.generation === "number") {
+            current.listChangedGeneration = info.generation;
+          }
+          hooks.onNotice(
+            `mcp: server ${server.id} list_changed ${info?.method ?? "unknown"} noticed (no tools re-list; 1132; push still not live)`,
+          );
+          if (info?.method === "resources" || info?.method === "prompts") {
+            await this.noticeKernelListedCatalog(server.id, info.method);
+          }
+          this.kickListChangedPollSoon();
+          return;
+        }
+        const refreshed = await this.refreshKernelListed(server.id);
+        if (refreshed) {
+          if (current !== undefined && typeof info?.generation === "number") {
+            current.listChangedGeneration = info.generation;
+          }
+          hooks.onNotice(
+            `mcp: server ${server.id} schemas refreshed after kernel list_changed drain (998/1074/1100; push still not live)`,
+          );
+          // Ruling 1104: nudge peer kernel-listed servers without waiting
+          // for the next poll interval (still not live push).
+          this.kickListChangedPollSoon();
+        }
+      },
     });
     registerMcpTools(server.id, tools, caller, {
       kernelOneshot: true,
@@ -333,11 +613,21 @@ export class McpManager {
         : {}),
     });
     record.state = "connected";
-    // Kernel-persisted stdio session (**996**) — still no live list_changed push.
-    record.reason = `kernel-listed persisted (no ambient spawn; no list_changed push; ${spawnRefusal})`;
+    // Kernel-persisted stdio session (996/998/1074/1100): list_changed
+    // drained on RPC + background drainOnly poll with sticky generation —
+    // still not a live push.
+    record.reason = `kernel-listed persisted (no ambient spawn; list_changed polled on invoke+interval; push not live; ${spawnRefusal})`;
     record.tools = tools.length;
+    if (typeof routed.listChangedGeneration === "number") {
+      record.listChangedGeneration = routed.listChangedGeneration;
+    }
+    if (routed.listChangedMethod !== undefined) {
+      record.listChangedMethod = routed.listChangedMethod;
+    }
+    // Ruling 1148: tools/list register stamps report listKind=tools.
+    record.listKind = "tools";
     hooks.onNotice(
-      `mcp: server ${server.id} kernel-listed (${tools.length} tool(s); ambient spawn refused; persisted stdio session — list_changed push not live)`,
+      `mcp: server ${server.id} kernel-listed (${tools.length} tool(s); ambient spawn refused; persisted stdio session — list_changed polled on invoke+interval; push not live)`,
     );
     if (tools.length === 0) {
       hooks.onNotice(`mcp: server ${server.id} listed no callable tools`);
@@ -346,7 +636,14 @@ export class McpManager {
   }
 
   private async connectServer(server: McpServerConfig, hooks: McpManagerHooks): Promise<void> {
-    const record: ServerRecord = { config: server, client: undefined, state: "failed", reason: undefined, tools: 0 };
+    const record: ServerRecord = {
+      config: server,
+      client: undefined,
+      state: "failed",
+      reason: undefined,
+      tools: 0,
+      listChangedGeneration: 0,
+    };
     this.servers.set(server.id, record);
 
     const spawnRefusal = effectHostMcpAmbientSpawnRefusal(server.id);
@@ -437,8 +734,75 @@ export class McpManager {
     return [...this.servers.values()].map((record) => {
       const out: McpServerReport = { serverId: record.config.id, state: record.state, tools: record.tools };
       if (record.reason !== undefined) out.reason = record.reason;
+      // Ruling 1102: surface sticky generation for observability (still not push).
+      if (record.listChangedGeneration > 0) {
+        out.listChangedGeneration = record.listChangedGeneration;
+      }
+      // Ruling 1131: surface last drained list_changed family when known.
+      if (record.listChangedMethod !== undefined) {
+        out.listChangedMethod = record.listChangedMethod;
+      }
+      // Ruling 1148: surface last listOnly catalog kind when known.
+      if (record.listKind !== undefined) {
+        out.listKind = record.listKind;
+      }
+      // Ruling 1230: surface retained resources/prompts catalogs (not subscribe).
+      if (record.resources !== undefined) {
+        out.resources = record.resources;
+      }
+      if (record.prompts !== undefined) {
+        out.prompts = record.prompts;
+      }
+      // Ruling **1239**/**1240**/**1246**: never imply live subscribe from catalogs.
+      out.resourcesSubscribe = "unsupported";
+      out.promptsSubscribe = "unsupported";
+      out.toolsSubscribe = "unsupported";
       return out;
     });
+  }
+
+  /**
+   * Ruling **1239**: honest refuse for `resources/subscribe`. Catalog retention
+   * (**1230**) lists URIs; it does not open a subscription or deliver live push.
+   */
+  subscribeResource(serverId: string, uri: string): { ok: false; error: string } {
+    const id = serverId.trim();
+    const target = uri.trim();
+    return {
+      ok: false,
+      error:
+        `mcp resources/subscribe refused for ${id || "(empty-server)"} (${target || "(empty-uri)"}): ` +
+        "catalog retention only (**1230**/**1239**); full MCP client subscription / live push remain OPEN",
+    };
+  }
+
+  /**
+   * Ruling **1240**: honest refuse for prompts subscribe/push. Retained
+   * `prompts/list` claims (**1230**) are not a live subscription surface.
+   */
+  subscribePrompt(serverId: string, name: string): { ok: false; error: string } {
+    const id = serverId.trim();
+    const prompt = name.trim();
+    return {
+      ok: false,
+      error:
+        `mcp prompts/subscribe refused for ${id || "(empty-server)"} (${prompt || "(empty-name)"}): ` +
+        "catalog retention only (**1230**/**1240**); full MCP client subscription / live push remain OPEN",
+    };
+  }
+
+  /**
+   * Ruling **1246**: honest refuse for tools/subscribe. Tools registry +
+   * list_changed drain/poll are not a live subscription / push API.
+   */
+  subscribeTools(serverId: string): { ok: false; error: string } {
+    const id = serverId.trim();
+    return {
+      ok: false,
+      error:
+        `mcp tools/subscribe refused for ${id || "(empty-server)"}: ` +
+        "list_changed drain/poll only (**998**/**1246**); full MCP client subscription / live push remain OPEN",
+    };
   }
 
   /** True when every configured server connected (vacuously true with none). */
@@ -462,7 +826,68 @@ export class McpManager {
   }
 
   /**
-   * P0-1 / ruling **992**: re-run kernel listOnly for a kernel-listed server
+   * Ruling 1135 / **1230**: listOnly resources|prompts on a kernel-listed
+   * session, retain the catalog on the server record for `report()`, and
+   * notice the size. Does not register tools and is still not a full MCP
+   * client subscription (`resources/subscribe` / live push remain OPEN).
+   */
+  private async noticeKernelListedCatalog(
+    serverId: string,
+    method: "resources" | "prompts",
+  ): Promise<void> {
+    const hooks = this.hooks;
+    if (hooks === undefined || hooks.kernel === undefined) return;
+    const record = this.servers.get(serverId);
+    if (record === undefined) return;
+    if (record.client !== undefined) return;
+    if (record.state !== "connected" || record.reason === undefined || !record.reason.includes("kernel-listed")) {
+      return;
+    }
+    try {
+      const routed = await tryKernelMcpInvokeRoute(
+        hooks.kernel,
+        hooks.workspace,
+        `mcp-list-${method}-${serverId}-${Date.now().toString(36)}`,
+        {
+          serverId,
+          toolName: "*list*",
+          listOnly: true,
+          listKind: method,
+          persist: true,
+        },
+        { sessionId: hooks.sessionId, admittedByLoop: true },
+      );
+      if (routed === undefined || !routed.result.ok) return;
+      const payload = routed.mcpResult;
+      let count = 0;
+      if (method === "resources") {
+        try {
+          const parsed = parseResourcesList(payload, serverId).slice(0, MCP_CATALOG_RETENTION_CAP);
+          record.resources = parsed;
+          count = parsed.length;
+        } catch {
+          if (payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
+            const arr = (payload as Record<string, unknown>).resources;
+            if (Array.isArray(arr)) count = arr.length;
+          }
+        }
+      } else {
+        const parsed = parsePromptsListClaims(payload).slice(0, MCP_CATALOG_RETENTION_CAP);
+        record.prompts = parsed;
+        count = parsed.length;
+      }
+      // Ruling 1148: stamp report listKind after a successful kind catalog list.
+      record.listKind = method;
+      hooks.onNotice(
+        `mcp: server ${serverId} ${method}/list → ${count} (1135/1230 catalog retained; not tools registry; subscribe/push still not live)`,
+      );
+    } catch {
+      /* keep prior schemas */
+    }
+  }
+
+  /**
+   * P0-1 / ruling 992: re-run kernel listOnly for a kernel-listed server
    * (oneshot snapshot refresh). Not a live list_changed subscription — ambient
    * Bun stay refused. Returns false when the server is not kernel-listed or
    * refresh could not run.
@@ -484,10 +909,322 @@ export class McpManager {
   }
 
   /**
+   * P0-1 / ruling 1074 / 1100 / 1131: drainOnly peek on a kernel-listed
+   * persisted session. Returns listChanged plus sticky generation/method when
+   * present. Does not itself re-list schemas.
+   */
+  async drainKernelListed(
+    serverId: string,
+  ): Promise<{
+    listChanged: boolean;
+    generation?: number;
+    method?: "tools" | "resources" | "prompts";
+  }> {
+    const hooks = this.hooks;
+    if (hooks === undefined || hooks.kernel === undefined) {
+      return { listChanged: false };
+    }
+    if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") {
+      return { listChanged: false };
+    }
+    const record = this.servers.get(serverId);
+    if (record === undefined) return { listChanged: false };
+    if (record.client !== undefined) return { listChanged: false };
+    if (record.state !== "connected" || record.reason === undefined || !record.reason.includes("kernel-listed")) {
+      return { listChanged: false };
+    }
+    const routed = await tryKernelMcpInvokeRoute(
+      hooks.kernel,
+      hooks.workspace,
+      `mcp-drain-${serverId}-${Date.now().toString(36)}`,
+      {
+        serverId,
+        toolName: "*drain*",
+        drainOnly: true,
+        drainBudgetMs: 50,
+      },
+      { sessionId: hooks.sessionId, admittedByLoop: true },
+    );
+    if (routed?.listChangedMethod !== undefined) {
+      record.listChangedMethod = routed.listChangedMethod;
+    }
+    return {
+      listChanged: routed?.listChanged === true,
+      ...(typeof routed?.listChangedGeneration === "number"
+        ? { generation: routed.listChangedGeneration }
+        : {}),
+      ...(routed?.listChangedMethod !== undefined ? { method: routed.listChangedMethod } : {}),
+    };
+  }
+
+  /** True when at least one connected kernel-listed server is present. */
+  private hasKernelListedServers(): boolean {
+    for (const record of this.servers.values()) {
+      if (
+        record.state === "connected" &&
+        record.client === undefined &&
+        (record.reason?.includes("kernel-listed") ?? false)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Start (or keep) the background drainOnly interval for kernel-listed servers.
+   * Honest residual: interval poll, not a live push subscription (**1074**).
+   */
+  private ensureListChangedPoll(): void {
+    if (this.listChangedPollTimer !== undefined) return;
+    const intervalMs = resolveListChangedPollMs(this.opts);
+    if (intervalMs <= 0) return;
+    if (!this.hasKernelListedServers()) return;
+    this.listChangedPollTimer = setInterval(() => {
+      void this.pollKernelListedListChanged();
+    }, intervalMs);
+    // Avoid keeping the process alive solely for MCP schema polling.
+    if (
+      typeof this.listChangedPollTimer === "object" &&
+      this.listChangedPollTimer !== null &&
+      "unref" in this.listChangedPollTimer &&
+      typeof (this.listChangedPollTimer as { unref?: () => void }).unref === "function"
+    ) {
+      (this.listChangedPollTimer as { unref: () => void }).unref();
+    }
+  }
+
+  private clearListChangedPoll(): void {
+    if (this.listChangedPollTimer === undefined) return;
+    clearInterval(this.listChangedPollTimer);
+    this.listChangedPollTimer = undefined;
+  }
+
+  /**
+   * Ruling 1105: watch kernel `{stateDir}/mcp-list-changed/*.gen` stamps written
+   * by the idle drain thread / drainOnly/RPC paths. Still not a full MCP client
+   * subscription — event-driven refresh of already-persisted sessions only.
+   */
+  private ensureListChangedPushWake(): void {
+    if (this.listChangedPushWatcher !== undefined) return;
+    if (!resolveListChangedPushWake(this.opts)) return;
+    if (!this.hasKernelListedServers()) return;
+    const hooks = this.hooks;
+    if (hooks === undefined) return;
+    if ((process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() !== "1") return;
+    // Ruling 1211: no ambient Bun mkdir under EffectHost-on (kernel creates stamps).
+    const stampDir = prepareMcpListChangedStampDir(hooks.workspace);
+    if (stampDir === undefined) return;
+    try {
+      this.listChangedPushWatcher = watch(stampDir, (event, filename) => {
+        if (filename === null || filename === undefined) return;
+        const name = typeof filename === "string" ? filename : String(filename);
+        if (!name.endsWith(".gen")) return;
+        void this.onListChangedStampEvent(name);
+      });
+      if (
+        typeof this.listChangedPushWatcher === "object" &&
+        this.listChangedPushWatcher !== null &&
+        "unref" in this.listChangedPushWatcher &&
+        typeof (this.listChangedPushWatcher as { unref?: () => void }).unref === "function"
+      ) {
+        (this.listChangedPushWatcher as { unref: () => void }).unref();
+      }
+    } catch {
+      this.listChangedPushWatcher = undefined;
+    }
+  }
+
+  private clearListChangedPushWake(): void {
+    if (this.listChangedPushWatcher === undefined) return;
+    try {
+      this.listChangedPushWatcher.close();
+    } catch {
+      /* ignore */
+    }
+    this.listChangedPushWatcher = undefined;
+  }
+
+  /** Handle one stamp-file change from the kernel wake thread (1105). */
+  private async onListChangedStampEvent(filename: string): Promise<void> {
+    if (this.listChangedPushWakeInFlight) return;
+    this.listChangedPushWakeInFlight = true;
+    try {
+      const hooks = this.hooks;
+      if (hooks === undefined) return;
+      const serverId = filename.replace(/\.gen$/i, "");
+      if (serverId === "") return;
+      const record = this.servers.get(serverId);
+      if (
+        record === undefined ||
+        record.state !== "connected" ||
+        record.client !== undefined ||
+        !(record.reason?.includes("kernel-listed") ?? false)
+      ) {
+        return;
+      }
+      let generation: number | undefined;
+      let stampMethod: "tools" | "resources" | "prompts" | undefined;
+      try {
+        const raw = await readFile(path.join(mcpListChangedStampDir(hooks.workspace), filename), "utf8");
+        const parsed = parseListChangedStamp(raw);
+        generation = parsed.generation;
+        stampMethod = parsed.method;
+      } catch {
+        return;
+      }
+      if (typeof generation === "number" && generation <= record.listChangedGeneration) {
+        return;
+      }
+      // Prefer stamp method; fall back to sticky drainOnly method (1132).
+      let method = stampMethod ?? record.listChangedMethod;
+      if (method === undefined) {
+        try {
+          const drained = await this.drainKernelListed(serverId);
+          if (drained.method !== undefined) method = drained.method;
+        } catch {
+          /* keep unknown → tools refresh */
+        }
+      }
+      if (method !== undefined) {
+        record.listChangedMethod = method;
+      }
+      try {
+        if (!shouldRefreshKernelTools(method)) {
+          if (typeof generation === "number") {
+            record.listChangedGeneration = generation;
+          }
+          hooks.onNotice(
+            `mcp: server ${serverId} list_changed ${method ?? "unknown"} push-wake noticed (no tools re-list; 1132; not a full MCP client subscription)`,
+          );
+          if (method === "resources" || method === "prompts") {
+            await this.noticeKernelListedCatalog(serverId, method);
+          }
+          return;
+        }
+        if (await this.refreshKernelListed(serverId)) {
+          if (typeof generation === "number") {
+            record.listChangedGeneration = generation;
+          }
+          hooks.onNotice(
+            `mcp: server ${serverId} schemas refreshed after kernel list_changed push-wake (1105; not a full MCP client subscription)`,
+          );
+        }
+      } catch {
+        /* keep prior schemas */
+      }
+    } finally {
+      this.listChangedPushWakeInFlight = false;
+    }
+  }
+
+  /**
+   * Ruling **1104**: after an RPC-observed list_changed refresh, schedule a
+   * near-immediate drainOnly tick for other kernel-listed servers instead of
+   * waiting for the next interval. Still not a live push subscription.
+   */
+  private kickListChangedPollSoon(): void {
+    if (resolveListChangedPollMs(this.opts) <= 0) return;
+    if (!this.hasKernelListedServers()) return;
+    const timer = setTimeout(() => {
+      void this.pollKernelListedListChanged();
+    }, 0);
+    if (
+      typeof timer === "object" &&
+      timer !== null &&
+      "unref" in timer &&
+      typeof (timer as { unref?: () => void }).unref === "function"
+    ) {
+      (timer as { unref: () => void }).unref();
+    }
+  }
+
+  /**
+   * One background tick: drainOnly then refreshKernelListed when flagged.
+   * Ruling **1100**: skip re-list when sticky generation has not advanced past
+   * the last applied generation (still not a live push).
+   */
+  async pollKernelListedListChanged(): Promise<number> {
+    if (this.listChangedPollInFlight) return 0;
+    this.listChangedPollInFlight = true;
+    let refreshed = 0;
+    try {
+      const hooks = this.hooks;
+      if (hooks === undefined) return 0;
+      for (const record of this.servers.values()) {
+        if (
+          record.state !== "connected" ||
+          record.client !== undefined ||
+          !(record.reason?.includes("kernel-listed") ?? false)
+        ) {
+          continue;
+        }
+        const serverId = record.config.id;
+        let drained: {
+          listChanged: boolean;
+          generation?: number;
+          method?: "tools" | "resources" | "prompts";
+        };
+        try {
+          drained = await this.drainKernelListed(serverId);
+        } catch {
+          continue;
+        }
+        if (!drained.listChanged) continue;
+        if (
+          typeof drained.generation === "number" &&
+          drained.generation <= record.listChangedGeneration
+        ) {
+          continue;
+        }
+        if (drained.method !== undefined) {
+          record.listChangedMethod = drained.method;
+        }
+        try {
+          // Ruling 1132/1135: resources/prompts skip tools/list; kind-list + notice.
+          if (!shouldRefreshKernelTools(drained.method)) {
+            if (typeof drained.generation === "number") {
+              record.listChangedGeneration = drained.generation;
+            }
+            refreshed += 1;
+            hooks.onNotice(
+              `mcp: server ${serverId} list_changed ${drained.method ?? "unknown"} drainOnly poll noticed (no tools re-list; 1132; push still not live)`,
+            );
+            if (drained.method === "resources" || drained.method === "prompts") {
+              await this.noticeKernelListedCatalog(serverId, drained.method);
+            }
+            continue;
+          }
+          if (await this.refreshKernelListed(serverId)) {
+            if (typeof drained.generation === "number") {
+              record.listChangedGeneration = drained.generation;
+            }
+            refreshed += 1;
+            hooks.onNotice(
+              `mcp: server ${serverId} schemas refreshed after kernel list_changed drainOnly poll (1074/1100; push still not live)`,
+            );
+          }
+        } catch {
+          /* keep prior schemas */
+        }
+      }
+      if (refreshed > 0) {
+        // Ruling **1104**: follow-up tick for peers without waiting for interval.
+        this.kickListChangedPollSoon();
+      }
+      return refreshed;
+    } finally {
+      this.listChangedPollInFlight = false;
+    }
+  }
+
+  /**
    * Reap every child and unregister every tool this manager registered.
    * Idempotent; safe to call from a runtime's close().
    */
   async stop(): Promise<void> {
+    this.clearListChangedPoll();
+    this.clearListChangedPushWake();
     const hooks = this.hooks;
     const records = [...this.servers.values()];
     const stops: Array<Promise<void>> = [];

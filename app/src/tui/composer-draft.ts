@@ -5,8 +5,16 @@
  * when the next idle prompt is empty.
  */
 
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { newId } from "../contracts";
+import { withEffectR170BunMutationFenceSync } from "../core/effect-r170-bun-mutation-fence";
+import {
+  effectHostKernelMode,
+  tryKernelWriteRoute,
+} from "../core/effect-kernel-mutation-route";
+import { effectHostUiCliMutationRefusal } from "../core/effect-host-posture";
+import { KernelClient } from "../core/kernel";
 import { stateRoot } from "../core/paths";
 
 const VERSION = 1 as const;
@@ -52,8 +60,6 @@ export async function saveAbortedComposerDraft(
   if (text === "") return undefined;
   const refused = await admitComposerDraftWrite(workspace, sessionId);
   if (refused !== undefined) return refused;
-  const dir = stateRoot(workspace);
-  mkdirSync(dir, { recursive: true });
   const target = draftPath(workspace, sessionId);
   const payload: ComposerDraftFile = {
     version: VERSION,
@@ -61,9 +67,43 @@ export async function saveAbortedComposerDraft(
     draft: text,
     savedAt: new Date().toISOString(),
   };
+  const body = JSON.stringify(payload) + "\n";
+  // Ruling 1178: under EffectHost-on prefer OwnerLog fs.write (parity with onboarding **1174**).
+  if (effectHostKernelMode(process.env) !== "off") {
+    try {
+      if (!existsSync(stateRoot(workspace))) mkdirSync(stateRoot(workspace), { recursive: true });
+    } catch {
+      /* parent mkdir best effort */
+    }
+    const rel = path.relative(workspace, target);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      return "[effect-host-kernel] saveAbortedComposerDraft refused: path outside workspace cannot ambient Bun-write under EffectHost";
+    }
+    const writeArgs: Record<string, unknown> = { path: rel, content: body };
+    const kernel = new KernelClient({ workspace });
+    try {
+      await kernel.start();
+      const routed = await tryKernelWriteRoute(kernel, workspace, sessionId, newId(), writeArgs);
+      if (routed?.result.ok !== true) {
+        return (
+          effectHostUiCliMutationRefusal("write", writeArgs) ??
+          routed?.result.error ??
+          routed?.result.output ??
+          "[effect-host-kernel] saveAbortedComposerDraft refused: kernel write route unavailable; ambient Bun blocked under EffectHost"
+        );
+      }
+    } finally {
+      await kernel.close().catch(() => undefined);
+    }
+    return undefined;
+  }
   const tmp = target + ".tmp";
-  writeFileSync(tmp, JSON.stringify(payload) + "\n", { mode: 0o600, encoding: "utf8" });
-  renameSync(tmp, target);
+  // P0-3/1046: Bun R170 fence around composer draft persist (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    mkdirSync(stateRoot(workspace), { recursive: true });
+    writeFileSync(tmp, body, { mode: 0o600, encoding: "utf8" });
+    renameSync(tmp, target);
+  });
   return undefined;
 }
 

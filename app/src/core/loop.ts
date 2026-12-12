@@ -131,6 +131,10 @@ import {
   tryKernelEditRoute,
   tryKernelHookExecRoute,
   tryKernelMcpInvokeRoute,
+  tryKernelPreviewStartRoute,
+  tryKernelShellSessionStartRoute,
+  tryKernelShellSessionWriteRoute,
+  tryKernelShellSessionResizeRoute,
   tryKernelShellRoute,
   tryKernelUndoRoute,
   tryKernelWriteRoute,
@@ -3234,6 +3238,8 @@ async function executeTool(
     };
   }
   let deferredKernelMcpRefusal: string | undefined;
+  let deferredKernelPreviewStart: string | undefined;
+  let deferredKernelShellSession: string | undefined;
   const extendedKernelMcp = (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1";
   const tool = getTool(call.name);
   if (!tool || (deps.toolFilter !== undefined && !deps.toolFilter(call.name))) {
@@ -3243,7 +3249,7 @@ async function executeTool(
     if (isMcpToolName(call.name)) {
       const mcpRefuse =
         effectHostKernelRequirePreflight(call.name, parsed.args) ??
-        effectHostNoAmbientToolPreflight(call.name);
+        effectHostNoAmbientToolPreflight(call.name, process.env, parsed.args);
       if (mcpRefuse !== undefined) {
         if (extendedKernelMcp) {
           deferredKernelMcpRefusal = mcpRefuse;
@@ -3356,11 +3362,32 @@ async function executeTool(
 
   // P0-1 / ruling 649: under =require, refuse ambient and shape-ineligible tools
   // before Guard ask and pre-tool hooks (hooks must not side-effect a dead path).
-  // Under EXTENDED=1 for MCP tools, defer execution until AFTER Guard/approval/pre-tool hooks.
+  // Under EXTENDED=1 for MCP tools / preview.start, defer until AFTER Guard/hooks.
   const requirePreflight = effectHostKernelRequirePreflight(call.name, parsed.args);
-  if (requirePreflight !== undefined && deferredKernelMcpRefusal === undefined) {
+  if (
+    requirePreflight !== undefined &&
+    deferredKernelMcpRefusal === undefined &&
+    deferredKernelPreviewStart === undefined &&
+    deferredKernelShellSession === undefined
+  ) {
     if (extendedKernelMcp && isMcpToolName(call.name)) {
       deferredKernelMcpRefusal = requirePreflight;
+    } else if (
+      extendedKernelMcp &&
+      call.name === "preview" &&
+      typeof parsed.args.action === "string" &&
+      parsed.args.action.trim() === "start"
+    ) {
+      deferredKernelPreviewStart = requirePreflight;
+    } else if (
+      extendedKernelMcp &&
+      call.name === "shell_session" &&
+      typeof parsed.args.mode === "string" &&
+      (parsed.args.mode.trim() === "start" ||
+        parsed.args.mode.trim() === "write" ||
+        parsed.args.mode.trim() === "resize")
+    ) {
+      deferredKernelShellSession = requirePreflight;
     } else {
       deps.effectHost?.recordExecute(
         effectId,
@@ -3374,11 +3401,32 @@ async function executeTool(
   }
 
   // P0-1 / ruling 653: under =default/=1, refuse never-routable tools before Guard.
-  // Under EXTENDED=1 for MCP tools, defer execution until AFTER Guard/approval/pre-tool hooks.
-  const noAmbientTool = effectHostNoAmbientToolPreflight(call.name);
-  if (noAmbientTool !== undefined && deferredKernelMcpRefusal === undefined) {
+  // Under EXTENDED=1 for MCP tools / preview.start (**1106**) / shell_session start|write|resize (**1116**/**1122**), defer until AFTER Guard/hooks.
+  const noAmbientTool = effectHostNoAmbientToolPreflight(call.name, process.env, parsed.args);
+  if (
+    noAmbientTool !== undefined &&
+    deferredKernelMcpRefusal === undefined &&
+    deferredKernelPreviewStart === undefined &&
+    deferredKernelShellSession === undefined
+  ) {
     if (extendedKernelMcp && isMcpToolName(call.name)) {
       deferredKernelMcpRefusal = noAmbientTool;
+    } else if (
+      extendedKernelMcp &&
+      call.name === "preview" &&
+      typeof parsed.args.action === "string" &&
+      parsed.args.action.trim() === "start"
+    ) {
+      deferredKernelPreviewStart = noAmbientTool;
+    } else if (
+      extendedKernelMcp &&
+      call.name === "shell_session" &&
+      typeof parsed.args.mode === "string" &&
+      (parsed.args.mode.trim() === "start" ||
+        parsed.args.mode.trim() === "write" ||
+        parsed.args.mode.trim() === "resize")
+    ) {
+      deferredKernelShellSession = noAmbientTool;
     } else {
       deps.effectHost?.recordExecute(
         effectId,
@@ -3745,10 +3793,247 @@ async function executeTool(
     };
   }
 
+  if (deferredKernelPreviewStart !== undefined) {
+    // Ruling **1106**: EXTENDED preview.start OwnerLog after Guard/hooks.
+    const command =
+      typeof parsed.args.command === "string" && parsed.args.command.trim() !== ""
+        ? parsed.args.command.trim()
+        : undefined;
+    if (command === undefined) {
+      const output = `${deferredKernelPreviewStart} (preview.start requires command under EXTENDED OwnerLog route)`;
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+      );
+      return { result: { ok: false, output, error: output }, expected: true, leaseId };
+    }
+    const cwd =
+      typeof parsed.args.cwd === "string" && parsed.args.cwd.trim() !== ""
+        ? parsed.args.cwd.trim()
+        : undefined;
+    const routed = await tryKernelPreviewStartRoute(
+      deps.kernel,
+      deps.workspace,
+      effectId,
+      { command, ...(cwd !== undefined ? { cwd } : {}) },
+      { sessionId: deps.sessionId, admittedByLoop: true },
+    );
+    if (routed?.result.ok === true) {
+      // Register in Bun preview map so status/stop work (stop may still use Bun kill;
+      // kernel preview.stop is available for the same id under EXTENDED).
+      const { registerKernelPreview } = await import("../tools/preview");
+      registerKernelPreview({
+        id: routed.previewId,
+        pid: routed.pid,
+        cmd: routed.command,
+        cwd: cwd ?? deps.workspace,
+        sessionId: deps.sessionId,
+        logPath: routed.logPath,
+        workspace: deps.workspace,
+        kernel: deps.kernel,
+      });
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+      );
+      return { result: { ok: true, output: routed.result.output }, expected: true, leaseId };
+    }
+    const output =
+      routed?.result.error ??
+      routed?.result.output ??
+      deferredKernelPreviewStart;
+    deps.effectHost?.recordExecute(
+      effectId,
+      effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+    );
+    return { result: { ok: false, output, error: output }, expected: true, leaseId };
+  }
+
+  if (deferredKernelShellSession !== undefined) {
+    // Ruling **1116**: EXTENDED shell_session start|write OwnerLog after Guard/hooks.
+    const mode =
+      typeof parsed.args.mode === "string" ? parsed.args.mode.trim() : "";
+    if (mode === "start") {
+      const command =
+        typeof parsed.args.command === "string" && parsed.args.command.trim() !== ""
+          ? parsed.args.command.trim()
+          : undefined;
+      if (command === undefined) {
+        const output = `${deferredKernelShellSession} (shell_session.start requires command under EXTENDED OwnerLog route)`;
+        deps.effectHost?.recordExecute(
+          effectId,
+          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+        );
+        return { result: { ok: false, output, error: output }, expected: true, leaseId };
+      }
+      const cwd =
+        typeof parsed.args.cwd === "string" && parsed.args.cwd.trim() !== ""
+          ? parsed.args.cwd.trim()
+          : undefined;
+      // Ruling 1121: forward optional cols/rows for native PTY TIOCSWINSZ (**1120**).
+      const colsRaw = parsed.args.cols;
+      const rowsRaw = parsed.args.rows;
+      const cols =
+        typeof colsRaw === "number" && Number.isFinite(colsRaw) && colsRaw > 0
+          ? Math.trunc(colsRaw)
+          : typeof colsRaw === "string" && Number.isFinite(Number(colsRaw)) && Number(colsRaw) > 0
+            ? Math.trunc(Number(colsRaw))
+            : undefined;
+      const rows =
+        typeof rowsRaw === "number" && Number.isFinite(rowsRaw) && rowsRaw > 0
+          ? Math.trunc(rowsRaw)
+          : typeof rowsRaw === "string" && Number.isFinite(Number(rowsRaw)) && Number(rowsRaw) > 0
+            ? Math.trunc(Number(rowsRaw))
+            : undefined;
+      const routed = await tryKernelShellSessionStartRoute(
+        deps.kernel,
+        deps.workspace,
+        effectId,
+        {
+          command,
+          ...(cwd !== undefined ? { cwd } : {}),
+          ...(cols !== undefined ? { cols } : {}),
+          ...(rows !== undefined ? { rows } : {}),
+        },
+        { sessionId: deps.sessionId, admittedByLoop: true },
+      );
+      if (routed?.result.ok === true) {
+        const { registerKernelShellSession } = await import("../tools/interactive-exec");
+        registerKernelShellSession({
+          id: routed.sessionId,
+          pid: routed.pid,
+          command: routed.command,
+          ownerSessionId: deps.sessionId,
+          workspace: deps.workspace,
+          logPath: routed.logPath,
+          kernel: deps.kernel,
+          pty: routed.pty,
+          ptyBackend: routed.ptyBackend,
+          cols: routed.cols,
+          rows: routed.rows,
+          winsizeApplied: routed.winsizeApplied,
+          sigwinchSent: routed.sigwinchSent,
+        });
+        deps.effectHost?.recordExecute(
+          effectId,
+          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+        );
+        return { result: { ok: true, output: routed.result.output }, expected: true, leaseId };
+      }
+      const output =
+        routed?.result.error ??
+        routed?.result.output ??
+        deferredKernelShellSession;
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+      );
+      return { result: { ok: false, output, error: output }, expected: true, leaseId };
+    }
+    if (mode === "write") {
+      const sessionId =
+        typeof parsed.args.sessionId === "string" ? parsed.args.sessionId.trim() : "";
+      const input = typeof parsed.args.input === "string" ? parsed.args.input : "";
+      if (sessionId === "") {
+        const output = `${deferredKernelShellSession} (shell_session.write requires sessionId under EXTENDED OwnerLog route)`;
+        deps.effectHost?.recordExecute(
+          effectId,
+          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+        );
+        return { result: { ok: false, output, error: output }, expected: true, leaseId };
+      }
+      const routed = await tryKernelShellSessionWriteRoute(
+        deps.kernel,
+        deps.workspace,
+        effectId,
+        { sessionId, input },
+        { sessionId: deps.sessionId, admittedByLoop: true },
+      );
+      if (routed?.result.ok === true) {
+        deps.effectHost?.recordExecute(
+          effectId,
+          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+        );
+        return { result: { ok: true, output: routed.result.output }, expected: true, leaseId };
+      }
+      const output =
+        routed?.result.error ??
+        routed?.result.output ??
+        deferredKernelShellSession;
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+      );
+      return { result: { ok: false, output, error: output }, expected: true, leaseId };
+    }
+    if (mode === "resize") {
+      const sessionId =
+        typeof parsed.args.sessionId === "string" ? parsed.args.sessionId.trim() : "";
+      if (sessionId === "") {
+        const output = `${deferredKernelShellSession} (shell_session.resize requires sessionId under EXTENDED OwnerLog route)`;
+        deps.effectHost?.recordExecute(
+          effectId,
+          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+        );
+        return { result: { ok: false, output, error: output }, expected: true, leaseId };
+      }
+      const colsRaw = parsed.args.cols;
+      const rowsRaw = parsed.args.rows;
+      const cols =
+        typeof colsRaw === "number" && Number.isFinite(colsRaw) && colsRaw > 0
+          ? Math.trunc(colsRaw)
+          : undefined;
+      const rows =
+        typeof rowsRaw === "number" && Number.isFinite(rowsRaw) && rowsRaw > 0
+          ? Math.trunc(rowsRaw)
+          : undefined;
+      const routed = await tryKernelShellSessionResizeRoute(
+        deps.kernel,
+        deps.workspace,
+        effectId,
+        {
+          sessionId,
+          ...(cols !== undefined ? { cols } : {}),
+          ...(rows !== undefined ? { rows } : {}),
+        },
+        { sessionId: deps.sessionId, admittedByLoop: true },
+      );
+      if (routed?.result.ok === true) {
+        const { updateKernelShellSessionWinsize } = await import("../tools/interactive-exec");
+        updateKernelShellSessionWinsize(sessionId, {
+          cols: routed.cols,
+          rows: routed.rows,
+          winsizeApplied: routed.winsizeApplied,
+          sigwinchSent: routed.sigwinchSent,
+        });
+        deps.effectHost?.recordExecute(
+          effectId,
+          effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: true }),
+        );
+        return { result: { ok: true, output: routed.result.output }, expected: true, leaseId };
+      }
+      const output =
+        routed?.result.error ??
+        routed?.result.output ??
+        deferredKernelShellSession;
+      deps.effectHost?.recordExecute(
+        effectId,
+        effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+      );
+      return { result: { ok: false, output, error: output }, expected: true, leaseId };
+    }
+    const output = `${deferredKernelShellSession} (shell_session OwnerLog route expects mode start|write|resize)`;
+    deps.effectHost?.recordExecute(
+      effectId,
+      effectExecuteRecordDetail(call.name, parsed.args, deps.workspace, { ok: false }),
+    );
+    return { result: { ok: false, output, error: output }, expected: true, leaseId };
+  }
+
   // A default/opt-in KernelClient with no trusted Rust transport may execute
   // through its local Bun fallback. Strict posture must refuse before route
   // helpers can dispatch there, not only after an undefined route result.
-  const localFallbackRefusal = effectHostNoAmbientFallbackRefusal(call.name, false);
+  const localFallbackRefusal = effectHostNoAmbientFallbackRefusal(call.name, false, process.env, parsed.args);
   if (localFallbackRefusal && (await deps.kernel.start()) !== "trusted") {
     deps.effectHost?.recordExecute(
       effectId,
@@ -3884,7 +4169,7 @@ async function executeTool(
   // Opt-in strict posture for default/opt-in modes: no silent ambient Bun
   // fallback for mutations the kernel could not route. Keep this outside the
   // require-only block; the helper intentionally handles only non-require modes.
-  const noAmbientFallback = effectHostNoAmbientFallbackRefusal(call.name, kernelRouted);
+  const noAmbientFallback = effectHostNoAmbientFallbackRefusal(call.name, kernelRouted, process.env, parsed.args);
   if (noAmbientFallback) {
     deps.effectHost?.recordExecute(
       effectId,

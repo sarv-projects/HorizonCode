@@ -43,6 +43,7 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { chmod, mkdir, readFile, rename, stat } from "node:fs/promises";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { appendJsonl } from "./jsonl-append";
 import * as path from "node:path";
 import { kernelStateDir as resolveKernelStateDir, userConfigDir } from "./paths";
@@ -384,6 +385,9 @@ async function ensureStateDir(stateDir: string): Promise<void> {
 }
 
 async function appendLedgerRow(stateDir: string, entry: SpawnLedgerEntry): Promise<void> {
+  // Ruling 1205: under EffectHost-on skip ambient Bun spawn-ledger append (best-effort;
+  // OwnerLog spawn ledger route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return;
   const file = spawnLedgerPath(stateDir);
   await ensureStateDir(stateDir);
   // One append of one line: whole lines only, so a crash cannot interleave the

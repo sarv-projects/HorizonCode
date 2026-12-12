@@ -6,13 +6,20 @@
  * docs/11 E6 trust work before foreign sessions may resume.
  */
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { ChatMsg } from "../contracts";
+import { newId } from "../contracts";
 import { type CheckpointRecord, listCheckpoints } from "./checkpoints";
 import { maskSecrets } from "./compaction";
 import { receiptHead } from "./convo";
-import { sanitizeStream } from "./kernel";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import {
+  effectHostKernelMode,
+  tryKernelWriteRoute,
+} from "./effect-kernel-mutation-route";
+import { effectHostUiCliMutationRefusal } from "./effect-host-posture";
+import { KernelClient, sanitizeStream } from "./kernel";
 import {
   chmodPrivateFile,
   ensurePrivateDir,
@@ -138,13 +145,22 @@ export function writeSessionArchive(
   sessionId: string,
   outPath?: string,
 ): { path: string; messageCount: number; checkpointCount: number; eventCount: number } {
+  // Ruling 1164: under EffectHost-on refuse ambient Bun library write (use writeSessionArchiveGuarded OwnerLog).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeSessionArchive refused: ambient Bun write blocked under EffectHost; use writeSessionArchiveGuarded / exportSessionCli",
+    );
+  }
   const archive = buildSessionArchive(workspace, sessionId);
   const target = outPath ?? defaultHzsExportPath(workspace, sessionId);
-  ensureWorkspaceStateDir(workspace);
-  ensurePrivateDir(path.dirname(target));
   const body = maskSecrets(renderHzsArchive(archive));
-  writeFileSync(target, body, { mode: 0o600 });
-  chmodPrivateFile(target);
+  // P0-3/1041: Bun R170 fence around .hzs archive export write (EffectHost off only).
+  withEffectR170BunMutationFenceSyncForStateFile(target, () => {
+    ensureWorkspaceStateDir(workspace);
+    ensurePrivateDir(path.dirname(target));
+    writeFileSync(target, body, { mode: 0o600 });
+    chmodPrivateFile(target);
+  });
   return {
     path: target,
     messageCount: archive.messages.length,
@@ -177,5 +193,47 @@ export async function writeSessionArchiveGuarded(
 ): Promise<{ path: string; messageCount: number; checkpointCount: number; eventCount: number }> {
   const refused = await admitSessionArchiveWrite(workspace, outPath, sessionId);
   if (refused !== undefined) throw new Error(refused);
+  // Ruling 1164: under EffectHost-on prefer OwnerLog fs.write (parity with TUI /export **1163**).
+  if (effectHostKernelMode(process.env) !== "off") {
+    const archive = buildSessionArchive(workspace, sessionId);
+    const target = outPath ?? defaultHzsExportPath(workspace, sessionId);
+    const body = maskSecrets(renderHzsArchive(archive));
+    const rel = path.relative(workspace, target);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(
+        "[effect-host-kernel] writeSessionArchiveGuarded refused: outPath outside workspace cannot ambient Bun-write under EffectHost",
+      );
+    }
+    ensureWorkspaceStateDir(workspace);
+    const dir = path.dirname(target);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    const writeArgs: Record<string, unknown> = { path: rel, content: body };
+    const kernel = new KernelClient({ workspace });
+    try {
+      await kernel.start();
+      const routed = await tryKernelWriteRoute(kernel, workspace, sessionId, newId(), writeArgs);
+      if (routed?.result.ok !== true) {
+        const reason =
+          effectHostUiCliMutationRefusal("write", writeArgs) ??
+          routed?.result.error ??
+          routed?.result.output ??
+          "[effect-host-kernel] writeSessionArchiveGuarded refused: kernel write route unavailable; ambient Bun blocked under EffectHost";
+        throw new Error(reason);
+      }
+    } finally {
+      await kernel.close().catch(() => undefined);
+    }
+    try {
+      chmodPrivateFile(target);
+    } catch {
+      /* best effort when kernel wrote bytes */
+    }
+    return {
+      path: target,
+      messageCount: archive.messages.length,
+      checkpointCount: archive.checkpoints.length,
+      eventCount: archive.events?.length ?? 0,
+    };
+  }
   return writeSessionArchive(workspace, sessionId, outPath);
 }

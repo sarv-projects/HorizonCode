@@ -12,6 +12,8 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import type { ApprovalHandler } from "../contracts";
 import type { HzConfig } from "./config";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import type { HooksOptions } from "./hooks";
 import { skillsDir, stateRoot, userConfigDir } from "./paths";
 
@@ -217,11 +219,19 @@ export async function admitTrustStoreWrite(home: string): Promise<string | undef
 }
 
 export async function saveTrustStore(home: string, store: TrustStoreV1): Promise<string | undefined> {
+  // Ruling 1172: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    return "[effect-host-kernel] saveTrustStore refused: ambient Bun write blocked under EffectHost";
+  }
   const refused = await admitTrustStoreWrite(home);
   if (refused !== undefined) return refused;
-  const dir = userConfigDir(home);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(trustStorePath(home), JSON.stringify(store, null, 2) + "\n", { mode: 0o600 });
+  const resolvedHome = path.resolve(home);
+  // P0-3/1042: Bun R170 fence keyed on home (user trust.json is not under workspace state; EffectHost off only).
+  withEffectR170BunMutationFenceSync(resolvedHome, () => {
+    const dir = userConfigDir(resolvedHome);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(trustStorePath(resolvedHome), JSON.stringify(store, null, 2) + "\n", { mode: 0o600 });
+  });
   return undefined;
 }
 

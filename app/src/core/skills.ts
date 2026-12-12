@@ -26,6 +26,8 @@
  */
 
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import * as os from "node:os";
 import * as path from "node:path";
 import { skillsDir as resolveWorkspaceSkillsDir, userSkillsDir } from "./paths";
@@ -348,6 +350,12 @@ export function saveVerifiedSkill(
   workspace: string,
   opts: SaveVerifiedSkillOptions,
 ): SaveVerifiedSkillResult {
+  // Ruling 1185: under EffectHost-on refuse ambient Bun skill crystallize write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] saveVerifiedSkill refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const name = typeof opts?.name === "string" ? opts.name.trim() : "";
   if (!VERIFIED_SKILL_NAME_RE.test(name)) {
     throw new Error(
@@ -375,8 +383,6 @@ export function saveVerifiedSkill(
     assertNoSymlink(p);
   }
 
-  mkdirSync(scriptsDir, { recursive: true, mode: 0o700 });
-
   const backtickRuns = cleanScript.match(/`+/g);
   const maxBackticks = backtickRuns ? Math.max(...backtickRuns.map((run) => run.length)) : 0;
   const fence = "`".repeat(Math.max(4, maxBackticks + 1));
@@ -399,15 +405,18 @@ export function saveVerifiedSkill(
     "",
   ].join("\n");
 
-  writeFileSync(skillMdPath, skillMd, { encoding: "utf8", mode: 0o600 });
-  writeFileSync(scriptPath, cleanScript, { encoding: "utf8", mode: 0o600 });
-
-  try {
-    chmodSync(skillMdPath, 0o600);
-    chmodSync(scriptPath, 0o600);
-  } catch {
-    /* best-effort on filesystems without POSIX chmod */
-  }
+  // P0-3/1039: workspace Bun R170 fence around skill crystallization writes.
+  withEffectR170BunMutationFenceSync(resolvedWorkspace, () => {
+    mkdirSync(scriptsDir, { recursive: true, mode: 0o700 });
+    writeFileSync(skillMdPath, skillMd, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(scriptPath, cleanScript, { encoding: "utf8", mode: 0o600 });
+    try {
+      chmodSync(skillMdPath, 0o600);
+      chmodSync(scriptPath, 0o600);
+    } catch {
+      /* best-effort on filesystems without POSIX chmod */
+    }
+  });
 
   return { skillDir, skillMdPath, scriptPath };
 }

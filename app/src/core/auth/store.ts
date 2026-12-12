@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import type { Credential } from "../../contracts";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { userConfigDir } from "../paths";
 import {
   deleteOAuthTokenDb,
@@ -48,6 +49,13 @@ export async function admitOAuthCredentialsDbWrite(home: string = homedir()): Pr
 }
 
 export async function writeOAuthToken(token: StoredOAuthToken, home: string = homedir()): Promise<string | undefined> {
+  // Ruling 1199: refuse before ambient legacy-dir mkdir under EffectHost-on
+  // (writeOAuthTokenDb already throws — **1180** — but mkdir ran first).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeOAuthToken refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const refused = await admitOAuthCredentialsDbWrite(home);
   if (refused !== undefined) return refused;
   const legacyDir = path.dirname(oauthTokenPath(token.provider, home));

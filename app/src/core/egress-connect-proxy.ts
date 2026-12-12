@@ -17,6 +17,7 @@ import {
   parseEgressPolicyDoc,
   type EgressDecision,
 } from "./egress-decider";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { appendJsonlSync } from "./jsonl-append";
 import { assertDialAddressStillPinned, resolveAndPin } from "./egress-dial-pin";
 import { EGRESS_TLS_INTERCEPT_REFUSE_BODY, egressTlsInterceptRefuseForward } from "./egress-tls-intercept-ca";
@@ -469,6 +470,9 @@ export function startBoundedEgressConnectProxy(
     }
     opts.onRecord?.(row);
     if (auditFile === undefined) return;
+    // Ruling 1206: under EffectHost-on skip ambient Bun egress audit append
+    // (in-memory records + onRecord still fire; OwnerLog audit route OPEN).
+    if (effectHostKernelMode(process.env) !== "off") return;
     try {
       mkdirSync(path.dirname(auditFile), { recursive: true, mode: 0o700 });
       appendJsonlSync(auditFile, `${JSON.stringify(row)}\n`);

@@ -22,15 +22,16 @@
  * removed outside it.
  */
 
-import { rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, readFile, rm, unlink } from "node:fs/promises";
+import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { sha256Hex } from "../core/canon";
 import { withBunMutationDiskCriticalSection } from "../core/effect-r170-bun-mutation-fence";
 import { realpathish } from "../core/paths";
 import { guardEffectivelyAllows } from "../core/guard-g1-wire";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
-import { isRefused, writeAtomic } from "./atomic-write";
+import { isRefused, sameIdentity, writeAtomic } from "./atomic-write";
 import {
   BEFORE_MAX_BYTES,
   bindJournalWorkspace,
@@ -202,12 +203,77 @@ export const undoTool: Tool = {
 
         if (entry.before === null) {
           // D-4: remove the effect's target, never a lexical spelling of it.
-          rmSync(real);
+          // Ruling 1055: pin leaf + parent `(dev,ino)` before unlink (parity with
+          // apply_patch **1052**/**1053**) so create-reversal cannot hit a swap.
+          const parentPath = path.dirname(real);
+          let parentPin: Stats;
+          let leafPin: Stats;
+          try {
+            parentPin = await lstat(parentPath);
+            leafPin = await lstat(real);
+          } catch (e) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: undo refused: remove target vanished before pin (${rel}): ${String(e)}`,
+            );
+          }
+          if (!parentPin.isDirectory() || parentPin.isSymbolicLink()) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: undo refused: remove parent is not a real directory (${rel}); nothing was removed`,
+            );
+          }
+          if (leafPin.isDirectory() && !leafPin.isSymbolicLink()) {
+            return fail(`undo refused: refusing to delete directory: ${rel}`);
+          }
+          const parentNow = await lstat(parentPath).catch(() => undefined);
+          if (
+            parentNow === undefined ||
+            !parentNow.isDirectory() ||
+            parentNow.isSymbolicLink() ||
+            !sameIdentity(parentPin, parentNow)
+          ) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: undo refused: remove parent identity changed (${rel}); nothing was removed`,
+            );
+          }
+          const leafNow = await lstat(real).catch(() => undefined);
+          if (leafNow === undefined) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: undo refused: remove target vanished before unlink (${rel}); nothing was removed`,
+            );
+          }
+          if (Boolean(leafPin.isSymbolicLink()) !== Boolean(leafNow.isSymbolicLink())) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: undo refused: remove leaf kind changed (${rel}); nothing was removed`,
+            );
+          }
+          if (!sameIdentity(leafPin, leafNow)) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: undo refused: remove leaf identity changed ` +
+                `(${rel}: expected ${String(leafPin.dev)}:${String(leafPin.ino)}; ` +
+                `actual ${String(leafNow.dev)}:${String(leafNow.ino)}); nothing was removed`,
+            );
+          }
+          if (leafNow.isSymbolicLink()) {
+            await unlink(real);
+          } else {
+            await rm(real);
+          }
           await consumeChangeGuarded(ctx.sessionId, entry);
           return { ok: true, output: `Removed ${rel} (it existed only because of the last recorded ${entry.tool}; undo)` };
         }
 
-        const outcome = await writeAtomic(real, entry.before, ctx, real);
+        // Ruling 1058/1062: pin leaf + parent after afterSha256 check for writeAtomic.
+        let restoreLeaf: { dev: Stats["dev"]; ino: Stats["ino"] };
+        let restoreParent: { dev: Stats["dev"]; ino: Stats["ino"] };
+        try {
+          const st = await lstat(real);
+          restoreLeaf = { dev: st.dev, ino: st.ino };
+          const parent = await lstat(path.dirname(real));
+          restoreParent = { dev: parent.dev, ino: parent.ino };
+        } catch (e) {
+          return fail(`HZ_PRECONDITION_FAILED: undo refused: restore target vanished before write (${rel}): ${String(e)}`);
+        }
+        const outcome = await writeAtomic(real, entry.before, ctx, real, undefined, restoreLeaf, restoreParent);
         if (isRefused(outcome)) return fail(outcome.refusal);
         // Append the consume tombstone: a reload must not resurrect this entry.
         await consumeChangeGuarded(ctx.sessionId, entry);

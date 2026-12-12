@@ -153,17 +153,25 @@ export type GuardDecisionValue = "ask" | "deny";
 export type PolicyRuleDecision = "allow" | "ask" | "deny";
 /** G1 / ruling 637 — Ask/Deny-only projection (identical to `GuardDecisionValue`). */
 export type GuardG1Decision = "ask" | "deny";
-export interface GuardDecision {
-  decision: GuardDecisionValue;
-  reason?: string;
-  leaseId?: string;
-  /** Additive Ask/Deny-only vocabulary (docs/11 G1); omit on legacy clients. */
-  g1?: GuardG1Decision;
-}
 /** Reduced attribution stamp for approval-path lease/grant mints (not attestation). */
 export const HUMAN_APPROVAL_PRINCIPAL = "human" as const;
 /** fd-3 parent-control mint attribution — controlling Bun parent, not a human (ruling 720). */
 export const PARENT_CONTROL_PRINCIPAL = "parent" as const;
+/** Policy/allowlist/egress allow citation — not cryptographic human identity (ruling 1098). */
+export const POLICY_ALLOW_PRINCIPAL = "policy" as const;
+
+export interface GuardDecision {
+  decision: GuardDecisionValue;
+  reason?: string;
+  leaseId?: string;
+  /**
+   * Additive citation attribution (ruling 1098). `policy` when a one-use
+   * policy/allowlist/egress allow lease was minted — not human/parent.
+   */
+  principal?: typeof POLICY_ALLOW_PRINCIPAL | string;
+  /** Additive Ask/Deny-only vocabulary (docs/11 G1); omit on legacy clients. */
+  g1?: GuardG1Decision;
+}
 
 /** H-31 / ruling 636 — optional workspace identity stamped on held leases. */
 export interface LeaseWorkspaceBinding {

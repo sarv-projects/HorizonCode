@@ -13,26 +13,41 @@ import {
 import { effectHostKernelMode, effectHostKernelMutationEnabled, effectHostKernelRequireMode } from "../../src/core/effect-kernel-mutation-route";
 import { restoreEnv, setEnv, snapshotEnv } from "./helpers";
 
-describe("opt-in no-ambient-fallback gate (P0-1 reduction)", () => {
-  test("refuses unrouted mutations under default/=1 only with the flag set", () => {
+describe("no-ambient-fallback gate (P0-1 / ruling 997)", () => {
+  test("refuses unrouted mutations under default/=1 even when NO_AMBIENT unset or =0", () => {
     const snap = snapshotEnv();
     try {
-      setEnv({ HZ_EFFECT_HOST_KERNEL: "default", HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "1", HZ_CODEMODE_EFFECT_HOST: "0" });
+      setEnv({ HZ_EFFECT_HOST_KERNEL: "default", HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "1", HZ_CODEMODE_EFFECT_HOST: "1" });
       for (const tool of ["write", "edit", "shell", "apply_patch", "ast_edit", "undo"]) {
         expect(effectHostNoAmbientFallbackRefusal(tool, false)).toContain("ambient");
         expect(effectHostNoAmbientFallbackRefusal(tool, true)).toBeUndefined();
       }
       expect(effectHostNoAmbientFallbackRefusal("read", false)).toBeUndefined();
-      // Never-routable tools must not slip through the strict default gate.
-      for (const tool of ["code_mode", "preview", "agent", "shell_session", "best_of_n", "mcp__srv__ro"]) {
+      // Never-routable tools must not slip through under EffectHost-on.
+      // Ruling 1107: agent inherits EffectHost — not ambient-fallback refuse.
+      // Ruling 1108: code_mode admits under HZ_CODEMODE_EFFECT_HOST=1 only.
+      for (const tool of ["preview", "shell_session", "mcp__srv__ro"]) {
         expect(effectHostNoAmbientFallbackRefusal(tool, false)).toContain("ambient");
       }
+      // Ruling 1115: registry-only actions admit through fallback too.
+      expect(effectHostNoAmbientFallbackRefusal("preview", false, process.env, { action: "status" })).toBeUndefined();
+      expect(effectHostNoAmbientFallbackRefusal("preview", false, process.env, { action: "stop" })).toBeUndefined();
+      expect(effectHostNoAmbientFallbackRefusal("shell_session", false, process.env, { mode: "close" })).toBeUndefined();
+      expect(effectHostNoAmbientFallbackRefusal("agent", false)).toBeUndefined();
+      expect(effectHostNoAmbientFallbackRefusal("best_of_n", false)).toBeUndefined();
+      expect(effectHostNoAmbientFallbackRefusal("code_mode", false)).toBeUndefined(); // flag=1 above
+      setEnv({ HZ_CODEMODE_EFFECT_HOST: "0" });
+      expect(effectHostNoAmbientFallbackRefusal("code_mode", false)).toContain("ambient");
+      setEnv({ HZ_CODEMODE_EFFECT_HOST: "1" });
 
       setEnv({ HZ_EFFECT_HOST_KERNEL: "1" });
       expect(effectHostNoAmbientFallbackRefusal("write", false)).toContain("ambient");
 
       setEnv({ HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: undefined });
-      expect(effectHostNoAmbientFallbackRefusal("write", false)).toBeUndefined();
+      expect(effectHostNoAmbientFallbackRefusal("write", false)).toContain("ambient");
+
+      setEnv({ HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "0" });
+      expect(effectHostNoAmbientFallbackRefusal("write", false)).toContain("ambient");
 
       setEnv({ HZ_EFFECT_HOST_KERNEL: "require", HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "1" });
       expect(effectHostNoAmbientFallbackRefusal("write", false)).toBeUndefined();
@@ -155,7 +170,7 @@ describe("effectHostKernelRequireRefusal", () => {
     try {
       setEnv({ HZ_EFFECT_HOST_KERNEL: "require", HZ_TODO_DURABLE: "", HZ_CODEMODE_EFFECT_HOST: "0" });
       for (const tool of [
-        "shell_session", "code_mode", "preview", "agent",
+        "shell_session", "code_mode", "preview",
         "debug", "lsp", "lint", "handoff_create",
         "handoff_resume", "mcp__untrusted__write", "future_custom_tool",
       ]) {
@@ -167,6 +182,22 @@ describe("effectHostKernelRequireRefusal", () => {
           expect(refusal).toContain(`no kernel EffectHost route for ${tool}`);
         }
       }
+      // Ruling 1107: agent nested loop inherits EffectHost under require too.
+      expect(effectHostKernelRequireRefusal("agent", {}, false)).toBeUndefined();
+      // Ruling 1114: best_of_n race orchestration under require too.
+      expect(effectHostKernelRequireRefusal("best_of_n", {}, false)).toBeUndefined();
+      expect(effectHostKernelRequirePreflight("best_of_n", {})).toBeUndefined();
+      // Ruling 1108: code_mode still refuses under require when flag off; admits when on.
+      expect(effectHostKernelRequireRefusal("code_mode", {}, false)).toContain("code_mode");
+      setEnv({ HZ_CODEMODE_EFFECT_HOST: "1" });
+      expect(effectHostKernelRequireRefusal("code_mode", {}, false)).toBeUndefined();
+      setEnv({ HZ_CODEMODE_EFFECT_HOST: "0" });
+      // Ruling 1109: shell_session close registry-only; start still refuses.
+      expect(effectHostKernelRequireRefusal("shell_session", { mode: "close" }, false)).toBeUndefined();
+      expect(effectHostKernelRequirePreflight("shell_session", { mode: "close" })).toBeUndefined();
+      expect(
+        effectHostKernelRequireRefusal("shell_session", { mode: "start", command: "bash" }, false),
+      ).toContain("shell_session");
       // Session-only present/todo are local; durable todo still refuses.
       expect(effectHostKernelRequireRefusal("present", {}, false)).toBeUndefined();
       expect(effectHostKernelRequireRefusal("todo", {}, false)).toBeUndefined();
@@ -181,6 +212,16 @@ describe("effectHostKernelRequireRefusal", () => {
     } finally {
       restoreEnv(snap);
     }
+  });
+
+  test("doctor residual names code_mode createRuntime default (rulings 1110/1112)", () => {
+    const posture = effectHostDoctorPosture({ HZ_EFFECT_HOST_KERNEL: "default" });
+    expect(posture.detail).toContain("1110");
+    expect(posture.detail).toContain("1112");
+    expect(posture.detail).toContain("CODEMODE");
+    const requirePosture = effectHostDoctorPosture({ HZ_EFFECT_HOST_KERNEL: "require" });
+    expect(requirePosture.detail).toContain("1110");
+    expect(requirePosture.detail).toContain("1112");
   });
 
   test("doctor residual names variadic unique-projection honesty (ruling 320)", () => {
@@ -225,7 +266,7 @@ describe("effectHostKernelRequireRefusal", () => {
         effectHostKernelRequireRefusal("shell", { command: "VAR=1 echo hi" }, false),
       )?.toContain("inline");
       expect(
-        effectHostKernelRequireRefusal("shell", { command: "echo hi", timeoutMs: 5000 }, false),
+        effectHostKernelRequireRefusal("shell", { command: "echo hi", timeoutMs: 50 }, false),
       )?.toContain("timeoutMs");
       expect(effectHostKernelRequireRefusal("read", { path: "x" }, false)).toBeUndefined();
     } finally {
@@ -239,7 +280,7 @@ describe("effectHostDoctorPosture", () => {
     expect(effectHostDoctorPosture({}).mode).toBe("off");
     const opt = effectHostDoctorPosture({ HZ_EFFECT_HOST_KERNEL: "1" });
     expect(opt.mode).toBe("opt-in");
-    expect(opt.detail.toLowerCase()).toContain("falls back");
+    expect(opt.detail.toLowerCase()).toContain("refuse ambient bun");
     const def = effectHostDoctorPosture({ HZ_EFFECT_HOST_KERNEL: "default" });
     expect(def.mode).toBe("default");
     expect(def.detail.toLowerCase()).toContain("prototype");

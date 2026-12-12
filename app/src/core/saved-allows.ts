@@ -10,6 +10,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import * as path from "node:path";
 import { canonicalJson, sha256Hex } from "./canon";
 import type { GuardKind } from "../contracts";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { metricContract } from "./metrics";
 import { sessionDbPath, stateRoot } from "./paths";
 import { mintHumanApprovalGrant } from "./human-approval-principal";
@@ -77,15 +79,20 @@ function loadSavedAllowsJsonFile(workspace: string): SavedAllowRow[] {
 }
 
 function writeSavedAllowsJson(workspace: string, allows: SavedAllowRow[]): void {
-  const dir = stateRoot(workspace);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  // Ruling 1189: under EffectHost-on skip ambient Bun saved-allows.json mirror (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return;
   const dest = savedAllowsPath(workspace);
   const ordered = [...allows].sort((a, b) => a.savedAt.localeCompare(b.savedAt)).slice(-SAVED_ALLOWS_MAX);
   if (ordered.length === 0) return;
   const tmp = `${dest}.tmp-${sha256Hex(String(Date.now())).slice(0, 8)}`;
   const body = canonicalJson({ version: 1, allows: ordered } satisfies SavedAllowsFile);
-  writeFileSync(tmp, body, { mode: 0o600 });
-  renameSync(tmp, dest);
+  // P0-3/1041: Bun R170 fence around saved-allows.json mirror (EffectHost off only; SQL path **1002**).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    const dir = stateRoot(workspace);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(tmp, body, { mode: 0o600 });
+    renameSync(tmp, dest);
+  });
 }
 
 function syncJsonMirror(workspace: string, rows: SavedAllowRow[]): void {

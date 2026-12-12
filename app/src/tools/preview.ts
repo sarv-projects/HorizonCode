@@ -15,6 +15,7 @@ import * as path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { newId } from "../contracts";
+import type { KernelClient } from "../core/kernel";
 import { kernelStateDir, spawnOwned, type OwnedProc } from "../core/owned-spawn";
 import { realpathish } from "../core/paths";
 import { shellCompoundRefusal } from "../core/shell-split";
@@ -36,6 +37,12 @@ interface PreviewEntry {
   startedAt: number;
   proc: OwnedProc;
   output: string; // ring buffer, OUTPUT_CAP bytes
+  /** Set when started via kernel preview.start OwnerLog (1106 and 1107). */
+  kernelOwned?: boolean;
+  /** Workspace root for kernel preview.stop when kernelOwned. */
+  workspace?: string;
+  /** Trusted kernel used for OwnerLog preview.stop (**1107**). */
+  kernelClient?: KernelClient;
 }
 
 /**
@@ -44,6 +51,63 @@ interface PreviewEntry {
  * runtime's close() drains it (stopAllPreviews).
  */
 const PREVIEWS = new Map<string, PreviewEntry>();
+
+/**
+ * Ruling **1106**: register a kernel-OwnerLog-started preview so `status`/`stop`
+ * see it. Output is drained from the kernel log file (not ambient spawnOwned pipes).
+ */
+export function registerKernelPreview(args: {
+  id: string;
+  pid: number;
+  cmd: string;
+  cwd: string;
+  sessionId: string;
+  logPath: string;
+  workspace?: string;
+  kernel?: KernelClient;
+}): void {
+  const proc = {
+    pid: args.pid,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    stdout: undefined,
+    stderr: undefined,
+    kill(sig?: NodeJS.Signals): void {
+      try {
+        process.kill(-args.pid, sig ?? "SIGTERM");
+      } catch {
+        try {
+          process.kill(args.pid, sig ?? "SIGTERM");
+        } catch {
+          /* already gone */
+        }
+      }
+    },
+  } as unknown as OwnedProc;
+  const entry: PreviewEntry = {
+    id: args.id,
+    pid: args.pid,
+    cmd: args.cmd,
+    cwd: args.cwd,
+    sessionId: args.sessionId,
+    startedAt: Date.now(),
+    proc,
+    output: "",
+    kernelOwned: true,
+    workspace: args.workspace ?? args.cwd,
+    ...(args.kernel !== undefined ? { kernelClient: args.kernel } : {}),
+  };
+  PREVIEWS.set(entry.id, entry);
+  // Best-effort: hydrate ring buffer from kernel log for URL/status.
+  try {
+    const text = readFileSync(args.logPath, "utf8");
+    if (text !== "") appendOutput(entry, text);
+    const url = scanUrl(entry.output, undefined);
+    if (url !== undefined) entry.url = url;
+  } catch {
+    /* log may still be empty */
+  }
+}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.resolve();
@@ -94,8 +158,46 @@ function alive(pid: number): boolean {
   }
 }
 
-/** SIGTERM then SIGKILL to the whole process group (child was spawned detached). */
-async function killEntry(entry: PreviewEntry): Promise<void> {
+/**
+ * SIGTERM then SIGKILL to the whole process group (child was spawned detached).
+ * Ruling **1107**: kernel-owned previews prefer `preview.stop` OwnerLog when a
+ * trusted kernel + EXTENDED are available; Bun kill remains the fallback.
+ */
+async function killEntry(entry: PreviewEntry, ctx?: ToolContext): Promise<void> {
+  if (
+    entry.kernelOwned === true &&
+    entry.kernelClient !== undefined &&
+    (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1"
+  ) {
+    try {
+      const { tryKernelPreviewStopRoute } = await import("../core/effect-kernel-mutation-route");
+      const workspace = entry.workspace ?? ctx?.workspace ?? entry.cwd;
+      const stopped = await tryKernelPreviewStopRoute(
+        entry.kernelClient,
+        workspace,
+        `preview-stop-${entry.id}-${Date.now().toString(36)}`,
+        entry.id,
+        { sessionId: ctx?.sessionId ?? entry.sessionId, admittedByLoop: true },
+      );
+      if (stopped?.result.ok === true) {
+        if (alive(entry.pid)) {
+          // Kernel reported stop; still ensure the pid is gone.
+          try {
+            process.kill(-entry.pid, "SIGKILL");
+          } catch {
+            try {
+              process.kill(entry.pid, "SIGKILL");
+            } catch {
+              /* gone */
+            }
+          }
+        }
+        return;
+      }
+    } catch {
+      /* fall through to Bun kill */
+    }
+  }
   const signal = (sig: NodeJS.Signals): void => {
     try {
       process.kill(-entry.pid, sig);
@@ -267,6 +369,105 @@ async function startPreview(args: Record<string, unknown>, ctx: ToolContext): Pr
     return { ok: false, output: "aborted", error: "aborted" };
   }
 
+  // Ruling 1147/1149/1155: tool-path preview.start OwnerLog under EXTENDED + KernelClient;
+  // EffectHost-on never falls through to ambient Bun spawn.
+  const kernelCandidate = ctx.kernel as unknown;
+  const kernelClient =
+    kernelCandidate !== null &&
+    typeof kernelCandidate === "object" &&
+    typeof (kernelCandidate as KernelClient).executeEffect === "function" &&
+    typeof (kernelCandidate as KernelClient).makeLease === "function"
+      ? (kernelCandidate as KernelClient)
+      : undefined;
+  const extended = (process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED ?? "").trim() === "1";
+  let previewMissDetail: string | undefined;
+  if (kernelClient !== undefined && extended) {
+    try {
+      const { tryKernelPreviewStartRoute } = await import("../core/effect-kernel-mutation-route");
+      const started = await tryKernelPreviewStartRoute(
+        kernelClient,
+        ctx.workspace,
+        `preview-start-${Date.now().toString(36)}`,
+        { command, cwd },
+        { sessionId: ctx.sessionId, admittedByLoop: true },
+      );
+      if (started?.result.ok === true) {
+        registerKernelPreview({
+          id: started.previewId,
+          pid: started.pid,
+          cmd: started.command,
+          cwd,
+          sessionId: ctx.sessionId,
+          logPath: started.logPath,
+          workspace: ctx.workspace,
+          kernel: kernelClient,
+        });
+        const entry = PREVIEWS.get(started.previewId);
+        if (entry === undefined) {
+          return { ok: true, output: started.result.output };
+        }
+        const deadline = Date.now() + URL_WAIT_MS;
+        for (;;) {
+          if (ctx.signal.aborted) {
+            await killEntry(entry, ctx);
+            PREVIEWS.delete(entry.id);
+            return { ok: false, output: "aborted", error: "aborted" };
+          }
+          try {
+            const text = readFileSync(started.logPath, "utf8");
+            if (text !== "") appendOutput(entry, text);
+          } catch {
+            /* log may still be empty */
+          }
+          const url = scanUrl(entry.output, portNumber);
+          if (url !== undefined) {
+            entry.url = url;
+            return {
+              ok: true,
+              output: `Preview running at ${url} (pid ${started.pid}, id ${entry.id})\ncommand: ${command}`,
+            };
+          }
+          if (!alive(entry.pid)) {
+            PREVIEWS.delete(entry.id);
+            return {
+              ok: false,
+              output: `Preview command exited before announcing a URL\n--- output ---\n${tail(entry)}`,
+              error: "preview exited",
+            };
+          }
+          if (Date.now() >= deadline) {
+            return {
+              ok: true,
+              output:
+                `Preview started but no URL detected within ${URL_WAIT_MS / 1000}s (pid ${started.pid}, id ${entry.id})\n` +
+                `warning: the server may still be starting — check again with status\ncommand: ${command}\n--- output ---\n${tail(entry)}`,
+            };
+          }
+          await sleep(250, ctx.signal);
+        }
+      }
+      previewMissDetail =
+        started?.result.error ??
+        started?.result.output ??
+        "kernel preview.start refused";
+    } catch {
+      previewMissDetail = "kernel preview.start refused";
+    }
+  }
+  {
+    const { effectHostKernelMode } = await import("../core/effect-kernel-mutation-route");
+    if (effectHostKernelMode(process.env) !== "off") {
+      const error =
+        previewMissDetail ??
+        (kernelClient === undefined
+          ? "preview.start requires KernelClient under EffectHost (no ambient Bun fallback)"
+          : !extended
+            ? "preview.start requires HZ_EFFECT_HOST_KERNEL_EXTENDED=1 under EffectHost (no ambient Bun fallback)"
+            : "kernel preview.start refused (no ambient Bun fallback under EffectHost)");
+      return { ok: false, output: error, error };
+    }
+  }
+
   let proc: OwnedProc;
   try {
     // NF-071: the single spawn path. A preview is long-lived, so the owner-death
@@ -348,10 +549,10 @@ async function startPreview(args: Record<string, unknown>, ctx: ToolContext): Pr
  * Returns how many were stopped; a preview already gone still comes out of the
  * registry.
  */
-export async function stopAllPreviews(): Promise<number> {
+export async function stopAllPreviews(ctx?: ToolContext): Promise<number> {
   const entries = [...PREVIEWS.values()];
   for (const entry of entries) {
-    await killEntry(entry);
+    await killEntry(entry, ctx);
     PREVIEWS.delete(entry.id);
   }
   return entries.length;
@@ -393,7 +594,7 @@ async function stopPreviews(args: Record<string, unknown>, ctx: ToolContext): Pr
     }
     const denied = await guardStopPreview(ctx, `preview: stop ${entry.id} (pid ${entry.pid})`);
     if (denied !== undefined) return denied;
-    await killEntry(entry);
+    await killEntry(entry, ctx);
     PREVIEWS.delete(entry.id);
     return { ok: true, output: `Stopped preview ${entry.id} (pid ${entry.pid}) — ${entry.cmd}` };
   }
@@ -406,7 +607,7 @@ async function stopPreviews(args: Record<string, unknown>, ctx: ToolContext): Pr
   if (denied !== undefined) return denied;
   const lines: string[] = [];
   for (const entry of entries) {
-    await killEntry(entry);
+    await killEntry(entry, ctx);
     PREVIEWS.delete(entry.id);
     lines.push(`Stopped preview ${entry.id} (pid ${entry.pid}) — ${entry.cmd}`);
   }

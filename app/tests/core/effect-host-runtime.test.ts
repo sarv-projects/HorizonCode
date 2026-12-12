@@ -8,11 +8,26 @@ import {
   applyR170SqliteBarrierFromEffectHostRequire,
   applyR172KeyedFromEffectHostRequire,
   applyNoAmbientFallbackFromEffectHostRequire,
+  applyEditRepairFromEffectHostOn,
+  applyHumanPrincipalStrictFromEffectHostOn,
+  applyHumanCryptoPrincipalFromEffectHostOn,
+  applyExtendedKernelRoutesFromEffectHostOn,
+  applyMcpListChangedPollFromEffectHostOn,
+  applyCodeModeEffectHostFromEffectHostOn,
   parseEffectHostKernelConfig,
   sandboxWrapActiveForEffectHost,
 } from "../../src/core/effect-host-runtime";
 import { effectHostKernelMode } from "../../src/core/effect-kernel-mutation-route";
+import { effectHostNoAmbientFallbackEnabled, effectHostNoAmbientFallbackRefusal } from "../../src/core/effect-host-posture";
+import {
+  HUMAN_CRYPTO_PRINCIPAL_ENV,
+  humanCryptographicPrincipalVerifierAvailable,
+} from "../../src/core/human-approval-principal-honesty";
+import { loadOrCreateHumanKeyPair } from "../../src/core/human-principal-keys";
 import { restoreEnv, setEnv, snapshotEnv } from "./helpers";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 
 describe("effect-host-runtime (ruling 340)", () => {
   test("parseEffectHostKernelConfig", () => {
@@ -139,7 +154,7 @@ describe("effect-host-runtime trusted require (ruling 540 / 971)", () => {
   });
 
 
-  test("EffectHost-on defaults HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1 when unset; preserves =0 (975/978)", () => {
+  test("EffectHost-on defaults HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1 when unset; overrides =0 (997)", () => {
     for (const mode of ["require", "default", "1"] as const) {
       const env: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: mode };
       const res = applyNoAmbientFallbackFromEffectHostRequire(env);
@@ -149,15 +164,131 @@ describe("effect-host-runtime trusted require (ruling 540 / 971)", () => {
       expect(res.notice).toContain("EffectHost-on");
     }
 
-    const off: Record<string, string | undefined> = {
+    const reopened: Record<string, string | undefined> = {
       HZ_EFFECT_HOST_KERNEL: "default",
       HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "0",
     };
-    expect(applyNoAmbientFallbackFromEffectHostRequire(off).applied).toBeUndefined();
-    expect(off.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK).toBe("0");
+    const forced = applyNoAmbientFallbackFromEffectHostRequire(reopened);
+    expect(forced.applied).toBe(true);
+    expect(reopened.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK).toBe("1");
+    expect(forced.notice).toContain("overrides =0");
 
     const hostOff: Record<string, string | undefined> = {};
     expect(applyNoAmbientFallbackFromEffectHostRequire(hostOff).applied).toBeUndefined();
+  });
+
+  test("EffectHost-on refuses ambient even when NO_AMBIENT was =0 before apply (997)", () => {
+    const env: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "default",
+      HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK: "0",
+    };
+    expect(effectHostNoAmbientFallbackEnabled(env)).toBe(true);
+    expect(effectHostNoAmbientFallbackRefusal("write", false, env)).toContain("ambient");
+  });
+
+  test("EffectHost-on defaults EDIT_REPAIR / HUMAN_PRINCIPAL_STRICT / EXTENDED when unset (997)", () => {
+    for (const mode of ["require", "default", "1"] as const) {
+      const env: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: mode };
+      expect(applyEditRepairFromEffectHostOn(env).applied).toBe(true);
+      expect(env.HZ_EFFECT_HOST_EDIT_REPAIR).toBe("1");
+      expect(applyHumanPrincipalStrictFromEffectHostOn(env).applied).toBe(true);
+      expect(env.HZ_HUMAN_PRINCIPAL_STRICT).toBe("1");
+      expect(applyExtendedKernelRoutesFromEffectHostOn(env).applied).toBe(true);
+      expect(env.HZ_EFFECT_HOST_KERNEL_EXTENDED).toBe("1");
+    }
+
+    const keepOff: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "default",
+      HZ_EFFECT_HOST_EDIT_REPAIR: "0",
+      HZ_HUMAN_PRINCIPAL_STRICT: "0",
+      HZ_EFFECT_HOST_KERNEL_EXTENDED: "0",
+    };
+    expect(applyEditRepairFromEffectHostOn(keepOff).applied).toBeUndefined();
+    expect(applyHumanPrincipalStrictFromEffectHostOn(keepOff).applied).toBeUndefined();
+    expect(applyExtendedKernelRoutesFromEffectHostOn(keepOff).applied).toBeUndefined();
+    expect(keepOff.HZ_EFFECT_HOST_EDIT_REPAIR).toBe("0");
+    expect(keepOff.HZ_HUMAN_PRINCIPAL_STRICT).toBe("0");
+    expect(keepOff.HZ_EFFECT_HOST_KERNEL_EXTENDED).toBe("0");
+  });
+
+  test("EffectHost-on defaults HZ_MCP_LIST_CHANGED_POLL_MS=500 when unset (1095)", () => {
+    for (const mode of ["require", "default", "1"] as const) {
+      const env: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: mode };
+      expect(applyMcpListChangedPollFromEffectHostOn(env).applied).toBe(true);
+      expect(env.HZ_MCP_LIST_CHANGED_POLL_MS).toBe("500");
+    }
+    const keepOff: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "default",
+      HZ_MCP_LIST_CHANGED_POLL_MS: "0",
+    };
+    expect(applyMcpListChangedPollFromEffectHostOn(keepOff).applied).toBeUndefined();
+    expect(keepOff.HZ_MCP_LIST_CHANGED_POLL_MS).toBe("0");
+    const keepCustom: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "default",
+      HZ_MCP_LIST_CHANGED_POLL_MS: "1500",
+    };
+    expect(applyMcpListChangedPollFromEffectHostOn(keepCustom).applied).toBeUndefined();
+    expect(keepCustom.HZ_MCP_LIST_CHANGED_POLL_MS).toBe("1500");
+    const hostOff: Record<string, string | undefined> = {};
+    expect(applyMcpListChangedPollFromEffectHostOn(hostOff).applied).toBeUndefined();
+  });
+
+  test("EffectHost-on defaults HZ_CODEMODE_EFFECT_HOST=1 when unset (1110)", () => {
+    for (const mode of ["require", "default", "1"] as const) {
+      const env: Record<string, string | undefined> = { HZ_EFFECT_HOST_KERNEL: mode };
+      expect(applyCodeModeEffectHostFromEffectHostOn(env).applied).toBe(true);
+      expect(env.HZ_CODEMODE_EFFECT_HOST).toBe("1");
+    }
+    const keepOff: Record<string, string | undefined> = {
+      HZ_EFFECT_HOST_KERNEL: "default",
+      HZ_CODEMODE_EFFECT_HOST: "0",
+    };
+    expect(applyCodeModeEffectHostFromEffectHostOn(keepOff).applied).toBeUndefined();
+    expect(keepOff.HZ_CODEMODE_EFFECT_HOST).toBe("0");
+    const hostOff: Record<string, string | undefined> = {};
+    expect(applyCodeModeEffectHostFromEffectHostOn(hostOff).applied).toBeUndefined();
+  });
+
+  test("defaults HZ_HUMAN_CRYPTO_PRINCIPAL after ensuring local key (1083/1084/1088)", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "hz-effect-host-crypto-"));
+    try {
+      loadOrCreateHumanKeyPair(home);
+      for (const mode of ["require", "default", "1"] as const) {
+        const env: Record<string, string | undefined> = {
+          HZ_EFFECT_HOST_KERNEL: mode,
+          HOME: home,
+        };
+        expect(applyHumanCryptoPrincipalFromEffectHostOn(env).applied).toBe(true);
+        expect(env[HUMAN_CRYPTO_PRINCIPAL_ENV]).toBe("1");
+      }
+
+      const keepOff: Record<string, string | undefined> = {
+        HZ_EFFECT_HOST_KERNEL: "default",
+        HOME: home,
+        [HUMAN_CRYPTO_PRINCIPAL_ENV]: "0",
+      };
+      expect(applyHumanCryptoPrincipalFromEffectHostOn(keepOff).applied).toBeUndefined();
+      expect(keepOff[HUMAN_CRYPTO_PRINCIPAL_ENV]).toBe("0");
+
+      const noKeyHome = mkdtempSync(path.join(tmpdir(), "hz-effect-host-crypto-absent-"));
+      try {
+        const envNoKey: Record<string, string | undefined> = {
+          HZ_EFFECT_HOST_KERNEL: "default",
+          HOME: noKeyHome,
+        };
+        expect(applyHumanCryptoPrincipalFromEffectHostOn(envNoKey).applied).toBe(true);
+        expect(envNoKey[HUMAN_CRYPTO_PRINCIPAL_ENV]).toBe("1");
+        expect(humanCryptographicPrincipalVerifierAvailable({ HOME: noKeyHome })).toBe(true);
+      } finally {
+        rmSync(noKeyHome, { recursive: true, force: true });
+      }
+
+      const hostOff: Record<string, string | undefined> = { HOME: home };
+      expect(applyHumanCryptoPrincipalFromEffectHostOn(hostOff).applied).toBe(true);
+      expect(hostOff[HUMAN_CRYPTO_PRINCIPAL_ENV]).toBe("1");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test("trusted require wins over sandbox-default when both would apply", () => {
@@ -226,6 +357,7 @@ describe("classifyShellKernelRouteMiss (ruling 340)", () => {
     const subst = classifyShellKernelRouteMiss("echo $(pwd)");
     expect(subst?.reason).toBe("unparsed");
     expect(shellKernelRouteMissRequireDetail(subst!)).toContain("command substitution");
-    expect(classifyShellKernelRouteMiss("echo hi", { timeoutMs: 1000 })?.reason).toBe("timeout_arg");
+    expect(classifyShellKernelRouteMiss("echo hi", { timeoutMs: 1000 })).toBeUndefined();
+    expect(classifyShellKernelRouteMiss("echo hi", { timeoutMs: 50 })?.reason).toBe("timeout_arg");
   });
 });

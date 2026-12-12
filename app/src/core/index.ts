@@ -13,7 +13,7 @@
  */
 
 import * as path from "node:path";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import type {
   ApprovalHandler,
@@ -66,8 +66,19 @@ import {
   applyR170SqliteBarrierFromEffectHostRequire,
   applyR172KeyedFromEffectHostRequire,
   applyNoAmbientFallbackFromEffectHostRequire,
+  applyEditRepairFromEffectHostOn,
+  applyHumanPrincipalStrictFromEffectHostOn,
+  applyHumanCryptoPrincipalFromEffectHostOn,
+  applyExtendedKernelRoutesFromEffectHostOn,
+  applyMcpListChangedPollFromEffectHostOn,
+  applyCodeModeEffectHostFromEffectHostOn,
 } from "./effect-host-runtime";
-import { effectHostKernelMode } from "./effect-kernel-mutation-route";
+import {
+  effectHostKernelMode,
+  tryKernelShellRoute,
+  tryKernelWriteRoute,
+  type KernelMutationRouteOutcome,
+} from "./effect-kernel-mutation-route";
 import { applyEngineeringBrainFromAutonomy } from "./engineering-viability";
 import { applyProductNetnsCapableDefault } from "./sandbox-netns-runtime";
 import { kernelEnforcesProcessSandbox } from "./sandbox-spawn";
@@ -201,6 +212,7 @@ import { receiptHead, type ChainStatus } from "./convo";
 import { isRefused, writeAtomic } from "../tools/atomic-write";
 import { setThemeMode } from "../tui/style";
 import { EffectHost } from "./effect-host";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { loadEffectLedger, WorkspaceEffectLedger } from "./effect-ledger";
 import { collectUnknownEffectRows, type UnknownEffectRow } from "./effect-unknown-list";
 import { mirrorEffectReconcileToKernel } from "./effect-kernel-reconcile";
@@ -718,10 +730,8 @@ class HzRuntimeImpl implements HzRuntime {
   }
 
   /**
-   * UI/CLI mutations that bypass runTurn still obey the EffectHost gates
-   * (require + default/opt-in ambient refuse spine — release **971**).
-   * They have not been wired to kernel effect.execute; unrouted mutations
-   * therefore refuse rather than silently running ambient Bun.
+   * Reconcile + EffectHost refuse spine for UI/CLI paths (release **971** / **997**).
+   * Call only after a kernel route attempt returned undefined when EffectHost is on.
    */
   private directMutationRefusal(tool: string, args: Record<string, unknown>): string | undefined {
     return (
@@ -729,6 +739,38 @@ class HzRuntimeImpl implements HzRuntime {
       effectReconcileBlockObservePendingRefusal(this.workspace, tool, args, this.effectHost) ??
       effectHostUiCliMutationRefusal(tool, args)
     );
+  }
+
+  /**
+   * P0-1 / ruling **997**: UI/CLI mutations try OwnerLog `effect.execute` first
+   * when EffectHost is on; unrouted shapes refuse-final (no ambient Bun).
+   */
+  private async routeOrRefuseUiMutation(
+    tool: "write" | "shell",
+    args: Record<string, unknown>,
+  ): Promise<
+    | { kind: "routed"; outcome: KernelMutationRouteOutcome }
+    | { kind: "refused"; reason: string }
+    | { kind: "ambient" }
+  > {
+    const reconcile =
+      effectReconcileBlockRefusal(this.workspace, this.session.id, tool, args, this.effectHost) ??
+      effectReconcileBlockObservePendingRefusal(this.workspace, tool, args, this.effectHost);
+    if (reconcile) return { kind: "refused", reason: reconcile };
+
+    if (effectHostKernelMode() !== "off") {
+      const effectId = newId();
+      const routed =
+        tool === "write"
+          ? await tryKernelWriteRoute(this.kernel, this.workspace, this.session.id, effectId, args)
+          : await tryKernelShellRoute(this.kernel, this.workspace, effectId, args);
+      if (routed) return { kind: "routed", outcome: routed };
+      const refusal =
+        effectHostUiCliMutationRefusal(tool, args) ??
+        `[effect-host-kernel] refused ${tool}: kernel route unavailable; ambient Bun blocked`;
+      return { kind: "refused", reason: refusal };
+    }
+    return { kind: "ambient" };
   }
 
   /**
@@ -964,8 +1006,16 @@ class HzRuntimeImpl implements HzRuntime {
     command: string,
     opts?: { sandboxMode?: "read-only" | "workspace-write" | "danger-full-access" },
   ): Promise<{ ok: boolean; output: string }> {
-    const refusal = this.directMutationRefusal("shell", { command });
-    if (refusal) return { ok: false, output: refusal };
+    const args = { command };
+    const routed = await this.routeOrRefuseUiMutation("shell", args);
+    if (routed.kind === "refused") return { ok: false, output: routed.reason };
+    if (routed.kind === "routed") {
+      const result = routed.outcome.result;
+      const output = result.ok
+        ? result.output
+        : `${result.error ?? "failed"}\n${result.output ?? ""}`.trim();
+      return { ok: result.ok, output };
+    }
     const shell = getTool("shell");
     if (!shell) return { ok: false, output: "the shell tool is not available" };
     const ctx: ToolContext = {
@@ -979,7 +1029,6 @@ class HzRuntimeImpl implements HzRuntime {
       approve: (req: ApprovalRequest) => (this.instanceApproval ?? getApprovalHandler())(req),
       receipt: (rec) => this.kernel.issueReceipt(rec),
     };
-    const args = { command };
     const result = await shell.execute(args, ctx);
     const output = result.ok ? result.output : `${result.error ?? "failed"}\n${result.output ?? ""}`.trim();
     try {
@@ -1120,12 +1169,14 @@ class HzRuntimeImpl implements HzRuntime {
     const plan = rewindPlan(this.workspace, checkpoint.id);
     if (plan.refusal !== undefined) throw new Error(plan.refusal);
     const restorable = plan.restores.filter((item) => item.restorable);
-    // Rewind restores with writeAtomic outside runTurn. Refuse the entire
-    // file+conversation rewind BEFORE any mutation when its path is blocked;
-    // otherwise the transcript could rewind while the workspace did not.
+    // Rewind restores outside runTurn. Refuse the entire file+conversation
+    // rewind BEFORE any mutation when a reconcile latch blocks a path;
+    // EffectHost-on paths try OwnerLog write first (ruling **997**).
     for (const item of restorable) {
-      const refusal = this.directMutationRefusal("write", { path: item.rel });
-      if (refusal) return `rewind refused (workspace and transcript unchanged): ${item.rel}: ${refusal}`;
+      const latch =
+        effectReconcileBlockRefusal(this.workspace, this.session.id, "write", { path: item.rel }, this.effectHost) ??
+        effectReconcileBlockObservePendingRefusal(this.workspace, "write", { path: item.rel }, this.effectHost);
+      if (latch) return `rewind refused (workspace and transcript unchanged): ${item.rel}: ${latch}`;
     }
     const skippedNote =
       plan.skipped.length > 0
@@ -1213,10 +1264,46 @@ class HzRuntimeImpl implements HzRuntime {
           continue;
         }
       }
-      const outcome = await writeAtomic(entry.path, entry.before, ctx);
-      if (isRefused(outcome)) {
-        refused.push(`${item.rel}: ${outcome.refusal.split("\n")[0]}`);
-        continue;
+      if (effectHostKernelMode() !== "off") {
+        const kernelRestore = await tryKernelWriteRoute(
+          this.kernel,
+          this.workspace,
+          this.session.id,
+          newId(),
+          { path: item.rel, content: entry.before },
+          { skipJournal: true },
+        );
+        if (!kernelRestore) {
+          refused.push(
+            `${item.rel}: ${
+              effectHostUiCliMutationRefusal("write", { path: item.rel, content: entry.before }) ??
+              "kernel write route unavailable; ambient Bun blocked"
+            }`,
+          );
+          continue;
+        }
+        if (!kernelRestore.result.ok) {
+          refused.push(`${item.rel}: ${kernelRestore.result.error ?? kernelRestore.result.output}`);
+          continue;
+        }
+      } else {
+        // Ruling 1059/1062: pin leaf + parent after afterSha256 check for writeAtomic.
+        let restoreLeaf: { dev: import("node:fs").Stats["dev"]; ino: import("node:fs").Stats["ino"] };
+        let restoreParent: { dev: import("node:fs").Stats["dev"]; ino: import("node:fs").Stats["ino"] } | undefined;
+        try {
+          const st = lstatSync(entry.path);
+          restoreLeaf = { dev: st.dev, ino: st.ino };
+          const parent = lstatSync(path.dirname(entry.path));
+          restoreParent = { dev: parent.dev, ino: parent.ino };
+        } catch (err) {
+          refused.push(`${item.rel}: restore target vanished before pin (${errorMessage(err)})`);
+          continue;
+        }
+        const outcome = await writeAtomic(entry.path, entry.before, ctx, undefined, undefined, restoreLeaf, restoreParent);
+        if (isRefused(outcome)) {
+          refused.push(`${item.rel}: ${outcome.refusal.split("\n")[0]}`);
+          continue;
+        }
       }
       // The entry is spent: tombstone it so a reload cannot resurrect it and a
       // second rewind of the same checkpoint finds nothing to put back.
@@ -1311,11 +1398,6 @@ class HzRuntimeImpl implements HzRuntime {
     const written: string[] = [];
     const kept: string[] = [];
     for (const change of pending) {
-      const refusal = this.directMutationRefusal("write", { path: change.rel, content: change.after });
-      if (refusal) {
-        kept.push(`${change.rel}: ${refusal}`);
-        continue;
-      }
       // A staged change is a snapshot, not a lock: if the file moved on since it
       // was staged, applying would silently overwrite the newer content. The
       // change is KEPT and the reason stated — the user re-stages against the
@@ -1333,14 +1415,24 @@ class HzRuntimeImpl implements HzRuntime {
         );
         continue;
       }
-      // /changes showed this content before /apply ran: the read the ledger
-      // wants IS the review (write otherwise refuses an existing unread file).
-      if (change.before !== null) noteRead(ctx, change.resolved);
+      const writeArgs = { path: change.rel, content: change.after };
+      const routed = await this.routeOrRefuseUiMutation("write", writeArgs);
+      if (routed.kind === "refused") {
+        kept.push(`${change.rel}: ${routed.reason}`);
+        continue;
+      }
       let result: ToolResult;
-      try {
-        result = await write.execute({ path: change.rel, content: change.after }, ctx);
-      } catch (err) {
-        result = { ok: false, output: "", error: errorMessage(err) };
+      if (routed.kind === "routed") {
+        result = routed.outcome.result;
+      } else {
+        // /changes showed this content before /apply ran: the read the ledger
+        // wants IS the review (write otherwise refuses an existing unread file).
+        if (change.before !== null) noteRead(ctx, change.resolved);
+        try {
+          result = await write.execute(writeArgs, ctx);
+        } catch (err) {
+          result = { ok: false, output: "", error: errorMessage(err) };
+        }
       }
       if (result.ok) {
         written.push(change.rel);
@@ -1515,8 +1607,40 @@ class HzRuntimeImpl implements HzRuntime {
           reason: "user",
         });
       }
-      mkdirSync(locDir, { recursive: true });
-      writeFileSync(locFile, `${here}\n`, { mode: 0o600 });
+      const body = `${here}\n`;
+      // Ruling 1176: under EffectHost-on prefer OwnerLog fs.write (parity with onboarding **1174**).
+      if (effectHostKernelMode(process.env) !== "off") {
+        try {
+          mkdirSync(locDir, { recursive: true });
+        } catch {
+          /* parent mkdir best effort */
+        }
+        const rel = path.relative(this.workspace, locFile);
+        if (!(rel.startsWith("..") || path.isAbsolute(rel))) {
+          const writeArgs: Record<string, unknown> = { path: rel, content: body };
+          const routed = await tryKernelWriteRoute(
+            this.kernel,
+            this.workspace,
+            this.session.id,
+            newId(),
+            writeArgs,
+          );
+          if (routed?.result.ok !== true) {
+            // Best-effort sidecar: refuse ambient Bun under EffectHost (do not reopen).
+            void (
+              effectHostUiCliMutationRefusal("write", writeArgs) ??
+              routed?.result.error ??
+              routed?.result.output
+            );
+          }
+        }
+      } else {
+        // P0-3/1068: Bun R170 fence around session-location sidecar persist (EffectHost off only).
+        withEffectR170BunMutationFenceSync(this.workspace, () => {
+          mkdirSync(locDir, { recursive: true });
+          writeFileSync(locFile, body, { mode: 0o600 });
+        });
+      }
     } catch {
       /* relocation detect is best-effort */
     }
@@ -2295,6 +2419,18 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   if (r172KeyedFromRequire.notice) startupNotices.push(r172KeyedFromRequire.notice);
   const noAmbientFromRequire = applyNoAmbientFallbackFromEffectHostRequire(process.env);
   if (noAmbientFromRequire.notice) startupNotices.push(noAmbientFromRequire.notice);
+  const editRepairFromHost = applyEditRepairFromEffectHostOn(process.env);
+  if (editRepairFromHost.notice) startupNotices.push(editRepairFromHost.notice);
+  const humanPrincipalFromHost = applyHumanPrincipalStrictFromEffectHostOn(process.env);
+  if (humanPrincipalFromHost.notice) startupNotices.push(humanPrincipalFromHost.notice);
+  const humanCryptoFromHost = applyHumanCryptoPrincipalFromEffectHostOn(process.env);
+  if (humanCryptoFromHost.notice) startupNotices.push(humanCryptoFromHost.notice);
+  const extendedFromHost = applyExtendedKernelRoutesFromEffectHostOn(process.env);
+  if (extendedFromHost.notice) startupNotices.push(extendedFromHost.notice);
+  const mcpListChangedPollFromHost = applyMcpListChangedPollFromEffectHostOn(process.env);
+  if (mcpListChangedPollFromHost.notice) startupNotices.push(mcpListChangedPollFromHost.notice);
+  const codeModeFromHost = applyCodeModeEffectHostFromEffectHostOn(process.env);
+  if (codeModeFromHost.notice) startupNotices.push(codeModeFromHost.notice);
 
   let cachedReconcileBarrier =
     process.env.HZ_R170_SQLITE_BARRIER !== "0"

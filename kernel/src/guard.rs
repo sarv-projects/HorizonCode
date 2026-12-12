@@ -244,6 +244,9 @@ pub struct GuardDecision {
     pub decision: String,
     pub reason: String,
     pub lease_id: Option<String>,
+    /// Policy/allowlist/egress allow citation attribution (ruling 1098).
+    /// `Some("policy")` when a one-use allow lease was minted; not human/parent.
+    pub principal: Option<String>,
     /// H-31 / ruling 629: sha256 over kind|scope|target|(root,device,inode).
     pub intent_digest: Option<String>,
     /// Launch-time workspace identity when the kernel is bound (H-31).
@@ -268,6 +271,9 @@ impl GuardDecision {
         });
         if let (Some(lease_id), Value::Object(map)) = (&self.lease_id, &mut out) {
             map.insert("leaseId".to_string(), json!(lease_id));
+        }
+        if let (Some(principal), Value::Object(map)) = (&self.principal, &mut out) {
+            map.insert("principal".to_string(), json!(principal));
         }
         if let (Some(digest), Value::Object(map)) = (&self.intent_digest, &mut out) {
             map.insert("intentDigest".to_string(), json!(digest));
@@ -425,6 +431,7 @@ impl Guard {
                 decision: "deny".to_string(),
                 reason: unknown_kind_refusal(&action.kind),
                 lease_id: None,
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -447,6 +454,7 @@ impl Guard {
                     action.target
                 ),
                 lease_id: None,
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -461,6 +469,7 @@ impl Guard {
                     self.state_dir.display()
                 ),
                 lease_id: None,
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -505,6 +514,7 @@ impl Guard {
                                     policy.fingerprint()
                                 ),
                                 lease_id: None,
+                                principal: None,
                                 intent_digest: None,
                                 workspace_binding: None,
                             });
@@ -565,6 +575,7 @@ impl Guard {
                                 source.as_str()
                             ),
                             lease_id: None,
+                            principal: None,
                             intent_digest: None,
                             workspace_binding: None,
                         });
@@ -613,6 +624,7 @@ impl Guard {
                     deny.kind, deny.scope, action.kind, action.target
                 ),
                 lease_id: None,
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -637,6 +649,7 @@ impl Guard {
                 decision: "ask".to_string(),
                 reason: format!("{}; minted one-use lease {}", source, lease.lease_id),
                 lease_id: Some(lease.lease_id),
+                principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -663,6 +676,7 @@ impl Guard {
                         lease.lease_id, action.kind, action.target
                     ),
                     lease_id: Some(lease.lease_id),
+                    principal: None,
                     intent_digest: None,
                     workspace_binding: None,
                 });
@@ -674,6 +688,7 @@ impl Guard {
                     action.target
                 ),
                 lease_id: None,
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -691,6 +706,7 @@ impl Guard {
                     lease.lease_id, lease.pattern, action.kind, action.target
                 ),
                 lease_id: Some(lease.lease_id),
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -713,6 +729,7 @@ impl Guard {
                         grant.lease_id, action.kind, action.target, lease.lease_id
                     ),
                     lease_id: Some(lease.lease_id),
+                    principal: None,
                     intent_digest: None,
                     workspace_binding: None,
                 });
@@ -729,6 +746,7 @@ impl Guard {
                     ask.kind, ask.scope, action.kind, action.target
                 ),
                 lease_id: None,
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -748,6 +766,7 @@ impl Guard {
                         action.kind, action.target
                     ),
                     lease_id: None,
+                principal: None,
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -763,6 +782,7 @@ impl Guard {
                     allow.kind, allow.scope, action.kind, action.target, lease.lease_id
                 ),
                 lease_id: Some(lease.lease_id),
+                principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -788,6 +808,7 @@ impl Guard {
                 decision: "ask".to_string(),
                 reason: format!("{}; minted one-use lease {}", source, lease.lease_id),
                 lease_id: Some(lease.lease_id),
+                principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
                 intent_digest: None,
                 workspace_binding: None,
             });
@@ -800,6 +821,7 @@ impl Guard {
                 action.kind, scope, action.kind, action.target
             ),
             lease_id: None,
+            principal: None,
             intent_digest: None,
             workspace_binding: None,
         })
@@ -1178,8 +1200,8 @@ impl Guard {
             pattern: target.to_string(),
             expiry: iso_from_unix_millis(now_ms + BOUND_LEASE_MS),
             owner: session_id.map(|s| s.to_string()),
-            principal: None,
-            principal_verified: None,
+            principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
+            principal_verified: Some(false),
             workspace_binding: self
                 .workspace_binding
                 .as_ref()
@@ -2536,10 +2558,19 @@ mod tests {
         let b = write_decision(&guard, &target);
         assert_eq!(a.decision, "ask", "{}", a.reason);
         assert_eq!(b.decision, "ask", "{}", b.reason);
+        assert!(a.reason.contains("minted one-use lease"), "{}", a.reason);
+        assert_eq!(
+            a.principal.as_deref(),
+            Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL),
+            "policy-allow citation must stamp principal:policy (1098)"
+        );
+        assert_eq!(
+            a.to_json()["principal"],
+            json!(crate::human_principal::POLICY_ALLOW_PRINCIPAL),
+        );
         let la = a.lease_id.expect("first allow mints lease");
         let lb = b.lease_id.expect("second allow mints lease");
         assert_ne!(la, lb, "each allow must mint a fresh citation");
-        assert!(a.reason.contains("minted one-use lease"), "{}", a.reason);
         // Mints are not held: a third check still comes from policy allow
         // (reason), not "lease … (consumed)".
         let c = write_decision(&guard, &target);

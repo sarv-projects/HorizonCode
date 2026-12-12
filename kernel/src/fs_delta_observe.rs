@@ -379,8 +379,8 @@ mod unix_ops {
         let pre_stat = fstatat_nofollow(parent_fd.raw(), &leaf_c)
             .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
 
-        let (existed_before, pre_sha256) = match pre_stat {
-            None => (false, None),
+        let (existed_before, pre_sha256, pre_identity) = match pre_stat {
+            None => (false, None, None),
             Some(st) => {
                 if is_symlink(&st) {
                     return Err(format!(
@@ -395,7 +395,7 @@ mod unix_ops {
                     ));
                 }
                 let (digest, _) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
-                (true, Some(digest))
+                (true, Some(digest), Some((st.st_dev, st.st_ino)))
             }
         };
 
@@ -422,6 +422,15 @@ mod unix_ops {
                 "in_kernel_touch target '{}' is not a regular file",
                 normalized
             ));
+        }
+        // P0-3/1016: when overwriting, refuse leaf identity swap vs preimage.
+        if let Some(expected) = pre_identity {
+            if (st.st_dev, st.st_ino) != expected {
+                return Err(format!(
+                    "in_kernel_touch path identity changed before futimens: '{}'",
+                    normalized
+                ));
+            }
         }
 
         // Update atime/mtime to now on the already-opened regular file fd.
@@ -478,7 +487,7 @@ mod unix_ops {
         let pre_stat = fstatat_nofollow(parent_fd.raw(), &leaf_c)
             .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
 
-        let (existed_before, pre_sha256, pre_mode) = match pre_stat {
+        let (existed_before, pre_sha256, pre_mode, pre_identity) = match pre_stat {
             None => {
                 if force {
                     return Ok(FsOpReceipt {
@@ -502,15 +511,49 @@ mod unix_ops {
                         normalized
                     ));
                 }
+                let identity = (st.st_dev, st.st_ino);
                 if is_regular(&st) {
                     let (digest, mode) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
-                    (true, Some(digest), Some(mode))
+                    (true, Some(digest), Some(mode), identity)
                 } else {
                     // Symlink or special file: never follow, unlinkat removes leaf itself.
-                    (true, None, Some((st.st_mode as u32) & 0o7777))
+                    (true, None, Some((st.st_mode as u32) & 0o7777), identity)
                 }
             }
         };
+
+        // P0-3/1014: refuse leaf identity swap between preimage and unlinkat.
+        let commit_stat = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+            .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
+        match commit_stat {
+            None => {
+                if force {
+                    return Ok(FsOpReceipt {
+                        op: "rm".to_string(),
+                        path: normalized,
+                        src_path: None,
+                        pre_sha256: None,
+                        post_sha256: None,
+                        src_sha256: None,
+                        existed_before: false,
+                        exists_after: false,
+                        mode: None,
+                    });
+                }
+                return Err(format!(
+                    "in_kernel_rm target disappeared before unlinkat: '{}'",
+                    normalized
+                ));
+            }
+            Some(st) => {
+                if (st.st_dev, st.st_ino) != pre_identity {
+                    return Err(format!(
+                        "in_kernel_rm path identity changed before unlinkat: '{}'",
+                        normalized
+                    ));
+                }
+            }
+        }
 
         let rc = unsafe { libc::unlinkat(parent_fd.raw(), leaf_c.as_ptr(), 0) };
         if rc != 0 {
@@ -594,6 +637,49 @@ mod unix_ops {
                 }
             }
         };
+
+        // P0-3/1011: recheck source (dev,ino) immediately before renameat so a
+        // leaf swap after the preimage fstat cannot ride the move.
+        let src_stat_commit = fstatat_nofollow(src_dir_fd.raw(), &src_leaf_c)
+            .map_err(|e| format!("fstatat failed for src '{}': {}", src_norm, e))?
+            .ok_or_else(|| format!("in_kernel_mv source disappeared before renameat: '{}'", src_norm))?;
+        if is_symlink(&src_stat_commit) {
+            return Err(format!(
+                "refusing in_kernel_mv of symlink source '{}'",
+                src_norm
+            ));
+        }
+        if src_stat_commit.st_dev != src_stat.st_dev || src_stat_commit.st_ino != src_stat.st_ino {
+            return Err(format!(
+                "in_kernel_mv source identity changed before renameat: '{}'",
+                src_norm
+            ));
+        }
+        if existed_before {
+            if let Some(st) = fstatat_nofollow(dst_dir_fd.raw(), &dst_leaf_c)
+                .map_err(|e| format!("fstatat failed for dst '{}': {}", dst_norm, e))?
+            {
+                if is_symlink(&st) {
+                    return Err(format!(
+                        "refusing in_kernel_mv onto symlink destination '{}'",
+                        dst_norm
+                    ));
+                }
+            } else {
+                return Err(format!(
+                    "in_kernel_mv destination disappeared before renameat: '{}'",
+                    dst_norm
+                ));
+            }
+        } else if fstatat_nofollow(dst_dir_fd.raw(), &dst_leaf_c)
+            .map_err(|e| format!("fstatat failed for dst '{}': {}", dst_norm, e))?
+            .is_some()
+        {
+            return Err(format!(
+                "in_kernel_mv destination appeared before renameat: '{}'",
+                dst_norm
+            ));
+        }
 
         let rc = unsafe {
             libc::renameat(
@@ -752,16 +838,69 @@ mod unix_ops {
             }
         };
 
-        // Re-check destination is not a symlink right before atomic renameat.
-        if let Ok(Some(st)) = fstatat_nofollow(dst_dir_fd.raw(), &dst_leaf_c) {
-            if is_symlink(&st) {
+        // P0-3/1012: re-check destination race right before atomic renameat
+        // (symlink / appear / disappear / identity swap vs preimage).
+        match fstatat_nofollow(dst_dir_fd.raw(), &dst_leaf_c)
+            .map_err(|e| format!("fstatat failed for dst '{}': {}", dst_norm, e))
+        {
+            Ok(None) => {
+                if existed_before {
+                    unsafe {
+                        libc::unlinkat(dst_dir_fd.raw(), tmp_c.as_ptr(), 0);
+                    }
+                    return Err(format!(
+                        "in_kernel_install destination disappeared before renameat: '{}'",
+                        dst_norm
+                    ));
+                }
+            }
+            Ok(Some(st)) => {
+                if is_symlink(&st) {
+                    unsafe {
+                        libc::unlinkat(dst_dir_fd.raw(), tmp_c.as_ptr(), 0);
+                    }
+                    return Err(format!(
+                        "refusing in_kernel_install onto raced symlink destination '{}'",
+                        dst_norm
+                    ));
+                }
+                if !existed_before {
+                    unsafe {
+                        libc::unlinkat(dst_dir_fd.raw(), tmp_c.as_ptr(), 0);
+                    }
+                    return Err(format!(
+                        "in_kernel_install destination appeared before renameat: '{}'",
+                        dst_norm
+                    ));
+                }
+                if !is_regular(&st) {
+                    unsafe {
+                        libc::unlinkat(dst_dir_fd.raw(), tmp_c.as_ptr(), 0);
+                    }
+                    return Err(format!(
+                        "refusing in_kernel_install onto non-regular destination '{}'",
+                        dst_norm
+                    ));
+                }
+                // Overwrite path: refuse a leaf identity swap vs the preimage hash window.
+                if let Some(expected) = &pre_sha256 {
+                    let (now_digest, _) = hash_regular_at(dst_dir_fd.raw(), &dst_leaf_c)?;
+                    if &now_digest != expected {
+                        unsafe {
+                            libc::unlinkat(dst_dir_fd.raw(), tmp_c.as_ptr(), 0);
+                        }
+                        return Err(format!(
+                            "in_kernel_install destination identity/content changed before renameat: '{}'",
+                            dst_norm
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
                 unsafe {
                     libc::unlinkat(dst_dir_fd.raw(), tmp_c.as_ptr(), 0);
                 }
-                return Err(format!(
-                    "refusing in_kernel_install onto raced symlink destination '{}'",
-                    dst_norm
-                ));
+                return Err(e);
             }
         }
 
@@ -811,6 +950,27 @@ mod unix_ops {
         if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
             return Err(format!("refusing in_kernel_rmdir on non-directory '{}'", normalized));
         }
+        // P0-3/1015: refuse directory identity swap between preimage and unlinkat.
+        let commit = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+            .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
+        let Some(commit_st) = commit else {
+            return Err(format!(
+                "in_kernel_rmdir target disappeared before unlinkat: '{}'",
+                normalized
+            ));
+        };
+        if commit_st.st_dev != st.st_dev || commit_st.st_ino != st.st_ino {
+            return Err(format!(
+                "in_kernel_rmdir path identity changed before unlinkat: '{}'",
+                normalized
+            ));
+        }
+        if is_symlink(&commit_st) || (commit_st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return Err(format!(
+                "in_kernel_rmdir target type changed before unlinkat: '{}'",
+                normalized
+            ));
+        }
         let rc = unsafe { libc::unlinkat(parent_fd.raw(), leaf_c.as_ptr(), libc::AT_REMOVEDIR) };
         if rc != 0 {
             let err = std::io::Error::last_os_error();
@@ -840,6 +1000,9 @@ mod unix_ops {
         }
         if parents {
             let mut built = PathBuf::new();
+            // P0-2/1018: record newly created components (created-delta) in src_path
+            // as a newline-joined relative list (None when every parent already existed).
+            let mut created: Vec<String> = Vec::new();
             for part in components.iter().chain(std::iter::once(&leaf)) {
                 built.push(part);
                 let (parent_fd, leaf_c, _) =
@@ -875,15 +1038,20 @@ mod unix_ops {
                         err
                     ));
                 }
+                created.push(built.to_string_lossy().into_owned());
             }
             return Ok(FsOpReceipt {
                 op: "mkdir".to_string(),
                 path: normalized,
-                src_path: None,
+                src_path: if created.is_empty() {
+                    None
+                } else {
+                    Some(created.join("\n"))
+                },
                 pre_sha256: None,
                 post_sha256: None,
                 src_sha256: None,
-                existed_before: false,
+                existed_before: created.is_empty(),
                 exists_after: true,
                 mode: Some(0o755),
             });
@@ -903,10 +1071,11 @@ mod unix_ops {
             let err = std::io::Error::last_os_error();
             return Err(format!("in_kernel_mkdir mkdirat failed for '{}': {}", normalized, err));
         }
+        // P0-2/1031: single mkdir created-delta (same receipt channel as **1018**).
         Ok(FsOpReceipt {
             op: "mkdir".to_string(),
-            path: normalized,
-            src_path: None,
+            path: normalized.clone(),
+            src_path: Some(normalized),
             pre_sha256: None,
             post_sha256: None,
             src_sha256: None,
@@ -950,6 +1119,14 @@ mod unix_ops {
             ));
         }
         let owned = OwnedFd(fd);
+        // P0-3/1013: confirm the opened fd still matches the preimage (dev,ino).
+        let opened = fstat_fd(owned.raw())?;
+        if opened.st_dev != st.st_dev || opened.st_ino != st.st_ino {
+            return Err(format!(
+                "in_kernel_truncate path identity changed before ftruncate: '{}'",
+                normalized
+            ));
+        }
         let rc = unsafe { libc::ftruncate(owned.raw(), size as libc::off_t) };
         if rc != 0 {
             let err = std::io::Error::last_os_error();
@@ -970,6 +1147,336 @@ mod unix_ops {
             existed_before: true,
             exists_after: true,
             mode: Some(mode),
+        })
+    }
+
+    /// One-path `tee` / `tee -a`: create regular leaf (O_NOFOLLOW), write stdin bytes.
+    /// Truncate when `append` is false; append when true. Empty stdin is valid.
+    pub fn in_kernel_tee(
+        workspace: &Path,
+        rel_path: &Path,
+        bytes: &[u8],
+        append: bool,
+    ) -> Result<FsOpReceipt, String> {
+        let (parent_fd, leaf_c, normalized) =
+            open_parent_dir_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+
+        let pre_stat = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+            .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
+
+        let (existed_before, pre_sha256, pre_identity) = match pre_stat {
+            None => (false, None, None),
+            Some(st) => {
+                if is_symlink(&st) {
+                    return Err(format!(
+                        "refusing in_kernel_tee on symlink '{}'",
+                        normalized
+                    ));
+                }
+                if !is_regular(&st) {
+                    return Err(format!(
+                        "refusing in_kernel_tee on non-regular file '{}'",
+                        normalized
+                    ));
+                }
+                let (digest, _) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
+                (true, Some(digest), Some((st.st_dev, st.st_ino)))
+            }
+        };
+
+        let mut flags =
+            libc::O_NOFOLLOW | libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        if append {
+            flags |= libc::O_APPEND;
+        } else {
+            flags |= libc::O_TRUNC;
+        }
+        let fd = unsafe {
+            libc::openat(
+                parent_fd.raw(),
+                leaf_c.as_ptr(),
+                flags,
+                0o644 as libc::c_uint,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "in_kernel_tee openat(O_NOFOLLOW|O_CREAT|O_WRONLY) failed for '{}': {}",
+                normalized, err
+            ));
+        }
+        let write_fd = OwnedFd(fd);
+        let st = fstat_fd(write_fd.raw())?;
+        if !is_regular(&st) {
+            return Err(format!(
+                "in_kernel_tee target '{}' is not a regular file",
+                normalized
+            ));
+        }
+        if let Some(expected) = pre_identity {
+            if (st.st_dev, st.st_ino) != expected {
+                return Err(format!(
+                    "in_kernel_tee path identity changed before write: '{}'",
+                    normalized
+                ));
+            }
+        }
+
+        let mut file = unsafe { fs::File::from_raw_fd(write_fd.into_raw()) };
+        file.write_all(bytes).map_err(|e| {
+            format!(
+                "in_kernel_tee write failed for '{}': {}",
+                normalized, e
+            )
+        })?;
+        drop(file);
+
+        let (post_sha256, mode) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
+        Ok(FsOpReceipt {
+            op: if append {
+                "tee_append".to_string()
+            } else {
+                "tee".to_string()
+            },
+            path: normalized,
+            src_path: None,
+            pre_sha256,
+            post_sha256: Some(post_sha256),
+            src_sha256: None,
+            existed_before,
+            exists_after: true,
+            mode: Some(mode),
+        })
+    }
+
+    /// Atomic regular-file copy (`cp`) — same O_NOFOLLOW renameat path as install.
+    pub fn in_kernel_cp(
+        workspace: &Path,
+        src_rel: &Path,
+        dst_rel: &Path,
+    ) -> Result<FsOpReceipt, String> {
+        let mut receipt = in_kernel_install(workspace, src_rel, dst_rel, None)?;
+        receipt.op = "cp".to_string();
+        Ok(receipt)
+    }
+
+    /// Octal `chmod` on a regular (non-symlink) leaf via openat+fchmod (O_NOFOLLOW).
+    pub fn in_kernel_chmod(
+        workspace: &Path,
+        rel_path: &Path,
+        mode: u32,
+    ) -> Result<FsOpReceipt, String> {
+        let target_mode = mode & 0o777;
+        let (parent_fd, leaf_c, normalized) =
+            open_parent_dir_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let pre = fstatat_nofollow(parent_fd.raw(), &leaf_c)
+            .map_err(|e| format!("fstatat failed for '{}': {}", normalized, e))?;
+        let Some(st) = pre else {
+            return Err(format!("in_kernel_chmod target missing '{}'", normalized));
+        };
+        if is_symlink(&st) {
+            return Err(format!("refusing in_kernel_chmod on symlink '{}'", normalized));
+        }
+        if !is_regular(&st) {
+            return Err(format!("refusing in_kernel_chmod on non-regular '{}'", normalized));
+        }
+        let (pre_sha256, pre_mode) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
+        let fd = unsafe {
+            libc::openat(
+                parent_fd.raw(),
+                leaf_c.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "in_kernel_chmod openat failed for '{}': {}",
+                normalized, err
+            ));
+        }
+        let owned = OwnedFd(fd);
+        // P0-3/1013: confirm the opened fd still matches the preimage (dev,ino).
+        let opened = fstat_fd(owned.raw())?;
+        if opened.st_dev != st.st_dev || opened.st_ino != st.st_ino {
+            return Err(format!(
+                "in_kernel_chmod path identity changed before fchmod: '{}'",
+                normalized
+            ));
+        }
+        let rc = unsafe { libc::fchmod(owned.raw(), target_mode as libc::mode_t) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "in_kernel_chmod fchmod(0o{:o}) failed for '{}': {}",
+                target_mode, normalized, err
+            ));
+        }
+        drop(owned);
+        let (post_sha256, post_mode) = hash_regular_at(parent_fd.raw(), &leaf_c)?;
+        if pre_sha256 != post_sha256 {
+            return Err(format!(
+                "in_kernel_chmod content digest changed for '{}' (unexpected)",
+                normalized
+            ));
+        }
+        let _ = pre_mode;
+        Ok(FsOpReceipt {
+            op: "chmod".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: Some(pre_sha256),
+            post_sha256: Some(post_sha256),
+            src_sha256: None,
+            existed_before: true,
+            exists_after: true,
+            mode: Some(post_mode),
+        })
+    }
+
+    /// Hard-link `src_rel` → `dst_rel` via `linkat` after O_NOFOLLOW parent walks.
+    pub fn in_kernel_ln(
+        workspace: &Path,
+        src_rel: &Path,
+        dst_rel: &Path,
+    ) -> Result<FsOpReceipt, String> {
+        let (src_parent, src_leaf, src_norm) =
+            open_parent_dir_no_escape(workspace, src_rel).map_err(|(_, e)| e)?;
+        let src_st = fstatat_nofollow(src_parent.raw(), &src_leaf)
+            .map_err(|e| format!("in_kernel_ln fstatat source '{}': {}", src_norm, e))?;
+        let Some(src_st) = src_st else {
+            return Err(format!("in_kernel_ln source not found '{}'", src_norm));
+        };
+        if is_symlink(&src_st) {
+            return Err(format!("refusing in_kernel_ln of symlink source '{}'", src_norm));
+        }
+        if !is_regular(&src_st) && !is_dir(&src_st) {
+            return Err(format!(
+                "refusing in_kernel_ln of non-file/dir source '{}'",
+                src_norm
+            ));
+        }
+        let src_sha256 = if is_regular(&src_st) {
+            Some(hash_regular_at(src_parent.raw(), &src_leaf)?.0)
+        } else {
+            None
+        };
+        let (dst_parent, dst_leaf, dst_norm) =
+            open_parent_dir_no_escape(workspace, dst_rel).map_err(|(_, e)| e)?;
+        if fstatat_nofollow(dst_parent.raw(), &dst_leaf)
+            .map_err(|e| format!("in_kernel_ln fstatat dest '{}': {}", dst_norm, e))?
+            .is_some()
+        {
+            return Err(format!("in_kernel_ln destination already exists '{}'", dst_norm));
+        }
+        // P0-3/1017: recheck source identity + dest absence immediately before linkat.
+        let src_commit = fstatat_nofollow(src_parent.raw(), &src_leaf)
+            .map_err(|e| format!("in_kernel_ln fstatat source '{}': {}", src_norm, e))?
+            .ok_or_else(|| format!("in_kernel_ln source disappeared before linkat '{}'", src_norm))?;
+        if is_symlink(&src_commit)
+            || src_commit.st_dev != src_st.st_dev
+            || src_commit.st_ino != src_st.st_ino
+        {
+            return Err(format!(
+                "in_kernel_ln source identity changed before linkat '{}'",
+                src_norm
+            ));
+        }
+        if fstatat_nofollow(dst_parent.raw(), &dst_leaf)
+            .map_err(|e| format!("in_kernel_ln fstatat dest '{}': {}", dst_norm, e))?
+            .is_some()
+        {
+            return Err(format!(
+                "in_kernel_ln destination appeared before linkat '{}'",
+                dst_norm
+            ));
+        }
+        let rc = unsafe {
+            libc::linkat(
+                src_parent.raw(),
+                src_leaf.as_ptr(),
+                dst_parent.raw(),
+                dst_leaf.as_ptr(),
+                0,
+            )
+        };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "in_kernel_ln linkat '{}' -> '{}' failed: {}",
+                src_norm, dst_norm, err
+            ));
+        }
+        let post = fstatat_nofollow(dst_parent.raw(), &dst_leaf)
+            .map_err(|e| format!("in_kernel_ln post fstatat '{}': {}", dst_norm, e))?;
+        let mode = post.map(|st| (st.st_mode as u32) & 0o7777);
+        Ok(FsOpReceipt {
+            op: "ln".to_string(),
+            path: dst_norm,
+            src_path: Some(src_norm),
+            pre_sha256: None,
+            post_sha256: src_sha256.clone(),
+            src_sha256,
+            existed_before: false,
+            exists_after: true,
+            mode,
+        })
+    }
+
+    /// Create a symlink at `link_rel` whose textual target is `target_text`
+    /// (never resolved) via `symlinkat` after an O_NOFOLLOW parent walk.
+    pub fn in_kernel_symlink(
+        workspace: &Path,
+        target_text: &str,
+        link_rel: &Path,
+    ) -> Result<FsOpReceipt, String> {
+        if target_text.is_empty() || target_text.bytes().any(|b| b == 0) {
+            return Err("in_kernel_symlink target must be non-empty and NUL-free".into());
+        }
+        let target_c = str_to_cstring(target_text)?;
+        let (link_parent, link_leaf, link_norm) =
+            open_parent_dir_no_escape(workspace, link_rel).map_err(|(_, e)| e)?;
+        if fstatat_nofollow(link_parent.raw(), &link_leaf)
+            .map_err(|e| format!("in_kernel_symlink fstatat '{}': {}", link_norm, e))?
+            .is_some()
+        {
+            return Err(format!(
+                "in_kernel_symlink destination already exists '{}'",
+                link_norm
+            ));
+        }
+        // P0-3/1017: refuse destination appear race immediately before symlinkat.
+        if fstatat_nofollow(link_parent.raw(), &link_leaf)
+            .map_err(|e| format!("in_kernel_symlink fstatat '{}': {}", link_norm, e))?
+            .is_some()
+        {
+            return Err(format!(
+                "in_kernel_symlink destination appeared before symlinkat '{}'",
+                link_norm
+            ));
+        }
+        let rc = unsafe {
+            libc::symlinkat(target_c.as_ptr(), link_parent.raw(), link_leaf.as_ptr())
+        };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "in_kernel_symlink symlinkat '{}' -> '{}' failed: {}",
+                target_text, link_norm, err
+            ));
+        }
+        let digest = crate::canon::sha256_bytes(target_text.as_bytes());
+        Ok(FsOpReceipt {
+            op: "ln_s".to_string(),
+            path: link_norm,
+            src_path: Some(target_text.to_string()),
+            pre_sha256: None,
+            post_sha256: Some(digest),
+            src_sha256: None,
+            existed_before: false,
+            exists_after: true,
+            mode: Some(0o777),
         })
     }
 
@@ -1377,6 +1884,7 @@ mod fallback_ops {
         let (components, leaf, normalized) = split_safe_rel_path(rel_path)?;
         if parents {
             let mut built = PathBuf::new();
+            let mut created: Vec<String> = Vec::new();
             for part in components.iter().chain(std::iter::once(&leaf)) {
                 built.push(part);
                 let abs = workspace.join(&built);
@@ -1402,6 +1910,7 @@ mod fallback_ops {
                                 err
                             )
                         })?;
+                        created.push(built.to_string_lossy().into_owned());
                     }
                     Err(e) => {
                         return Err(format!(
@@ -1415,11 +1924,15 @@ mod fallback_ops {
             return Ok(FsOpReceipt {
                 op: "mkdir".to_string(),
                 path: normalized,
-                src_path: None,
+                src_path: if created.is_empty() {
+                    None
+                } else {
+                    Some(created.join("\n"))
+                },
                 pre_sha256: None,
                 post_sha256: None,
                 src_sha256: None,
-                existed_before: false,
+                existed_before: created.is_empty(),
                 exists_after: true,
                 mode: Some(0o755),
             });
@@ -1435,10 +1948,11 @@ mod fallback_ops {
         }
         fs::create_dir(&target)
             .map_err(|e| format!("in_kernel_mkdir create_dir failed for '{}': {}", normalized, e))?;
+        // P0-2/1031: single mkdir created-delta (same receipt channel as **1018**).
         Ok(FsOpReceipt {
             op: "mkdir".to_string(),
-            path: normalized,
-            src_path: None,
+            path: normalized.clone(),
+            src_path: Some(normalized),
             pre_sha256: None,
             post_sha256: None,
             src_sha256: None,
@@ -1481,6 +1995,229 @@ mod fallback_ops {
             post_sha256: Some(post_sha256),
             src_sha256: None,
             existed_before: true,
+            exists_after: true,
+            mode: None,
+        })
+    }
+
+    pub fn in_kernel_tee(
+        workspace: &Path,
+        rel_path: &Path,
+        bytes: &[u8],
+        append: bool,
+    ) -> Result<FsOpReceipt, String> {
+        let (parent, leaf, normalized) =
+            resolve_parent_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let target = parent.join(&leaf);
+        let (existed_before, pre_sha256) = match fs::symlink_metadata(&target) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return Err(format!(
+                        "refusing in_kernel_tee on symlink/non-regular '{}'",
+                        normalized
+                    ));
+                }
+                (true, Some(hash_regular_file_nofollow(&target)?))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (false, None),
+            Err(e) => {
+                return Err(format!(
+                    "symlink_metadata failed for '{}': {}",
+                    normalized, e
+                ))
+            }
+        };
+
+        let mut opts = fs::OpenOptions::new();
+        opts.create(true).write(true);
+        if append {
+            opts.append(true);
+        } else {
+            opts.truncate(true);
+        }
+        let mut file = opts.open(&target).map_err(|e| {
+            format!(
+                "in_kernel_tee open failed for '{}': {}",
+                normalized, e
+            )
+        })?;
+        file.write_all(bytes).map_err(|e| {
+            format!(
+                "in_kernel_tee write failed for '{}': {}",
+                normalized, e
+            )
+        })?;
+        drop(file);
+
+        let post_sha256 = hash_regular_file_nofollow(&target)?;
+        Ok(FsOpReceipt {
+            op: if append {
+                "tee_append".to_string()
+            } else {
+                "tee".to_string()
+            },
+            path: normalized,
+            src_path: None,
+            pre_sha256,
+            post_sha256: Some(post_sha256),
+            src_sha256: None,
+            existed_before,
+            exists_after: true,
+            mode: None,
+        })
+    }
+
+    pub fn in_kernel_cp(
+        workspace: &Path,
+        src_rel: &Path,
+        dst_rel: &Path,
+    ) -> Result<FsOpReceipt, String> {
+        let mut receipt = in_kernel_install(workspace, src_rel, dst_rel, None)?;
+        receipt.op = "cp".to_string();
+        Ok(receipt)
+    }
+
+    pub fn in_kernel_chmod(
+        workspace: &Path,
+        rel_path: &Path,
+        mode: u32,
+    ) -> Result<FsOpReceipt, String> {
+        let target_mode = mode & 0o777;
+        let (parent, leaf, normalized) =
+            resolve_parent_no_escape(workspace, rel_path).map_err(|(_, e)| e)?;
+        let target = parent.join(&leaf);
+        let meta = fs::symlink_metadata(&target)
+            .map_err(|e| format!("in_kernel_chmod target missing '{}': {}", normalized, e))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!(
+                "refusing in_kernel_chmod on symlink/non-regular '{}'",
+                normalized
+            ));
+        }
+        let pre_sha256 = hash_regular_file_nofollow(&target)?;
+        let mut perms = meta.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(target_mode);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = target_mode;
+            let _ = &mut perms;
+        }
+        fs::set_permissions(&target, perms).map_err(|e| {
+            format!(
+                "in_kernel_chmod set_permissions failed for '{}': {}",
+                normalized, e
+            )
+        })?;
+        let post_sha256 = hash_regular_file_nofollow(&target)?;
+        Ok(FsOpReceipt {
+            op: "chmod".to_string(),
+            path: normalized,
+            src_path: None,
+            pre_sha256: Some(pre_sha256),
+            post_sha256: Some(post_sha256),
+            src_sha256: None,
+            existed_before: true,
+            exists_after: true,
+            mode: Some(target_mode),
+        })
+    }
+
+    pub fn in_kernel_ln(
+        workspace: &Path,
+        src_rel: &Path,
+        dst_rel: &Path,
+    ) -> Result<FsOpReceipt, String> {
+        let (src_parent, src_leaf, src_norm) =
+            resolve_parent_no_escape(workspace, src_rel).map_err(|(_, e)| e)?;
+        let src_path = src_parent.join(&src_leaf);
+        let src_meta = fs::symlink_metadata(&src_path)
+            .map_err(|e| format!("in_kernel_ln source not found '{}': {}", src_norm, e))?;
+        if src_meta.file_type().is_symlink() {
+            return Err(format!("refusing in_kernel_ln of symlink source '{}'", src_norm));
+        }
+        let src_sha256 = if src_meta.is_file() {
+            Some(hash_regular_file_nofollow(&src_path)?)
+        } else {
+            None
+        };
+        let (dst_parent, dst_leaf, dst_norm) =
+            resolve_parent_no_escape(workspace, dst_rel).map_err(|(_, e)| e)?;
+        let dst_path = dst_parent.join(&dst_leaf);
+        if fs::symlink_metadata(&dst_path).is_ok() {
+            return Err(format!("in_kernel_ln destination already exists '{}'", dst_norm));
+        }
+        fs::hard_link(&src_path, &dst_path).map_err(|e| {
+            format!(
+                "in_kernel_ln hard_link '{}' -> '{}' failed: {}",
+                src_norm, dst_norm, e
+            )
+        })?;
+        Ok(FsOpReceipt {
+            op: "ln".to_string(),
+            path: dst_norm,
+            src_path: Some(src_norm),
+            pre_sha256: None,
+            post_sha256: src_sha256.clone(),
+            src_sha256,
+            existed_before: false,
+            exists_after: true,
+            mode: None,
+        })
+    }
+
+    pub fn in_kernel_symlink(
+        workspace: &Path,
+        target_text: &str,
+        link_rel: &Path,
+    ) -> Result<FsOpReceipt, String> {
+        if target_text.is_empty() || target_text.bytes().any(|b| b == 0) {
+            return Err("in_kernel_symlink target must be non-empty and NUL-free".into());
+        }
+        let (link_parent, link_leaf, link_norm) =
+            resolve_parent_no_escape(workspace, link_rel).map_err(|(_, e)| e)?;
+        let link_path = link_parent.join(&link_leaf);
+        if fs::symlink_metadata(&link_path).is_ok() {
+            return Err(format!(
+                "in_kernel_symlink destination already exists '{}'",
+                link_norm
+            ));
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(target_text, &link_path).map_err(|e| {
+                format!(
+                    "in_kernel_symlink '{}' -> '{}' failed: {}",
+                    target_text, link_norm, e
+                )
+            })?;
+        }
+        #[cfg(windows)]
+        {
+            std::os::windows::fs::symlink_file(target_text, &link_path).map_err(|e| {
+                format!(
+                    "in_kernel_symlink '{}' -> '{}' failed: {}",
+                    target_text, link_norm, e
+                )
+            })?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target_text, &link_path);
+            return Err("in_kernel_symlink unsupported on this platform".into());
+        }
+        let digest = crate::canon::sha256_bytes(target_text.as_bytes());
+        Ok(FsOpReceipt {
+            op: "ln_s".to_string(),
+            path: link_norm,
+            src_path: Some(target_text.to_string()),
+            pre_sha256: None,
+            post_sha256: Some(digest),
+            src_sha256: None,
+            existed_before: false,
             exists_after: true,
             mode: None,
         })
@@ -1582,6 +2319,82 @@ pub fn in_kernel_truncate(
     #[cfg(not(unix))]
     {
         fallback_ops::in_kernel_truncate(workspace, rel_path, size)
+    }
+}
+
+pub fn in_kernel_tee(
+    workspace: &Path,
+    rel_path: &Path,
+    bytes: &[u8],
+    append: bool,
+) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_tee(workspace, rel_path, bytes, append)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_tee(workspace, rel_path, bytes, append)
+    }
+}
+
+pub fn in_kernel_cp(
+    workspace: &Path,
+    src_rel: &Path,
+    dst_rel: &Path,
+) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_cp(workspace, src_rel, dst_rel)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_cp(workspace, src_rel, dst_rel)
+    }
+}
+
+pub fn in_kernel_chmod(
+    workspace: &Path,
+    rel_path: &Path,
+    mode: u32,
+) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_chmod(workspace, rel_path, mode)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_chmod(workspace, rel_path, mode)
+    }
+}
+
+pub fn in_kernel_ln(
+    workspace: &Path,
+    src_rel: &Path,
+    dst_rel: &Path,
+) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_ln(workspace, src_rel, dst_rel)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_ln(workspace, src_rel, dst_rel)
+    }
+}
+
+pub fn in_kernel_symlink(
+    workspace: &Path,
+    target_text: &str,
+    link_rel: &Path,
+) -> Result<FsOpReceipt, String> {
+    #[cfg(unix)]
+    {
+        unix_ops::in_kernel_symlink(workspace, target_text, link_rel)
+    }
+    #[cfg(not(unix))]
+    {
+        fallback_ops::in_kernel_symlink(workspace, target_text, link_rel)
     }
 }
 
@@ -2108,6 +2921,47 @@ mod tests {
     }
 
     #[test]
+    fn test_in_kernel_tee_create_truncate_append_and_nofollow() {
+        let tw = TempWorkspace::new("tee");
+        let path = tw.workspace.join("out.txt");
+
+        let r1 = in_kernel_tee(&tw.workspace, Path::new("out.txt"), b"hello", false)
+            .expect("tee create");
+        assert_eq!(r1.op, "tee");
+        assert!(!r1.existed_before);
+        assert_eq!(fs::read(&path).expect("read"), b"hello");
+
+        let r2 = in_kernel_tee(&tw.workspace, Path::new("out.txt"), b"X", false)
+            .expect("tee truncate");
+        assert!(r2.existed_before);
+        assert_eq!(fs::read(&path).expect("read trunc"), b"X");
+
+        let r3 = in_kernel_tee(&tw.workspace, Path::new("out.txt"), b"YZ", true)
+            .expect("tee -a");
+        assert_eq!(r3.op, "tee_append");
+        assert_eq!(fs::read(&path).expect("read append"), b"XYZ");
+
+        let r4 = in_kernel_tee(&tw.workspace, Path::new("empty.txt"), b"", false)
+            .expect("tee empty stdin");
+        assert_eq!(r4.op, "tee");
+        assert_eq!(fs::read(tw.workspace.join("empty.txt")).expect("empty"), b"");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside = tw.outside.join("secret.txt");
+            fs::write(&outside, b"nope").expect("outside");
+            symlink(&outside, tw.workspace.join("leaf_link.txt")).expect("symlink");
+            let err = in_kernel_tee(&tw.workspace, Path::new("leaf_link.txt"), b"x", false)
+                .expect_err("refuse symlink leaf");
+            assert!(
+                err.contains("symlink") || err.contains("ELOOP"),
+                "unexpected err: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn test_in_kernel_rm_regular_force_and_symlink_safety() {
         let tw = TempWorkspace::new("rm");
         let f = tw.workspace.join("victim.txt");
@@ -2205,6 +3059,82 @@ mod tests {
     }
 
     #[test]
+    fn test_in_kernel_mkdir_p_reports_created_delta_in_src_path() {
+        let tw = TempWorkspace::new("mkdirp-delta");
+        fs::create_dir_all(tw.workspace.join("already")).expect("mkdir already");
+        let r = in_kernel_mkdir(&tw.workspace, Path::new("already/new/leaf"), true).expect("mkdir -p");
+        assert_eq!(r.op, "mkdir");
+        assert!(!r.existed_before);
+        let created = r.src_path.expect("created-delta");
+        let parts: Vec<&str> = created.split('\n').collect();
+        assert!(parts.iter().any(|p| p.ends_with("new") || p.ends_with("new/leaf") || *p == "already/new" || *p == "already/new/leaf"), "{created}");
+        assert!(tw.workspace.join("already/new/leaf").is_dir());
+        // Second call creates nothing new.
+        let r2 = in_kernel_mkdir(&tw.workspace, Path::new("already/new/leaf"), true).expect("mkdir -p idempotent");
+        assert!(r2.existed_before);
+        assert!(r2.src_path.is_none());
+    }
+
+    #[test]
+    fn test_in_kernel_mkdir_single_reports_created_delta_in_src_path() {
+        let tw = TempWorkspace::new("mkdir-single-delta");
+        let r = in_kernel_mkdir(&tw.workspace, Path::new("only"), false).expect("mkdir");
+        assert_eq!(r.op, "mkdir");
+        assert!(!r.existed_before);
+        assert_eq!(r.src_path.as_deref(), Some("only"));
+        assert!(tw.workspace.join("only").is_dir());
+    }
+
+    fn test_in_kernel_cp_and_chmod_nofollow() {
+        let tw = TempWorkspace::new("cp-chmod");
+        fs::write(tw.workspace.join("src.txt"), b"copy-me").expect("write src");
+        let cp = in_kernel_cp(
+            &tw.workspace,
+            Path::new("src.txt"),
+            Path::new("dst.txt"),
+        )
+        .expect("cp");
+        assert_eq!(cp.op, "cp");
+        assert!(!cp.existed_before);
+        assert_eq!(
+            fs::read(tw.workspace.join("dst.txt")).expect("read dst"),
+            b"copy-me"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            let chmod = in_kernel_chmod(&tw.workspace, Path::new("dst.txt"), 0o600).expect("chmod");
+            assert_eq!(chmod.op, "chmod");
+            assert_eq!(chmod.mode, Some(0o600));
+            let mode = fs::metadata(tw.workspace.join("dst.txt"))
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            let outside = tw.outside.join("secret");
+            fs::write(&outside, b"secret").expect("outside");
+            let link = tw.workspace.join("link.txt");
+            symlink(&outside, &link).expect("symlink");
+            assert!(
+                in_kernel_chmod(&tw.workspace, Path::new("link.txt"), 0o644).is_err(),
+                "chmod must refuse symlink leaf"
+            );
+            assert!(
+                in_kernel_cp(
+                    &tw.workspace,
+                    Path::new("src.txt"),
+                    Path::new("link.txt")
+                )
+                .is_err(),
+                "cp must refuse symlink destination"
+            );
+        }
+    }
+
+    #[test]
     fn test_in_kernel_install_mode_atomic_and_nofollow() {
         let tw = TempWorkspace::new("install");
         fs::create_dir_all(tw.workspace.join("bin")).expect("mkdir bin");
@@ -2269,6 +3199,61 @@ mod tests {
                 .mode()
                 & 0o7777;
             assert_eq!(perms_suid, 0o755, "setuid/setgid bits must be stripped");
+        }
+    }
+
+    #[test]
+    fn test_in_kernel_ln_and_symlink_nofollow() {
+        let tw = TempWorkspace::new("ln");
+        fs::write(tw.workspace.join("src.txt"), b"linked-bytes").unwrap();
+        let hard = in_kernel_ln(
+            &tw.workspace,
+            Path::new("src.txt"),
+            Path::new("hard.txt"),
+        )
+        .expect("hard link");
+        assert_eq!(hard.op, "ln");
+        assert!(hard.exists_after);
+        assert_eq!(
+            fs::read(tw.workspace.join("hard.txt")).unwrap(),
+            b"linked-bytes"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let a = fs::metadata(tw.workspace.join("src.txt")).unwrap().ino();
+            let b = fs::metadata(tw.workspace.join("hard.txt")).unwrap().ino();
+            assert_eq!(a, b, "hard link must share inode");
+        }
+
+        let soft = in_kernel_symlink(&tw.workspace, "src.txt", Path::new("soft.txt"))
+            .expect("symlink");
+        assert_eq!(soft.op, "ln_s");
+        assert_eq!(
+            fs::read_link(tw.workspace.join("soft.txt"))
+                .unwrap()
+                .to_string_lossy(),
+            "src.txt"
+        );
+
+        // Refuse hard-link onto an existing path / through a parent symlink.
+        assert!(in_kernel_ln(
+            &tw.workspace,
+            Path::new("src.txt"),
+            Path::new("hard.txt")
+        )
+        .is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::create_dir_all(tw.outside.join("esc")).unwrap();
+            symlink(tw.outside.join("esc"), tw.workspace.join("escape_dir")).unwrap();
+            assert!(in_kernel_symlink(
+                &tw.workspace,
+                "pwn",
+                Path::new("escape_dir/link")
+            )
+            .is_err());
         }
     }
 

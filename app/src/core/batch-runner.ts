@@ -20,6 +20,8 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex, type TerminalState, type Usage } from "../contracts";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { HARNESS_PRICE_TABLE_REVISION, usageCostEventFields } from "./usage-cost";
 
 export type BatchJobStatus = "pending" | "running" | "done" | "failed";
@@ -249,6 +251,12 @@ export async function upsertBatchJobRow(
   patch: Partial<BatchJobRow>,
   workspace: string = path.dirname(path.resolve(file)),
 ): Promise<void> {
+  // Ruling 1184: under EffectHost-on refuse ambient Bun batch job mutate (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] upsertBatchJobRow refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const refused = await admitBatchJobWrite(file, workspace);
   if (refused !== undefined) throw new Error(refused);
   const load = loadBatchJob(file);
@@ -261,11 +269,14 @@ export async function upsertBatchJobRow(
   });
   if (!found) throw new Error(`batch job: unknown id ${id}`);
   const text = `${next.map((row) => JSON.stringify(row)).join("\n")}\n`;
-  const dir = path.dirname(file);
-  const tmpDir = mkdtempSync(path.join(dir, ".batch-"));
-  const tmp = path.join(tmpDir, "job.jsonl");
-  writeFileSync(tmp, text, "utf8");
-  renameSync(tmp, file);
+  // P0-3/1044: Bun R170 fence when batch job JSONL is under workspace state (EffectHost off only).
+  withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+    const dir = path.dirname(file);
+    const tmpDir = mkdtempSync(path.join(dir, ".batch-"));
+    const tmp = path.join(tmpDir, "job.jsonl");
+    writeFileSync(tmp, text, "utf8");
+    renameSync(tmp, file);
+  });
 }
 
 export interface BatchStatusHistogram {
@@ -303,8 +314,16 @@ export function formatBatchProgress(rows: readonly BatchJobRow[], startedAtMs: n
 
 /** Append new rows (does not dedupe by id — caller's responsibility). */
 export function appendBatchJobRows(file: string, rows: BatchJobRow[]): void {
+  // Ruling 1184: under EffectHost-on refuse ambient Bun batch job append.
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] appendBatchJobRows refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const chunk = rows.map((row) => JSON.stringify({ ...row, status: "pending" as const })).join("\n");
-  appendFileSync(file, `${chunk}\n`, "utf8");
+  withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+    appendFileSync(file, `${chunk}\n`, "utf8");
+  });
 }
 
 /** Read helper for tests (async wrapper). */
@@ -393,17 +412,25 @@ export function defaultBatchRunnerConfigPath(jobFile: string): string {
 }
 
 export function writeBatchRunnerConfig(file: string, config: BatchRunnerConfigV1): void {
+  // Ruling 1196: under EffectHost-on refuse ambient Bun runner-config write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeBatchRunnerConfig refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const expected = batchSelectionHash(selectionFromRunnerConfig(config));
   if (config.version !== 1) throw new Error("batch runner-config: version must be 1");
   if (config.selectionHash !== expected) {
     throw new Error("batch runner-config: selectionHash does not match selection fields");
   }
   const text = `${JSON.stringify(config, null, 2)}\n`;
-  const dir = path.dirname(file);
-  const tmpDir = mkdtempSync(path.join(dir, ".batch-cfg-"));
-  const tmp = path.join(tmpDir, "runner-config.json");
-  writeFileSync(tmp, text, "utf8");
-  renameSync(tmp, file);
+  withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+    const dir = path.dirname(file);
+    const tmpDir = mkdtempSync(path.join(dir, ".batch-cfg-"));
+    const tmp = path.join(tmpDir, "runner-config.json");
+    writeFileSync(tmp, text, "utf8");
+    renameSync(tmp, file);
+  });
 }
 
 export function loadBatchRunnerConfig(file: string): BatchRunnerConfigV1 {

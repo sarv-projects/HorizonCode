@@ -8,6 +8,8 @@
 
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import * as path from "node:path";
 import { sha256Hex } from "../canon";
 import { handoffDbPath } from "./handoff";
@@ -166,8 +168,17 @@ export function runDreamConsolidation(
   const snippets = collectDreamConsolidationSnippets(workspace);
   const built = buildDreamConsolidationAppend(workspace, existing, snippets);
   if (!dryRun && !built.noop) {
-    mkdirSync(path.dirname(dreamPath), { recursive: true });
-    writeFileSync(dreamPath, built.content, { mode: 0o600 });
+    // Ruling 1162: under EffectHost-on refuse ambient Bun library write (use `grow --dream` OwnerLog **1159**).
+    if (effectHostKernelMode(env) !== "off") {
+      throw new Error(
+        "[effect-host-kernel] runDreamConsolidation refused: ambient Bun write blocked under EffectHost; use grow --dream",
+      );
+    }
+    // P0-3/1039: Bun R170 fence around dream consolidation persist (EffectHost off only).
+    withEffectR170BunMutationFenceSync(workspace, () => {
+      mkdirSync(path.dirname(dreamPath), { recursive: true });
+      writeFileSync(dreamPath, built.content, { mode: 0o600 });
+    });
   }
   return { dreamPath, dryRun, ...built };
 }

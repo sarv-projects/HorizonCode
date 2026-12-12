@@ -9,6 +9,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex } from "./canon";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { appendJsonlSync } from "./jsonl-append";
 import { writeJsonlHeadSync } from "./jsonl-chain-head";
 import { anchorKeyFromEnv } from "./kernel";
@@ -111,6 +112,8 @@ export interface AppendCompactionRecordInput {
 
 /** Append one CompactionRecordV1 and refresh `.head` (non-fatal on failure). */
 export function appendCompactionRecord(workspace: string, input: AppendCompactionRecordInput): CompactionRecordV1 | undefined {
+  // Ruling 1200: under EffectHost-on skip ambient Bun compaction ledger append (best-effort; OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") return undefined;
   try {
     const file = compactionsLedgerPath(workspace);
     mkdirSync(path.dirname(file), { recursive: true });

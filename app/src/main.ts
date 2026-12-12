@@ -26,11 +26,13 @@ import {
 applyLoopbackNoProxy();
 
 import type { ProviderFailureCode, RunBudget, Runtime, RuntimeOptions } from "./contracts";
+import { newId } from "./contracts";
 import * as core from "./core";
 import type { PermissionMode } from "./core/permission-mode";
 import { describeMode, parsePermissionMode, permissionModeError } from "./core/permission-mode";
 import { liveStdin } from "./core/stdin-live";
 import { guardEffectivelyAllows } from "./core/guard-g1-wire";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "./core/effect-r170-bun-mutation-fence";
 import { createRuntime } from "./core/index";
 import { needsOnboarding, onboardingNoticeLines } from "./tui/interactive";
 import { hasSeenOnboarding, markOnboardingSeen } from "./core/onboarding-state";
@@ -105,6 +107,11 @@ import {
 } from "./core/effect-cli";
 import { loadTaskBoard } from "./core/task-board";
 import { stateRoot } from "./core/paths";
+import {
+  effectHostKernelMode,
+  tryKernelWriteRoute,
+} from "./core/effect-kernel-mutation-route";
+import { effectHostUiCliMutationRefusal } from "./core/effect-host-posture";
 
 function loadPackageVersion(): string {
   try {
@@ -1968,7 +1975,45 @@ async function runShareCommand(args: string[]): Promise<number> {
     const preview = (await import("./core/session-replay")).exportSessionReplayHtml({ workspace, sessionId });
     const targetFile = outPath ?? path.join(stateRoot(workspace), "exports", `replay-${preview.sessionId}.html`);
     fs.mkdirSync(path.dirname(targetFile), { recursive: true });
-    fs.writeFileSync(targetFile, preview.html, "utf8");
+    // Ruling 1160: under EffectHost-on prefer OwnerLog fs.write (parity with grow CLI **1157**+);
+    // never fall through to ambient Bun writeFileSync when EffectHost is on.
+    if (effectHostKernelMode(process.env) !== "off") {
+      const rel = path.relative(workspace, targetFile);
+      if (rel.startsWith("..") || path.isAbsolute(rel)) {
+        process.stderr.write(
+          "hzcode share: refused — --out outside workspace cannot ambient Bun-write under EffectHost\n",
+        );
+        return 1;
+      }
+      const writeArgs: Record<string, unknown> = { path: rel, content: preview.html };
+      const kernel = new KernelClient({ workspace });
+      try {
+        await kernel.start();
+        const routed = await tryKernelWriteRoute(
+          kernel,
+          workspace,
+          `share:${preview.sessionId}`,
+          newId(),
+          writeArgs,
+        );
+        if (routed?.result.ok !== true) {
+          const reason =
+            effectHostUiCliMutationRefusal("write", writeArgs) ??
+            routed?.result.error ??
+            routed?.result.output ??
+            "[effect-host-kernel] hzcode share refused: kernel write route unavailable; ambient Bun blocked under EffectHost";
+          process.stderr.write(`hzcode share: ${reason}\n`);
+          return 1;
+        }
+      } finally {
+        await kernel.close().catch(() => undefined);
+      }
+    } else {
+      // P0-3/1049: Bun R170 fence when share replay HTML lands under workspace state (EffectHost off only).
+      withEffectR170BunMutationFenceSyncForStateFile(targetFile, () => {
+        fs.writeFileSync(targetFile, preview.html, "utf8");
+      });
+    }
     process.stdout.write(
       `exported session replay (${preview.turnCount} turns, ${preview.receiptCount} receipts) → ${targetFile}\n`,
     );

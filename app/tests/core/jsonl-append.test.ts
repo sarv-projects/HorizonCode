@@ -3,7 +3,12 @@ import * as fs from "node:fs";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
-import { appendJsonl, appendJsonlSync, jsonlFsyncEnabled } from "../../src/core/jsonl-append";
+import {
+  appendJsonl,
+  appendJsonlSync,
+  jsonlAppendIsOwnerLog,
+  jsonlFsyncEnabled,
+} from "../../src/core/jsonl-append";
 
 describe("jsonl-append", () => {
   test("jsonlFsyncEnabled defaults on; 0/false/off disable", () => {
@@ -12,6 +17,10 @@ describe("jsonl-append", () => {
     expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "false" })).toBe(false);
     expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "off" })).toBe(false);
     expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "1" })).toBe(true);
+  });
+
+  test("spine Bun JSONL append is not OwnerLog (ruling 1253)", () => {
+    expect(jsonlAppendIsOwnerLog()).toBe(false);
   });
 
   test("appendJsonlSync writes a durable line", () => {

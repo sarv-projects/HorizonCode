@@ -15,12 +15,13 @@
 //! unrestricted workspace writes, edits, and
 //! ambient shell (not netns/Landlock-enforced).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -110,6 +111,18 @@ fn shell_exec_timeout() -> Duration {
     Duration::from_millis(ms)
 }
 
+/// Per-call OwnerLog deadline from `dispatch.spec.timeoutMs` (ruling 997).
+/// Falls back to `HZ_SHELL_EXEC_TIMEOUT_MS` / default when unset.
+fn shell_exec_timeout_for_call(params: &Value) -> Duration {
+    if let Ok(spec) = dispatch_spec(params) {
+        if let Some(ms) = spec.get("timeoutMs").and_then(Value::as_u64) {
+            let clamped = ms.clamp(1_000, 600_000);
+            return Duration::from_millis(clamped);
+        }
+    }
+    shell_exec_timeout()
+}
+
 /// PATH for hermetic shell.exec: keep a scrubbed env (`env_clear`) but include
 /// common toolchain prefixes so `bun`/`cargo`/`node`/`uv` remain reachable
 /// without inheriting the full parent environment (ruling 660).
@@ -165,6 +178,34 @@ fn shell_exec_path() -> String {
         });
     let parent = std::env::var_os("PATH");
     merge_shell_exec_path(home.as_deref(), parent.as_deref())
+}
+
+/// Resolve `name` on the merged shell PATH (**1118** `script` probe). Refuse
+/// path separators so this stays a basename lookup only.
+fn which_in_path(name: &str) -> Option<PathBuf> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.contains('/') || trimmed.contains('\\') {
+        return None;
+    }
+    let path = shell_exec_path();
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    for dir in path.split(sep) {
+        if dir.is_empty() {
+            continue;
+        }
+        let candidate = Path::new(dir).join(trimmed);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            let with_exe = Path::new(dir).join(format!("{trimmed}.exe"));
+            if with_exe.is_file() {
+                return Some(with_exe);
+            }
+        }
+    }
+    None
 }
 
 /// Independent re-read of captured stream bytes through a temp file (D-5/P0-2).
@@ -319,6 +360,7 @@ fn shell_exec_spawn(
     argv: &[String],
     sandbox_root: &Path,
     cwd: &Path,
+    stdin: Option<Vec<u8>>,
 ) -> Result<(SpawnSpec, bool, String, Option<String>), String> {
     let (child_net, wsl_default) = crate::sandbox::resolve_child_net(
         std::env::var("HZ_SANDBOX_CHILD_NET").ok().as_deref(),
@@ -358,7 +400,7 @@ fn shell_exec_spawn(
                 ("HOME".to_string(), cwd.to_string_lossy().into_owned()),
                 ("LANG".to_string(), "C.UTF-8".to_string()),
             ],
-            stdin: None,
+            stdin,
         };
         return Ok((spec, false, wrap_reason(false), None));
     }
@@ -385,7 +427,7 @@ fn shell_exec_spawn(
             ),
             ("HZ_SANDBOX_CHILD_NET".to_string(), child_net.clone()),
         ],
-        stdin: None,
+        stdin,
     };
     Ok((spec, true, wrap_reason(true), Some(exec_display)))
 }
@@ -858,6 +900,16 @@ fn execute_fs_read(
     Ok(out)
 }
 
+fn refuse_symlink_leaf_candidate(candidate: &Path, what: &str) -> Result<(), String> {
+    // P0-3/1033: refuse before lexical_resolve follows a symlink leaf.
+    match std::fs::symlink_metadata(candidate) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute {what} refuses symlink leaf (O_NOFOLLOW)"
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn execute_fs_edit(
     params: &Value,
     ledger: &mut HermeticEffectLedger,
@@ -876,16 +928,24 @@ fn execute_fs_edit(
                 .to_string(),
         );
     }
+    refuse_symlink_leaf_candidate(&candidate, "fs.edit")?;
     let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: effect.execute fs.edit path could not be resolved".to_string()
     })?;
-    if !resolved.is_file() {
-        return Err(
-            "HZ_PRECONDITION_FAILED: effect.execute fs.edit requires an existing file".to_string(),
-        );
-    }
-    let content = fs::read_to_string(&resolved)
-        .map_err(|e| format!("HZ_PRECONDITION_FAILED: effect.execute fs.edit failed: {e}"))?;
+    let resolved =
+        crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
+    // P0-3/1029: pin parent across read→commit (complements atomic-write **1024**).
+    let parent = resolved
+        .parent()
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute fs.edit path has no parent directory"
+                .to_string()
+        })?
+        .to_path_buf();
+    let parent_identity = crate::sandbox_path_verify::dir_identity_nofollow(&parent)?;
+    // P0-3/999: refuse leaf-symlink alias; pin (dev,ino) across read→commit.
+    let (content, identity) =
+        crate::sandbox_path_verify::read_utf8_file_nofollow_in_sandbox(root, &resolved)?;
     let edit_span = crate::effect_host_edit_repair::resolve_kernel_fs_edit_old_string(
         &content, &old,
     )
@@ -908,10 +968,15 @@ fn execute_fs_edit(
     );
     let resolved =
         crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
-    crate::sandbox_atomic_write::write_bytes_atomic_in_sandbox(
+    crate::sandbox_path_verify::assert_path_identity_unchanged(&resolved, identity)?;
+    crate::sandbox_path_verify::assert_dir_identity_unchanged(&parent, parent_identity)?;
+    // P0-3/1065: pass read-time leaf/parent pins into the atomic writer.
+    crate::sandbox_atomic_write::write_bytes_atomic_in_sandbox_with_pins(
         root,
         &resolved,
         updated.as_bytes(),
+        Some(identity),
+        Some(parent_identity),
     )?;
     finish_fs_postimage_mutation_json(
         ledger,
@@ -2369,16 +2434,18 @@ fn rel_to_workspace(workspace: &Path, cwd: &Path, raw_path: &str) -> Result<Path
     Ok(rel_parent.join(leaf))
 }
 
-/// P0-2: Execute reduced `touch`, `rm`, `mv`, or `install` argv directly in-kernel
-/// via `fs_delta_observe::{in_kernel_touch, in_kernel_rm, in_kernel_mv, in_kernel_install}`
-/// (anchored `O_NOFOLLOW` primitives). Returns `Ok(Some((receipt, reason)))` when handled,
-/// `Ok(None)` when the shape is not one of those four primitives.
+/// P0-2: Execute reduced shell FS argv directly in-kernel via `fs_delta_observe`
+/// O_NOFOLLOW primitives (touch/rm/mv/install/mkdir/rmdir/truncate/ln/cp/chmod).
+/// Returns `Ok(Some((receipt, reason)))` when handled; never returns `Ok(None)`
+/// for a successfully parsed reduced shape (Cp is no longer deferred).
+/// Third tuple field is captured stdout for shapes that echo (tee); empty otherwise.
 pub fn try_execute_in_kernel_fs_op(
     workspace: &Path,
     cwd: &Path,
     argv: &[String],
     parsed: &crate::effect_evidence::ParsedShellFsMutate,
-) -> Result<Option<(crate::fs_delta_observe::FsOpReceipt, &'static str)>, String> {
+    stdin: &[u8],
+) -> Result<Option<(crate::fs_delta_observe::FsOpReceipt, &'static str, Vec<u8>)>, String> {
     use crate::effect_evidence::ShellFsMutateShape;
     use crate::fs_delta_observe::{
         in_kernel_install, in_kernel_mv, in_kernel_rm, in_kernel_touch,
@@ -2386,22 +2453,39 @@ pub fn try_execute_in_kernel_fs_op(
 
     match parsed.shape {
         ShellFsMutateShape::Touch => {
-            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
-            let receipt = in_kernel_touch(workspace, &rel)
-                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            let mut last = None;
+            for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                let rel = rel_to_workspace(workspace, cwd, raw)?;
+                let receipt = in_kernel_touch(workspace, &rel)
+                    .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+                last = Some(receipt);
+            }
+            let receipt = last.ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel touch missing path".to_string()
+            })?;
             Ok(Some((
                 receipt,
                 "kernel touch via fs_delta_observe::in_kernel_touch (O_NOFOLLOW); touch was not spawned",
+                Vec::new(),
             )))
         }
         ShellFsMutateShape::Rm => {
-            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
-            let force = argv.len() == 3 && argv[1] == "-f";
-            let receipt = in_kernel_rm(workspace, &rel, force)
-                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            let force = argv.iter().any(|a| a == "-f" || a == "--force")
+                || (argv.len() >= 3 && argv[1] == "-f");
+            let mut last = None;
+            for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                let rel = rel_to_workspace(workspace, cwd, raw)?;
+                let receipt = in_kernel_rm(workspace, &rel, force)
+                    .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+                last = Some(receipt);
+            }
+            let receipt = last.ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel rm missing path".to_string()
+            })?;
             Ok(Some((
                 receipt,
                 "kernel rm via fs_delta_observe::in_kernel_rm (O_NOFOLLOW); rm was not spawned",
+                Vec::new(),
             )))
         }
         ShellFsMutateShape::Mv => {
@@ -2415,6 +2499,7 @@ pub fn try_execute_in_kernel_fs_op(
             Ok(Some((
                 receipt,
                 "kernel mv via fs_delta_observe::in_kernel_mv (O_NOFOLLOW); mv was not spawned",
+                Vec::new(),
             )))
         }
         ShellFsMutateShape::Install => {
@@ -2433,33 +2518,58 @@ pub fn try_execute_in_kernel_fs_op(
             Ok(Some((
                 receipt,
                 "kernel install via fs_delta_observe::in_kernel_install (O_NOFOLLOW); install was not spawned",
+                Vec::new(),
             )))
         }
         ShellFsMutateShape::Rmdir => {
-            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
-            let receipt = crate::fs_delta_observe::in_kernel_rmdir(workspace, &rel)
-                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            let mut last = None;
+            for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                let rel = rel_to_workspace(workspace, cwd, raw)?;
+                let receipt = crate::fs_delta_observe::in_kernel_rmdir(workspace, &rel)
+                    .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+                last = Some(receipt);
+            }
+            let receipt = last.ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel rmdir missing path".to_string()
+            })?;
             Ok(Some((
                 receipt,
                 "kernel rmdir via fs_delta_observe::in_kernel_rmdir; rmdir was not spawned",
+                Vec::new(),
             )))
         }
         ShellFsMutateShape::Mkdir => {
-            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
-            let receipt = crate::fs_delta_observe::in_kernel_mkdir(workspace, &rel, false)
-                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            let mut last = None;
+            for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                let rel = rel_to_workspace(workspace, cwd, raw)?;
+                let receipt = crate::fs_delta_observe::in_kernel_mkdir(workspace, &rel, false)
+                    .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+                last = Some(receipt);
+            }
+            let receipt = last.ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel mkdir missing path".to_string()
+            })?;
             Ok(Some((
                 receipt,
                 "kernel mkdir via fs_delta_observe::in_kernel_mkdir; mkdir was not spawned",
+                Vec::new(),
             )))
         }
         ShellFsMutateShape::MkdirParents => {
-            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
-            let receipt = crate::fs_delta_observe::in_kernel_mkdir(workspace, &rel, true)
-                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            let mut last = None;
+            for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                let rel = rel_to_workspace(workspace, cwd, raw)?;
+                let receipt = crate::fs_delta_observe::in_kernel_mkdir(workspace, &rel, true)
+                    .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+                last = Some(receipt);
+            }
+            let receipt = last.ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel mkdir -p missing path".to_string()
+            })?;
             Ok(Some((
                 receipt,
                 "kernel mkdir -p via fs_delta_observe::in_kernel_mkdir; mkdir was not spawned",
+                Vec::new(),
             )))
         }
         ShellFsMutateShape::Truncate => {
@@ -2476,9 +2586,108 @@ pub fn try_execute_in_kernel_fs_op(
             Ok(Some((
                 receipt,
                 "kernel truncate via fs_delta_observe::in_kernel_truncate; truncate was not spawned",
+                Vec::new(),
             )))
         }
-        _ => Ok(None),
+        ShellFsMutateShape::Tee | ShellFsMutateShape::TeeAppend => {
+            let append = matches!(parsed.shape, ShellFsMutateShape::TeeAppend);
+            let mut last = None;
+            for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                let rel = rel_to_workspace(workspace, cwd, raw)?;
+                let receipt =
+                    crate::fs_delta_observe::in_kernel_tee(workspace, &rel, stdin, append)
+                        .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+                last = Some(receipt);
+            }
+            let receipt = last.ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel tee missing path".to_string()
+            })?;
+            let reason = if append {
+                "kernel tee -a via fs_delta_observe::in_kernel_tee (O_NOFOLLOW); tee was not spawned"
+            } else {
+                "kernel tee via fs_delta_observe::in_kernel_tee (O_NOFOLLOW); tee was not spawned"
+            };
+            // tee echoes stdin to stdout once; return a copy for streamEvidence.
+            Ok(Some((receipt, reason, stdin.to_vec())))
+        }
+        ShellFsMutateShape::Sponge => {
+            let rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let receipt = crate::fs_delta_observe::in_kernel_tee(workspace, &rel, stdin, false)
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel sponge via fs_delta_observe::in_kernel_tee (O_NOFOLLOW); sponge was not spawned",
+                // moreutils sponge absorbs stdin — no stdout echo.
+                Vec::new(),
+            )))
+        }
+        ShellFsMutateShape::Ln => {
+            let src_raw = parsed.raw_path_from.as_deref().ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel ln missing source path".to_string()
+            })?;
+            let src_rel = rel_to_workspace(workspace, cwd, src_raw)?;
+            let dst_rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let receipt = crate::fs_delta_observe::in_kernel_ln(workspace, &src_rel, &dst_rel)
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel ln via fs_delta_observe::in_kernel_ln (O_NOFOLLOW); ln was not spawned",
+                Vec::new(),
+            )))
+        }
+        ShellFsMutateShape::LnSymbolic => {
+            let target_text = parsed.raw_path_from.as_deref().ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel ln -s missing target text".to_string()
+            })?;
+            // Absolute targets are textual only (may point outside sandbox); the
+            // link path itself must stay inside the workspace.
+            let link_rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let receipt =
+                crate::fs_delta_observe::in_kernel_symlink(workspace, target_text, &link_rel)
+                    .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel ln -s via fs_delta_observe::in_kernel_symlink (O_NOFOLLOW); ln was not spawned",
+                Vec::new(),
+            )))
+        }
+        ShellFsMutateShape::Cp => {
+            let src_raw = parsed.raw_path_from.as_deref().ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel cp missing source path".to_string()
+            })?;
+            let src_rel = rel_to_workspace(workspace, cwd, src_raw)?;
+            let dst_rel = rel_to_workspace(workspace, cwd, &parsed.raw_path)?;
+            let receipt = crate::fs_delta_observe::in_kernel_cp(workspace, &src_rel, &dst_rel)
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+            Ok(Some((
+                receipt,
+                "kernel cp via fs_delta_observe::in_kernel_cp (atomic O_NOFOLLOW); cp was not spawned",
+                Vec::new(),
+            )))
+        }
+        ShellFsMutateShape::Chmod => {
+            let mode = argv
+                .get(1)
+                .and_then(|s| crate::effect_evidence::parse_chmod_octal_mode(s))
+                .ok_or_else(|| {
+                    "HZ_PRECONDITION_FAILED: in-kernel chmod missing octal mode".to_string()
+                })?;
+            let mut last = None;
+            for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                let rel = rel_to_workspace(workspace, cwd, raw)?;
+                let receipt = crate::fs_delta_observe::in_kernel_chmod(workspace, &rel, mode)
+                    .map_err(|e| format!("HZ_PRECONDITION_FAILED: {e}"))?;
+                last = Some(receipt);
+            }
+            let receipt = last.ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: in-kernel chmod missing path".to_string()
+            })?;
+            Ok(Some((
+                receipt,
+                "kernel chmod via fs_delta_observe::in_kernel_chmod (O_NOFOLLOW); chmod was not spawned",
+                Vec::new(),
+            )))
+        }
     }
 }
 
@@ -2548,16 +2757,21 @@ fn execute_shell_exec(
     };
     #[cfg(all(test, unix))]
     apply_reduced_shell_test_swap();
+    // Optional UTF-8 stdin (same cap as hook.exec; **1232** tee echo / spawn feed).
+    let stdin_bytes = hook_stdin_from_spec(params)?;
+    let stdin_slice = stdin_bytes.as_deref().unwrap_or(&[]);
     #[allow(unused_mut)]
     let mut kernel_owned: Option<&'static str> = None;
+    let mut kernel_owned_stdout: Vec<u8> = Vec::new();
     let mut in_kernel_fs_receipt: Option<crate::fs_delta_observe::FsOpReceipt> = None;
     if in_kernel_fs_enabled() {
         if let Some(parsed) = reduced.as_ref() {
-            if let Some((receipt, reason)) =
-                try_execute_in_kernel_fs_op(root, &resolved_cwd, &argv, parsed)?
+            if let Some((receipt, reason, owned_stdout)) =
+                try_execute_in_kernel_fs_op(root, &resolved_cwd, &argv, parsed, stdin_slice)?
             {
                 in_kernel_fs_receipt = Some(receipt);
                 kernel_owned = Some(reason);
+                kernel_owned_stdout = owned_stdout;
             }
         }
     }
@@ -2570,13 +2784,24 @@ fn execute_shell_exec(
                     kernel_owned = Some("kernel cp via openat O_NOFOLLOW; cp was not spawned");
                 }
                 crate::effect_evidence::ShellFsMutateShape::Touch => {
-                    touch_reduced_nofollow(root, &resolved_cwd, parsed)?;
+                    for raw in crate::effect_evidence::parsed_shell_fs_all_raw_paths(parsed) {
+                        let one = crate::effect_evidence::ParsedShellFsMutate {
+                            shape: crate::effect_evidence::ShellFsMutateShape::Touch,
+                            raw_path: raw.to_string(),
+                            raw_path_from: None,
+                            raw_paths_extra: Vec::new(),
+                        };
+                        touch_reduced_nofollow(root, &resolved_cwd, &one)?;
+                    }
                     kernel_owned = Some("kernel touch via openat O_NOFOLLOW; touch was not spawned");
                 }
                 _ => {}
             }
         }
     }
+    // P0-2/1027: when spawn-path mkdir -p (in-kernel disabled or unavailable),
+    // snapshot which resultant dirs already exist so postimages can stamp created.
+    let mut spawn_mkdir_p_preexist: Option<std::collections::HashSet<String>> = None;
     let (
         stdout,
         stdout_truncated,
@@ -2588,7 +2813,7 @@ fn execute_shell_exec(
         sandbox_exec_path,
     ) = if let Some(reason) = kernel_owned {
         (
-            Vec::new(),
+            kernel_owned_stdout,
             false,
             Vec::new(),
             false,
@@ -2598,11 +2823,26 @@ fn execute_shell_exec(
             None,
         )
     } else {
+        if let Some(parsed) = reduced.as_ref() {
+            if matches!(
+                parsed.shape,
+                crate::effect_evidence::ShellFsMutateShape::MkdirParents
+                    | crate::effect_evidence::ShellFsMutateShape::Mkdir
+            ) {
+                spawn_mkdir_p_preexist = Some(
+                    crate::effect_evidence::preexist_mkdir_p_relative_dirs(
+                        root,
+                        &resolved_cwd,
+                        parsed,
+                    )?,
+                );
+            }
+        }
         let (spec, sandbox_wrapped, sandbox_wrap_reason, sandbox_exec_path) =
-            shell_exec_spawn(&argv, root, &resolved_cwd)?;
+            shell_exec_spawn(&argv, root, &resolved_cwd, stdin_bytes)?;
         let out = run_hardened_process(
             &spec,
-            shell_exec_timeout(),
+            shell_exec_timeout_for_call(params),
             DRAIN_AFTER_EXIT,
             "effect.execute shell.exec",
         )?;
@@ -2701,7 +2941,53 @@ fn execute_shell_exec(
     if let Some(path) = sandbox_exec_path {
         out["sandboxExecPath"] = json!(path);
     }
-    if let Some(rows) = shell_fs_postimages {
+    if let Some(mut rows) = shell_fs_postimages {
+        // P0-2/1019: when in-kernel mkdir -p recorded created-delta (**1018**),
+        // stamp each shellPostimages directory row with created true/false.
+        // P0-2/1027: spawn-path uses the pre-spawn exist set (created = !preexisted).
+        if let Some(arr) = rows.as_array_mut() {
+            let root_prefix = format!("{}/", root.to_string_lossy().replace('\\', "/"));
+            let stamp_created = |row: &mut Value, was_created: bool| {
+                row["created"] = json!(was_created);
+            };
+            if let Some(receipt) = in_kernel_fs_receipt.as_ref() {
+                if receipt.op == "mkdir" {
+                    let created: std::collections::HashSet<String> = receipt
+                        .src_path
+                        .as_deref()
+                        .unwrap_or("")
+                        .split('\n')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.replace('\\', "/"))
+                        .collect();
+                    for row in arr.iter_mut() {
+                        let path = row
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .replace('\\', "/");
+                        let rel = path
+                            .strip_prefix(&root_prefix)
+                            .unwrap_or(path.as_str());
+                        let was_created = created.iter().any(|c| c == rel || path.ends_with(c));
+                        stamp_created(row, was_created);
+                    }
+                }
+            } else if let Some(preexist) = spawn_mkdir_p_preexist.as_ref() {
+                for row in arr.iter_mut() {
+                    let path = row
+                        .get("path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .replace('\\', "/");
+                    let rel = path
+                        .strip_prefix(&root_prefix)
+                        .unwrap_or(path.as_str());
+                    let was_created = !preexist.iter().any(|c| c == rel || path.ends_with(c));
+                    stamp_created(row, was_created);
+                }
+            }
+        }
         out["shellPostimages"] = rows;
         out["shellFsPostimageStable"] = json!(shell_fs_postimage_stable);
     }
@@ -2753,10 +3039,34 @@ fn execute_fs_delete(
                 .to_string(),
         );
     }
+    refuse_symlink_leaf_candidate(&candidate, "fs.delete")?;
     let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: effect.execute fs.delete path could not be resolved".to_string()
     })?;
-    crate::sandbox_atomic_write::delete_file_in_sandbox(root, &resolved)?;
+    let resolved =
+        crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
+    // P0-3/1028: pin parent directory across leaf pin → unlink (complements **1026**).
+    let parent = resolved
+        .parent()
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute fs.delete path has no parent directory"
+                .to_string()
+        })?
+        .to_path_buf();
+    let parent_identity = crate::sandbox_path_verify::dir_identity_nofollow(&parent)?;
+    // P0-3/1020: pin leaf (dev,ino) across preimage→unlink (refuse symlink / identity swap).
+    let identity = crate::sandbox_path_verify::path_identity_nofollow(&resolved)?;
+    let resolved =
+        crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
+    crate::sandbox_path_verify::assert_path_identity_unchanged(&resolved, identity)?;
+    crate::sandbox_path_verify::assert_dir_identity_unchanged(&parent, parent_identity)?;
+    // P0-3/1066: pass execute-path leaf/parent pins into the deleter.
+    crate::sandbox_atomic_write::delete_file_in_sandbox_with_pins(
+        root,
+        &resolved,
+        Some(identity),
+        Some(parent_identity),
+    )?;
     let primary_missing = file_missing_stable(&resolved);
     let confirm_missing = file_missing_stable(&resolved);
     let observation_stable = primary_missing && confirm_missing;
@@ -2820,6 +3130,8 @@ fn execute_fs_rename(
                 .to_string(),
         );
     }
+    refuse_symlink_leaf_candidate(&from_candidate, "fs.rename source")?;
+    refuse_symlink_leaf_candidate(&to_candidate, "fs.rename destination")?;
     let from_resolved = crate::guard::lexical_resolve(&from_candidate).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: effect.execute fs.rename source could not be resolved".to_string()
     })?;
@@ -2827,7 +3139,39 @@ fn execute_fs_rename(
         "HZ_PRECONDITION_FAILED: effect.execute fs.rename destination could not be resolved"
             .to_string()
     })?;
-    crate::sandbox_atomic_write::rename_file_in_sandbox(root, &from_resolved, &to_resolved)?;
+    let from_resolved = crate::sandbox_path_verify::recheck_path_in_sandbox(
+        root,
+        &from_candidate,
+        Some(&from_resolved),
+    )?;
+    // P0-3/1006: pin source (dev,ino) across preimage→rename commit.
+    let source_identity =
+        crate::sandbox_path_verify::path_identity_nofollow(&from_resolved)?;
+    // P0-3/1008: pin destination parent (+ existing dest leaf); refuse dest symlink.
+    let (dest_parent_identity, dest_leaf_identity) =
+        crate::sandbox_path_verify::pin_rename_destination_endpoints(&to_resolved)?;
+    let from_resolved = crate::sandbox_path_verify::recheck_path_in_sandbox(
+        root,
+        &from_candidate,
+        Some(&from_resolved),
+    )?;
+    let to_resolved =
+        crate::sandbox_path_verify::recheck_path_in_sandbox(root, &to_candidate, Some(&to_resolved))?;
+    crate::sandbox_path_verify::assert_path_identity_unchanged(&from_resolved, source_identity)?;
+    crate::sandbox_path_verify::assert_rename_destination_endpoints_unchanged(
+        &to_resolved,
+        dest_parent_identity,
+        dest_leaf_identity,
+    )?;
+    // P0-3/1067: pass execute-path source/dest pins into the renamer.
+    crate::sandbox_atomic_write::rename_file_in_sandbox_with_pins(
+        root,
+        &from_resolved,
+        &to_resolved,
+        Some(source_identity),
+        Some(dest_parent_identity),
+        dest_leaf_identity,
+    )?;
     finish_fs_postimage_mutation_json(
         ledger,
         effect_id,
@@ -2856,12 +3200,57 @@ fn execute_fs_write(
                 .to_string(),
         );
     }
+    refuse_symlink_leaf_candidate(&candidate, "fs.write")?;
     let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: effect.execute fs.write path could not be resolved".to_string()
     })?;
     let resolved =
         crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
-    crate::sandbox_atomic_write::write_bytes_atomic_in_sandbox(root, &resolved, &payload)?;
+    // P0-3/1029: when parent already exists, pin it across overwrite/create→commit
+    // (complements atomic-write **1024**; create_dir_all path still pinned inside).
+    let parent = resolved
+        .parent()
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute fs.write path has no parent directory"
+                .to_string()
+        })?
+        .to_path_buf();
+    let parent_identity = match std::fs::symlink_metadata(&parent) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+            Some(crate::sandbox_path_verify::dir_identity_nofollow(&parent)?)
+        }
+        Ok(_) | Err(_) => None,
+    };
+    // P0-3/1000: when overwriting an existing leaf, refuse symlink and pin
+    // (dev,ino) across the preimage→commit window. Create-path raced-leaf
+    // refuse + in-writer overwrite identity pin live in sandbox_atomic_write
+    // (**1063**/**1064** / Bun **1060**/**1050**).
+    let overwrite_identity = match std::fs::symlink_metadata(&resolved) {
+        Ok(_) => Some(crate::sandbox_path_verify::path_identity_nofollow(&resolved)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute fs.write path lstat failed: {e}"
+            ));
+        }
+    };
+    let resolved =
+        crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
+    if let Some(identity) = overwrite_identity {
+        crate::sandbox_path_verify::assert_path_identity_unchanged(&resolved, identity)?;
+    }
+    if let Some(parent_identity) = parent_identity {
+        crate::sandbox_path_verify::assert_dir_identity_unchanged(&parent, parent_identity)?;
+    }
+    // P0-3/1065: pass execute-path leaf/parent pins into the atomic writer
+    // (Bun writeAtomic expectedLeaf/expectedParent **1056**/**1061** parity).
+    crate::sandbox_atomic_write::write_bytes_atomic_in_sandbox_with_pins(
+        root,
+        &resolved,
+        &payload,
+        overwrite_identity,
+        parent_identity,
+    )?;
     finish_fs_postimage_mutation_json(
         ledger,
         effect_id,
@@ -2892,6 +3281,10 @@ fn execute_fs_batch(
     // touch of each path during planning. Renames are planned separately and
     // committed after all write/edit collapses (edit-then-move apply_patch).
     let mut staged: std::collections::HashMap<PathBuf, Vec<u8>> = std::collections::HashMap::new();
+    let mut disk_edit_identity: std::collections::HashMap<
+        PathBuf,
+        crate::sandbox_path_verify::PathIdentity,
+    > = std::collections::HashMap::new();
     let mut planned_writes: Vec<(String, PathBuf, Vec<u8>)> = Vec::with_capacity(ops.len());
     let mut planned_renames: Vec<(String, String, PathBuf, PathBuf)> = Vec::new();
     let mut planned_deletes: Vec<(String, PathBuf)> = Vec::new();
@@ -2913,6 +3306,15 @@ fn execute_fs_batch(
                     "HZ_PRECONDITION_FAILED: effect.execute fs.batch delete path must resolve inside sandboxRoot"
                         .to_string(),
                 );
+            }
+            // P0-3/1032: refuse symlink leaf before lexical_resolve follows it.
+            if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+                if meta.file_type().is_symlink() {
+                    return Err(
+                        "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.delete refuses symlink leaf (O_NOFOLLOW)"
+                            .to_string(),
+                    );
+                }
             }
             let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
                 "HZ_PRECONDITION_FAILED: effect.execute fs.batch delete path could not be resolved"
@@ -2950,6 +3352,9 @@ fn execute_fs_batch(
                         .to_string(),
                 );
             }
+            // P0-3/1034: refuse symlink endpoints before lexical_resolve (**1033** parity).
+            refuse_symlink_leaf_candidate(&from_candidate, "fs.batch fs.rename source")?;
+            refuse_symlink_leaf_candidate(&to_candidate, "fs.batch fs.rename destination")?;
             let from_resolved = crate::guard::lexical_resolve(&from_candidate).ok_or_else(|| {
                 "HZ_PRECONDITION_FAILED: effect.execute fs.batch rename from could not be resolved"
                     .to_string()
@@ -2978,6 +3383,15 @@ fn execute_fs_batch(
                     .to_string(),
             );
         }
+        // P0-3/1032: refuse symlink leaf before lexical_resolve follows it.
+        if let Ok(meta) = std::fs::symlink_metadata(&candidate) {
+            if meta.file_type().is_symlink() {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch refuses symlink leaf (O_NOFOLLOW)"
+                        .to_string(),
+                );
+            }
+        }
         let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
             "HZ_PRECONDITION_FAILED: effect.execute fs.batch path could not be resolved".to_string()
         })?;
@@ -2989,18 +3403,30 @@ fn execute_fs_batch(
                     )
                 })?
             } else {
-                if !resolved.is_file() {
-                    return Err(
-                        "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.edit requires an existing file"
-                            .to_string(),
-                    );
-                }
-                fs::read_to_string(&resolved).map_err(|e| {
-                    format!("HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.edit failed: {e}")
-                })?
+                // P0-3/999: same O_NOFOLLOW read + identity pin as standalone fs.edit.
+                let (text, identity) =
+                    crate::sandbox_path_verify::read_utf8_file_nofollow_in_sandbox(root, &resolved)?;
+                disk_edit_identity.insert(resolved.clone(), identity);
+                text
             };
             batch_edit_payload_on_content(&base, op)?
         } else {
+            // P0-3/1000: pin existing overwrite leaf for fs.write (same as standalone).
+            if !disk_edit_identity.contains_key(&resolved) {
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => {
+                        let identity =
+                            crate::sandbox_path_verify::path_identity_nofollow(&resolved)?;
+                        disk_edit_identity.insert(resolved.clone(), identity);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!(
+                            "HZ_PRECONDITION_FAILED: effect.execute fs.batch write path lstat failed: {e}"
+                        ));
+                    }
+                }
+            }
             write_payload_from_op(op)?
         };
         staged.insert(resolved.clone(), payload.clone());
@@ -3031,20 +3457,33 @@ fn execute_fs_batch(
     let mut write_rollbacks: Vec<(PathBuf, Option<Vec<u8>>)> =
         Vec::with_capacity(planned_writes.len());
     for (_raw, resolved, _) in &planned_writes {
-        let prior = if resolved.is_file() {
-            Some(fs::read(resolved).map_err(|e| {
+        // P0-3/1032: O_NOFOLLOW preimage (Path::is_file follows symlinks).
+        let prior = match fs::symlink_metadata(resolved) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch refuses symlink target (O_NOFOLLOW): {}",
+                    resolved.display()
+                ));
+            }
+            Ok(meta) if meta.is_file() => Some(fs::read(resolved).map_err(|e| {
                 format!(
                     "HZ_PRECONDITION_FAILED: effect.execute fs.batch could not snapshot {}: {e}",
                     resolved.display()
                 )
-            })?)
-        } else if resolved.exists() {
-            return Err(format!(
-                "HZ_PRECONDITION_FAILED: effect.execute fs.batch target is not a regular file: {}",
-                resolved.display()
-            ));
-        } else {
-            None
+            })?),
+            Ok(_) => {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch target is not a regular file: {}",
+                    resolved.display()
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch could not lstat {}: {e}",
+                    resolved.display()
+                ));
+            }
         };
         write_rollbacks.push((resolved.clone(), prior));
     }
@@ -3063,9 +3502,48 @@ fn execute_fs_batch(
 
     let mut writes_committed: usize = 0;
     for (_raw, resolved, payload) in &planned_writes {
-        if let Err(e) =
-            crate::sandbox_atomic_write::write_bytes_atomic_in_sandbox(root, resolved, payload)
-        {
+        // P0-3/1030: pin existing parent across batch write/edit commit (**1029** parity).
+        if let Err(e) = (|| -> Result<(), String> {
+            if let Some(parent) = resolved.parent() {
+                if let Ok(meta) = std::fs::symlink_metadata(parent) {
+                    if meta.is_dir() && !meta.file_type().is_symlink() {
+                        let parent_identity =
+                            crate::sandbox_path_verify::dir_identity_nofollow(parent)?;
+                        let leaf_pin = disk_edit_identity.get(resolved).copied();
+                        if let Some(identity) = leaf_pin {
+                            crate::sandbox_path_verify::assert_path_identity_unchanged(
+                                resolved, identity,
+                            )?;
+                        }
+                        crate::sandbox_path_verify::assert_dir_identity_unchanged(
+                            parent,
+                            parent_identity,
+                        )?;
+                        // P0-3/1065: batch write passes leaf/parent pins into the writer.
+                        crate::sandbox_atomic_write::write_bytes_atomic_in_sandbox_with_pins(
+                            root,
+                            resolved,
+                            payload,
+                            leaf_pin,
+                            Some(parent_identity),
+                        )?;
+                        return Ok(());
+                    }
+                }
+            }
+            let leaf_pin = disk_edit_identity.get(resolved).copied();
+            if let Some(identity) = leaf_pin {
+                crate::sandbox_path_verify::assert_path_identity_unchanged(resolved, identity)?;
+            }
+            crate::sandbox_atomic_write::write_bytes_atomic_in_sandbox_with_pins(
+                root,
+                resolved,
+                payload,
+                leaf_pin,
+                None,
+            )?;
+            Ok(())
+        })() {
             restore_writes(writes_committed, &write_rollbacks);
             return Err(format!(
                 "HZ_PRECONDITION_FAILED: effect.execute fs.batch aborted after {writes_committed} write commit(s); rolled back: {e}"
@@ -3083,9 +3561,27 @@ fn execute_fs_batch(
 
     let mut renames_committed: usize = 0;
     for (_raw_from, _raw_to, from_resolved, to_resolved) in &planned_renames {
-        if let Err(e) =
-            crate::sandbox_atomic_write::rename_file_in_sandbox(root, from_resolved, to_resolved)
-        {
+        // P0-3/1006+1008: pin source + destination parent/leaf before each batch rename.
+        if let Err(e) = (|| -> Result<(), String> {
+            let identity = crate::sandbox_path_verify::path_identity_nofollow(from_resolved)?;
+            let (dest_parent_identity, dest_leaf_identity) =
+                crate::sandbox_path_verify::pin_rename_destination_endpoints(to_resolved)?;
+            crate::sandbox_path_verify::assert_path_identity_unchanged(from_resolved, identity)?;
+            crate::sandbox_path_verify::assert_rename_destination_endpoints_unchanged(
+                to_resolved,
+                dest_parent_identity,
+                dest_leaf_identity,
+            )?;
+            // P0-3/1067: batch rename passes source/dest pins into the renamer.
+            crate::sandbox_atomic_write::rename_file_in_sandbox_with_pins(
+                root,
+                from_resolved,
+                to_resolved,
+                Some(identity),
+                Some(dest_parent_identity),
+                dest_leaf_identity,
+            )
+        })() {
             undo_renames(renames_committed);
             restore_writes(writes_committed, &write_rollbacks);
             return Err(format!(
@@ -3098,11 +3594,23 @@ fn execute_fs_batch(
     // Snapshot delete targets after writes/renames so rollback can restore bytes.
     let mut delete_rollbacks: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(planned_deletes.len());
     for (_raw, resolved) in &planned_deletes {
-        if !resolved.is_file() {
+        // P0-3/1032: O_NOFOLLOW delete preimage (Path::is_file follows).
+        let meta = match fs::symlink_metadata(resolved) {
+            Ok(m) => m,
+            Err(e) => {
+                undo_renames(renames_committed);
+                restore_writes(writes_committed, &write_rollbacks);
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.delete lstat failed for {}: {e}",
+                    resolved.display()
+                ));
+            }
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
             undo_renames(renames_committed);
             restore_writes(writes_committed, &write_rollbacks);
             return Err(format!(
-                "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.delete requires an existing file: {}",
+                "HZ_PRECONDITION_FAILED: effect.execute fs.batch fs.delete requires an existing regular file (O_NOFOLLOW): {}",
                 resolved.display()
             ));
         }
@@ -3117,7 +3625,23 @@ fn execute_fs_batch(
 
     let mut deletes_committed: usize = 0;
     for (_raw, resolved) in &planned_deletes {
-        if let Err(e) = crate::sandbox_atomic_write::delete_file_in_sandbox(root, resolved) {
+        // P0-3/1020/1030: pin leaf + parent before each batch delete commit (**1028** parity).
+        if let Err(e) = (|| -> Result<(), String> {
+            let parent = resolved.parent().ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: effect.execute fs.batch delete has no parent".to_string()
+            })?;
+            let parent_identity = crate::sandbox_path_verify::dir_identity_nofollow(parent)?;
+            let identity = crate::sandbox_path_verify::path_identity_nofollow(resolved)?;
+            crate::sandbox_path_verify::assert_path_identity_unchanged(resolved, identity)?;
+            crate::sandbox_path_verify::assert_dir_identity_unchanged(parent, parent_identity)?;
+            // P0-3/1066: batch delete passes leaf/parent pins into the deleter.
+            crate::sandbox_atomic_write::delete_file_in_sandbox_with_pins(
+                root,
+                resolved,
+                Some(identity),
+                Some(parent_identity),
+            )
+        })() {
             for i in (0..deletes_committed).rev() {
                 let (path, bytes) = &delete_rollbacks[i];
                 let _ =
@@ -3691,8 +4215,9 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
             last_kind.insert(path_key, kind.clone());
         }
     }
-    // Only repeated exact writes to one path are independently observable: the
-    // final bytes prove the last write. Mixed or interleaved kinds still refuse.
+    // Repeated same-path ops are independently observable when the *final*
+    // state can be proven: last write bytes, last edit settle, delete absence,
+    // or write→rename destination bytes. Ruling 997 adds write→edit / edit→edit.
     let sequential_writes: std::collections::BTreeSet<String> = targets
         .iter()
         .filter(|(path, (count, kinds))| {
@@ -3701,8 +4226,17 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
             }
             let last = last_kind.get(*path).map(String::as_str).unwrap_or("");
             (kinds.len() == 1 && kinds.contains("fs.write"))
+                || (kinds.len() == 1 && kinds.contains("fs.edit") && last == "fs.edit")
                 || (kinds.len() == 2
                     && kinds.contains("fs.write")
+                    && kinds.contains("fs.edit")
+                    && last == "fs.edit")
+                || (kinds.len() == 2
+                    && kinds.contains("fs.write")
+                    && kinds.contains("fs.delete")
+                    && last == "fs.delete")
+                || (kinds.len() == 2
+                    && kinds.contains("fs.edit")
                     && kinds.contains("fs.delete")
                     && last == "fs.delete")
                 // Same-path write→rename: the rename observer proves both
@@ -3720,7 +4254,7 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
     for (target, (count, kinds)) in &targets {
         if *count > 1 && !sequential_writes.contains(target) {
             return Err(format!(
-                "HZ_PRECONDITION_FAILED: observe-settle fs.batch has duplicate target path {target:?} with kinds {kinds:?}; only exact write sequences are independently observable"
+                "HZ_PRECONDITION_FAILED: observe-settle fs.batch has duplicate target path {target:?} with kinds {kinds:?}; only exact write/edit sequences are independently observable"
             ));
         }
     }
@@ -3728,15 +4262,14 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
     // spelling so case-sensitive filesystems resolve the right path.
     let mut last_sequential_write: std::collections::BTreeMap<String, (String, Vec<u8>)> =
         std::collections::BTreeMap::new();
+    let mut last_sequential_edit: std::collections::BTreeMap<String, Value> =
+        std::collections::BTreeMap::new();
     for op in &ops {
         let kind = op
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
-        if kind != "fs.write" {
-            continue;
-        }
         let raw_path = op.get("path").and_then(Value::as_str).unwrap_or("");
         let path_key = fs_batch_path_key(raw_path);
         if !sequential_writes.contains(&path_key) {
@@ -3745,18 +4278,36 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
         if last_kind.get(&path_key).map(String::as_str) == Some("fs.delete") {
             continue;
         }
-        let mut spec = (*op).clone();
-        spec.remove("kind");
-        spec.remove("expectedPreimageDigest");
-        let op_params = json!({
-            "effectId": params.get("effectId"),
-            "sandboxRoot": sandbox_root,
-            "dispatch": { "kind": "fs.write", "spec": spec }
-        });
-        last_sequential_write.insert(
-            path_key,
-            (raw_path.to_string(), write_payload_from_spec(&op_params)?),
-        );
+        if kind == "fs.write" {
+            if last_kind.get(&path_key).map(String::as_str) == Some("fs.edit") {
+                // Intermediate write before a final edit — discard; edit settles.
+                continue;
+            }
+            let mut spec = (*op).clone();
+            spec.remove("kind");
+            spec.remove("expectedPreimageDigest");
+            let op_params = json!({
+                "effectId": params.get("effectId"),
+                "sandboxRoot": sandbox_root,
+                "dispatch": { "kind": "fs.write", "spec": spec }
+            });
+            last_sequential_write.insert(
+                path_key.clone(),
+                (raw_path.to_string(), write_payload_from_spec(&op_params)?),
+            );
+            last_sequential_edit.remove(&path_key);
+        } else if kind == "fs.edit" {
+            let mut spec = (*op).clone();
+            spec.remove("kind");
+            spec.remove("expectedPreimageDigest");
+            let op_params = json!({
+                "effectId": params.get("effectId"),
+                "sandboxRoot": sandbox_root,
+                "dispatch": { "kind": "fs.edit", "spec": spec }
+            });
+            last_sequential_edit.insert(path_key.clone(), op_params);
+            last_sequential_write.remove(&path_key);
+        }
     }
 
     let mut content_digests = Vec::new();
@@ -3767,9 +4318,9 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
-        // Intermediate writes in a same-path sequence have no independent
+        // Intermediate writes/edits in a same-path sequence have no independent
         // postimage; the group check below proves the final bytes instead.
-        if kind == "fs.write" {
+        if kind == "fs.write" || kind == "fs.edit" {
             let raw = op.get("path").and_then(Value::as_str).unwrap_or("");
             if sequential_writes.contains(&fs_batch_path_key(raw)) {
                 continue;
@@ -3816,6 +4367,24 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
         result_digests.push(observed.get("resultDigest").cloned().unwrap_or(Value::Null));
     }
     let root = Path::new(&sandbox_root);
+    for (_lower, edit_params) in &last_sequential_edit {
+        let observed = observe_intended_fs_edit_settlement(edit_params)?;
+        if observed.get("verdict").and_then(Value::as_str) != Some("settled")
+            || observed.get("resultDigestStable").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(
+                "HZ_PRECONDITION_FAILED: observe-settle fs.batch sequence final edit is not independently settled"
+                    .into(),
+            );
+        }
+        content_digests.push(
+            observed
+                .get("contentDigest")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        result_digests.push(observed.get("resultDigest").cloned().unwrap_or(Value::Null));
+    }
     for (_lower, (raw_path, payload)) in &last_sequential_write {
         let candidate = candidate_read_path(root, raw_path);
         if !crate::guard::path_contained_in(root, &candidate) {
@@ -3921,7 +4490,119 @@ fn replay_readonly_shell_for_observation(argv: &[String], cwd: &Path) -> Result<
 /// P0-3 reduction: settle an executed-UNKNOWN `shell.exec` only by replaying a
 /// classified read-only argv and matching the pinned expected result digest.
 /// Caller assertion alone cannot make an unknown or side-effecting program safe.
+fn resolve_shell_observe_cwd(params: &Value, root: &Path) -> Result<PathBuf, String> {
+    let cwd_raw = shell_cwd_from_spec(params)?;
+    match cwd_raw {
+        None => crate::guard::lexical_resolve(root).ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: observe-settle shell sandboxRoot could not be resolved"
+                .to_string()
+        }),
+        Some(raw) => {
+            let candidate = candidate_read_path(root, &raw);
+            if !crate::guard::path_contained_in(root, &candidate) {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: observe-settle shell cwd must resolve inside sandboxRoot"
+                        .to_string(),
+                );
+            }
+            crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: observe-settle shell cwd could not be resolved".to_string()
+            })
+        }
+    }
+}
+
+/// P0-3/1035/1081/1085-1087/1089-1094/1097: reduced shell FS observe-settle
+/// proves postimages without re-spawn (never re-mutates) — mkdir (1035), touch
+/// (1081), chmod (1085), rm (1086), rmdir (1087), truncate (1089), hardlink ln
+/// (1090), cp (1091), mv (1092), install (1093), symlink ln -s (1094),
+/// install -d (1097); peers share the same path. Complements read-only stream
+/// replay for StreamOnly argv.
+fn observe_intended_reduced_shell_fs_settlement(
+    params: &Value,
+    argv: &[String],
+) -> Result<Value, String> {
+    let parsed = crate::effect_evidence::parse_reduced_shell_fs_mutate_argv(argv).ok_or_else(
+        || {
+            "HZ_PRECONDITION_FAILED: shell observe-settle reduced FS argv failed to parse"
+                .to_string()
+        },
+    )?;
+    let sandbox_root = string_param(params, "sandboxRoot")?;
+    let root = Path::new(&sandbox_root);
+    let cwd = resolve_shell_observe_cwd(params, root)?;
+    let (rows, stable) =
+        crate::effect_evidence::observe_shell_fs_postimages(root, &cwd, &parsed)?;
+    if !stable {
+        return Err(
+            "HZ_PRECONDITION_FAILED: shell observe-settle reduced FS postimages unstable"
+                .to_string(),
+        );
+    }
+    let arr = rows.as_array().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: shell observe-settle reduced FS postimages must be an array"
+            .to_string()
+    })?;
+    if arr.is_empty() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: shell observe-settle reduced FS produced no postimage rows"
+                .to_string(),
+        );
+    }
+    // Empty stream digests match in-kernel reduced execute (no stdout/stderr).
+    let empty_digest = crate::canon::sha256_bytes(b"");
+    let empty_hex = crate::canon::hex_encode(b"");
+    let digest = crate::canon::sha256_hex(&crate::canon::canonical_json(&json!({
+        "exitCode": 0,
+        "stdoutDigest": empty_digest,
+        "stderrDigest": empty_digest,
+        "shellFsPostimageStable": true,
+    })));
+    if let Some(expected) = params
+        .get("dispatch")
+        .and_then(|d| d.get("spec"))
+        .and_then(|s| s.get("expectedResultDigest"))
+        .and_then(Value::as_str)
+    {
+        if expected.len() == 64
+            && expected
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && expected != digest
+        {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: observe-settle reduced shell result digest mismatch: expected {expected}, observed {digest}"
+            ));
+        }
+    }
+    Ok(json!({
+        "verdict": "settled",
+        "effectId": params.get("effectId"),
+        "phases": ["allow", "execute", "observe"],
+        "replayed": true,
+        "reducedFsPostimageReplay": true,
+        "exitCode": 0,
+        "stdoutDigest": empty_digest,
+        "stderrDigest": empty_digest,
+        "stdoutHex": empty_hex,
+        "stderrHex": empty_hex.clone(),
+        "shellPostimages": rows,
+        "shellFsPostimageStable": true,
+        "resultDigest": digest,
+        "resultDigestStable": true,
+    }))
+}
+
 pub fn observe_intended_shell_exec_settlement(params: &Value) -> Result<Value, String> {
+    let argv = shell_argv_from_spec(params)?;
+    let side_effect = crate::effect_evidence::classify_shell_argv_side_effect(&argv);
+    // P0-3/1035: reduced FS settles via independent postimage (no re-mutate).
+    if matches!(
+        side_effect,
+        crate::effect_evidence::ShellSideEffectClass::ReducedFs
+    ) {
+        return observe_intended_reduced_shell_fs_settlement(params, &argv);
+    }
     let spec = dispatch_spec(params)?;
     if spec.get("readOnlyReplay").and_then(Value::as_bool) != Some(true) {
         return Err(
@@ -3943,14 +4624,11 @@ pub fn observe_intended_shell_exec_settlement(params: &Value) -> Result<Value, S
         })?;
     let sandbox_root = string_param(params, "sandboxRoot")?;
     let root = Path::new(&sandbox_root);
-    let argv = shell_argv_from_spec(params)?;
     // A caller assertion is not enough for programs known to mutate/reach the
     // network or whose behavior is unclassified. Refuse before spawning them.
-    let side_effect = crate::effect_evidence::classify_shell_argv_side_effect(&argv);
     if matches!(
         side_effect,
-        crate::effect_evidence::ShellSideEffectClass::ReducedFs
-            | crate::effect_evidence::ShellSideEffectClass::ArbitraryFs
+        crate::effect_evidence::ShellSideEffectClass::ArbitraryFs
             | crate::effect_evidence::ShellSideEffectClass::LikelyNet
             | crate::effect_evidence::ShellSideEffectClass::Unknown
     ) {
@@ -3959,25 +4637,7 @@ pub fn observe_intended_shell_exec_settlement(params: &Value) -> Result<Value, S
             crate::effect_evidence::shell_side_effect_class_label(side_effect)
         ));
     }
-    let cwd_raw = shell_cwd_from_spec(params)?;
-    let cwd = match cwd_raw {
-        None => crate::guard::lexical_resolve(root).ok_or_else(|| {
-            "HZ_PRECONDITION_FAILED: observe-settle shell sandboxRoot could not be resolved"
-                .to_string()
-        })?,
-        Some(raw) => {
-            let candidate = candidate_read_path(root, &raw);
-            if !crate::guard::path_contained_in(root, &candidate) {
-                return Err(
-                    "HZ_PRECONDITION_FAILED: observe-settle shell cwd must resolve inside sandboxRoot"
-                        .to_string(),
-                );
-            }
-            crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
-                "HZ_PRECONDITION_FAILED: observe-settle shell cwd could not be resolved".to_string()
-            })?
-        }
-    };
+    let cwd = resolve_shell_observe_cwd(params, root)?;
     let observed = replay_readonly_shell_for_observation(&argv, &cwd)?;
     let digest = crate::canon::sha256_hex(&crate::canon::canonical_json(&json!({
         "exitCode": observed["exitCode"],
@@ -4171,23 +4831,272 @@ fn mcp_read_json_line(
     }
 }
 
+fn mcp_jsonrpc_id_matches(frame: &Value, expected: u64) -> bool {
+    match frame.get("id") {
+        Some(Value::Number(n)) => {
+            n.as_u64() == Some(expected)
+                || n.as_i64().is_some_and(|i| i >= 0 && i as u64 == expected)
+        }
+        Some(Value::String(s)) => s.parse::<u64>().ok() == Some(expected),
+        _ => false,
+    }
+}
+
+/// Ruling **1125**/**1130**: classify tools/resources/prompts list_changed.
+fn mcp_list_changed_kind(frame: &Value) -> Option<&'static str> {
+    match frame.get("method").and_then(Value::as_str) {
+        Some("notifications/tools/list_changed") => Some("tools"),
+        Some("notifications/resources/list_changed") => Some("resources"),
+        Some("notifications/prompts/list_changed") => Some("prompts"),
+        _ => None,
+    }
+}
+
+fn mcp_frame_is_list_changed(frame: &Value) -> bool {
+    mcp_list_changed_kind(frame).is_some()
+}
+
+/// Drain JSON-RPC notifications until the response for `expected_id` arrives.
+/// Ruling **998**/**1125**: collect tools/resources/prompts `list_changed`
+/// without treating them as the RPC result.
+fn mcp_read_rpc_response(
+    reader: &mut BufReader<std::process::ChildStdout>,
+    expected_id: u64,
+    deadline: Instant,
+) -> Result<(Value, bool, Option<&'static str>), String> {
+    let mut list_changed = false;
+    let mut kind: Option<&'static str> = None;
+    loop {
+        let frame = mcp_read_json_line(reader, deadline)?;
+        if frame.get("id").is_none() {
+            if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                if method.starts_with("notifications/") {
+                    if let Some(k) = mcp_list_changed_kind(&frame) {
+                        list_changed = true;
+                        kind = Some(k);
+                    }
+                    continue;
+                }
+            }
+            return Err(
+                "HZ_PRECONDITION_FAILED: mcp.invoke unexpected JSON-RPC frame without id".into(),
+            );
+        }
+        if !mcp_jsonrpc_id_matches(&frame, expected_id) {
+            // Skip unrelated frames (e.g. server→client requests) until ours lands.
+            continue;
+        }
+        return Ok((frame, list_changed, kind));
+    }
+}
+
+fn mcp_session_next_frame(
+    session: &mut McpPersistentSession,
+    deadline: Instant,
+) -> Result<Value, String> {
+    if let Some(frame) = session.pending_frames.pop_front() {
+        return Ok(frame);
+    }
+    mcp_read_json_line(&mut session.reader, deadline)
+}
+
+/// Persist-session RPC reader: pending frames from drainOnly (**1074**) first,
+/// then stdout. Same list_changed drain semantics as **998**.
+fn mcp_session_read_rpc_response(
+    session: &mut McpPersistentSession,
+    expected_id: u64,
+    deadline: Instant,
+) -> Result<(Value, bool, Option<&'static str>), String> {
+    let mut list_changed = false;
+    let mut kind: Option<&'static str> = None;
+    loop {
+        let frame = mcp_session_next_frame(session, deadline)?;
+        if frame.get("id").is_none() {
+            if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                if method.starts_with("notifications/") {
+                    if let Some(k) = mcp_list_changed_kind(&frame) {
+                        list_changed = true;
+                        kind = Some(k);
+                    }
+                    continue;
+                }
+            }
+            return Err(
+                "HZ_PRECONDITION_FAILED: mcp.invoke unexpected JSON-RPC frame without id".into(),
+            );
+        }
+        if !mcp_jsonrpc_id_matches(&frame, expected_id) {
+            continue;
+        }
+        return Ok((frame, list_changed, kind));
+    }
+}
+
+/// Ruling **1074**: non-blocking peek of persisted MCP stdout for notifications
+/// without sending tools/call|list. Id-bearing frames are stashed in
+/// `pending_frames` for the next RPC. Not a live push subscription.
+fn mcp_session_drain_notifications(
+    session: &mut McpPersistentSession,
+    budget: Duration,
+) -> Result<(bool, Option<&'static str>), String> {
+    let mut list_changed = false;
+    let mut kind: Option<&'static str> = None;
+    let queued = std::mem::take(&mut session.pending_frames);
+    for frame in queued {
+        if frame.get("id").is_none() {
+            if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                if method.starts_with("notifications/") {
+                    if let Some(k) = mcp_list_changed_kind(&frame) {
+                        list_changed = true;
+                        kind = Some(k);
+                    }
+                    continue;
+                }
+            }
+            return Err(
+                "HZ_PRECONDITION_FAILED: mcp.invoke drain unexpected JSON-RPC frame without id"
+                    .into(),
+            );
+        }
+        session.pending_frames.push_back(frame);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::io::ErrorKind;
+        use std::os::unix::io::AsRawFd;
+
+        let fd = session.reader.get_ref().as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: mcp.invoke drain fcntl F_GETFL failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: mcp.invoke drain set O_NONBLOCK failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let deadline = Instant::now() + budget;
+        let drain_result = (|| -> Result<(bool, Option<&'static str>), String> {
+            let mut lc = list_changed;
+            let mut k = kind;
+            while Instant::now() < deadline {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                let wait_ms = rem.as_millis().min(i32::MAX as u128) as i32;
+                let mut pfd = libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let pr = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
+                if pr < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: mcp.invoke drain poll failed: {err}"
+                    ));
+                }
+                if pr == 0 {
+                    break;
+                }
+                loop {
+                    let mut line = String::new();
+                    match session.reader.read_line(&mut line) {
+                        Ok(0) => return Ok((lc, k)),
+                        Ok(_) => {
+                            let trimmed = line.trim();
+                            if trimmed.is_empty() {
+                                continue;
+                            }
+                            let frame: Value = serde_json::from_str(trimmed).map_err(|e| {
+                                format!(
+                                    "HZ_PRECONDITION_FAILED: mcp.invoke drain response is not JSON: {e}"
+                                )
+                            })?;
+                            if frame.get("id").is_none() {
+                                if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                                    if method.starts_with("notifications/") {
+                                        if let Some(kk) = mcp_list_changed_kind(&frame) {
+                                            lc = true;
+                                            k = Some(kk);
+                                        }
+                                        continue;
+                                    }
+                                }
+                                return Err(
+                                    "HZ_PRECONDITION_FAILED: mcp.invoke drain unexpected JSON-RPC frame without id"
+                                        .into(),
+                                );
+                            }
+                            session.pending_frames.push_back(frame);
+                            return Ok((lc, k));
+                        }
+                        Err(e)
+                            if e.kind() == ErrorKind::WouldBlock
+                                || e.kind() == ErrorKind::TimedOut =>
+                        {
+                            break;
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            return Err(format!(
+                                "HZ_PRECONDITION_FAILED: mcp.invoke drain stdout read failed: {e}"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok((lc, k))
+        })();
+        let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
+        return drain_result;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = budget;
+        Ok((list_changed, kind))
+    }
+}
+
 fn mcp_kill_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
 
-/// P0-1 / ruling **996**: reduced in-kernel MCP stdio keep-alive under EXTENDED.
-/// Not a live `list_changed` push subscription — sessions are oneshot-RPC reusable
-/// children keyed by serverId + argv/cwd digest. Ambient Bun stay refused.
+/// P0-1 / ruling **996**/**998**/**1074**/**1105**: reduced in-kernel MCP stdio
+/// keep-alive under EXTENDED. Notifications drain on RPC (**998**), drainOnly
+/// peek (**1074**), and an idle wake thread that stamps generation for Bun
+/// `fs.watch` (**1105**). Still not a full MCP client push subscription.
+/// Ambient Bun stay refused.
 struct McpPersistentSession {
     child: Child,
     stdin: std::process::ChildStdin,
     reader: BufReader<std::process::ChildStdout>,
     next_id: u64,
     argv_key: String,
+    /// Id-bearing frames stashed by drainOnly so the next RPC still sees them.
+    pending_frames: VecDeque<Value>,
+    /// Sticky list_changed generation (ruling 1100/**1125**). Increments when
+    /// tools/resources/prompts `list_changed` is drained; Bun can skip re-list
+    /// when the generation has not advanced. Still not a live push subscription.
+    list_changed_generation: u64,
+    /// Last drained list_changed family: `tools` / `resources` / `prompts` (**1130**).
+    last_list_changed_method: Option<String>,
+    /// Directory for `{serverId}.gen` wake stamps (**1105**).
+    list_changed_stamp_dir: PathBuf,
 }
 
 static MCP_PERSISTENT_SESSIONS: LazyLock<Mutex<HashMap<String, McpPersistentSession>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Idle drain stop flags per serverId (ruling **1105**).
+static MCP_LIST_CHANGED_WAKE: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn mcp_argv_session_key(argv: &[String], cwd: &Path) -> String {
@@ -4197,16 +5106,174 @@ fn mcp_argv_session_key(argv: &[String], cwd: &Path) -> String {
     }))
 }
 
+/// Resolve Bun-compatible kernel stamp dir under sandboxRoot (**1105**).
+fn mcp_list_changed_stamp_dir(sandbox_root: &Path) -> PathBuf {
+    let legacy_hzcode = sandbox_root.join(".hzcode");
+    if legacy_hzcode.is_dir() {
+        return legacy_hzcode.join("kernel").join("mcp-list-changed");
+    }
+    sandbox_root
+        .join(".hz")
+        .join("state")
+        .join("kernel")
+        .join("mcp-list-changed")
+}
+
+fn mcp_write_list_changed_stamp(
+    stamp_dir: &Path,
+    server_id: &str,
+    generation: u64,
+    method: Option<&str>,
+) {
+    let _ = fs::create_dir_all(stamp_dir);
+    let safe: String = server_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = stamp_dir.join(format!("{safe}.gen"));
+    let tmp = stamp_dir.join(format!("{safe}.gen.tmp"));
+    // Ruling 1132: optional second line tools|resources|prompts for Bun gate.
+    let body = match method {
+        Some(m) if m == "tools" || m == "resources" || m == "prompts" => {
+            format!("{generation}\n{m}\n")
+        }
+        _ => format!("{generation}\n"),
+    };
+    if fs::write(&tmp, body).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+fn mcp_clear_list_changed_stamp(stamp_dir: &Path, server_id: &str) {
+    let safe: String = server_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let _ = fs::remove_file(stamp_dir.join(format!("{safe}.gen")));
+}
+
+fn mcp_stop_list_changed_wake(server_id: &str) {
+    let mut map = match MCP_LIST_CHANGED_WAKE.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    if let Some(stop) = map.remove(server_id) {
+        stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn mcp_list_changed_wake_enabled() -> bool {
+    // Ruling **1105**: default on; `HZ_MCP_LIST_CHANGED_WAKE=0` disables (tests
+    // that need exclusive drainOnly ownership).
+    match std::env::var("HZ_MCP_LIST_CHANGED_WAKE") {
+        Ok(v) => {
+            let t = v.trim().to_ascii_lowercase();
+            !(t == "0" || t == "false" || t == "no" || t == "off")
+        }
+        Err(_) => true,
+    }
+}
+
+/// Ruling **1105**: idle drain thread stamps generation for Bun fs.watch wake.
+fn mcp_ensure_list_changed_wake(server_id: &str, stamp_dir: PathBuf) {
+    if !mcp_list_changed_wake_enabled() {
+        return;
+    }
+    let mut map = match MCP_LIST_CHANGED_WAKE.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    if map.contains_key(server_id) {
+        return;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    map.insert(server_id.to_string(), Arc::clone(&stop));
+    let sid = server_id.to_string();
+    thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(40));
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let mut sessions = match MCP_PERSISTENT_SESSIONS.lock() {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+            let Some(session) = sessions.get_mut(&sid) else {
+                // Session temporarily removed (RPC/drainOnly) or gone — retry
+                // until stop is set by mcp_session_drop.
+                continue;
+            };
+            match mcp_session_drain_notifications(session, Duration::from_millis(25)) {
+                Ok((true, kind)) => {
+                    session.list_changed_generation =
+                        session.list_changed_generation.saturating_add(1);
+                    if let Some(k) = kind {
+                        session.last_list_changed_method = Some(k.to_string());
+                    }
+                    let gen = session.list_changed_generation;
+                    let method = session.last_list_changed_method.clone();
+                    let dir = session.list_changed_stamp_dir.clone();
+                    drop(sessions);
+                    mcp_write_list_changed_stamp(&dir, &sid, gen, method.as_deref());
+                }
+                Ok((false, _)) => {}
+                Err(_) => {
+                    // Leave session for the next RPC/disconnect path.
+                }
+            }
+        }
+    });
+}
+
 fn mcp_session_drop(server_id: &str) -> bool {
+    mcp_stop_list_changed_wake(server_id);
     let mut map = match MCP_PERSISTENT_SESSIONS.lock() {
         Ok(g) => g,
         Err(e) => e.into_inner(),
     };
     if let Some(mut session) = map.remove(server_id) {
+        mcp_clear_list_changed_stamp(&session.list_changed_stamp_dir, server_id);
         mcp_kill_child(&mut session.child);
         true
     } else {
         false
+    }
+}
+
+fn mcp_list_rpc_method(list_kind: &str) -> &'static str {
+    match list_kind {
+        "resources" => "resources/list",
+        "prompts" => "prompts/list",
+        _ => "tools/list",
+    }
+}
+
+fn mcp_list_kind_from_spec(spec: &serde_json::Map<String, Value>) -> Result<&'static str, String> {
+    match spec
+        .get("listKind")
+        .and_then(Value::as_str)
+        .unwrap_or("tools")
+        .trim()
+    {
+        "" | "tools" => Ok("tools"),
+        "resources" => Ok("resources"),
+        "prompts" => Ok("prompts"),
+        other => Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke listKind must be tools|resources|prompts (got {other})"
+        )),
     }
 }
 
@@ -4216,7 +5283,8 @@ fn mcp_session_rpc(
     args: &Value,
     timeout: Duration,
     list_only: bool,
-) -> Result<(Value, String), String> {
+    list_kind: &str,
+) -> Result<(Value, String, bool), String> {
     let deadline = Instant::now() + timeout;
     let id = session.next_id;
     session.next_id = session.next_id.saturating_add(1);
@@ -4224,7 +5292,7 @@ fn mcp_session_rpc(
         json!({
             "jsonrpc": "2.0",
             "id": id,
-            "method": "tools/list",
+            "method": mcp_list_rpc_method(list_kind),
             "params": {}
         })
     } else {
@@ -4238,9 +5306,18 @@ fn mcp_session_rpc(
             }
         })
     };
-    let method_label = if list_only { "tools/list" } else { "tools/call" };
+    let method_label = if list_only {
+        mcp_list_rpc_method(list_kind)
+    } else {
+        "tools/call"
+    };
     mcp_write_line(&mut session.stdin, &format!("{call_req}\n"))?;
-    let call_resp = mcp_read_json_line(&mut session.reader, deadline)?;
+    let (call_resp, list_changed, kind) = mcp_session_read_rpc_response(session, id, deadline)?;
+    if list_changed {
+        if let Some(k) = kind {
+            session.last_list_changed_method = Some(k.to_string());
+        }
+    }
     if let Some(err) = call_resp.get("error") {
         return Err(format!(
             "HZ_PRECONDITION_FAILED: mcp.invoke {method_label} error: {err}"
@@ -4250,7 +5327,7 @@ fn mcp_session_rpc(
         format!("HZ_PRECONDITION_FAILED: mcp.invoke {method_label} missing result")
     })?;
     let result_text = crate::canon::canonical_json(&result);
-    Ok((result, result_text))
+    Ok((result, result_text, list_changed))
 }
 
 const MCP_INVOKE_ENV_MAX_ENTRIES: usize = 32;
@@ -4352,8 +5429,9 @@ fn mcp_stdio_tools_call(
     sandbox_root: Option<&Path>,
     extra_env: &[(String, String)],
     list_only: bool,
+    list_kind: &str,
     persist: bool,
-) -> Result<(Value, String, Option<McpPersistentSession>), String> {
+) -> Result<(Value, String, Option<McpPersistentSession>, bool), String> {
     let mut cmd = Command::new(&argv[0]);
     if argv.len() > 1 {
         cmd.args(&argv[1..]);
@@ -4423,7 +5501,8 @@ fn mcp_stdio_tools_call(
         drop(stdin);
         return Err(mcp_fail(&mut child, &mut stderr, e));
     }
-    let init_resp = match mcp_read_json_line(&mut reader, deadline) {
+    let (init_resp, mut list_changed, mut list_changed_kind) =
+        match mcp_read_rpc_response(&mut reader, 1, deadline) {
         Ok(v) => v,
         Err(e) => {
             drop(stdin);
@@ -4453,7 +5532,7 @@ fn mcp_stdio_tools_call(
         json!({
             "jsonrpc": "2.0",
             "id": 2,
-            "method": "tools/list",
+            "method": mcp_list_rpc_method(list_kind),
             "params": {}
         })
     } else {
@@ -4467,18 +5546,28 @@ fn mcp_stdio_tools_call(
             }
         })
     };
-    let method_label = if list_only { "tools/list" } else { "tools/call" };
+    let method_label = if list_only {
+        mcp_list_rpc_method(list_kind)
+    } else {
+        "tools/call"
+    };
     if let Err(e) = mcp_write_line(&mut stdin, &format!("{call_req}\n")) {
         drop(stdin);
         return Err(mcp_fail(&mut child, &mut stderr, e));
     }
-    let call_resp = match mcp_read_json_line(&mut reader, deadline) {
+    let (call_resp, call_list_changed, call_list_changed_kind) =
+        match mcp_read_rpc_response(&mut reader, 2, deadline) {
         Ok(v) => v,
         Err(e) => {
             drop(stdin);
             return Err(mcp_fail(&mut child, &mut stderr, e));
         }
     };
+    list_changed = list_changed || call_list_changed;
+    // Ruling 1134: last drained family wins (do not hardcode tools).
+    if call_list_changed_kind.is_some() {
+        list_changed_kind = call_list_changed_kind;
+    }
 
     if let Some(err) = call_resp.get("error") {
         drop(stdin);
@@ -4496,18 +5585,30 @@ fn mcp_stdio_tools_call(
     };
     let result_text = crate::canon::canonical_json(&result);
     if persist {
+        let stamp_dir = sandbox_root
+            .map(mcp_list_changed_stamp_dir)
+            .unwrap_or_else(|| cwd.join(".hzcode").join("kernel").join("mcp-list-changed"));
         let session = McpPersistentSession {
             child,
             stdin,
             reader,
             next_id: 3,
             argv_key: mcp_argv_session_key(argv, cwd),
+            pending_frames: VecDeque::new(),
+            // Ruling 1100/1134: seed generation + method when list_changed observed during spawn.
+            list_changed_generation: if list_changed { 1 } else { 0 },
+            last_list_changed_method: if list_changed {
+                Some(list_changed_kind.unwrap_or("tools").to_string())
+            } else {
+                None
+            },
+            list_changed_stamp_dir: stamp_dir,
         };
-        Ok((result, result_text, Some(session)))
+        Ok((result, result_text, Some(session), list_changed))
     } else {
         drop(stdin);
         mcp_kill_child(&mut child);
-        Ok((result, result_text, None))
+        Ok((result, result_text, None, list_changed))
     }
 }
 
@@ -4534,11 +5635,36 @@ fn execute_mcp_invoke(
         .get("listOnly")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    // Ruling 1135: listOnly may target tools|resources|prompts catalogs.
+    let list_kind = if list_only {
+        mcp_list_kind_from_spec(spec)?
+    } else {
+        "tools"
+    };
+    let persist = spec.get("persist").and_then(Value::as_bool).unwrap_or(false);
+    let disconnect = spec
+        .get("disconnect")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let drain_only = spec
+        .get("drainOnly")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let tool_name = if list_only {
         spec.get("toolName")
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("*list*")
+    } else if disconnect {
+        spec.get("toolName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("*disconnect*")
+    } else if drain_only {
+        spec.get("toolName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("*drain*")
     } else {
         spec.get("toolName")
             .and_then(Value::as_str)
@@ -4547,14 +5673,10 @@ fn execute_mcp_invoke(
                 "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke requires non-empty dispatch.spec.toolName".to_string()
             })?
     };
+    let drain_only = drain_only || tool_name == "*drain*";
     let args = spec.get("args").cloned().unwrap_or_else(|| json!({}));
     let command = mcp_command_from_spec(spec)?;
     let extra_env = mcp_env_from_spec(spec)?;
-    let persist = spec.get("persist").and_then(Value::as_bool).unwrap_or(false);
-    let disconnect = spec
-        .get("disconnect")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
 
     if disconnect {
         let dropped = mcp_session_drop(server_id);
@@ -4578,6 +5700,89 @@ fn execute_mcp_invoke(
             "disconnected": dropped,
             "resultDigestStable": true,
         }));
+    }
+
+    // Ruling **1074**: peek persisted stdout for list_changed without tools/call|list.
+    if drain_only {
+        let budget_ms = spec
+            .get("drainBudgetMs")
+            .and_then(Value::as_u64)
+            .unwrap_or(50)
+            .clamp(1, 2_000);
+        let mut map = match MCP_PERSISTENT_SESSIONS.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let Some(mut session) = map.remove(server_id) else {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke drainOnly requires a persisted session"
+                    .to_string(),
+            );
+        };
+        match mcp_session_drain_notifications(&mut session, Duration::from_millis(budget_ms)) {
+            Ok((list_changed, kind)) => {
+                // Ruling **1100**: sticky generation advances only when a
+                // list_changed notification was drained this peek.
+                if list_changed {
+                    session.list_changed_generation =
+                        session.list_changed_generation.saturating_add(1);
+                    // Ruling **1130**: remember tools/resources/prompts family.
+                    if let Some(k) = kind {
+                        session.last_list_changed_method = Some(k.to_string());
+                    }
+                }
+                let generation = session.list_changed_generation;
+                let method_owned = session.last_list_changed_method.clone();
+                let list_changed_method = method_owned
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null);
+                let stamp_dir = session.list_changed_stamp_dir.clone();
+                map.insert(server_id.to_string(), session);
+                drop(map);
+                // Ruling 1105/1132: stamp gen + optional method for Bun fs.watch wake.
+                if list_changed {
+                    mcp_write_list_changed_stamp(
+                        &stamp_dir,
+                        server_id,
+                        generation,
+                        method_owned.as_deref(),
+                    );
+                }
+                mcp_ensure_list_changed_wake(server_id, stamp_dir);
+                let phases = ledger.record_hermetic(effect_id);
+                let verdict = reconcile(
+                    &phases,
+                    Some(HERMETIC_OBSERVE_RECEIPT_ID),
+                    Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+                    Some(true),
+                    None,
+                    None,
+                );
+                return Ok(json!({
+                    "verdict": verdict.as_str(),
+                    "effectId": effect_id,
+                    "phases": ["allow", "execute", "observe"],
+                    "kind": "mcp.invoke",
+                    "admission": "stdio-drained",
+                    "serverId": server_id,
+                    "toolName": tool_name,
+                    "drainOnly": true,
+                    "persisted": true,
+                    "reused": true,
+                    "listChanged": list_changed,
+                    "listChangedGeneration": generation,
+                    "listChangedMethod": list_changed_method,
+                    "resultDigestStable": true,
+                }));
+            }
+            Err(e) => {
+                mcp_clear_list_changed_stamp(&session.list_changed_stamp_dir, server_id);
+                mcp_stop_list_changed_wake(server_id);
+                mcp_kill_child(&mut session.child);
+                return Err(e);
+            }
+        }
     }
 
     // Reuse a persisted session when present (**996**). Command optional on reuse.
@@ -4616,9 +5821,32 @@ fn execute_mcp_invoke(
                     &args,
                     shell_exec_timeout(),
                     list_only,
+                    list_kind,
                 ) {
-                    Ok((result_json, result_text)) => {
+                    Ok((result_json, result_text, list_changed)) => {
+                        // Ruling 1100: advance sticky generation on RPC drain.
+                        if list_changed {
+                            session.list_changed_generation =
+                                session.list_changed_generation.saturating_add(1);
+                        }
+                        let generation = session.list_changed_generation;
+                        let method_owned = session.last_list_changed_method.clone();
+                        let list_changed_method = method_owned
+                            .clone()
+                            .map(Value::String)
+                            .unwrap_or(Value::Null);
+                        let stamp_dir = session.list_changed_stamp_dir.clone();
                         map.insert(server_id.to_string(), session);
+                        drop(map);
+                        if list_changed {
+                            mcp_write_list_changed_stamp(
+                                &stamp_dir,
+                                server_id,
+                                generation,
+                                method_owned.as_deref(),
+                            );
+                        }
+                        mcp_ensure_list_changed_wake(server_id, stamp_dir);
                         let digest =
                             crate::canon::hex_encode(&Sha256::digest(result_text.as_bytes()));
                         let phases = ledger.record_hermetic(effect_id);
@@ -4644,8 +5872,12 @@ fn execute_mcp_invoke(
                             "serverId": server_id,
                             "toolName": tool_name,
                             "listOnly": list_only,
+                            "listKind": list_kind,
                             "persisted": true,
                             "reused": true,
+                            "listChanged": list_changed,
+                            "listChangedGeneration": generation,
+                            "listChangedMethod": list_changed_method,
                             "result": result_json,
                             "resultDigest": digest,
                             "resultDigestStable": true,
@@ -4706,7 +5938,7 @@ fn execute_mcp_invoke(
         };
         // Replace any prior session for this server before a fresh spawn.
         let _ = mcp_session_drop(server_id);
-        let (result_json, result_text, maybe_session) = mcp_stdio_tools_call(
+        let (result_json, result_text, maybe_session, list_changed) = mcp_stdio_tools_call(
             &spawn_argv,
             &resolved_cwd,
             tool_name,
@@ -4715,15 +5947,41 @@ fn execute_mcp_invoke(
             sandbox_env_root,
             &extra_env,
             list_only,
+            list_kind,
             persist,
         )?;
         let kept = maybe_session.is_some();
-        if let Some(session) = maybe_session {
+        // Ruling 1100/1134: surface sticky generation + method even on fresh spawn.
+        let generation = maybe_session
+            .as_ref()
+            .map(|s| s.list_changed_generation)
+            .unwrap_or(if list_changed { 1 } else { 0 });
+        let mut spawn_method: Option<String> = maybe_session
+            .as_ref()
+            .and_then(|s| s.last_list_changed_method.clone());
+        if let Some(mut session) = maybe_session {
+            // Prefer sandboxRoot stamp dir (Bun kernelStateDir layout), not cwd.
+            session.list_changed_stamp_dir = mcp_list_changed_stamp_dir(&resolved_root);
+            let stamp_dir = session.list_changed_stamp_dir.clone();
+            let gen = session.list_changed_generation;
+            let method_owned = session.last_list_changed_method.clone();
+            spawn_method = method_owned.clone();
             let mut map = match MCP_PERSISTENT_SESSIONS.lock() {
                 Ok(g) => g,
                 Err(e) => e.into_inner(),
             };
             map.insert(server_id.to_string(), session);
+            drop(map);
+            if gen > 0 {
+                mcp_write_list_changed_stamp(
+                    &stamp_dir,
+                    server_id,
+                    gen,
+                    method_owned.as_deref(),
+                );
+            }
+            // Ruling 1105: start idle drain wake for async list_changed.
+            mcp_ensure_list_changed_wake(server_id, stamp_dir);
         }
         let digest = crate::canon::hex_encode(&Sha256::digest(result_text.as_bytes()));
         let phases = ledger.record_hermetic(effect_id);
@@ -4749,8 +6007,12 @@ fn execute_mcp_invoke(
             "serverId": server_id,
             "toolName": tool_name,
             "listOnly": list_only,
+            "listKind": list_kind,
             "persisted": kept,
             "reused": false,
+            "listChanged": list_changed,
+            "listChangedGeneration": generation,
+            "listChangedMethod": spawn_method.map(Value::String).unwrap_or(Value::Null),
             "result": result_json,
             "resultDigest": digest,
             "resultDigestStable": true,
@@ -4810,6 +6072,1527 @@ fn hook_stdin_from_spec(params: &Value) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(text.as_bytes().to_vec()))
 }
 
+/// Persisted detached preview child under EXTENDED (**1106**).
+struct PreviewPersistentSession {
+    child: Child,
+    log_path: PathBuf,
+}
+
+static PREVIEW_PERSISTENT_SESSIONS: LazyLock<Mutex<HashMap<String, PreviewPersistentSession>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn preview_stamp_dir(sandbox_root: &Path) -> PathBuf {
+    let legacy = sandbox_root.join(".hzcode");
+    if legacy.is_dir() {
+        return legacy.join("kernel").join("preview-sessions");
+    }
+    sandbox_root
+        .join(".hz")
+        .join("state")
+        .join("kernel")
+        .join("preview-sessions")
+}
+
+/// Persisted detached `process.spawn` under EXTENDED (**1220**).
+struct ProcessSpawnPersistentSession {
+    child: Child,
+    stdin: ChildStdin,
+    log_path: PathBuf,
+}
+
+static PROCESS_SPAWN_SESSIONS: LazyLock<Mutex<HashMap<String, ProcessSpawnPersistentSession>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn process_spawn_stamp_dir(sandbox_root: &Path) -> PathBuf {
+    let legacy = sandbox_root.join(".hzcode");
+    if legacy.is_dir() {
+        return legacy.join("kernel").join("process-spawn-sessions");
+    }
+    sandbox_root
+        .join(".hz")
+        .join("state")
+        .join("kernel")
+        .join("process-spawn-sessions")
+}
+
+fn process_spawn_argv_from_spec(params: &Value) -> Result<Vec<String>, String> {
+    let spec = dispatch_spec(params)?;
+    let argv_val = spec.get("argv").and_then(|v| v.as_array()).ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute process.spawn requires dispatch.spec.argv (array)"
+            .to_string()
+    })?;
+    if argv_val.is_empty() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn argv must be non-empty".to_string(),
+        );
+    }
+    let mut out = Vec::with_capacity(argv_val.len());
+    for (i, item) in argv_val.iter().enumerate() {
+        let s = item.as_str().ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.argv[{i}] must be a string"
+            )
+        })?;
+        if s.is_empty() {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.argv[{i}] must be non-empty"
+            ));
+        }
+        if s.bytes().any(|b| b == b'\0' || b == b'\n' || b == b'\r') {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.argv[{i}] must not contain control characters"
+            ));
+        }
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+fn process_spawn_resolve_cwd(
+    params: &Value,
+    sandbox_root: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    let cwd_raw = shell_cwd_from_spec(params)?;
+    let root = Path::new(sandbox_root);
+    let resolved_cwd = match cwd_raw {
+        None => crate::guard::lexical_resolve(root).ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn sandboxRoot could not be resolved"
+                .to_string()
+        })?,
+        Some(ref raw) => {
+            let candidate = candidate_read_path(root, raw);
+            if !crate::guard::path_contained_in(root, &candidate) {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: effect.execute process.spawn cwd must resolve inside sandboxRoot"
+                        .to_string(),
+                );
+            }
+            crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn cwd could not be resolved"
+                    .to_string()
+            })?
+        }
+    };
+    Ok((root.to_path_buf(), resolved_cwd))
+}
+
+/// Ruling **1223**: detach-only carve for `bun`/`node` runners that execute a
+/// `.ts`/`.js`/`.mjs`/`.cjs` script (code_mode child). Wait-path still refuses
+/// ArbitraryFs/`bun` — use this only with `wait:false`.
+fn process_spawn_detach_runner_ok(argv: &[String]) -> bool {
+    if argv.len() < 2 {
+        return false;
+    }
+    let base = {
+        let raw = &argv[0];
+        let name = raw
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(raw)
+            .to_ascii_lowercase();
+        name.strip_suffix(".exe").unwrap_or(&name).to_string()
+    };
+    if base != "bun" && base != "node" {
+        return false;
+    }
+    argv.iter().skip(1).any(|a| {
+        let l = a.to_ascii_lowercase();
+        l.ends_with(".ts") || l.ends_with(".js") || l.ends_with(".mjs") || l.ends_with(".cjs")
+    })
+}
+
+fn process_spawn_preflight_argv(argv: &[String], wait: bool) -> Result<(), String> {
+    if crate::effect_evidence::parse_reduced_shell_fs_mutate_argv(argv).is_some() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn refuses reduced FS-mutate argv; use shell.exec (ruling 1217)"
+                .to_string(),
+        );
+    }
+    let side_effect = crate::effect_evidence::classify_shell_argv_side_effect(argv);
+    if matches!(
+        side_effect,
+        crate::effect_evidence::ShellSideEffectClass::ArbitraryFs
+            | crate::effect_evidence::ShellSideEffectClass::LikelyNet
+            | crate::effect_evidence::ShellSideEffectClass::Unknown
+    ) {
+        // Ruling 1223: detach bun/node script runners are OwnerLog-eligible.
+        if !wait && process_spawn_detach_runner_ok(argv) {
+            return Ok(());
+        }
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn refuses unobserved {} argv before spawn (never shell-net enforced)",
+            crate::effect_evidence::shell_side_effect_class_label(side_effect)
+        ));
+    }
+    Ok(())
+}
+
+/// Ruling **1221**: merge caller `spec.env` into a detach spawn plan.
+/// Allows `HZ_*` sandbox/code_mode keys and `HZ_CODEMODE_FRAME_KEY` only —
+/// refuses secrets-shaped names and empty / control-bearing keys/values.
+fn merge_process_spawn_detach_env(spawn_spec: &mut SpawnSpec, params: &Value) -> Result<(), String> {
+    let Some(env_val) = dispatch_spec(params)?.get("env") else {
+        return Ok(());
+    };
+    let obj = env_val.as_object().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.env must be an object".to_string()
+    })?;
+    if obj.len() > 32 {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.env exceeds 32 entries"
+                .to_string(),
+        );
+    }
+    for (key, value) in obj {
+        if key.is_empty() || key.len() > 128 || key.bytes().any(|b| b == 0 || b == b'=' || b == b'\n') {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.env key invalid".to_string(),
+            );
+        }
+        let val = value.as_str().ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.env[{key}] must be a string"
+            )
+        })?;
+        if val.len() > 8 * 1024 || val.contains('\0') {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.env[{key}] value invalid"
+            ));
+        }
+        let key_up = key.to_ascii_uppercase();
+        let allowed = key_up.starts_with("HZ_")
+            || key_up == "LANG"
+            || key_up == "LC_ALL"
+            || key_up == "TERM";
+        if !allowed {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.env refuses key {key} (HZ_/LANG/TERM only; ruling 1221)"
+            ));
+        }
+        // Refuse common secret-shaped HZ_ keys even if prefixed.
+        if key_up.contains("SECRET")
+            || key_up.contains("TOKEN")
+            || key_up.contains("PASSWORD")
+            || key_up.contains("API_KEY")
+            || key_up.contains("PRIVATE")
+            || key_up == "HZ_ANCHOR_KEY"
+        {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn spec.env refuses secret-shaped key {key}"
+            ));
+        }
+        // Override existing same key (sandbox wrap may have set HZ_SANDBOX_*).
+        if let Some(slot) = spawn_spec.env.iter_mut().find(|(k, _)| k == key) {
+            slot.1 = val.to_string();
+        } else {
+            spawn_spec.env.push((key.clone(), val.to_string()));
+        }
+    }
+    Ok(())
+}
+
+/// P0-1 / rulings **1217**/**1220**: `process.spawn` under EXTENDED — OwnerLog
+/// argv spawn. Default waits (1217). `spec.wait:false` detaches with stdin +
+/// log-drained stdout/stderr and a `spawnId` registry (**1220**) toward
+/// code_mode framed IPC. FS-mutate argv stays on `shell.exec`. Never shell-net
+/// `enforced`.
+fn execute_process_spawn(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let sandbox_root = string_param(params, "sandboxRoot")?;
+    let wait = dispatch_spec(params)?
+        .get("wait")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let argv = process_spawn_argv_from_spec(params)?;
+    process_spawn_preflight_argv(&argv, wait)?;
+    let (root, resolved_cwd) = process_spawn_resolve_cwd(params, &sandbox_root)?;
+    let (mut spawn_spec, sandbox_wrapped, sandbox_wrap_reason, sandbox_exec_path) =
+        shell_exec_spawn(&argv, &root, &resolved_cwd, None)?;
+    // Ruling **1221**: optional spec.env for detach (code_mode frame key / sandbox
+    // hints). Wait path ignores env — use shell.exec for one-shot scrubbed argv.
+    if !wait {
+        merge_process_spawn_detach_env(&mut spawn_spec, params)?;
+        return execute_process_spawn_detach(
+            ledger,
+            effect_id,
+            &root,
+            &resolved_cwd,
+            spawn_spec,
+            sandbox_wrapped,
+            sandbox_wrap_reason,
+            sandbox_exec_path,
+        );
+    }
+    let out = run_hardened_process(
+        &spawn_spec,
+        shell_exec_timeout_for_call(params),
+        DRAIN_AFTER_EXIT,
+        "effect.execute process.spawn",
+    )?;
+    let stdout_second = reread_captured_stream(&out.stdout);
+    let stderr_second = reread_captured_stream(&out.stderr);
+    let stdout_obs = crate::effect_evidence::observe_captured_stream_digest_with_second(
+        &out.stdout,
+        stdout_second.as_deref(),
+    );
+    let stderr_obs = crate::effect_evidence::observe_captured_stream_digest_with_second(
+        &out.stderr,
+        stderr_second.as_deref(),
+    );
+    let result_digest_stable =
+        crate::effect_evidence::shell_exec_result_digest_stable(&stdout_obs, &stderr_obs);
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(result_digest_stable),
+        None,
+        None,
+    );
+    let mut result = json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "process.spawn",
+        "admission": "process-spawned",
+        "wait": true,
+        "exitCode": out.exit_code,
+        "resultDigestStable": result_digest_stable,
+        "shellCwd": resolved_cwd.to_string_lossy(),
+        "stdoutTruncated": out.stdout_truncated,
+        "stderrTruncated": out.stderr_truncated,
+        "sandboxExecWrapped": sandbox_wrapped,
+        "sandboxExecWrapReason": sandbox_wrap_reason,
+        "stdout": String::from_utf8_lossy(&out.stdout),
+        "stderr": String::from_utf8_lossy(&out.stderr),
+        "stdoutDoubleObserved": stdout_second.is_some(),
+        "stderrDoubleObserved": stderr_second.is_some(),
+    });
+    if stdout_obs.observation_stable {
+        if let Some(d) = stdout_obs.digest {
+            result["stdoutDigest"] = json!(d);
+        }
+    }
+    if stderr_obs.observation_stable {
+        if let Some(d) = stderr_obs.digest {
+            result["stderrDigest"] = json!(d);
+        }
+    }
+    if let Some(path) = sandbox_exec_path {
+        result["sandboxExecPath"] = json!(path);
+    }
+    Ok(result)
+}
+
+/// Ruling **1220**: detach `process.spawn` — keep stdin, drain stdout/stderr to a log.
+#[allow(clippy::too_many_arguments)]
+fn execute_process_spawn_detach(
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+    root: &Path,
+    resolved_cwd: &Path,
+    spawn_spec: SpawnSpec,
+    sandbox_wrapped: bool,
+    sandbox_wrap_reason: String,
+    sandbox_exec_path: Option<String>,
+) -> Result<Value, String> {
+    let spawn_id = uuid::Uuid::new_v4().to_string();
+    let short_id: String = spawn_id.chars().take(8).collect();
+    let stamp = process_spawn_stamp_dir(root);
+    fs::create_dir_all(&stamp).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute process.spawn could not create session dir: {e}")
+    })?;
+    let log_path = stamp.join(format!("{short_id}.log"));
+    fs::write(&log_path, []).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute process.spawn could not create log: {e}")
+    })?;
+    let mut cmd = Command::new(&spawn_spec.program);
+    cmd.args(&spawn_spec.args);
+    cmd.current_dir(&spawn_spec.cwd);
+    cmd.env_clear();
+    for (k, v) in &spawn_spec.env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute process.spawn detach spawn failed: {e}")
+    })?;
+    let pid = child.id();
+    let stdin = child.stdin.take().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute process.spawn detach missing stdin pipe".to_string()
+    })?;
+    let log_for_out = log_path.clone();
+    let log_for_err = log_path.clone();
+    if let Some(stdout) = child.stdout.take() {
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut file = match fs::OpenOptions::new().append(true).open(&log_for_out) {
+                Ok(f) => f,
+                Err(_) => return,
+            };
+            let mut line = String::new();
+            while reader.read_line(&mut line).ok().unwrap_or(0) > 0 {
+                let _ = file.write_all(line.as_bytes());
+                let _ = file.flush();
+                line.clear();
+            }
+        });
+    }
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut file = match fs::OpenOptions::new().append(true).open(&log_for_err) {
+                Ok(f) => f,
+                Err(_) => return,
+            };
+            let mut line = String::new();
+            while reader.read_line(&mut line).ok().unwrap_or(0) > 0 {
+                let _ = file.write_all(line.as_bytes());
+                let _ = file.flush();
+                line.clear();
+            }
+        });
+    }
+    {
+        let mut map = match PROCESS_SPAWN_SESSIONS.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        map.insert(
+            short_id.clone(),
+            ProcessSpawnPersistentSession {
+                child,
+                stdin,
+                log_path: log_path.clone(),
+            },
+        );
+    }
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    let mut result = json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "process.spawn",
+        "admission": "process-spawned-detach",
+        "wait": false,
+        "spawnId": short_id,
+        "pid": pid,
+        "logPath": log_path.to_string_lossy(),
+        "shellCwd": resolved_cwd.to_string_lossy(),
+        "sandboxExecWrapped": sandbox_wrapped,
+        "sandboxExecWrapReason": sandbox_wrap_reason,
+        "resultDigestStable": true,
+    });
+    if let Some(path) = sandbox_exec_path {
+        result["sandboxExecPath"] = json!(path);
+    }
+    Ok(result)
+}
+
+/// Ruling **1220**: write stdin of a detached process.spawn session.
+fn execute_process_spawn_write(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let spec = dispatch_spec(params)?;
+    let spawn_id = spec
+        .get("spawnId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn.write requires non-empty spec.spawnId"
+                .to_string()
+        })?;
+    let input = spec.get("input").and_then(Value::as_str).unwrap_or("");
+    if input.contains('\0') {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn.write input must not contain NUL"
+                .to_string(),
+        );
+    }
+    if input.len() > 64 * 1024 {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn.write input exceeds 64 KiB"
+                .to_string(),
+        );
+    }
+    let log_path = {
+        let mut map = match PROCESS_SPAWN_SESSIONS.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let session = map.get_mut(spawn_id).ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn.write unknown spawnId {spawn_id}"
+            )
+        })?;
+        if !input.is_empty() {
+            session.stdin.write_all(input.as_bytes()).map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: effect.execute process.spawn.write failed: {e}")
+            })?;
+            session.stdin.flush().map_err(|e| {
+                format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute process.spawn.write flush failed: {e}"
+                )
+            })?;
+        }
+        session.log_path.clone()
+    };
+    thread::sleep(Duration::from_millis(80));
+    let output = fs::read_to_string(&log_path).unwrap_or_default();
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "process.spawn.write",
+        "admission": "process-spawn-wrote",
+        "spawnId": spawn_id,
+        "output": output,
+        "resultDigestStable": true,
+    }))
+}
+
+/// Ruling **1222**: read drained log of a detached process.spawn session.
+fn execute_process_spawn_read(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let spec = dispatch_spec(params)?;
+    let spawn_id = spec
+        .get("spawnId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn.read requires non-empty spec.spawnId"
+                .to_string()
+        })?;
+    let since = spec
+        .get("sinceOffset")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let log_path = {
+        let map = match PROCESS_SPAWN_SESSIONS.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let session = map.get(spawn_id).ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn.read unknown spawnId {spawn_id}"
+            )
+        })?;
+        session.log_path.clone()
+    };
+    let body = fs::read_to_string(&log_path).unwrap_or_default();
+    let offset = since.min(body.len());
+    let output = body[offset..].to_string();
+    let next_offset = body.len();
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "process.spawn.read",
+        "admission": "process-spawn-read",
+        "spawnId": spawn_id,
+        "output": output,
+        "sinceOffset": offset,
+        "nextOffset": next_offset,
+        "resultDigestStable": true,
+    }))
+}
+
+/// Ruling **1220**: close/kill a detached process.spawn session.
+fn execute_process_spawn_close(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let spec = dispatch_spec(params)?;
+    let spawn_id = spec
+        .get("spawnId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute process.spawn.close requires non-empty spec.spawnId"
+                .to_string()
+        })?;
+    let mut session = {
+        let mut map = match PROCESS_SPAWN_SESSIONS.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        map.remove(spawn_id).ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute process.spawn.close unknown spawnId {spawn_id}"
+            )
+        })?
+    };
+    let _ = session.child.kill();
+    let _ = session.child.wait();
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "process.spawn.close",
+        "admission": "process-spawn-closed",
+        "spawnId": spawn_id,
+        "resultDigestStable": true,
+    }))
+}
+
+/// P0-1 / ruling **1106**: detached preview.start under EXTENDED. Spawns
+/// `bash -lc <command>` in a new session, redirects stdout/stderr to a log
+/// under kernel state, returns pid without waiting. Likely-net refused; never
+/// shell-net enforced. Ambient Bun spawnOwned stays refused under EffectHost-on.
+fn execute_preview_start(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let sandbox_root = string_param(params, "sandboxRoot")?;
+    let spec = dispatch_spec(params)?;
+    let command = spec
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute preview.start requires non-empty spec.command"
+                .to_string()
+        })?;
+    if command.contains('\0') {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute preview.start command must not contain NUL"
+                .to_string(),
+        );
+    }
+    let root = Path::new(&sandbox_root);
+    let resolved_root = crate::guard::lexical_resolve(root).ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute preview.start sandboxRoot could not be resolved"
+            .to_string()
+    })?;
+    let cwd_raw = spec.get("cwd").and_then(Value::as_str);
+    let resolved_cwd = match cwd_raw {
+        None => resolved_root.clone(),
+        Some(raw) => {
+            let candidate = candidate_read_path(root, raw);
+            if !crate::guard::path_contained_in(root, &candidate) {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: effect.execute preview.start cwd must resolve inside sandboxRoot"
+                        .to_string(),
+                );
+            }
+            crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: effect.execute preview.start cwd could not be resolved"
+                    .to_string()
+            })?
+        }
+    };
+    let argv = vec!["bash".to_string(), "-lc".to_string(), command.to_string()];
+    let side_effect = crate::effect_evidence::classify_shell_argv_side_effect(&argv);
+    if matches!(
+        side_effect,
+        crate::effect_evidence::ShellSideEffectClass::LikelyNet
+    ) {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute preview.start refuses unobserved {} argv before spawn (never shell-net enforced)",
+            crate::effect_evidence::shell_side_effect_class_label(side_effect)
+        ));
+    }
+    let preview_id = uuid::Uuid::new_v4().to_string();
+    let short_id: String = preview_id.chars().take(8).collect();
+    let stamp = preview_stamp_dir(&resolved_root);
+    fs::create_dir_all(&stamp).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute preview.start could not create session dir: {e}")
+    })?;
+    let log_path = stamp.join(format!("{short_id}.log"));
+    // Touch the log so Bun can watch it immediately.
+    fs::write(&log_path, []).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute preview.start could not create log: {e}")
+    })?;
+    let mut cmd = Command::new("bash");
+    cmd.args(["-lc", command]);
+    cmd.current_dir(&resolved_cwd);
+    cmd.env_clear();
+    cmd.env("PATH", shell_exec_path());
+    cmd.env("HOME", resolved_cwd.to_string_lossy().as_ref());
+    cmd.env("LANG", "C.UTF-8");
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute preview.start spawn failed: {e}")
+    })?;
+    let pid = child.id();
+    // Drain pipes into the log with flush so URL lines appear without full-buffer delay.
+    let log_for_out = log_path.clone();
+    let log_for_err = log_path.clone();
+    if let Some(stdout) = child.stdout.take() {
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut file = match fs::OpenOptions::new().append(true).open(&log_for_out) {
+                Ok(f) => f,
+                Err(_) => return,
+            };
+            let mut line = String::new();
+            while reader.read_line(&mut line).ok().unwrap_or(0) > 0 {
+                let _ = file.write_all(line.as_bytes());
+                let _ = file.flush();
+                line.clear();
+            }
+        });
+    }
+    if let Some(stderr) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut file = match fs::OpenOptions::new().append(true).open(&log_for_err) {
+                Ok(f) => f,
+                Err(_) => return,
+            };
+            let mut line = String::new();
+            while reader.read_line(&mut line).ok().unwrap_or(0) > 0 {
+                let _ = file.write_all(line.as_bytes());
+                let _ = file.flush();
+                line.clear();
+            }
+        });
+    }
+    {
+        let mut map = match PREVIEW_PERSISTENT_SESSIONS.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        map.insert(
+            short_id.clone(),
+            PreviewPersistentSession {
+                child,
+                log_path: log_path.clone(),
+            },
+        );
+    }
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "preview.start",
+        "admission": "preview-started",
+        "previewId": short_id,
+        "pid": pid,
+        "logPath": log_path.to_string_lossy(),
+        "command": command,
+        "shellCwd": resolved_cwd.to_string_lossy(),
+        "resultDigestStable": true,
+    }))
+}
+
+/// P0-1 / ruling **1106**: preview.stop under EXTENDED — kill persisted session.
+fn execute_preview_stop(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let spec = dispatch_spec(params)?;
+    let preview_id = spec
+        .get("previewId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute preview.stop requires non-empty spec.previewId"
+                .to_string()
+        })?;
+    let mut map = match PREVIEW_PERSISTENT_SESSIONS.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    let Some(mut session) = map.remove(preview_id) else {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute preview.stop unknown previewId {preview_id}"
+        ));
+    };
+    #[cfg(unix)]
+    {
+        let pid = session.child.id() as i32;
+        unsafe {
+            let _ = libc::kill(-pid, libc::SIGTERM);
+        }
+        thread::sleep(Duration::from_millis(200));
+        unsafe {
+            let _ = libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = session.child.kill();
+    let _ = session.child.wait();
+    let _ = fs::remove_file(&session.log_path);
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "preview.stop",
+        "admission": "preview-stopped",
+        "previewId": preview_id,
+        "resultDigestStable": true,
+    }))
+}
+
+/// Writer half for interactive shell_session input (**1116**–**1119**).
+enum ShellSessionStdin {
+    Pipe(ChildStdin),
+    /// PTY master (native posix_openpt or util-linux `script` child stdin).
+    Pty(fs::File),
+}
+
+impl Write for ShellSessionStdin {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Pipe(p) => p.write(buf),
+            Self::Pty(f) => f.write(buf),
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Pipe(p) => p.flush(),
+            Self::Pty(f) => f.flush(),
+        }
+    }
+}
+
+/// Persisted interactive shell_session under EXTENDED (**1116**/**1118**/**1119**).
+/// Prefer native posix_openpt PTY; else util-linux `script`; else piped bash -lc.
+/// Never shell-net enforced.
+struct ShellSessionPersistent {
+    child: Child,
+    stdin: ShellSessionStdin,
+    log_path: PathBuf,
+}
+
+/// Ruling **1119**: open a posix_openpt master/slave pair (Linux/Unix).
+#[cfg(unix)]
+fn open_posix_pty_pair() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), String> {
+    use std::ffi::CStr;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+        if master < 0 {
+            return Err(format!(
+                "posix_openpt failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        if libc::grantpt(master) != 0 {
+            let e = std::io::Error::last_os_error();
+            libc::close(master);
+            return Err(format!("grantpt failed: {e}"));
+        }
+        if libc::unlockpt(master) != 0 {
+            let e = std::io::Error::last_os_error();
+            libc::close(master);
+            return Err(format!("unlockpt failed: {e}"));
+        }
+        let mut name = [0i8; 128];
+        if libc::ptsname_r(master, name.as_mut_ptr(), name.len()) != 0 {
+            let e = std::io::Error::last_os_error();
+            libc::close(master);
+            return Err(format!("ptsname_r failed: {e}"));
+        }
+        let path = CStr::from_ptr(name.as_ptr());
+        let slave = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        if slave < 0 {
+            let e = std::io::Error::last_os_error();
+            libc::close(master);
+            return Err(format!("open pty slave failed: {e}"));
+        }
+        Ok((OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)))
+    }
+}
+
+fn drain_to_log(mut reader: impl Read + Send + 'static, log_path: PathBuf) {
+    thread::spawn(move || {
+        let mut file = match fs::OpenOptions::new().append(true).open(&log_path) {
+            Ok(f) => f,
+            Err(_) => return,
+        };
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let _ = file.write_all(&buf[..n]);
+                    let _ = file.flush();
+                }
+                Err(_) => break,
+            }
+        }
+    });
+}
+
+static SHELL_SESSION_PERSISTENT: LazyLock<Mutex<HashMap<String, ShellSessionPersistent>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn shell_session_stamp_dir(sandbox_root: &Path) -> PathBuf {
+    let legacy = sandbox_root.join(".hzcode");
+    if legacy.is_dir() {
+        return legacy.join("kernel").join("shell-sessions");
+    }
+    sandbox_root
+        .join(".hz")
+        .join("state")
+        .join("kernel")
+        .join("shell-sessions")
+}
+
+/// P0-1 / rulings **1116**/**1118**/**1119**/**1210**: shell_session.start under EXTENDED.
+/// Prefer native posix_openpt (**1119**, unix only), else util-linux `script` (**1118**),
+/// else piped bash -lc (**1116**). Windows has no ConPTY/posix_openpt OwnerLog — piped
+/// only (**1210**). `HZ_NO_PTY=1` or `HZ_PTY_BACKEND=pipe` forces piped.
+/// `HZ_PTY_BACKEND=script` skips native. Likely-net refused; never shell-net enforced.
+fn execute_shell_session_start(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let sandbox_root = string_param(params, "sandboxRoot")?;
+    let spec = dispatch_spec(params)?;
+    let command = spec
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.start requires non-empty spec.command"
+                .to_string()
+        })?;
+    if command.contains('\0') {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.start command must not contain NUL"
+                .to_string(),
+        );
+    }
+    let root = Path::new(&sandbox_root);
+    let resolved_root = crate::guard::lexical_resolve(root).ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session.start sandboxRoot could not be resolved"
+            .to_string()
+    })?;
+    let cwd_raw = spec.get("cwd").and_then(Value::as_str);
+    let resolved_cwd = match cwd_raw {
+        None => resolved_root.clone(),
+        Some(raw) => {
+            let candidate = candidate_read_path(root, raw);
+            if !crate::guard::path_contained_in(root, &candidate) {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: effect.execute shell_session.start cwd must resolve inside sandboxRoot"
+                        .to_string(),
+                );
+            }
+            crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: effect.execute shell_session.start cwd could not be resolved"
+                    .to_string()
+            })?
+        }
+    };
+    let argv = vec!["bash".to_string(), "-lc".to_string(), command.to_string()];
+    let side_effect = crate::effect_evidence::classify_shell_argv_side_effect(&argv);
+    if matches!(
+        side_effect,
+        crate::effect_evidence::ShellSideEffectClass::LikelyNet
+    ) {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.start refuses unobserved {} argv before spawn (never shell-net enforced)",
+            crate::effect_evidence::shell_side_effect_class_label(side_effect)
+        ));
+    }
+    {
+        let map = match SHELL_SESSION_PERSISTENT.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        if map.len() >= 4 {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute shell_session.start session limit reached (4)"
+                    .to_string(),
+            );
+        }
+    }
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let short_id: String = session_id.chars().take(8).collect();
+    let stamp = shell_session_stamp_dir(&resolved_root);
+    fs::create_dir_all(&stamp).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute shell_session.start could not create session dir: {e}")
+    })?;
+    let log_path = stamp.join(format!("{short_id}.log"));
+    fs::write(&log_path, []).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute shell_session.start could not create log: {e}")
+    })?;
+
+    let no_pty = std::env::var("HZ_NO_PTY")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    let backend_pref = std::env::var("HZ_PTY_BACKEND")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let force_pipe = no_pty || backend_pref.as_deref() == Some("pipe");
+    let prefer_script = backend_pref.as_deref() == Some("script");
+    // Ruling **1120**: optional cols/rows for native PTY winsize (default 80x24).
+    let cols = clamp_pty_dim(spec.get("cols").and_then(Value::as_u64), 80);
+    let rows = clamp_pty_dim(spec.get("rows").and_then(Value::as_u64), 24);
+
+    let (child, stdin, pty, pty_backend, sigwinch_sent) = spawn_shell_session_child(
+        command,
+        &resolved_cwd,
+        &log_path,
+        force_pipe,
+        prefer_script,
+        cols,
+        rows,
+    )?;
+    let pid = child.id();
+    let winsize_applied = pty_backend == json!("posix_openpt");
+    {
+        let mut map = match SHELL_SESSION_PERSISTENT.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        map.insert(
+            short_id.clone(),
+            ShellSessionPersistent {
+                child,
+                stdin,
+                log_path: log_path.clone(),
+            },
+        );
+    }
+    // Brief settle so initial prompt/output can land.
+    thread::sleep(Duration::from_millis(50));
+    let output = fs::read_to_string(&log_path).unwrap_or_default();
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "shell_session.start",
+        "admission": "shell-session-started",
+        "sessionId": short_id,
+        "pid": pid,
+        "logPath": log_path.to_string_lossy(),
+        "command": command,
+        "output": output,
+        "pty": pty,
+        "ptyBackend": pty_backend,
+        "cols": cols,
+        "rows": rows,
+        "winsizeApplied": winsize_applied,
+        "sigwinchSent": sigwinch_sent,
+        "shellCwd": resolved_cwd.to_string_lossy(),
+        "resultDigestStable": true,
+    }))
+}
+
+fn shell_session_base_command(command: &str, resolved_cwd: &Path) -> Command {
+    let mut cmd = Command::new("bash");
+    cmd.args(["-lc", command]);
+    cmd.current_dir(resolved_cwd);
+    cmd.env_clear();
+    cmd.env("PATH", shell_exec_path());
+    cmd.env("HOME", resolved_cwd.to_string_lossy().as_ref());
+    cmd.env("LANG", "C.UTF-8");
+    cmd.env("PAGER", "cat");
+    cmd.env("GIT_PAGER", "cat");
+    cmd
+}
+
+fn spawn_shell_session_piped(
+    command: &str,
+    resolved_cwd: &Path,
+    log_path: &Path,
+    script_path: Option<PathBuf>,
+) -> Result<(Child, ShellSessionStdin, bool, Value), String> {
+    let use_script = script_path.is_some();
+    let mut cmd = if let Some(script) = script_path.as_ref() {
+        let mut c = Command::new(script);
+        c.args(["-qec", command, "/dev/null"]);
+        c.current_dir(resolved_cwd);
+        c.env_clear();
+        c.env("PATH", shell_exec_path());
+        c.env("HOME", resolved_cwd.to_string_lossy().as_ref());
+        c.env("LANG", "C.UTF-8");
+        c.env("PAGER", "cat");
+        c.env("GIT_PAGER", "cat");
+        c
+    } else {
+        shell_session_base_command(command, resolved_cwd)
+    };
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut spawned = cmd.spawn().map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute shell_session.start spawn failed: {e}")
+    })?;
+    let pipe_stdin = spawned.stdin.take().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session.start stdin pipe missing".to_string()
+    })?;
+    if let Some(stdout) = spawned.stdout.take() {
+        drain_to_log(stdout, log_path.to_path_buf());
+    }
+    if let Some(stderr) = spawned.stderr.take() {
+        drain_to_log(stderr, log_path.to_path_buf());
+    }
+    let (pty, backend) = if use_script {
+        (true, json!("script"))
+    } else {
+        (false, Value::Null)
+    };
+    Ok((spawned, ShellSessionStdin::Pipe(pipe_stdin), pty, backend))
+}
+
+/// Ruling **1210**: winsize clamp is platform-shared; native PTY apply stays unix-only.
+fn clamp_pty_dim(raw: Option<u64>, default: u16) -> u16 {
+    let n = raw.unwrap_or(u64::from(default));
+    if n == 0 {
+        return default;
+    }
+    u16::try_from(n.min(512)).unwrap_or(default)
+}
+
+#[cfg(unix)]
+fn apply_pty_winsize(master_fd: std::os::fd::RawFd, cols: u16, rows: u16) -> Result<(), String> {
+    let mut ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let rc = unsafe { libc::ioctl(master_fd, libc::TIOCSWINSZ, &mut ws as *mut _) };
+    if rc == -1 {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.start TIOCSWINSZ failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
+}
+
+fn spawn_shell_session_native_pty(
+    command: &str,
+    resolved_cwd: &Path,
+    log_path: &Path,
+    cols: u16,
+    rows: u16,
+) -> Result<(Child, ShellSessionStdin, bool, Value, bool), String> {
+    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
+    use std::os::unix::process::CommandExt;
+    let (master, slave) = open_posix_pty_pair()?;
+    let slave_fd = slave.as_raw_fd();
+    let in_fd = unsafe { libc::dup(slave_fd) };
+    let out_fd = unsafe { libc::dup(slave_fd) };
+    let err_fd = unsafe { libc::dup(slave_fd) };
+    if in_fd < 0 || out_fd < 0 || err_fd < 0 {
+        return Err("HZ_PRECONDITION_FAILED: effect.execute shell_session.start dup pty slave failed".to_string());
+    }
+    let mut cmd = shell_session_base_command(command, resolved_cwd);
+    cmd.env("TERM", "xterm");
+    unsafe {
+        cmd.stdin(Stdio::from_raw_fd(in_fd));
+        cmd.stdout(Stdio::from_raw_fd(out_fd));
+        cmd.stderr(Stdio::from_raw_fd(err_fd));
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let spawned = cmd.spawn().map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute shell_session.start native pty spawn failed: {e}")
+    })?;
+    drop(slave);
+    let master_fd = master.into_raw_fd();
+    // Ruling **1120**: apply winsize on the native PTY master before draining.
+    apply_pty_winsize(master_fd, cols, rows)?;
+    // Ruling **1128**: SIGWINCH the new process group after start winsize
+    // (same notify path as resize **1124**).
+    let pid = spawned.id() as i32;
+    let sigwinch_sent = if pid > 0 {
+        unsafe { libc::kill(-pid, libc::SIGWINCH) == 0 }
+    } else {
+        false
+    };
+    let master_read = unsafe { fs::File::from_raw_fd(libc::dup(master_fd)) };
+    let master_write = unsafe { fs::File::from_raw_fd(master_fd) };
+    drain_to_log(master_read, log_path.to_path_buf());
+    Ok((
+        spawned,
+        ShellSessionStdin::Pty(master_write),
+        true,
+        json!("posix_openpt"),
+        sigwinch_sent,
+    ))
+}
+
+fn spawn_shell_session_child(
+    command: &str,
+    resolved_cwd: &Path,
+    log_path: &Path,
+    force_pipe: bool,
+    prefer_script: bool,
+    cols: u16,
+    rows: u16,
+) -> Result<(Child, ShellSessionStdin, bool, Value, bool), String> {
+    // Ruling **1210**: Windows has no ConPTY/posix_openpt OwnerLog — always piped.
+    #[cfg(not(unix))]
+    let force_pipe = true;
+    #[cfg(not(unix))]
+    let _ = (prefer_script, cols, rows);
+    if force_pipe {
+        let (c, s, p, b) = spawn_shell_session_piped(command, resolved_cwd, log_path, None)?;
+        return Ok((c, s, p, b, false));
+    }
+    #[cfg(unix)]
+    if !prefer_script {
+        if let Ok(native) =
+            spawn_shell_session_native_pty(command, resolved_cwd, log_path, cols, rows)
+        {
+            return Ok(native);
+        }
+    }
+    let script = which_in_path("script");
+    if script.is_some() {
+        let (c, s, p, b) = spawn_shell_session_piped(command, resolved_cwd, log_path, script)?;
+        return Ok((c, s, p, b, false));
+    }
+    let (c, s, p, b) = spawn_shell_session_piped(command, resolved_cwd, log_path, None)?;
+    Ok((c, s, p, b, false))
+}
+
+/// P0-1 / ruling **1116**: shell_session.write — feed stdin of a kernel session.
+fn execute_shell_session_write(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let spec = dispatch_spec(params)?;
+    let session_id = spec
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.write requires non-empty spec.sessionId"
+                .to_string()
+        })?;
+    let input = spec
+        .get("input")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if input.contains('\0') {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.write input must not contain NUL"
+                .to_string(),
+        );
+    }
+    if input.len() > 64 * 1024 {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.write input exceeds 64 KiB"
+                .to_string(),
+        );
+    }
+    let log_path = {
+        let mut map = match SHELL_SESSION_PERSISTENT.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let session = map.get_mut(session_id).ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute shell_session.write unknown sessionId {session_id}"
+            )
+        })?;
+        if !input.is_empty() {
+            session.stdin.write_all(input.as_bytes()).map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: effect.execute shell_session.write failed: {e}")
+            })?;
+            session.stdin.flush().map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: effect.execute shell_session.write flush failed: {e}")
+            })?;
+        }
+        session.log_path.clone()
+    };
+    thread::sleep(Duration::from_millis(80));
+    let output = fs::read_to_string(&log_path).unwrap_or_default();
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "shell_session.write",
+        "admission": "shell-session-wrote",
+        "sessionId": session_id,
+        "output": output,
+        "resultDigestStable": true,
+    }))
+}
+
+/// P0-1 / ruling **1122**: shell_session.resize — TIOCSWINSZ on native PTY master.
+fn execute_shell_session_resize(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let spec = dispatch_spec(params)?;
+    let session_id = spec
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.resize requires non-empty spec.sessionId"
+                .to_string()
+        })?;
+    let cols = clamp_pty_dim(spec.get("cols").and_then(Value::as_u64), 80);
+    let rows = clamp_pty_dim(spec.get("rows").and_then(Value::as_u64), 24);
+    {
+        let mut map = match SHELL_SESSION_PERSISTENT.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        let session = map.get_mut(session_id).ok_or_else(|| {
+            format!(
+                "HZ_PRECONDITION_FAILED: effect.execute shell_session.resize unknown sessionId {session_id}"
+            )
+        })?;
+        let mut sigwinch_sent = false;
+        match &session.stdin {
+            ShellSessionStdin::Pty(file) => {
+                #[cfg(unix)]
+                {
+                    use std::os::fd::AsRawFd;
+                    apply_pty_winsize(file.as_raw_fd(), cols, rows)?;
+                    // Ruling **1124**: notify the session process group so
+                    // interactive programs re-read the PTY size.
+                    let pid = session.child.id() as i32;
+                    if pid > 0 {
+                        let rc = unsafe { libc::kill(-pid, libc::SIGWINCH) };
+                        sigwinch_sent = rc == 0;
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = file;
+                    return Err(
+                        "HZ_PRECONDITION_FAILED: effect.execute shell_session.resize requires unix native PTY"
+                            .to_string(),
+                    );
+                }
+            }
+            ShellSessionStdin::Pipe(_) => {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: effect.execute shell_session.resize requires native posix_openpt backend (script/piped cannot TIOCSWINSZ)"
+                        .to_string(),
+                );
+            }
+        }
+        let phases = ledger.record_hermetic(effect_id);
+        let verdict = reconcile(
+            &phases,
+            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+            Some(true),
+            None,
+            None,
+        );
+        return Ok(json!({
+            "verdict": verdict.as_str(),
+            "effectId": effect_id,
+            "phases": ["allow", "execute", "observe"],
+            "kind": "shell_session.resize",
+            "admission": "shell-session-resized",
+            "sessionId": session_id,
+            "cols": cols,
+            "rows": rows,
+            "winsizeApplied": true,
+            "sigwinchSent": sigwinch_sent,
+            "resultDigestStable": true,
+        }));
+    }
+}
+
+/// P0-1 / ruling **1116**: shell_session.close — kill persisted interactive session.
+fn execute_shell_session_close(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let spec = dispatch_spec(params)?;
+    let session_id = spec
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.close requires non-empty spec.sessionId"
+                .to_string()
+        })?;
+    let mut map = match SHELL_SESSION_PERSISTENT.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    let Some(mut session) = map.remove(session_id) else {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.close unknown sessionId {session_id}"
+        ));
+    };
+    drop(session.stdin);
+    #[cfg(unix)]
+    {
+        let pid = session.child.id() as i32;
+        unsafe {
+            let _ = libc::kill(-pid, libc::SIGTERM);
+        }
+        thread::sleep(Duration::from_millis(200));
+        unsafe {
+            let _ = libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = session.child.kill();
+    let _ = session.child.wait();
+    let _ = fs::remove_file(&session.log_path);
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        None,
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "kind": "shell_session.close",
+        "admission": "shell-session-closed",
+        "sessionId": session_id,
+        "resultDigestStable": true,
+    }))
+}
+
 /// P0-1 opt-in (`HZ_EFFECT_HOST_KERNEL_EXTENDED=1`): sandboxed `hook.exec`
 /// routed through `shell_exec_spawn` (`hz-sandbox-exec`) + `run_hardened_process`
 /// with independent stream double-observation. Optional `spec.stdin` feeds the
@@ -4866,8 +7649,7 @@ fn execute_hook_exec(
         ));
     }
     let (mut spawn_spec, sandbox_wrapped, sandbox_wrap_reason, sandbox_exec_path) =
-        shell_exec_spawn(&argv, root, &resolved_cwd)?;
-    spawn_spec.stdin = stdin_bytes;
+        shell_exec_spawn(&argv, root, &resolved_cwd, stdin_bytes)?;
     let proc_out = run_hardened_process(
         &spawn_spec,
         shell_exec_timeout(),
@@ -4958,6 +7740,92 @@ pub fn execute_params(params: &Value, ledger: &mut HermeticEffectLedger) -> Resu
         }
         return Err(
             "HZ_PRECONDITION_FAILED: effect.execute does not execute \"hook.exec\": hook processes are admitted as spawn actions by the runtime (ruling 909) and are NOT kernel OwnerLog-admitted (ruling 918)".to_string(),
+        );
+    }
+    // P0-1 / rulings **1217**/**1220**: process.spawn under EXTENDED — wait or
+    // detach+write+close toward code_mode framed IPC.
+    if kind.eq_ignore_ascii_case("process.spawn") {
+        if kernel_extended_enabled() {
+            return execute_process_spawn(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"process.spawn\": process spawns are ambient Bun until HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1217)".to_string(),
+        );
+    }
+    if kind.eq_ignore_ascii_case("process.spawn.write") {
+        if kernel_extended_enabled() {
+            return execute_process_spawn_write(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"process.spawn.write\": needs HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1220)".to_string(),
+        );
+    }
+    if kind.eq_ignore_ascii_case("process.spawn.read") {
+        if kernel_extended_enabled() {
+            return execute_process_spawn_read(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"process.spawn.read\": needs HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1222)".to_string(),
+        );
+    }
+    if kind.eq_ignore_ascii_case("process.spawn.close") {
+        if kernel_extended_enabled() {
+            return execute_process_spawn_close(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"process.spawn.close\": needs HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1220)".to_string(),
+        );
+    }
+    // P0-1 / ruling **1106**: preview.start|stop under EXTENDED — detached OwnerLog
+    // spawn (not ambient Bun spawnOwned). Status stays Bun registry-only.
+    if kind.eq_ignore_ascii_case("preview.start") {
+        if kernel_extended_enabled() {
+            return execute_preview_start(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"preview.start\": preview spawns are ambient Bun until HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1106)".to_string(),
+        );
+    }
+    if kind.eq_ignore_ascii_case("preview.stop") {
+        if kernel_extended_enabled() {
+            return execute_preview_stop(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"preview.stop\": preview stop is Bun registry until HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1106)".to_string(),
+        );
+    }
+    // P0-1 / ruling **1116**: shell_session.start|write|close under EXTENDED —
+    // piped interactive OwnerLog (not PTY; not ambient Bun spawnOwned).
+    if kind.eq_ignore_ascii_case("shell_session.start") {
+        if kernel_extended_enabled() {
+            return execute_shell_session_start(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"shell_session.start\": interactive sessions are ambient Bun until HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1116)".to_string(),
+        );
+    }
+    if kind.eq_ignore_ascii_case("shell_session.write") {
+        if kernel_extended_enabled() {
+            return execute_shell_session_write(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"shell_session.write\": interactive write is ambient Bun until HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1116)".to_string(),
+        );
+    }
+    if kind.eq_ignore_ascii_case("shell_session.resize") {
+        if kernel_extended_enabled() {
+            return execute_shell_session_resize(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"shell_session.resize\": interactive resize needs HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1122)".to_string(),
+        );
+    }
+    if kind.eq_ignore_ascii_case("shell_session.close") {
+        if kernel_extended_enabled() {
+            return execute_shell_session_close(params, ledger, &effect_id);
+        }
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute does not execute \"shell_session.close\": use registry close or HZ_EFFECT_HOST_KERNEL_EXTENDED=1 (ruling 1116)".to_string(),
         );
     }
     if is_mutating_execute_kind(kind) {
@@ -5367,6 +8235,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn execute_fs_write_refuses_symlink_leaf_before_resolve() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-write-symlink-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).unwrap();
+        std::fs::write(sandbox.join("real.txt"), b"real").unwrap();
+        symlink("real.txt", sandbox.join("alias.txt")).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+        let err = execute_params(
+            &json!({
+                "effectId": "eff-write-symlink",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.write",
+                    "spec": { "path": "alias.txt", "text": "hijack" }
+                }
+            }),
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(err.contains("symlink") || err.contains("O_NOFOLLOW"), "{err}");
+        assert_eq!(std::fs::read(sandbox.join("real.txt")).unwrap(), b"real");
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
     fn execute_fs_write_rejects_escape() {
         let sandbox = std::env::temp_dir().join(format!("hz-eff-write-esc-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sandbox);
@@ -5490,19 +8390,21 @@ mod tests {
         std::fs::create_dir_all(&sandbox).unwrap();
         std::fs::write(sandbox.join("note.txt"), b"keep").unwrap();
         let mut ledger = HermeticEffectLedger::default();
+        // `ln -s` is reduced (**997**); use a still-unobserved mutator for ArbitraryFs.
         let err = execute_params(
             &json!({
-                "effectId": "eff-ln",
+                "effectId": "eff-sed",
                 "sandboxRoot": sandbox.to_string_lossy(),
-                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["ln", "-s", "note.txt", "alias.txt"] } }
+                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["sed", "-i", "s/a/b/", "note.txt"] } }
             }),
             &mut ledger,
         )
         .unwrap_err();
         assert!(err.contains("arbitrary_fs"), "{err}");
-        assert!(
-            !sandbox.join("alias.txt").exists(),
-            "unobserved ln created a symlink"
+        assert_eq!(
+            std::fs::read(sandbox.join("note.txt")).unwrap(),
+            b"keep",
+            "unobserved sed must not mutate"
         );
         let net = execute_params(
             &json!({
@@ -5514,16 +8416,84 @@ mod tests {
         )
         .unwrap_err();
         assert!(net.contains("likely_net"), "{net}");
-        let unknown = execute_params(
+        // Ruling **1244**: date is stream-only (was Unknown under **968**).
+        let date_ok = execute_params(
             &json!({
                 "effectId": "eff-date",
                 "sandboxRoot": sandbox.to_string_lossy(),
-                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["date"] } }
+                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["date", "+%Y"] } }
+            }),
+            &mut ledger,
+        )
+        .expect("date stream-only must run");
+        assert_eq!(date_ok["exitCode"], json!(0));
+        let unknown = execute_params(
+            &json!({
+                "effectId": "eff-unknown",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["weirdtool123"] } }
             }),
             &mut ledger,
         )
         .unwrap_err();
         assert!(unknown.contains("unknown"), "{unknown}");
+        // Ruling **1242**: base64 -o is ArbitraryFs; digest printers are stream-only.
+        let b64 = execute_params(
+            &json!({
+                "effectId": "eff-b64-o",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": { "kind": "shell.exec", "spec": {
+                    "argv": ["base64", "-d", "-o", "out.bin"],
+                    "stdin": "YQ==\n"
+                } }
+            }),
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(b64.contains("arbitrary_fs"), "{b64}");
+        assert!(!sandbox.join("out.bin").exists());
+        let digest = execute_params(
+            &json!({
+                "effectId": "eff-sha256",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["sha256sum", "note.txt"] } }
+            }),
+            &mut ledger,
+        )
+        .expect("sha256sum stream-only must run");
+        assert_eq!(digest["exitCode"], json!(0));
+        // Ruling **1243**: uname/stat are stream-only; xxd -r refused.
+        let uname = execute_params(
+            &json!({
+                "effectId": "eff-uname",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["uname", "-s"] } }
+            }),
+            &mut ledger,
+        )
+        .expect("uname stream-only must run");
+        assert_eq!(uname["exitCode"], json!(0));
+        let xxd_r = execute_params(
+            &json!({
+                "effectId": "eff-xxd-r",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["xxd", "-r", "note.txt"] } }
+            }),
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(xxd_r.contains("arbitrary_fs"), "{xxd_r}");
+        // Ruling **1245**: df/printenv stream-only.
+        let df = execute_params(
+            &json!({
+                "effectId": "eff-df",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": { "kind": "shell.exec", "spec": { "argv": ["df", "-P", "."] } }
+            }),
+            &mut ledger,
+        )
+        .expect("df stream-only must run");
+        assert_eq!(df["exitCode"], json!(0));
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 
@@ -5948,6 +8918,44 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn execute_fs_batch_refuses_symlink_write_preimage() {
+        use std::os::unix::fs::symlink;
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-batch-symlink-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&sandbox);
+        std::fs::create_dir_all(&sandbox).unwrap();
+        std::fs::write(sandbox.join("real.txt"), b"real").unwrap();
+        symlink("real.txt", sandbox.join("alias.txt")).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+        let err = execute_params(
+            &json!({
+                "effectId": "eff-batch-symlink",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.batch",
+                    "spec": {
+                        "ops": [
+                            { "kind": "fs.write", "path": "alias.txt", "text": "hijack" }
+                        ]
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("symlink") || err.contains("O_NOFOLLOW") || err.contains("identity"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(sandbox.join("real.txt")).unwrap(), b"real");
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
     fn execute_fs_batch_write_and_rename_ops() {
         let sandbox = std::env::temp_dir().join(format!("hz-eff-batch-ren-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&sandbox);
@@ -6261,18 +9269,644 @@ mod tests {
         let refused = observe_intended_shell_exec_settlement(&wrong).unwrap_err();
         assert!(refused.contains("digest"), "{refused}");
 
-        // A known mutating program is refused even with a caller assertion.
+        // Arbitrary FS (not reduced) is refused even with a caller assertion.
         let mutating = json!({
             "effectId": "shell-observe-mutating",
             "sandboxRoot": sandbox.to_string_lossy(),
             "dispatch": { "kind": "shell.exec", "spec": {
-                "argv": ["rm", "-f", "x.txt"],
+                "argv": ["rm", "-rf", "x.txt"],
                 "readOnlyReplay": true,
                 "expectedResultDigest": expected
             } }
         });
         let refused = observe_intended_shell_exec_settlement(&mutating).unwrap_err();
-        assert!(refused.contains("mutating"), "{refused}");
+        assert!(
+            refused.contains("mutating") || refused.contains("arbitrary_fs"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_mkdir_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-mkdir-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(sandbox.join("already")).unwrap();
+        // Simulate post-execute state: mkdir -p already created the leaf.
+        fs::create_dir_all(sandbox.join("already/new/leaf")).unwrap();
+        let params = json!({
+            "effectId": "shell-observe-mkdir",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["mkdir", "-p", "already/new/leaf"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(rows.len() >= 2, "{rows:?}");
+        // Missing directory fails closed (no re-mutate).
+        let _ = fs::remove_dir_all(sandbox.join("already/new"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable") || refused.contains("postimage") || refused.contains("absent") || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_touch_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-touch-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: touch already created the leaf.
+        fs::write(sandbox.join("note.txt"), b"").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-touch",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["touch", "note.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Missing file fails closed (no re-mutate).
+        let _ = fs::remove_file(sandbox.join("note.txt"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_chmod_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-chmod-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: chmod already applied to an existing leaf.
+        let leaf = sandbox.join("mode.txt");
+        fs::write(&leaf, b"x").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&leaf).unwrap().permissions();
+            perms.set_mode(0o644);
+            fs::set_permissions(&leaf, perms).unwrap();
+        }
+        let params = json!({
+            "effectId": "shell-observe-chmod",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["chmod", "644", "mode.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Missing file fails closed (no re-mutate).
+        let _ = fs::remove_file(&leaf);
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_rm_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-rm-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: rm already deleted the leaf (absent proof).
+        let params = json!({
+            "effectId": "shell-observe-rm",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["rm", "-f", "gone.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Reappearing leaf fails closed (no re-mutate).
+        fs::write(sandbox.join("gone.txt"), b"resurrected").unwrap();
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_rmdir_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-rmdir-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: rmdir already removed the empty dir.
+        let params = json!({
+            "effectId": "shell-observe-rmdir",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["rmdir", "empty-dir"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Reappearing directory fails closed (no re-mutate).
+        fs::create_dir_all(sandbox.join("empty-dir")).unwrap();
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_truncate_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-truncate-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: truncate already zeroed the leaf.
+        let leaf = sandbox.join("sized.txt");
+        fs::write(&leaf, b"").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-truncate",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["truncate", "-s", "0", "sized.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Missing file fails closed (no re-mutate).
+        let _ = fs::remove_file(&leaf);
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_tee_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-tee-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: tee already wrote the leaf (**1234**).
+        let leaf = sandbox.join("out.txt");
+        fs::write(&leaf, b"payload-tee\n").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-tee",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["tee", "out.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["via"], json!("shell.tee"));
+        assert_eq!(rows[0]["state"], json!("present"));
+        // Missing file fails closed (no re-mutate).
+        let _ = fs::remove_file(&leaf);
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_tee_multi_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-tee-m-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute multi-path tee (**1238**).
+        fs::write(sandbox.join("a.txt"), b"multi\n").unwrap();
+        fs::write(sandbox.join("b.txt"), b"multi\n").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-tee-multi",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["tee", "a.txt", "b.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows.iter().all(|r| r["via"] == json!("shell.tee")));
+        let _ = fs::remove_file(sandbox.join("b.txt"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_tee_append_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-tee-a-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: tee -a already appended (**1237**).
+        let leaf = sandbox.join("out.txt");
+        fs::write(&leaf, b"prior\nmore\n").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-tee-a",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["tee", "-a", "out.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["via"], json!("shell.tee_append"));
+        assert_eq!(rows[0]["state"], json!("present"));
+        let _ = fs::remove_file(&leaf);
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_tee_ignore_interrupts_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-tee-i-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Ruling **1247**: tee -i / -ai share Tee / TeeAppend postimage settle.
+        let leaf = sandbox.join("out.txt");
+        fs::write(&leaf, b"payload-tee-i\n").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-tee-i",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["tee", "-i", "out.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["via"], json!("shell.tee"));
+
+        fs::write(&leaf, b"prior\nmore\n").unwrap();
+        let params_ai = json!({
+            "effectId": "shell-observe-tee-ai",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["tee", "-ai", "out.txt"]
+            } }
+        });
+        let settled_ai = observe_intended_shell_exec_settlement(&params_ai).unwrap();
+        assert_eq!(settled_ai["verdict"], json!("settled"), "{settled_ai}");
+        let rows_ai = settled_ai["shellPostimages"].as_array().unwrap();
+        assert_eq!(rows_ai[0]["via"], json!("shell.tee_append"));
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_ln_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-ln-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: hardlink already created.
+        fs::write(sandbox.join("tgt.txt"), b"payload").unwrap();
+        fs::hard_link(sandbox.join("tgt.txt"), sandbox.join("link.txt")).unwrap();
+        let params = json!({
+            "effectId": "shell-observe-ln",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["ln", "tgt.txt", "link.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Missing link fails closed (no re-mutate).
+        let _ = fs::remove_file(sandbox.join("link.txt"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_cp_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-cp-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: cp already copied src→dst.
+        fs::write(sandbox.join("src.txt"), b"payload").unwrap();
+        fs::write(sandbox.join("dst.txt"), b"payload").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-cp",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["cp", "src.txt", "dst.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Missing dest fails closed (no re-mutate).
+        let _ = fs::remove_file(sandbox.join("dst.txt"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_mv_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-mv-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: mv already moved src→dst (src absent).
+        fs::write(sandbox.join("dst.txt"), b"payload").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-mv",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["mv", "src.txt", "dst.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(rows.len() >= 2, "{rows:?}");
+        // Reappearing src fails closed (no re-mutate).
+        fs::write(sandbox.join("src.txt"), b"resurrected").unwrap();
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_install_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-install-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: install already copied src→dst.
+        fs::write(sandbox.join("src.bin"), b"payload").unwrap();
+        fs::write(sandbox.join("dst.bin"), b"payload").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-install",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["install", "src.bin", "dst.bin"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Missing dest fails closed (no re-mutate).
+        let _ = fs::remove_file(sandbox.join("dst.bin"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_ln_s_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-ln-s-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Simulate post-execute state: symlink already created.
+        fs::write(sandbox.join("tgt.txt"), b"payload").unwrap();
+        std::os::unix::fs::symlink("tgt.txt", sandbox.join("link.txt")).unwrap();
+        let params = json!({
+            "effectId": "shell-observe-ln-s",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["ln", "-s", "tgt.txt", "link.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{rows:?}");
+        // Missing link fails closed (no re-mutate).
+        let _ = fs::remove_file(sandbox.join("link.txt"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn observe_intended_shell_exec_settlement_reduced_install_d_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-install-d-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(sandbox.join("already")).unwrap();
+        // Simulate post-execute state: install -d already created the leaf.
+        fs::create_dir_all(sandbox.join("already/new/leaf")).unwrap();
+        let params = json!({
+            "effectId": "shell-observe-install-d",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["install", "-d", "already/new/leaf"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        assert_eq!(settled["exitCode"], json!(0));
+        assert!(settled["resultDigestStable"].as_bool().unwrap());
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert!(rows.len() >= 2, "{rows:?}");
+        // Missing directory fails closed (no re-mutate).
+        let _ = fs::remove_dir_all(sandbox.join("already/new"));
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
         let _ = fs::remove_dir_all(&sandbox);
     }
 
@@ -6384,16 +10018,17 @@ mod tests {
             "{drifted}"
         );
 
-        // Duplicate target paths have no independent postimage per op yet.
-        let duplicate = json!({
+        // edit → write on one path still refuses (final write cannot prove the
+        // intermediate edit independently, and last-kind is write not edit).
+        let edit_then_write = json!({
             "effectId": "batch-dup",
             "sandboxRoot": sandbox.to_string_lossy(),
             "dispatch": { "kind": "fs.batch", "spec": { "ops": [
-                { "kind": "fs.write", "path": "a.txt", "text": "new-A" },
-                { "kind": "fs.edit", "path": "a.txt", "oldString": "new-A", "newString": "other" }
+                { "kind": "fs.edit", "path": "a.txt", "oldString": "new-A", "newString": "other" },
+                { "kind": "fs.write", "path": "a.txt", "text": "new-A" }
             ] } }
         });
-        let mut refused = observe_intended_fs_batch_settlement(&duplicate).unwrap_err();
+        let refused = observe_intended_fs_batch_settlement(&edit_then_write).unwrap_err();
         assert!(refused.contains("duplicate"), "{refused}");
 
         // Two exact writes to the SAME path are independently observable: the
@@ -6415,8 +10050,7 @@ mod tests {
         );
         assert_eq!(observed_same["batchOpCount"], json!(2));
 
-        // A mix of write + edit on one path stays refused (no independent
-        // reconstruction of the intermediate edit).
+        // write → edit on one path settles when the final edit observer matches disk.
         let mixed = json!({
             "effectId": "batch-same-path-mixed",
             "sandboxRoot": sandbox.to_string_lossy(),
@@ -6425,8 +10059,10 @@ mod tests {
                 { "kind": "fs.edit", "path": "a.txt", "oldString": "final", "newString": "else" }
             ] } }
         });
-        refused = observe_intended_fs_batch_settlement(&mixed).unwrap_err();
-        assert!(refused.contains("duplicate"), "{refused}");
+        std::fs::write(sandbox.join("a.txt"), b"else").unwrap();
+        let settled_mixed = observe_intended_fs_batch_settlement(&mixed).unwrap();
+        assert_eq!(settled_mixed["verdict"], json!("settled"), "{settled_mixed}");
+        assert_eq!(settled_mixed["batchOpCount"], json!(2));
 
         // write → delete on one path is observable: final state is stably absent.
         let write_delete = json!({
@@ -6445,6 +10081,24 @@ mod tests {
             "{settled_delete}"
         );
         assert_eq!(settled_delete["batchOpCount"], json!(2));
+
+        // edit → delete settles when the path is stably absent.
+        std::fs::write(sandbox.join("a.txt"), b"seed").unwrap();
+        let edit_delete = json!({
+            "effectId": "batch-edit-delete",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "fs.batch", "spec": { "ops": [
+                { "kind": "fs.edit", "path": "a.txt", "oldString": "seed", "newString": "gone" },
+                { "kind": "fs.delete", "path": "a.txt" }
+            ] } }
+        });
+        let _ = fs::remove_file(sandbox.join("a.txt"));
+        let settled_edit_delete = observe_intended_fs_batch_settlement(&edit_delete).unwrap();
+        assert_eq!(
+            settled_edit_delete["verdict"],
+            json!("settled"),
+            "{settled_edit_delete}"
+        );
 
         // delete → write leaves bytes on disk, so it must not be called settled.
         let delete_write = json!({
@@ -6787,6 +10441,12 @@ mod wave_c_track_c1_tests {
             std::env::set_var(key, val);
             Self { key, prev }
         }
+
+        fn remove(key: &'static str) -> Self {
+            let prev = std::env::var(key).ok();
+            std::env::remove_var(key);
+            Self { key, prev }
+        }
     }
 
     impl Drop for EnvVarGuard {
@@ -6796,6 +10456,40 @@ mod wave_c_track_c1_tests {
                 None => std::env::remove_var(self.key),
             }
         }
+    }
+
+    #[test]
+    fn mcp_list_changed_recognizes_tools_resources_prompts() {
+        assert_eq!(
+            mcp_list_changed_kind(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/tools/list_changed"
+            })),
+            Some("tools")
+        );
+        assert_eq!(
+            mcp_list_changed_kind(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/resources/list_changed"
+            })),
+            Some("resources")
+        );
+        assert_eq!(
+            mcp_list_changed_kind(&json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/prompts/list_changed"
+            })),
+            Some("prompts")
+        );
+        assert!(mcp_list_changed_kind(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/progress"
+        }))
+        .is_none());
+        assert!(mcp_frame_is_list_changed(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/tools/list_changed"
+        })));
     }
 
     fn which_bun_for_tests() -> String {
@@ -6895,6 +10589,189 @@ mod wave_c_track_c1_tests {
         assert_eq!(out_rm["exitCode"], json!(0));
         assert_eq!(out_rm["inKernelFsReceipt"]["op"], json!("rm"));
         assert!(!sandbox.join("c.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn in_kernel_fs_ops_tee_writes_and_echoes_stdin() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_IN_KERNEL_FS", "1");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-inkernel-tee-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let out = execute_params(
+            &json!({
+                "effectId": "eff-c1-tee",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell.exec",
+                    "spec": {
+                        "argv": ["tee", "out.txt"],
+                        "stdin": "payload-tee\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("in-kernel tee must succeed");
+        assert_eq!(out["exitCode"], json!(0));
+        assert_eq!(out["inKernelFsReceipt"]["op"], json!("tee"));
+        assert_eq!(
+            std::fs::read(sandbox.join("out.txt")).unwrap(),
+            b"payload-tee\n"
+        );
+        assert_eq!(out["stdout"], json!("payload-tee\n"));
+        let rows = out["shellPostimages"].as_array().expect("shellPostimages");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["via"], json!("shell.tee"));
+        assert_eq!(rows[0]["state"], json!("present"));
+
+        let out_a = execute_params(
+            &json!({
+                "effectId": "eff-c1-tee-a",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell.exec",
+                    "spec": {
+                        "argv": ["tee", "-a", "out.txt"],
+                        "stdin": "more\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("in-kernel tee -a must succeed");
+        assert_eq!(out_a["inKernelFsReceipt"]["op"], json!("tee_append"));
+        assert_eq!(
+            std::fs::read(sandbox.join("out.txt")).unwrap(),
+            b"payload-tee\nmore\n"
+        );
+        assert_eq!(out_a["stdout"], json!("more\n"));
+
+        // Multi-path tee writes the same stdin to every dest (**1235**).
+        let out_m = execute_params(
+            &json!({
+                "effectId": "eff-c1-tee-multi",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell.exec",
+                    "spec": {
+                        "argv": ["tee", "m1.txt", "m2.txt"],
+                        "stdin": "multi\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("in-kernel multi tee must succeed");
+        assert_eq!(out_m["exitCode"], json!(0));
+        assert_eq!(std::fs::read(sandbox.join("m1.txt")).unwrap(), b"multi\n");
+        assert_eq!(std::fs::read(sandbox.join("m2.txt")).unwrap(), b"multi\n");
+        assert_eq!(out_m["stdout"], json!("multi\n"));
+        let rows_m = out_m["shellPostimages"].as_array().expect("shellPostimages");
+        assert_eq!(rows_m.len(), 2, "{rows_m:?}");
+
+        // Ruling **1247**: tee -i / -ai route through the same in-kernel write.
+        let out_i = execute_params(
+            &json!({
+                "effectId": "eff-c1-tee-i",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell.exec",
+                    "spec": {
+                        "argv": ["tee", "-i", "ignore.txt"],
+                        "stdin": "ign\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("in-kernel tee -i must succeed");
+        assert_eq!(out_i["inKernelFsReceipt"]["op"], json!("tee"));
+        assert_eq!(std::fs::read(sandbox.join("ignore.txt")).unwrap(), b"ign\n");
+        assert_eq!(out_i["stdout"], json!("ign\n"));
+
+        let out_ai = execute_params(
+            &json!({
+                "effectId": "eff-c1-tee-ai",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell.exec",
+                    "spec": {
+                        "argv": ["tee", "-ai", "ignore.txt"],
+                        "stdin": "more-i\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("in-kernel tee -ai must succeed");
+        assert_eq!(out_ai["inKernelFsReceipt"]["op"], json!("tee_append"));
+        assert_eq!(
+            std::fs::read(sandbox.join("ignore.txt")).unwrap(),
+            b"ign\nmore-i\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn spawn_path_mkdir_p_stamps_shell_postimages_created() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_IN_KERNEL_FS", "0");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-spawn-mkdir-p-created-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(sandbox.join("already")).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let out = execute_params(
+            &json!({
+                "effectId": "eff-spawn-mkdir-p",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell.exec",
+                    "spec": { "argv": ["mkdir", "-p", "already/new/leaf"] }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("spawn-path mkdir -p must succeed");
+        assert_eq!(out["exitCode"], json!(0));
+        assert!(out.get("inKernelFsReceipt").is_none() || out["inKernelFsReceipt"].is_null());
+        let rows = out["shellPostimages"]
+            .as_array()
+            .expect("shellPostimages");
+        assert!(rows.len() >= 2, "expected parent+leaf rows: {rows:?}");
+        let mut saw_created = false;
+        let mut saw_preexisted = false;
+        for row in rows {
+            let path = row["path"].as_str().unwrap_or("");
+            let created = row["created"].as_bool().expect("created stamp");
+            if !path.contains("/new")
+                && (path.ends_with("/already") || path.ends_with("already"))
+            {
+                assert!(!created, "already should not be created: {row}");
+                saw_preexisted = true;
+            }
+            if path.contains("/new") || path.ends_with("/leaf") || path.ends_with("leaf") {
+                assert!(created, "new components should be created: {row}");
+                saw_created = true;
+            }
+        }
+        assert!(saw_preexisted, "missing preexist stamp: {rows:?}");
+        assert!(saw_created, "missing created stamp: {rows:?}");
+        assert!(sandbox.join("already/new/leaf").is_dir());
 
         let _ = std::fs::remove_dir_all(&sandbox);
     }
@@ -7235,6 +11112,1025 @@ mod wave_c_track_c1_tests {
         assert_eq!(gone["admission"], json!("stdio-disconnected"));
         assert_eq!(gone["disconnected"], json!(true));
 
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_mcp_invoke_drains_list_changed_on_rpc() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let _ = mcp_session_drop("list-changed");
+
+        let bun = which_bun_for_tests();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-list-changed-server.ts");
+        assert!(fixture.is_file(), "mcp-list-changed-server fixture missing");
+        let command = json!([bun, fixture.to_string_lossy().into_owned()]);
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-list-changed-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let listed = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-lc-list",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-changed",
+                        "listOnly": true,
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("persist listOnly must succeed");
+        assert_eq!(listed["persisted"], json!(true));
+        assert_eq!(listed["listChanged"], json!(false));
+
+        let called = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-lc-call",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-changed",
+                        "toolName": "ping",
+                        "args": { "text": "drain-ok" },
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("tools/call with interleaved list_changed must succeed");
+        assert_eq!(called["reused"], json!(true));
+        assert_eq!(
+            called["listChanged"],
+            json!(true),
+            "interleaved notification must set listChanged: {called}"
+        );
+        // Ruling 1134: RPC reuse surfaces drained family (not hardcoded tools on spawn alone).
+        assert_eq!(
+            called["listChangedMethod"],
+            json!("tools"),
+            "RPC drain must stamp listChangedMethod: {called}"
+        );
+        assert!(
+            called["result"].to_string().contains("drain-ok"),
+            "RPC result must survive notification drain: {called}"
+        );
+
+        let relisted = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-lc-relist",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-changed",
+                        "listOnly": true,
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("re-list after list_changed must succeed");
+        assert_eq!(relisted["reused"], json!(true));
+        let tools = relisted["result"]["tools"].as_array().cloned().unwrap_or_default();
+        assert!(
+            tools.iter().any(|t| t.get("name").and_then(Value::as_str) == Some("extra")),
+            "post-list_changed catalog must include extra tool: {relisted}"
+        );
+
+        let _ = mcp_session_drop("list-changed");
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_mcp_invoke_drain_only_list_changed() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        // Exclusive drainOnly evidence: disable idle wake thread (**1105**).
+        let _wake = EnvVarGuard::set("HZ_MCP_LIST_CHANGED_WAKE", "0");
+        let _ = mcp_session_drop("list-changed-async");
+
+        let bun = which_bun_for_tests();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-list-changed-async-server.ts");
+        assert!(fixture.is_file(), "mcp-list-changed-async-server fixture missing");
+        let command = json!([bun, fixture.to_string_lossy().into_owned()]);
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-drain-only-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let listed = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-drain-list",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-changed-async",
+                        "listOnly": true,
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("persist listOnly must succeed");
+        assert_eq!(listed["persisted"], json!(true));
+
+        // Wait for the fixture's async list_changed push after initialized.
+        std::thread::sleep(Duration::from_millis(80));
+
+        let drained = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-drain-peek",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-changed-async",
+                        "drainOnly": true,
+                        "drainBudgetMs": 200,
+                        "toolName": "*drain*"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("drainOnly peek must succeed");
+        assert_eq!(drained["admission"], json!("stdio-drained"));
+        assert_eq!(drained["drainOnly"], json!(true));
+        assert_eq!(
+            drained["listChanged"],
+            json!(true),
+            "async notification must set listChanged without tools/call: {drained}"
+        );
+        // Ruling **1100**: first list_changed drain advances sticky generation.
+        assert_eq!(
+            drained["listChangedGeneration"],
+            json!(1),
+            "drainOnly must stamp sticky listChangedGeneration: {drained}"
+        );
+
+        // Idle peek: no new notification → listChanged false, generation sticky.
+        let idle = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-drain-idle",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-changed-async",
+                        "drainOnly": true,
+                        "drainBudgetMs": 50,
+                        "toolName": "*drain*"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("idle drainOnly must succeed");
+        assert_eq!(idle["listChanged"], json!(false));
+        assert_eq!(
+            idle["listChangedGeneration"],
+            json!(1),
+            "sticky generation must not advance without a new notification: {idle}"
+        );
+
+        let relisted = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-drain-relist",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-changed-async",
+                        "listOnly": true,
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("re-list after drainOnly must succeed");
+        assert_eq!(relisted["reused"], json!(true));
+        assert_eq!(
+            relisted["listChangedGeneration"],
+            json!(1),
+            "re-list must surface sticky generation: {relisted}"
+        );
+        let tools = relisted["result"]["tools"].as_array().cloned().unwrap_or_default();
+        assert!(
+            tools
+                .iter()
+                .any(|t| t.get("name").and_then(Value::as_str) == Some("extra")),
+            "post-drain catalog must include extra tool: {relisted}"
+        );
+
+        let _ = mcp_session_drop("list-changed-async");
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_mcp_invoke_list_kind_resources() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let _wake = EnvVarGuard::set("HZ_MCP_LIST_CHANGED_WAKE", "0");
+        let _ = mcp_session_drop("list-kind-resources");
+
+        let bun = which_bun_for_tests();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-list-changed-resources-async-server.ts");
+        assert!(
+            fixture.is_file(),
+            "mcp-list-changed-resources-async-server fixture missing"
+        );
+        let command = json!([bun, fixture.to_string_lossy().into_owned()]);
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-list-kind-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let listed = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-list-kind-tools",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-kind-resources",
+                        "listOnly": true,
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("persist tools listOnly must succeed");
+        assert_eq!(listed["listKind"], json!("tools"));
+
+        let resources = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-list-kind-resources",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-kind-resources",
+                        "listOnly": true,
+                        "listKind": "resources",
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("resources listOnly must succeed");
+        assert_eq!(resources["reused"], json!(true));
+        assert_eq!(resources["listKind"], json!("resources"));
+        let items = resources["result"]["resources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !items.is_empty(),
+            "resources/list must return resources: {resources}"
+        );
+
+        let _ = mcp_session_drop("list-kind-resources");
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_mcp_invoke_list_kind_prompts() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let _wake = EnvVarGuard::set("HZ_MCP_LIST_CHANGED_WAKE", "0");
+        let _ = mcp_session_drop("list-kind-prompts");
+
+        let bun = which_bun_for_tests();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../app/tests/fixtures/mcp-list-changed-prompts-async-server.ts");
+        assert!(
+            fixture.is_file(),
+            "mcp-list-changed-prompts-async-server fixture missing"
+        );
+        let command = json!([bun, fixture.to_string_lossy().into_owned()]);
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-mcp-list-kind-prompts-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&sandbox).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let listed = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-list-kind-prompts-tools",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-kind-prompts",
+                        "listOnly": true,
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("persist tools listOnly must succeed");
+        assert_eq!(listed["listKind"], json!("tools"));
+
+        let prompts = execute_params(
+            &json!({
+                "effectId": "eff-c1-mcp-list-kind-prompts",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "mcp.invoke",
+                    "spec": {
+                        "serverId": "list-kind-prompts",
+                        "listOnly": true,
+                        "listKind": "prompts",
+                        "persist": true,
+                        "command": command
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("prompts listOnly must succeed");
+        assert_eq!(prompts["reused"], json!(true));
+        assert_eq!(prompts["listKind"], json!("prompts"));
+        let items = prompts["result"]["prompts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !items.is_empty(),
+            "prompts/list must return prompts: {prompts}"
+        );
+
+        let _ = mcp_session_drop("list-kind-prompts");
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_preview_start_stop_detached() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-preview-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(sandbox.join(".hzcode").join("kernel")).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let started = execute_params(
+            &json!({
+                "effectId": "eff-c1-preview-start",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "preview.start",
+                    "spec": {
+                        "command": "printf 'http://127.0.0.1:3999\\n'; sleep 30"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("preview.start must succeed under EXTENDED");
+        assert_eq!(started["admission"], json!("preview-started"));
+        assert_eq!(started["kind"], json!("preview.start"));
+        let preview_id = started["previewId"].as_str().expect("previewId");
+        let pid = started["pid"].as_u64().expect("pid");
+        assert!(pid > 0, "pid must be positive: {started}");
+        let log_path = started["logPath"].as_str().expect("logPath");
+        assert!(
+            Path::new(log_path).is_file(),
+            "log file must exist: {log_path}"
+        );
+
+        // Give the child a moment to write the URL line (line-buffered via stdbuf).
+        let mut log_body = String::new();
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(50));
+            log_body = std::fs::read_to_string(log_path).unwrap_or_default();
+            if log_body.contains("http://127.0.0.1:3999") {
+                break;
+            }
+        }
+        assert!(
+            log_body.contains("http://127.0.0.1:3999"),
+            "log must capture preview URL line: {log_body}"
+        );
+
+        let stopped = execute_params(
+            &json!({
+                "effectId": "eff-c1-preview-stop",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "preview.stop",
+                    "spec": { "previewId": preview_id }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("preview.stop must succeed");
+        assert_eq!(stopped["admission"], json!("preview-stopped"));
+        assert_eq!(stopped["previewId"], json!(preview_id));
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_shell_session_start_write_close() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        // Piped path (**1116**) — isolate from **1118** script PTY default.
+        let _no_pty = EnvVarGuard::set("HZ_NO_PTY", "1");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-shell-session-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(sandbox.join(".hzcode").join("kernel")).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let started = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-start",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.start",
+                    "spec": {
+                        "command": "cat"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("shell_session.start must succeed under EXTENDED");
+        assert_eq!(started["admission"], json!("shell-session-started"));
+        assert_eq!(started["pty"], json!(false), "HZ_NO_PTY=1 must force piped: {started}");
+        let session_id = started["sessionId"].as_str().expect("sessionId").to_string();
+        let pid = started["pid"].as_u64().expect("pid");
+        assert!(pid > 0, "pid must be positive: {started}");
+
+        let wrote = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-write",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.write",
+                    "spec": {
+                        "sessionId": session_id,
+                        "input": "hello-kernel-session\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("shell_session.write must succeed");
+        assert_eq!(wrote["admission"], json!("shell-session-wrote"));
+        let out = wrote["output"].as_str().unwrap_or("");
+        assert!(
+            out.contains("hello-kernel-session"),
+            "write must echo via cat into log: {out}"
+        );
+
+        let closed = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-close",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.close",
+                    "spec": { "sessionId": session_id }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("shell_session.close must succeed");
+        assert_eq!(closed["admission"], json!("shell-session-closed"));
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    /// Ruling **1210**: winsize clamp is shared; Windows OwnerLog has no ConPTY.
+    #[test]
+    fn shell_session_winsize_clamp_and_windows_piped_honesty() {
+        assert_eq!(clamp_pty_dim(None, 80), 80);
+        assert_eq!(clamp_pty_dim(Some(0), 24), 24);
+        assert_eq!(clamp_pty_dim(Some(100), 80), 100);
+        assert_eq!(clamp_pty_dim(Some(9999), 80), 512);
+        #[cfg(not(unix))]
+        {
+            // Windows path always forces piped — no posix_openpt/ConPTY OwnerLog.
+            let sandbox = std::env::temp_dir().join(format!(
+                "hz-c1-shell-session-win-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ));
+            let _ = std::fs::create_dir_all(sandbox.join(".hzcode").join("kernel"));
+            // spawn_shell_session_child with force_pipe=false still pipes on Windows.
+            let log = sandbox.join("t.log");
+            let _ = std::fs::write(&log, []);
+            let spawned = spawn_shell_session_child("echo hi", &sandbox, &log, false, false, 80, 24);
+            // bash may be absent on Windows CI — accept spawn failure OR piped backend.
+            if let Ok((_c, _s, pty, backend, sigwinch)) = spawned {
+                assert_eq!(pty, false);
+                assert!(backend.is_null());
+                assert_eq!(sigwinch, false);
+            }
+            let _ = std::fs::remove_dir_all(&sandbox);
+        }
+    }
+
+    /// Ruling **1217**: process.spawn under EXTENDED OwnerLog-waits stream-only argv.
+    #[test]
+    fn kernel_extended_process_spawn_stream_only() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-process-spawn-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = std::fs::create_dir_all(&sandbox);
+        let mut ledger = HermeticEffectLedger::default();
+        let started = execute_params(
+            &json!({
+                "effectId": "eff-process-spawn-1217",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "process.spawn",
+                    "spec": { "argv": ["printf", "ok-1217"] }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("process.spawn must succeed under EXTENDED");
+        assert_eq!(started["admission"], json!("process-spawned"));
+        assert_eq!(started["kind"], json!("process.spawn"));
+        assert_eq!(started["exitCode"], json!(0));
+        let stdout = started["stdout"].as_str().unwrap_or("");
+        assert!(
+            stdout.contains("ok-1217"),
+            "stdout must capture printf: {started}"
+        );
+
+        // Without EXTENDED, refuse with honesty (ambient Bun residual).
+        drop(_env);
+        let _off = EnvVarGuard::remove("HZ_EFFECT_HOST_KERNEL_EXTENDED");
+        let mut ledger2 = HermeticEffectLedger::default();
+        let err = execute_params(
+            &json!({
+                "effectId": "eff-process-spawn-off",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "process.spawn",
+                    "spec": { "argv": ["true"] }
+                }
+            }),
+            &mut ledger2,
+        )
+        .expect_err("process.spawn must refuse without EXTENDED");
+        assert!(
+            err.contains("ruling 1217") || err.contains("ambient Bun"),
+            "refuse must name 1217: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    /// Ruling **1220**: process.spawn wait:false + write + close OwnerLog session.
+    #[test]
+    fn kernel_extended_process_spawn_detach_write_close() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-process-spawn-detach-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = std::fs::create_dir_all(&sandbox);
+        let mut ledger = HermeticEffectLedger::default();
+        // cat reads stdin until EOF — keep alive for write then close.
+        let started = execute_params(
+            &json!({
+                "effectId": "eff-process-spawn-detach-1220",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "process.spawn",
+                    "spec": {
+                        "argv": ["cat"],
+                        "wait": false
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("process.spawn wait:false must succeed under EXTENDED");
+        assert_eq!(started["admission"], json!("process-spawned-detach"));
+        assert_eq!(started["wait"], json!(false));
+        let spawn_id = started["spawnId"].as_str().expect("spawnId");
+        let pid = started["pid"].as_u64().expect("pid");
+        assert!(pid > 0, "pid must be positive: {started}");
+        let log_path = started["logPath"].as_str().expect("logPath");
+        assert!(
+            Path::new(log_path).is_file(),
+            "log must exist: {log_path}"
+        );
+
+        let wrote = execute_params(
+            &json!({
+                "effectId": "eff-process-spawn-write-1220",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "process.spawn.write",
+                    "spec": { "spawnId": spawn_id, "input": "hello-1220\n" }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("process.spawn.write must succeed");
+        assert_eq!(wrote["admission"], json!("process-spawn-wrote"));
+        let mut saw = false;
+        for _ in 0..40 {
+            thread::sleep(Duration::from_millis(50));
+            let body = std::fs::read_to_string(log_path).unwrap_or_default();
+            if body.contains("hello-1220") {
+                saw = true;
+                break;
+            }
+        }
+        assert!(saw, "log must capture written line: {wrote}");
+
+        let read = execute_params(
+            &json!({
+                "effectId": "eff-process-spawn-read-1222",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "process.spawn.read",
+                    "spec": { "spawnId": spawn_id, "sinceOffset": 0 }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("process.spawn.read must succeed");
+        assert_eq!(read["admission"], json!("process-spawn-read"));
+        assert!(
+            read["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("hello-1220"),
+            "read must return log bytes: {read}"
+        );
+
+        let closed = execute_params(
+            &json!({
+                "effectId": "eff-process-spawn-close-1220",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "process.spawn.close",
+                    "spec": { "spawnId": spawn_id }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("process.spawn.close must succeed");
+        assert_eq!(closed["admission"], json!("process-spawn-closed"));
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    /// Ruling **1223**: detach bun/node script runners pass preflight; wait-path still refuses.
+    #[test]
+    fn process_spawn_detach_runner_preflight_carve() {
+        assert!(
+            process_spawn_detach_runner_ok(&[
+                "bun".into(),
+                "run".into(),
+                "codemode-child.ts".into()
+            ]),
+            "basename bun + .ts must match"
+        );
+        assert!(
+            process_spawn_detach_runner_ok(&[
+                "/home/x/.bun/bin/bun".into(),
+                "run".into(),
+                "/opt/app/codemode-child.ts".into()
+            ]),
+            "path-qualified bun + .ts must match"
+        );
+        assert!(
+            process_spawn_detach_runner_ok(&["node.exe".into(), "runner.js".into()]),
+            "node.exe + .js must match"
+        );
+        assert!(
+            !process_spawn_detach_runner_ok(&["bun".into(), "install".into()]),
+            "bun without script must not match"
+        );
+        assert!(
+            !process_spawn_detach_runner_ok(&["python".into(), "x.py".into()]),
+            "python must not match"
+        );
+
+        process_spawn_preflight_argv(
+            &["bun".into(), "run".into(), "child.ts".into()],
+            false,
+        )
+        .expect("detach bun runner must pass preflight");
+        process_spawn_preflight_argv(
+            &["/usr/bin/node".into(), "child.mjs".into()],
+            false,
+        )
+        .expect("detach path-qualified node must pass");
+        let wait_err = process_spawn_preflight_argv(
+            &["bun".into(), "run".into(), "child.ts".into()],
+            true,
+        )
+        .expect_err("wait-path bun must still refuse");
+        assert!(
+            wait_err.contains("arbitrary_fs") || wait_err.contains("unobserved"),
+            "wait refuse must name class: {wait_err}"
+        );
+    }
+
+    /// Ruling **1221**: detach env merge allows code_mode frame key; refuses secrets.
+    #[test]
+    fn process_spawn_detach_env_merge_codemode_frame_key() {
+        let mut spec = SpawnSpec {
+            program: "true".into(),
+            args: vec![],
+            cwd: std::env::temp_dir(),
+            env: vec![("PATH".into(), "/bin".into())],
+            stdin: None,
+        };
+        let ok_params = json!({
+            "dispatch": {
+                "kind": "process.spawn",
+                "spec": {
+                    "argv": ["true"],
+                    "wait": false,
+                    "env": {
+                        "HZ_CODEMODE_FRAME_KEY": "frame-abc",
+                        "HZ_SANDBOX_CHILD_NET": "off"
+                    }
+                }
+            }
+        });
+        merge_process_spawn_detach_env(&mut spec, &ok_params).expect("merge ok");
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "HZ_CODEMODE_FRAME_KEY" && v == "frame-abc"),
+            "frame key must merge: {:?}",
+            spec.env
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "HZ_SANDBOX_CHILD_NET" && v == "off"),
+            "sandbox child net must merge: {:?}",
+            spec.env
+        );
+
+        let bad = json!({
+            "dispatch": {
+                "spec": { "env": { "HZ_API_KEY": "secret" } }
+            }
+        });
+        let err = merge_process_spawn_detach_env(&mut spec, &bad).expect_err("secret refused");
+        assert!(
+            err.contains("secret-shaped") || err.contains("HZ_API_KEY"),
+            "refuse must name secret key: {err}"
+        );
+
+        let bad2 = json!({
+            "dispatch": {
+                "spec": { "env": { "OPENAI_API_KEY": "nope" } }
+            }
+        });
+        let err2 = merge_process_spawn_detach_env(&mut spec, &bad2).expect_err("non-HZ refused");
+        assert!(
+            err2.contains("HZ_/LANG/TERM") || err2.contains("OPENAI"),
+            "refuse must name allowlist: {err2}"
+        );
+    }
+
+    #[test]
+    fn kernel_extended_shell_session_native_pty_posix_openpt() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let _clear_no_pty = EnvVarGuard::remove("HZ_NO_PTY");
+        let _clear_backend = EnvVarGuard::remove("HZ_PTY_BACKEND");
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-shell-session-pty-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(sandbox.join(".hzcode").join("kernel")).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let started = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-pty-start",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.start",
+                    "spec": { "command": "cat", "cols": 100, "rows": 40 }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("shell_session.start with native PTY must succeed");
+        assert_eq!(started["admission"], json!("shell-session-started"));
+        assert_eq!(started["pty"], json!(true), "native/script PTY must report pty: {started}");
+        assert_eq!(started["cols"], json!(100));
+        assert_eq!(started["rows"], json!(40));
+        assert!(
+            started["ptyBackend"] == json!("posix_openpt")
+                || started["ptyBackend"] == json!("script"),
+            "expected posix_openpt or script backend: {started}"
+        );
+        if started["ptyBackend"] == json!("posix_openpt") {
+            assert_eq!(
+                started["winsizeApplied"],
+                json!(true),
+                "native PTY must apply TIOCSWINSZ: {started}"
+            );
+            assert_eq!(
+                started["sigwinchSent"],
+                json!(true),
+                "native PTY start must SIGWINCH process group: {started}"
+            );
+        }
+        let session_id = started["sessionId"].as_str().expect("sessionId").to_string();
+
+        let wrote = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-pty-write",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.write",
+                    "spec": {
+                        "sessionId": session_id,
+                        "input": "hello-pty-session\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("shell_session.write under PTY must succeed");
+        let out = wrote["output"].as_str().unwrap_or("");
+        assert!(
+            out.contains("hello-pty-session"),
+            "PTY write must echo via cat into log: {out}"
+        );
+
+        if started["ptyBackend"] == json!("posix_openpt") {
+            let resized = execute_params(
+                &json!({
+                    "effectId": "eff-c1-ss-pty-resize",
+                    "sandboxRoot": sandbox.to_string_lossy(),
+                    "dispatch": {
+                        "kind": "shell_session.resize",
+                        "spec": {
+                            "sessionId": session_id,
+                            "cols": 132,
+                            "rows": 48
+                        }
+                    }
+                }),
+                &mut ledger,
+            )
+            .expect("shell_session.resize must succeed on native PTY");
+            assert_eq!(resized["admission"], json!("shell-session-resized"));
+            assert_eq!(resized["cols"], json!(132));
+            assert_eq!(resized["rows"], json!(48));
+            assert_eq!(resized["winsizeApplied"], json!(true));
+            assert_eq!(
+                resized["sigwinchSent"],
+                json!(true),
+                "resize must SIGWINCH the session process group: {resized}"
+            );
+        }
+
+        let closed = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-pty-close",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.close",
+                    "spec": { "sessionId": session_id }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("shell_session.close must succeed");
+        assert_eq!(closed["admission"], json!("shell-session-closed"));
+
+        let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn kernel_extended_shell_session_script_backend_forced() {
+        let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
+        let _clear_no_pty = EnvVarGuard::remove("HZ_NO_PTY");
+        let _backend = EnvVarGuard::set("HZ_PTY_BACKEND", "script");
+        if which_in_path("script").is_none() {
+            return;
+        }
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-c1-shell-session-script-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(sandbox.join(".hzcode").join("kernel")).unwrap();
+        let mut ledger = HermeticEffectLedger::default();
+
+        let started = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-script-start",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.start",
+                    "spec": { "command": "cat" }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("shell_session.start with HZ_PTY_BACKEND=script must succeed");
+        assert_eq!(started["pty"], json!(true));
+        assert_eq!(started["ptyBackend"], json!("script"));
+        let session_id = started["sessionId"].as_str().expect("sessionId").to_string();
+
+        let wrote = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-script-write",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.write",
+                    "spec": {
+                        "sessionId": session_id,
+                        "input": "hello-script-backend\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("script-backend write must succeed");
+        let out = wrote["output"].as_str().unwrap_or("");
+        assert!(
+            out.contains("hello-script-backend"),
+            "script backend write must echo: {out}"
+        );
+
+        let _ = execute_params(
+            &json!({
+                "effectId": "eff-c1-ss-script-close",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell_session.close",
+                    "spec": { "sessionId": session_id }
+                }
+            }),
+            &mut ledger,
+        );
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 

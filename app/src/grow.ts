@@ -44,9 +44,10 @@
  *   4. only `allow` proceeds. `ask` refuses with the typed message below —
  *      unattended apply never self-approves — and `deny` refuses naming the
  *      kernel's reason.
- *   5. the write mirrors `tools/write.ts`'s effect path: `writeAtomic` (temp
- *      file + rename, effect-time descriptor verification against the kernel
- *      state dir), then `noteRead`, then `recordChange` into the session change
+ *   5. the write prefers kernel OwnerLog `fs.write` under EffectHost-on
+ *      (ruling **1157**; refuses ambient Bun when the route misses); otherwise
+ *      mirrors `tools/write.ts` via `writeAtomic` (temp file + rename), then
+ *      `noteRead`, then `recordChange` into the session change
  *      journal (imported public exports only; change-journal.ts is owned
  *      elsewhere and never edited here).
  *   6. one receipt is issued through the kernel: action "proposal.apply", tool
@@ -95,10 +96,16 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import type { GuardAction, GuardDecision, Receipt, ToolContext } from "./contracts";
-import { canonicalJson, sha256Hex } from "./contracts";
+import { canonicalJson, newId, sha256Hex } from "./contracts";
+import { withEffectR170BunMutationFenceSync } from "./core/effect-r170-bun-mutation-fence";
+import {
+  effectHostKernelMode,
+  tryKernelWriteRoute,
+} from "./core/effect-kernel-mutation-route";
+import { effectHostUiCliMutationRefusal } from "./core/effect-host-posture";
 import {
   claimedPathsIn,
   curate,
@@ -818,6 +825,8 @@ function growToolContext(kernel: KernelClient, workspace: string): ToolContext {
     // not answer it. The ask path is refused before this context is ever used.
     approve: async () => false,
     receipt: (rec) => kernel.issueReceipt(rec),
+    // Ruling 1157: carry KernelClient so EffectHost tool-path honesty can duck-type.
+    kernel,
   };
 }
 
@@ -984,24 +993,80 @@ async function runApply(io: GrowCliIo, workspace: string, stateDir: string, idAr
       return 4;
     }
 
+    // Ruling 1198: under EffectHost-on skip ambient Bun mkdir — OwnerLog fs.write
+    // creates parents; ensureMemoryBankNotesDir likewise skips mkdir when on.
     if (bankApply) ensureMemoryBankNotesDir(workspace);
-    await mkdir(path.dirname(target), { recursive: true });
+    if (effectHostKernelMode(process.env) === "off") {
+      await mkdir(path.dirname(target), { recursive: true });
+    }
     const ctx = growToolContext(kernel, workspace);
-    const outcome = await writeAtomic(target, content, ctx);
-    if (isRefused(outcome)) {
-      io.err(`write failed: ${outcome.refusal}`);
-      return 1;
+    // Ruling 1157: under EffectHost-on prefer OwnerLog fs.write (parity with UI/CLI **997**);
+    // never fall through to ambient Bun writeAtomic when EffectHost is on.
+    const writeArgs: Record<string, unknown> = {
+      path: rel,
+      content,
+      ...(existingText !== null ? { expectedPreimageDigest: sha256Hex(existingText) } : {}),
+    };
+    let wroteViaKernel = false;
+    if (effectHostKernelMode(process.env) !== "off") {
+      const routed = await tryKernelWriteRoute(
+        kernel,
+        workspace,
+        growSessionId(workspace),
+        newId(),
+        writeArgs,
+      );
+      if (routed?.result.ok === true) {
+        wroteViaKernel = true;
+      } else {
+        const reason =
+          effectHostUiCliMutationRefusal("write", writeArgs) ??
+          routed?.result.error ??
+          routed?.result.output ??
+          "[effect-host-kernel] grow --apply refused: kernel write route unavailable; ambient Bun blocked under EffectHost";
+        io.err(`write failed: ${reason}`);
+        return 1;
+      }
+    }
+    if (!wroteViaKernel) {
+      // Ruling 1059/1062: pin leaf (overwrite) + parent into writeAtomic (EffectHost off only).
+      let expectedLeaf: { dev: import("node:fs").Stats["dev"]; ino: import("node:fs").Stats["ino"] } | undefined;
+      let expectedParent: { dev: import("node:fs").Stats["dev"]; ino: import("node:fs").Stats["ino"] } | undefined;
+      if (existingText !== null) {
+        try {
+          const st = await lstat(target);
+          expectedLeaf = { dev: st.dev, ino: st.ino };
+        } catch (err) {
+          io.err(`write failed: target vanished before pin (${errorMessage(err)})`);
+          return 1;
+        }
+      }
+      try {
+        const parentSt = await lstat(path.dirname(target));
+        expectedParent = { dev: parentSt.dev, ino: parentSt.ino };
+      } catch {
+        expectedParent = undefined;
+      }
+      const outcome = await writeAtomic(target, content, ctx, undefined, undefined, expectedLeaf, expectedParent);
+      if (isRefused(outcome)) {
+        io.err(`write failed: ${outcome.refusal}`);
+        return 1;
+      }
     }
 
-    await recordChangeGuarded(ctx.sessionId, {
-      path: target,
-      rel,
-      before: existingText,
-      ...(existingUnreadable ? { beforeUnreadable: true } : {}),
-      afterSha256: bankApply ? memoryBankNoteContentDigest(content) : sha256Hex(content),
-      at: Date.now(),
-      tool: "write",
-    });
+    // Ruling 1198: under EffectHost-on skip ambient change-journal (**1193** refuse);
+    // OwnerLog write already landed — do not throw away a successful apply.
+    if (effectHostKernelMode(process.env) === "off") {
+      await recordChangeGuarded(ctx.sessionId, {
+        path: target,
+        rel,
+        before: existingText,
+        ...(existingUnreadable ? { beforeUnreadable: true } : {}),
+        afterSha256: bankApply ? memoryBankNoteContentDigest(content) : sha256Hex(content),
+        at: Date.now(),
+        tool: "write",
+      });
+    }
     noteRead(ctx, target);
 
     let receipt: Receipt;
@@ -1095,9 +1160,36 @@ export async function runGrowCli(argv: readonly string[], io: GrowCliIo = DEFAUL
         io.err(`refused: ${planDenied}`);
         return 4;
       }
-      const dir = path.dirname(preview.planPath);
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-      writeFileSync(preview.planPath, preview.content, { mode: 0o600 });
+      const planDir = path.dirname(preview.planPath);
+      // Parent mkdir stays ambient (parity with grow --apply); the plan bytes route below.
+      if (!existsSync(planDir)) mkdirSync(planDir, { recursive: true });
+      const planRel = path.relative(workspace, preview.planPath) || preview.planPath;
+      const planWriteArgs: Record<string, unknown> = { path: planRel, content: preview.content };
+      // Ruling 1158: under EffectHost-on prefer OwnerLog fs.write (parity with grow --apply **1157**);
+      // never fall through to ambient Bun writeFileSync when EffectHost is on.
+      if (effectHostKernelMode(process.env) !== "off") {
+        const routed = await tryKernelWriteRoute(
+          kernel,
+          workspace,
+          growSessionId(workspace),
+          newId(),
+          planWriteArgs,
+        );
+        if (routed?.result.ok !== true) {
+          const reason =
+            effectHostUiCliMutationRefusal("write", planWriteArgs) ??
+            routed?.result.error ??
+            routed?.result.output ??
+            "[effect-host-kernel] grow --dream refused: kernel write route unavailable; ambient Bun blocked under EffectHost";
+          io.err(`write failed: ${reason}`);
+          return 1;
+        }
+      } else {
+        // P0-3/1047: Bun R170 fence around grow --dream plan persist (EffectHost off only).
+        withEffectR170BunMutationFenceSync(workspace, () => {
+          writeFileSync(preview.planPath, preview.content, { mode: 0o600 });
+        });
+      }
       io.out(
         `grow --dream: wrote ${preview.planPath}` +
           (preview.empty ? " (empty — no facts)" : ` (${preview.factCount} fact(s); not applied)`),
@@ -1112,25 +1204,68 @@ export async function runGrowCli(argv: readonly string[], io: GrowCliIo = DEFAUL
         skippedDuplicate = planned.skippedDuplicate;
         noop = planned.noop;
         if (!planned.noop) {
-          const dreamDenied = await admitGrowFsWrite(
-            kernel,
-            workspace,
-            planned.dreamPath || dreamConsolidationPath(workspace),
-          );
+          const consolidationTarget = planned.dreamPath || dreamConsolidationPath(workspace);
+          const dreamDenied = await admitGrowFsWrite(kernel, workspace, consolidationTarget);
           if (dreamDenied) {
             io.err(`refused: ${dreamDenied}`);
             return 4;
           }
-          const consolidation = runDreamConsolidation(workspace, { dryRun: false });
-          appended = consolidation.appended;
-          skippedDuplicate = consolidation.skippedDuplicate;
-          noop = consolidation.noop;
-          io.out(
-            `grow --dream: appended ${consolidation.appended} snippet(s) to ${consolidation.dreamPath}` +
-              (consolidation.skippedDuplicate > 0
-                ? ` (${consolidation.skippedDuplicate} duplicate(s) skipped)`
-                : ""),
-          );
+          // Ruling 1159: under EffectHost-on persist consolidation via OwnerLog (parity with plan **1158**);
+          // never fall through to ambient Bun writeFileSync inside runDreamConsolidation when EffectHost is on.
+          if (effectHostKernelMode(process.env) !== "off") {
+            const consolDir = path.dirname(consolidationTarget);
+            if (!existsSync(consolDir)) mkdirSync(consolDir, { recursive: true });
+            const consolRel = path.relative(workspace, consolidationTarget) || consolidationTarget;
+            let existingConsol: string | null = null;
+            if (existsSync(consolidationTarget)) {
+              try {
+                existingConsol = readFileSync(consolidationTarget, "utf8");
+              } catch {
+                existingConsol = null;
+              }
+            }
+            const consolWriteArgs: Record<string, unknown> = {
+              path: consolRel,
+              content: planned.content,
+              ...(existingConsol !== null ? { expectedPreimageDigest: sha256Hex(existingConsol) } : {}),
+            };
+            const routed = await tryKernelWriteRoute(
+              kernel,
+              workspace,
+              growSessionId(workspace),
+              newId(),
+              consolWriteArgs,
+            );
+            if (routed?.result.ok !== true) {
+              const reason =
+                effectHostUiCliMutationRefusal("write", consolWriteArgs) ??
+                routed?.result.error ??
+                routed?.result.output ??
+                "[effect-host-kernel] grow --dream consolidation refused: kernel write route unavailable; ambient Bun blocked under EffectHost";
+              io.err(`write failed: ${reason}`);
+              return 1;
+            }
+            appended = planned.appended;
+            skippedDuplicate = planned.skippedDuplicate;
+            noop = planned.noop;
+            io.out(
+              `grow --dream: appended ${planned.appended} snippet(s) to ${consolidationTarget}` +
+                (planned.skippedDuplicate > 0
+                  ? ` (${planned.skippedDuplicate} duplicate(s) skipped)`
+                  : ""),
+            );
+          } else {
+            const consolidation = runDreamConsolidation(workspace, { dryRun: false });
+            appended = consolidation.appended;
+            skippedDuplicate = consolidation.skippedDuplicate;
+            noop = consolidation.noop;
+            io.out(
+              `grow --dream: appended ${consolidation.appended} snippet(s) to ${consolidation.dreamPath}` +
+                (consolidation.skippedDuplicate > 0
+                  ? ` (${consolidation.skippedDuplicate} duplicate(s) skipped)`
+                  : ""),
+            );
+          }
         } else {
           io.out(
             `grow --dream: memory/dream.md unchanged (${planned.skippedDuplicate} duplicate snippet(s))`,

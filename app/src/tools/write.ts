@@ -28,7 +28,7 @@
  *     responsibility for the replacement.
  */
 
-import { readFile, mkdir, stat } from "node:fs/promises";
+import { lstat, mkdir, readFile, stat } from "node:fs/promises";
 import type { Stats } from "node:fs";
 import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
@@ -285,7 +285,20 @@ export const writeTool: Tool = {
         checkpointNote = dirtyCheckpointPrefix(ctx, rel);
 
         await mkdir(path.dirname(real), { recursive: true });
-        const outcome = await writeAtomic(real, toWrite, ctx, real, wsBinding);
+        // Ruling 1056: pass guard-time leaf pin into writeAtomic when overwriting.
+        const expectedLeaf =
+          beforeGuard.exists && beforeGuard.dev !== undefined && beforeGuard.ino !== undefined
+            ? { dev: beforeGuard.dev, ino: beforeGuard.ino }
+            : undefined;
+        // Ruling 1061: pin parent directory after mkdir for writeAtomic expectedParent.
+        let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] } | undefined;
+        try {
+          const parentSt = await lstat(path.dirname(real));
+          expectedParent = { dev: parentSt.dev, ino: parentSt.ino };
+        } catch {
+          expectedParent = undefined;
+        }
+        const outcome = await writeAtomic(real, toWrite, ctx, real, wsBinding, expectedLeaf, expectedParent);
         if (isRefused(outcome)) return fail(outcome.refusal);
 
         // D-4: journal the path whose bytes changed (the real target), not the

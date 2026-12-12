@@ -9,6 +9,8 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import type { RepoMapFileEntry } from "./repo-map-cache";
 import { workspaceStateDir } from "../core/paths";
 
@@ -201,13 +203,23 @@ export function saveSymbolGraph(file: string, graph: ExportedSymbolGraph): Symbo
   if (Buffer.byteLength(body, "utf8") > SYMBOL_GRAPH_MAX_BYTES) {
     return { ok: false, written: false, reason: "serialized graph over byte cap" };
   }
+  // Ruling 1194: under EffectHost-on refuse ambient Bun symbol-graph write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    return {
+      ok: false,
+      written: false,
+      reason: "[effect-host-kernel] saveSymbolGraph refused: ambient Bun write blocked under EffectHost",
+    };
+  }
   const tmp = path.join(dir, `.symbol-graph-${randomBytes(8).toString("hex")}.tmp`);
   try {
-    writeFileSync(tmp, body, "utf8");
-    if (isUnix) chmodSync(tmp, 0o600);
-    renameSync(tmp, file);
-    if (isUnix) chmodSync(file, 0o600);
-    return { ok: true, written: true };
+    return withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+      writeFileSync(tmp, body, "utf8");
+      if (isUnix) chmodSync(tmp, 0o600);
+      renameSync(tmp, file);
+      if (isUnix) chmodSync(file, 0o600);
+      return { ok: true, written: true };
+    });
   } catch (e) {
     try {
       rmSync(tmp, { force: true });

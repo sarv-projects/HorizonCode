@@ -36,6 +36,8 @@ import {
   writeSync,
 } from "node:fs";
 import * as path from "node:path";
+import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { pidAlive } from "../file-lock";
 import { sessionDbPath, workspaceStateDir } from "../paths";
 import { PROJECT_BANK, type MemoryBankId } from "./banks";
@@ -106,11 +108,20 @@ export function readAutoDreamState(workspace: string): AutoDreamState | undefine
 }
 
 export function writeAutoDreamState(workspace: string, state: AutoDreamState): void {
+  // Ruling 1192: under EffectHost-on refuse ambient Bun auto-dream state write (OwnerLog route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeAutoDreamState refused: ambient Bun write blocked under EffectHost",
+    );
+  }
   const file = autoDreamStatePath(workspace);
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
-  writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
-  renameSync(tmp, file);
+  // P0-3/1039: Bun R170 fence around auto-dream state persist (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmp, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+    renameSync(tmp, file);
+  });
 }
 
 /** Count sessions updated after `sinceMs` in the workspace session DB (read-only). */

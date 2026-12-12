@@ -14,6 +14,8 @@
 
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { metricContract } from "./metrics";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -608,6 +610,15 @@ export function saveUserEnvVar(
     return { path: "", saved: false, error: "cannot resolve user config directory" };
   }
   const file = path.join(configDir, "env");
+  // Ruling 1175: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    return {
+      path: file,
+      saved: false,
+      error:
+        "[effect-host-kernel] saveUserEnvVar refused: ambient Bun write blocked under EffectHost",
+    };
+  }
   const platform = opts.platform ?? process.platform;
   const target = opts.target ?? process.env;
 
@@ -659,10 +670,13 @@ export function saveUserEnvVar(
   }
 
   try {
-    writeFileSync(file, lines.join("\n"), { mode: 0o600 });
-    if (platform !== "win32") {
-      chmodSync(file, 0o600);
-    }
+    // P0-3/1047: Bun R170 fence keyed on home around user env file persist.
+    withEffectR170BunMutationFenceSync(path.resolve(home || configDir), () => {
+      writeFileSync(file, lines.join("\n"), { mode: 0o600 });
+      if (platform !== "win32") {
+        chmodSync(file, 0o600);
+      }
+    });
     target[key] = value;
     return { path: file, saved: true };
   } catch (err) {
@@ -740,6 +754,10 @@ export async function admitUserConfigWrite(home: string = homedir()): Promise<st
 /** Merge `theme` into the user config file (user config only). */
 export async function persistThemeMode(mode: HzConfig["theme"], home: string = homedir()): Promise<string | undefined> {
   if (mode === undefined) return undefined;
+  // Ruling 1173: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    return "[effect-host-kernel] persistThemeMode refused: ambient Bun write blocked under EffectHost";
+  }
   const refused = await admitUserConfigWrite(home);
   if (refused !== undefined) return refused;
   const file = defaultConfigPath(home);
@@ -749,18 +767,25 @@ export async function persistThemeMode(mode: HzConfig["theme"], home: string = h
   } catch {
   }
   const next = { ...current, theme: mode };
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    /* best effort */
-  }
+  // P0-3/1042: Bun R170 fence keyed on home around user config persist.
+  withEffectR170BunMutationFenceSync(path.resolve(home), () => {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+    try {
+      chmodSync(file, 0o600);
+    } catch {
+      /* best effort */
+    }
+  });
   return undefined;
 }
 
 /** Merge `notify` into the user config file (user config only). */
 export async function persistNotifyConfig(notify: NotifyConfig, home: string = homedir()): Promise<string | undefined> {
+  // Ruling 1173: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
+  if (effectHostKernelMode(process.env) !== "off") {
+    return "[effect-host-kernel] persistNotifyConfig refused: ambient Bun write blocked under EffectHost";
+  }
   const refused = await admitUserConfigWrite(home);
   if (refused !== undefined) return refused;
   const file = defaultConfigPath(home);
@@ -770,13 +795,15 @@ export async function persistNotifyConfig(notify: NotifyConfig, home: string = h
   } catch {
   }
   const next = { ...current, notify };
-  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
-  try {
-    chmodSync(file, 0o600);
-  } catch {
-    /* best effort */
-  }
+  withEffectR170BunMutationFenceSync(path.resolve(home), () => {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
+    try {
+      chmodSync(file, 0o600);
+    } catch {
+      /* best effort */
+    }
+  });
   return undefined;
 }
 

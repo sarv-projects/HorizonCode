@@ -20,7 +20,9 @@
  * The receipt is issued by the loop (core/loop.ts) per tool call, NOT here.
  */
 
-import { readFile } from "node:fs/promises";
+import type { Stats } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
+import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { sha256Hex } from "../core/canon";
@@ -99,7 +101,13 @@ export const astEditTool: Tool = {
 
       let before: string;
       let preimageSha256: string;
+      let expectedLeaf: { dev: Stats["dev"]; ino: Stats["ino"] };
+      let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] };
       try {
+        const leaf = await lstat(real);
+        expectedLeaf = { dev: leaf.dev, ino: leaf.ino };
+        const parent = await lstat(path.dirname(real));
+        expectedParent = { dev: parent.dev, ino: parent.ino };
         const buf = await readFile(real);
         if (isBinary(buf)) return fail(`binary file (contains a NUL byte): ${rel}`);
         before = buf.toString("utf8");
@@ -186,7 +194,8 @@ export const astEditTool: Tool = {
           );
         }
 
-        const outcome = await writeAtomic(real, after, ctx, real, wsBinding);
+        // Ruling 1058/1062: pass preimage-time leaf + parent pins into writeAtomic.
+        const outcome = await writeAtomic(real, after, ctx, real, wsBinding, expectedLeaf, expectedParent);
         if (isRefused(outcome)) return fail(outcome.refusal);
         const verified = (await readFile(real)).toString("utf8") === after;
         if (!verified) return fail(`verification failed: ${rel} does not match the intended content`);

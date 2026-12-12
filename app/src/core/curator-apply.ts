@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { sha256Hex } from "./canon";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { realpathish } from "./paths";
 import type { StoredProposalRow } from "./curator";
 import { MEMORY_TOPIC_DIR, memoryTopicDir } from "./memory/manifest";
@@ -156,7 +157,11 @@ export function readMemoryBankNoteText(target: string): string | null {
 /** Ensure the notes directory exists (owner-only on Unix best-effort). */
 export function ensureMemoryBankNotesDir(workspace: string): string {
   const dir = memoryBankNotesDir(workspace);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Ruling 1198: under EffectHost-on skip ambient Bun mkdir (grow --apply OwnerLog
+  // write creates parents; library callers must not ambient-mkdir).
+  if (effectHostKernelMode(process.env) === "off") {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+  }
   assertMemoryNotesDirContained(workspace);
   return dir;
 }

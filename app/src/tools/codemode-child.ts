@@ -84,7 +84,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { writeSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 
 interface RpcResult {
   ok: boolean;
@@ -381,8 +381,17 @@ async function runProgram(code: string): Promise<void> {
 
 /* ------------------------------ wiring ------------------------------ */
 
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk: string) => {
+/**
+ * Ruling **1229**: under hz-sandbox-exec Landlock, Node `process.stdin.on("data")`
+ * and `Bun.stdin.stream()` / async `fs.read` abort Bun after the handshake.
+ * `readSync(0)` survives when stdin is O_NONBLOCK (sandbox sets that before
+ * exec — Bun.spawn socketpairs reject `/proc/self/fd/0` reopen with ENXIO;
+ * bun:ffi is refused under the sandbox). Poll via setTimeout + a top-level
+ * never-settling await (without an active stdin handle, Bun aborts under
+ * Landlock when a sync module ends with only timers pending). Outside real
+ * Landlock, keep `process.stdin.on` so programs can observe parent replies.
+ */
+function ingestStdinChunk(chunk: string): void {
   stdinBuffer += chunk;
   let index = stdinBuffer.indexOf("\n");
   while (index >= 0) {
@@ -391,10 +400,106 @@ process.stdin.on("data", (chunk: string) => {
     if (line.trim() !== "") handleLine(line);
     index = stdinBuffer.indexOf("\n");
   }
-});
-process.stdin.on("end", () => {
-  // The parent is gone: release every waiting call and stop.
-  for (const resolve of pending.values()) resolve({ ok: false, output: "tool channel closed", error: "tool channel closed" });
+}
+
+function onStdinClosed(): void {
+  for (const resolve of pending.values()) {
+    resolve({ ok: false, output: "tool channel closed", error: "tool channel closed" });
+  }
   pending.clear();
-  flushAndExit(1);
-});
+  if (!initSeen) flushAndExit(1);
+}
+
+/**
+ * Real home directory from `/etc/passwd` (readable under Landlock system RO).
+ * Do not use `os.homedir()` / `$HOME`: OwnerLog detach scrub sets `HOME` to the
+ * workspace cwd, so `$HOME/.bashrc` is inside the fence and never EACCES.
+ */
+function passwdHome(): string | undefined {
+  try {
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (uid === undefined) return undefined;
+    const text = readFileSync("/etc/passwd", "utf8");
+    for (const line of text.split("\n")) {
+      const parts = line.split(":");
+      if (parts.length >= 6 && Number(parts[2]) === uid && parts[5]) return parts[5];
+    }
+  } catch {
+    /* passwd unreadable */
+  }
+  return undefined;
+}
+
+/**
+ * Real Landlock (not a passthrough shim): `open("<passwd-home>/.bashrc")` is
+ * typically EACCES while `/etc/hosts` stays openable via the system RO prefix.
+ * Note: `access(2)` can succeed when `open(2)` still EACCES. Fake shims leave
+ * the real home openable — keep Node stdin listeners there so programs can
+ * still observe parent replies (frame residual).
+ */
+function realLandlockActive(): boolean {
+  if ((process.env.HZ_SANDBOX_FS_ROOT ?? "").trim() === "") return false;
+  try {
+    closeSync(openSync("/etc/hosts", "r"));
+  } catch {
+    return false;
+  }
+  const home = passwdHome();
+  if (home === undefined || home === "" || home === "/") return false;
+  const homeDot = `${home}/.bashrc`;
+  try {
+    closeSync(openSync(homeDot, "r"));
+    return false;
+  } catch (err) {
+    const code =
+      err !== null && typeof err === "object" && "code" in err
+        ? String((err as { code?: unknown }).code ?? "")
+        : "";
+    return code === "EACCES";
+  }
+}
+
+if (!realLandlockActive()) {
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk: string) => {
+    ingestStdinChunk(chunk);
+  });
+  process.stdin.on("end", onStdinClosed);
+} else {
+  // setTimeout pump + sync readSync. Under Landlock, a sync module that ends
+  // with only timers pending aborts Bun (stdin.on keeps a handle; this path
+  // does not) — so park on a never-settling promise until flushAndExit/process.exit.
+  const tmp = Buffer.alloc(4096);
+  const pump = (): void => {
+    try {
+      for (;;) {
+        let n = 0;
+        try {
+          n = readSync(0, tmp, 0, tmp.length, null);
+        } catch (err) {
+          const code =
+            err !== null && typeof err === "object" && "code" in err
+              ? String((err as { code?: unknown }).code ?? "")
+              : "";
+          if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+            setTimeout(pump, 10);
+            return;
+          }
+          onStdinClosed();
+          return;
+        }
+        if (n === 0) {
+          onStdinClosed();
+          return;
+        }
+        ingestStdinChunk(tmp.toString("utf8", 0, n));
+      }
+    } catch {
+      onStdinClosed();
+    }
+  };
+  setTimeout(pump, 0);
+  await new Promise<void>(() => {
+    /* event-loop keep-alive for Landlock stdin poll */
+  });
+}

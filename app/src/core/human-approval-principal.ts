@@ -1,5 +1,6 @@
 import { HUMAN_APPROVAL_PRINCIPAL, type GuardKind, type Lease } from "../contracts";
 import { canonicalJson, sha256Hex } from "./canon";
+import { humanCryptoPrincipalMintEnforcementEnabled } from "./human-approval-principal-honesty";
 import { humanPrincipalStrictEnabled } from "./human-approval-principal-strict";
 import {
   loadOrCreateHumanKeyPair,
@@ -74,11 +75,11 @@ function buildSignedHumanMintOpts(
       intentDigest,
     };
   } catch (err) {
-    if (humanPrincipalStrictEnabled()) {
+    if (humanPrincipalStrictEnabled() || humanCryptoPrincipalMintEnforcementEnabled()) {
       throw err instanceof Error ? err : new Error(String(err));
     }
     // Stay backwards-compatible with mock/in-memory kernels or read-only test homes
-    // when a local keypair cannot be loaded or created and strict mode is off.
+    // when a local keypair cannot be loaded or created and strict/crypto mint gates are off.
     return base;
   }
 }

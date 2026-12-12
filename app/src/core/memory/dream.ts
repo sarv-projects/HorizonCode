@@ -6,6 +6,8 @@
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import * as path from "node:path";
 import { stateRoot } from "../paths";
 import { loadMemoryManifest } from "./manifest";
@@ -111,9 +113,18 @@ export function previewDreamPlan(workspace: string): DreamPlanResult & { content
  * Never mutates MEMORY.md or the FTS index.
  */
 export function writeDreamPlan(workspace: string): DreamPlanResult {
+  // Ruling 1162: under EffectHost-on refuse ambient Bun library write (use `grow --dream` OwnerLog **1158**).
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] writeDreamPlan refused: ambient Bun write blocked under EffectHost; use grow --dream",
+    );
+  }
   const preview = previewDreamPlan(workspace);
   const dir = path.dirname(preview.planPath);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  writeFileSync(preview.planPath, preview.content, { mode: 0o600 });
+  // P0-3/1039: Bun R170 fence around dream plan write (EffectHost off only).
+  withEffectR170BunMutationFenceSync(workspace, () => {
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+    writeFileSync(preview.planPath, preview.content, { mode: 0o600 });
+  });
   return { planPath: preview.planPath, factCount: preview.factCount, empty: preview.empty };
 }
