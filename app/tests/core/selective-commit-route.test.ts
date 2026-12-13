@@ -43,9 +43,15 @@ function agentOnlyPreview(workspace: string, resolved: string, content: string) 
   );
 }
 
-function fakeKernel(verdict: "settled" | "unknown" = "settled") {
+function fakeKernel(verdict: "settled" | "unknown" = "settled", decision: "allow" | "ask" | "deny" = "allow") {
   const effects: Array<Record<string, unknown>> = [];
+  const leases: Array<Record<string, unknown>> = [];
   const kernel = {
+    checkGuard: async () => ({ decision, ...(decision === "deny" ? { reason: "nope" } : {}) }),
+    makeLease: async (kind: string, pattern: string) => {
+      leases.push({ kind, pattern });
+      return { leaseId: "lease-commit-1", kind, pattern, expiry: "2099-01-01T00:00:00.000Z" };
+    },
     executeEffect: async (params: Record<string, unknown>) => {
       effects.push(params);
       return {
@@ -58,7 +64,7 @@ function fakeKernel(verdict: "settled" | "unknown" = "settled") {
       };
     },
   } as unknown as KernelClient;
-  return { kernel, effects };
+  return { kernel, effects, leases };
 }
 
 describe("tryKernelSelectiveCommitRoute (1304)", () => {
@@ -137,6 +143,55 @@ describe("tryKernelSelectiveCommitRoute (1304)", () => {
       kind: "git.commit",
       spec: { files: [{ path: "src/a.ts", deleted: true }] },
     });
+  });
+
+  test("guard ask + approve mints a lease and dispatches (1315)", async () => {
+    const { workspace, resolved, content } = workspaceWithAgentFile();
+    const preview = agentOnlyPreview(workspace, resolved, content);
+    const { kernel, effects, leases } = fakeKernel("settled", "ask");
+    const out = await tryKernelSelectiveCommitRoute(kernel, workspace, "s1", "sel-ask", preview, "x", {
+      approve: async () => true,
+    });
+    expect(out.ok).toBe(true);
+    expect(leases).toHaveLength(1);
+    expect(effects[0]?.leaseId).toBe("lease-commit-1");
+  });
+
+  test("guard ask + decline refuses without dispatching (1315)", async () => {
+    const { workspace, resolved, content } = workspaceWithAgentFile();
+    const preview = agentOnlyPreview(workspace, resolved, content);
+    const { kernel, effects } = fakeKernel("settled", "ask");
+    const out = await tryKernelSelectiveCommitRoute(kernel, workspace, "s1", "sel-decline", preview, "x", {
+      approve: async () => false,
+    });
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("declined");
+    expect(effects).toEqual([]);
+  });
+
+  test("guard deny refuses without dispatching (1315)", async () => {
+    const { workspace, resolved, content } = workspaceWithAgentFile();
+    const preview = agentOnlyPreview(workspace, resolved, content);
+    const { kernel, effects } = fakeKernel("settled", "deny");
+    const out = await tryKernelSelectiveCommitRoute(kernel, workspace, "s1", "sel-deny", preview, "x", {
+      approve: async () => true,
+    });
+    expect(out.ok).toBe(false);
+    expect(effects).toEqual([]);
+  });
+
+  test("kernel throw converts to a typed refusal (1315)", async () => {
+    const { workspace, resolved, content } = workspaceWithAgentFile();
+    const preview = agentOnlyPreview(workspace, resolved, content);
+    const kernel = {
+      checkGuard: async () => ({ decision: "allow" }),
+      executeEffect: async () => {
+        throw new Error("dispatch kind git.commit is unknown");
+      },
+    } as unknown as KernelClient;
+    const out = await tryKernelSelectiveCommitRoute(kernel, workspace, "s1", "sel-throw", preview, "x");
+    expect(out.ok).toBe(false);
+    expect(out.error).toContain("refused");
   });
 
   test("empty message refuses locally", async () => {

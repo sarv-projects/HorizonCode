@@ -1775,6 +1775,7 @@ async function runCommitCommand(rawArgs: string[]): Promise<number> {
     try {
       await kernel.start();
       const { tryKernelSelectiveCommitRoute } = await import("./core/selective-commit-route");
+      const { cliApproveFromStdin } = await import("./core/cli-approve");
       const outcome = await tryKernelSelectiveCommitRoute(
         kernel,
         workspace,
@@ -1782,6 +1783,7 @@ async function runCommitCommand(rawArgs: string[]): Promise<number> {
         `cli-commit-${Date.now()}`,
         selectivePreview,
         explicitMessage,
+        { approve: cliApproveFromStdin },
       );
       if (!outcome.ok) {
         process.stderr.write(`hzcode: commit: refused — ${outcome.error ?? "unknown"}\n`);

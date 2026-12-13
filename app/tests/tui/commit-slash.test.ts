@@ -65,6 +65,8 @@ describe("/commit slash command (1310)", () => {
     const { renderer, notices } = fakeRenderer();
     const effects: Array<Record<string, unknown>> = [];
     const kernel = {
+      checkGuard: async () => ({ decision: "allow" }),
+      makeLease: async () => ({ leaseId: "lease-1", kind: "fs.write", pattern: "x", expiry: "2099-01-01T00:00:00.000Z" }),
       executeEffect: async (params: Record<string, unknown>) => {
         effects.push(params);
         return {
