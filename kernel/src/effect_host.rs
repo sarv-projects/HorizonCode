@@ -7279,6 +7279,7 @@ fn apply_pty_winsize(master_fd: std::os::fd::RawFd, cols: u16, rows: u16) -> Res
     Ok(())
 }
 
+#[cfg(unix)]
 fn spawn_shell_session_native_pty(
     command: &str,
     resolved_cwd: &Path,
@@ -7337,6 +7338,20 @@ fn spawn_shell_session_native_pty(
         json!("posix_openpt"),
         sigwinch_sent,
     ))
+}
+
+#[cfg(not(unix))]
+fn spawn_shell_session_native_pty(
+    _command: &str,
+    _resolved_cwd: &Path,
+    _log_path: &Path,
+    _cols: u16,
+    _rows: u16,
+) -> Result<(Child, ShellSessionStdin, bool, Value, bool), String> {
+    Err(
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session.start native PTY requires unix posix_openpt"
+            .to_string(),
+    )
 }
 
 fn spawn_shell_session_child(
@@ -8383,6 +8398,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn execute_shell_exec_refuses_unobserved_mutators_before_spawn() {
         let sandbox =
             std::env::temp_dir().join(format!("hz-eff-shell-unobs-{}", std::process::id()));
@@ -8628,6 +8644,7 @@ mod tests {
     static SHELL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    #[cfg(unix)]
     fn execute_shell_exec_in_sandbox_returns_digests() {
         let _guard = SHELL_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sandbox = std::env::temp_dir().join(format!("hz-eff-shell-{}", std::process::id()));
@@ -8700,6 +8717,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn execute_shell_exec_sandbox_wrap_honesty_fields() {
         let _env_guard = SANDBOX_ENV_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let sandbox =
@@ -9679,6 +9697,43 @@ mod tests {
     }
 
     #[test]
+    fn observe_intended_shell_exec_settlement_reduced_sponge_via_postimage() {
+        let sandbox = std::env::temp_dir().join(format!(
+            "hz-eff-observe-shell-sponge-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let _ = fs::remove_dir_all(&sandbox);
+        fs::create_dir_all(&sandbox).unwrap();
+        // Ruling **1259**: sponge postimage settle (present leaf).
+        let leaf = sandbox.join("out.txt");
+        fs::write(&leaf, b"absorbed\n").unwrap();
+        let params = json!({
+            "effectId": "shell-observe-sponge",
+            "sandboxRoot": sandbox.to_string_lossy(),
+            "dispatch": { "kind": "shell.exec", "spec": {
+                "argv": ["sponge", "out.txt"]
+            } }
+        });
+        let settled = observe_intended_shell_exec_settlement(&params).unwrap();
+        assert_eq!(settled["verdict"], json!("settled"), "{settled}");
+        assert_eq!(settled["reducedFsPostimageReplay"], json!(true));
+        let rows = settled["shellPostimages"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["via"], json!("shell.sponge"));
+        let _ = fs::remove_file(&leaf);
+        let refused = observe_intended_shell_exec_settlement(&params).unwrap_err();
+        assert!(
+            refused.contains("unstable")
+                || refused.contains("postimage")
+                || refused.contains("absent")
+                || refused.contains("present"),
+            "{refused}"
+        );
+        let _ = fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
     fn observe_intended_shell_exec_settlement_reduced_ln_via_postimage() {
         let sandbox = std::env::temp_dir().join(format!(
             "hz-eff-observe-shell-ln-{}-{}",
@@ -9834,6 +9889,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn observe_intended_shell_exec_settlement_reduced_ln_s_via_postimage() {
         let sandbox = std::env::temp_dir().join(format!(
             "hz-eff-observe-shell-ln-s-{}-{}",
@@ -10507,7 +10563,19 @@ mod wave_c_track_c1_tests {
                 return candidate.to_string();
             }
         }
-        // Fall back to PATH lookup.
+        #[cfg(windows)]
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            let candidate = Path::new(&profile).join(".bun").join("bin").join("bun.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+        // Fall back to PATH lookup (`bun` on PATH, any OS).
+        if let Ok(output) = Command::new("bun").arg("--version").output() {
+            if output.status.success() {
+                return "bun".to_string();
+            }
+        }
         if let Ok(output) = Command::new("sh").args(["-c", "command -v bun"]).output() {
             if output.status.success() {
                 let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -10719,10 +10787,36 @@ mod wave_c_track_c1_tests {
             b"ign\nmore-i\n"
         );
 
+        // Ruling **1259**: sponge writes stdin with empty stdout.
+        let out_s = execute_params(
+            &json!({
+                "effectId": "eff-c1-sponge",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "shell.exec",
+                    "spec": {
+                        "argv": ["sponge", "sponge.txt"],
+                        "stdin": "absorbed\n"
+                    }
+                }
+            }),
+            &mut ledger,
+        )
+        .expect("in-kernel sponge must succeed");
+        assert_eq!(
+            std::fs::read(sandbox.join("sponge.txt")).unwrap(),
+            b"absorbed\n"
+        );
+        assert_eq!(out_s["stdout"], json!(""));
+        let rows_s = out_s["shellPostimages"].as_array().expect("shellPostimages");
+        assert_eq!(rows_s.len(), 1, "{rows_s:?}");
+        assert_eq!(rows_s[0]["via"], json!("shell.sponge"));
+
         let _ = std::fs::remove_dir_all(&sandbox);
     }
 
     #[test]
+    #[cfg(unix)]
     fn spawn_path_mkdir_p_stamps_shell_postimages_created() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_IN_KERNEL_FS", "0");
@@ -10857,6 +10951,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_stdio_executes_echo_fixture() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -10914,6 +11009,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_stdio_forwards_env_and_cwd() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -10974,6 +11070,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_stdio_lists_tools() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11027,6 +11124,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_persist_reuses_session() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11116,6 +11214,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_drains_list_changed_on_rpc() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11218,6 +11317,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_drain_only_list_changed() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11353,6 +11453,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_list_kind_resources() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11429,6 +11530,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_mcp_invoke_list_kind_prompts() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11505,6 +11607,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_preview_start_stop_detached() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11575,6 +11678,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_shell_session_start_write_close() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11680,6 +11784,7 @@ mod wave_c_track_c1_tests {
 
     /// Ruling **1217**: process.spawn under EXTENDED OwnerLog-waits stream-only argv.
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_process_spawn_stream_only() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11736,6 +11841,7 @@ mod wave_c_track_c1_tests {
 
     /// Ruling **1220**: process.spawn wait:false + write + close OwnerLog session.
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_process_spawn_detach_write_close() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -11950,6 +12056,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_shell_session_native_pty_posix_openpt() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -12135,6 +12242,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_admits_hook_exec_sandboxed() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -12179,6 +12287,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_hook_exec_feeds_stdin_json_line() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");
@@ -12224,6 +12333,7 @@ mod wave_c_track_c1_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn kernel_extended_hook_exec_allows_sandboxed_bash_argv() {
         let _guard = EXTENDED_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _env = EnvVarGuard::set("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1");

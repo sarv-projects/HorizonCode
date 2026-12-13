@@ -9,6 +9,7 @@ import {
   jsonlAppendIsOwnerLog,
   jsonlFsyncEnabled,
 } from "../../src/core/jsonl-append";
+import { jsonlChainHeadIsOwnerLog } from "../../src/core/jsonl-chain-head";
 
 describe("jsonl-append", () => {
   test("jsonlFsyncEnabled defaults on; 0/false/off disable", () => {
@@ -21,6 +22,10 @@ describe("jsonl-append", () => {
 
   test("spine Bun JSONL append is not OwnerLog (ruling 1253)", () => {
     expect(jsonlAppendIsOwnerLog()).toBe(false);
+  });
+
+  test("spine Bun JSONL chain-head is not OwnerLog (ruling 1262)", () => {
+    expect(jsonlChainHeadIsOwnerLog()).toBe(false);
   });
 
   test("appendJsonlSync writes a durable line", () => {

@@ -25,6 +25,16 @@ pub struct HostSupervisorLease {
 pub fn host_lock_path() -> PathBuf {
     #[cfg(windows)]
     {
+        // Honor XDG_RUNTIME_DIR first (same precedence as Unix): embedders
+        // and the integration harness isolate parallel kernels per-spawn
+        // through it (ruling 703); ignoring it on Windows made every
+        // parallel kernel fight over the one LOCALAPPDATA host lock.
+        if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(trimmed).join("horizon").join("hzk.host.lock");
+            }
+        }
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             let trimmed = local.trim();
             if !trimmed.is_empty() {

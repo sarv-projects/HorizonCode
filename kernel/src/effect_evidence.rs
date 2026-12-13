@@ -122,12 +122,24 @@ const LIKELY_NET_PROGRAMS: &[&str] = &[
     "telnet",
     "dig",
     "nslookup",
+    "host",
     "ping",
     "traceroute",
     "tracepath",
     "aria2c",
     "http",
     "https",
+    // Ruling **1263**: local net-config / firewall tools (still never shell-net enforced).
+    "ip",
+    "ifconfig",
+    "route",
+    "iptables",
+    "ip6tables",
+    "nft",
+    "tc",
+    "nmcli",
+    "resolvectl",
+    "networkctl",
 ];
 
 /// Classify argv for postimage/history honesty — never claims shell-net enforced.
@@ -165,7 +177,12 @@ pub fn classify_shell_argv_side_effect(argv: &[String]) -> ShellSideEffectClass 
         | "sudo" | "su" | "env" | "xargs" | "find" | "sed" | "awk" | "patch" | "rsync"
         | "gpg" | "ssh-keygen"
         // Ruling **1258**: process killers are unobserved mutators (not stream-only).
-        | "kill" | "pkill" | "killall" | "skill" | "killpg" => ShellSideEffectClass::ArbitraryFs,
+        | "kill" | "pkill" | "killall" | "skill" | "killpg"
+        // Ruling **1260**: process wrappers can exec arbitrary mutators — ArbitraryFs.
+        | "nice" | "nohup" | "time" | "timeout" | "stdbuf" | "ionice" | "chrt" | "taskset"
+        // Ruling **1265**: mount/block mutators are unobserved FS/kernel effects.
+        | "mount" | "umount" | "unmount" | "losetup" | "swapon" | "swapoff" | "mkfs"
+        | "mkswap" | "fsck" | "e2fsck" | "tune2fs" => ShellSideEffectClass::ArbitraryFs,
         "echo" | "printf" | "true" | "false" | "cat" | "head" | "tail" | "wc" | "ls" | "pwd" | "sleep" => {
             ShellSideEffectClass::StreamOnly
         }
@@ -200,6 +217,18 @@ pub fn classify_shell_argv_side_effect(argv: &[String]) -> ShellSideEffectClass 
         "tidy" => ShellSideEffectClass::ArbitraryFs,
         // Ruling **1256**: stream-only calculators / numeric formatters (stdout only).
         "bc" | "dc" | "factor" | "units" | "numfmt" | "expr" => ShellSideEffectClass::StreamOnly,
+        // Ruling **1264**: sysctl read is stream-only; `-w`/`--write`/`key=value` mutate.
+        "sysctl"
+            if !argv.iter().any(|a| {
+                a == "-w"
+                    || a == "--write"
+                    || a.starts_with("--write=")
+                    || (a.contains('=') && !a.starts_with('-'))
+            }) =>
+        {
+            ShellSideEffectClass::StreamOnly
+        }
+        "sysctl" => ShellSideEffectClass::ArbitraryFs,
         // Ruling **1257**: stream-only process/socket inspectors (stdout only; no FS mutate).
         "ps" | "pgrep" | "pidof" | "pstree" | "top" | "htop" | "lsof" | "ss" | "jobs" => {
             ShellSideEffectClass::StreamOnly
@@ -1565,6 +1594,48 @@ mod tests {
             classify_shell_argv_side_effect(&["wget".into(), "-O".into(), "f".into(), "u".into()]),
             ShellSideEffectClass::LikelyNet
         );
+        // Ruling **1263**: net-config tools are LikelyNet (never shell-net enforced).
+        assert_eq!(
+            classify_shell_argv_side_effect(&["ip".into(), "link".into()]),
+            ShellSideEffectClass::LikelyNet
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["iptables".into(), "-L".into()]),
+            ShellSideEffectClass::LikelyNet
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["host".into(), "example.com".into()]),
+            ShellSideEffectClass::LikelyNet
+        );
+        // Ruling **1264**: sysctl read stream-only; write forms ArbitraryFs.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["sysctl".into(), "kernel.hostname".into()]),
+            ShellSideEffectClass::StreamOnly
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "sysctl".into(),
+                "-w".into(),
+                "kernel.hostname=x".into()
+            ]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "sysctl".into(),
+                "kernel.hostname=x".into()
+            ]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        // Ruling **1265**: mount/block mutators stay ArbitraryFs.
+        assert_eq!(
+            classify_shell_argv_side_effect(&["mount".into(), "/dev/sda1".into(), "/mnt".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["umount".into(), "/mnt".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
         assert_eq!(
             classify_shell_argv_side_effect(&["rm".into(), "-rf".into(), "x".into()]),
             ShellSideEffectClass::ArbitraryFs
@@ -1749,6 +1820,24 @@ mod tests {
         );
         assert_eq!(
             classify_shell_argv_side_effect(&["pkill".into(), "hz".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        // Ruling **1260**: process wrappers stay ArbitraryFs.
+        assert_eq!(
+            classify_shell_argv_side_effect(&[
+                "timeout".into(),
+                "1".into(),
+                "echo".into(),
+                "hi".into()
+            ]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["nice".into(), "true".into()]),
+            ShellSideEffectClass::ArbitraryFs
+        );
+        assert_eq!(
+            classify_shell_argv_side_effect(&["nohup".into(), "sleep".into(), "1".into()]),
             ShellSideEffectClass::ArbitraryFs
         );
         assert_eq!(

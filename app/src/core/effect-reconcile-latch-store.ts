@@ -10,6 +10,14 @@ import { kernelStateDir } from "./paths";
 
 export const RECONCILE_LATCHES_FILE = "reconcile-latches.jsonl";
 
+/**
+ * Ruling 1261: spine Bun reconcile-latch writers (1215) are not product OwnerLog.
+ * Always false until a kernel OwnerLog latch route exists.
+ */
+export function reconcileLatchWriteIsOwnerLog(): boolean {
+  return false;
+}
+
 export type PersistedReconcileLatch = {
   reason: string;
   latchedAt: number;

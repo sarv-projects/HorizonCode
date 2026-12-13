@@ -3148,26 +3148,27 @@ mod wave6_guard_tests {
         let state = unique_scratch("ratelimit");
         let guard = Guard::new(&state);
 
-        // Under slow FS (/mnt/c) minting MAX may span more than one window; keep
-        // flooding until the cap trips (bounded) instead of assuming a fixed count.
-        let mut limited_err: Option<String> = None;
-        for i in 0..(NON_HUMAN_MINT_MAX_PER_WINDOW.saturating_mul(4).saturating_add(8)) {
-            match guard.issue_lease_with_verification(
+        // Seed the sliding window directly: flooding real mints is
+        // host-speed-dependent (each mint persists leases.json; on slow
+        // filesystems the 10s window rolls over before the cap can trip).
+        {
+            let now = crate::time::now_millis();
+            let mut table = guard.mint_rate.lock().unwrap();
+            let window = table.entry("child-agent".to_string()).or_default();
+            for _ in 0..NON_HUMAN_MINT_MAX_PER_WINDOW {
+                window.push_back(now);
+            }
+        }
+        let err = guard
+            .issue_lease_with_verification(
                 "shell.exec",
-                &format!("echo {i}"),
+                "echo flood",
                 60_000,
                 None,
                 Some("child-agent".to_string()),
                 Some(false),
-            ) {
-                Ok(_) => continue,
-                Err(err) => {
-                    limited_err = Some(err);
-                    break;
-                }
-            }
-        }
-        let err = limited_err.expect("non-human mint flood must hit HZ_RATE_LIMITED");
+            )
+            .expect_err("non-human mint flood must hit HZ_RATE_LIMITED");
         assert!(
             err.contains("HZ_RATE_LIMITED"),
             "expected rate limit error, got: {err}"

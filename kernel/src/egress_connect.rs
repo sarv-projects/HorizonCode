@@ -314,14 +314,17 @@ fn write_http_response_with_extra(
     } else {
         format!("{}\n", body)
     };
-    let _ = write!(
-        stream,
+    // Single write_all: `write!` with several args fragments into multiple
+    // sends, which loopback peers (notably on Windows) may deliver as
+    // separate segments and naive one-read parsers then misread.
+    let head = format!(
         "HTTP/1.1 {} \r\n{}Content-Length: {}\r\n\r\n{}",
         status,
         extra_headers,
         payload.len(),
         payload
     );
+    let _ = stream.write_all(head.as_bytes());
     let _ = stream.flush();
 }
 
@@ -806,6 +809,10 @@ impl ListenerSlot {
             while !stop_accept.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
+                        // Windows accepted sockets inherit the listener's
+                        // non-blocking mode; the per-connection handler does
+                        // blocking reads, so restore blocking mode here.
+                        let _ = stream.set_nonblocking(false);
                         let Some(permit) = try_acquire_connection(&active_conns, max_connections)
                         else {
                             write_http_response(
@@ -884,32 +891,43 @@ fn probe_connect_status_with_headers(
             thread::sleep(Duration::from_millis(25));
             continue;
         }
-        let mut buf = [0u8; 512];
-        match stream.read(&mut buf) {
-            Ok(0) if attempt + 1 < 40 => {
-                thread::sleep(Duration::from_millis(25));
-                continue;
-            }
-            Ok(n) => {
-                let head = String::from_utf8_lossy(&buf[..n]);
-                let status_line = head.lines().next().unwrap_or_default();
-                let status = status_line
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(0);
-                if status == 0 && attempt + 1 < 40 {
-                    thread::sleep(Duration::from_millis(25));
-                    continue;
+        // Accumulate until the status line is complete: a single read may
+        // return a partial segment ("HTTP/1.1 " with no status code yet).
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 512];
+        let mut read_err: Option<std::io::Error> = None;
+        while !buf.contains(&b'\n') && buf.len() <= 8192 {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                Err(e) => {
+                    read_err = Some(e);
+                    break;
                 }
-                return Ok(status);
             }
-            Err(_) if attempt + 1 < 40 => {
+        }
+        if buf.is_empty() {
+            if attempt + 1 < 40 {
                 thread::sleep(Duration::from_millis(25));
                 continue;
             }
-            Err(e) => return Err(e.to_string()),
+            match read_err {
+                Some(e) => return Err(e.to_string()),
+                None => return Ok(0),
+            }
         }
+        let head = String::from_utf8_lossy(&buf);
+        let status_line = head.lines().next().unwrap_or_default();
+        let status = status_line
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        if status == 0 && attempt + 1 < 40 {
+            thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        return Ok(status);
     }
     Ok(0)
 }

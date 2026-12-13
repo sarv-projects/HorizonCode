@@ -271,9 +271,18 @@ fn bound_kernel_refuses_sandbox_root_after_directory_identity_swap() {
     )]);
     let ping = kernel.ok("ping", json!({}));
     assert!(ping.get("workspaceBinding").is_some(), "{ping}");
+    // Kernel stores the lexically-resolved root; win32 `canonicalize`
+    // returns a `\\?\` verbatim-prefixed path for the same directory.
+    let expected_root = std::fs::canonicalize(&workspace).unwrap();
+    let expected_root = expected_root
+        .to_str()
+        .unwrap()
+        .strip_prefix(r"\\?\")
+        .unwrap_or(expected_root.to_str().unwrap())
+        .to_string();
     assert_eq!(
         ping["workspaceBinding"]["root"].as_str().unwrap(),
-        std::fs::canonicalize(&workspace).unwrap().to_str().unwrap()
+        expected_root
     );
 
     fs::rename(&workspace, parent.path().join("ws.old")).unwrap();
@@ -411,6 +420,7 @@ fn owner_shell_guard_requires_authorization_even_for_output_only_argv() {
 }
 
 #[test]
+#[cfg(unix)]
 fn owner_shell_receipt_binds_observed_streams_and_does_not_poison_next_effect() {
     let state = TempDir::new("owner-shell");
     let sandbox = TempDir::new("owner-shell-workspace");
@@ -627,6 +637,7 @@ fn owner_shell_reduced_fs_postimages_cp_mv() {
 }
 
 #[test]
+#[cfg(unix)]
 fn owner_terminal_rc7_distinguishes_settled_failure_from_unknown() {
     let state = TempDir::new("owner-terminal-rc7");
     let sandbox = TempDir::new("owner-terminal-rc7-workspace");
@@ -5112,6 +5123,7 @@ fn effect_execute_fs_edit_under_sandbox_root() {
 }
 
 #[test]
+#[cfg(unix)]
 fn effect_execute_shell_exec_under_sandbox_root() {
     let dir = TempDir::new("effect-execute-shell");
     let sandbox = dir.path().join("sandbox");

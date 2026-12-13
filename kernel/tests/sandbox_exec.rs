@@ -32,6 +32,20 @@ fn bpf_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bpf_probe.py")
 }
 
+/// `python3` is absent on some Windows hosts (only `python` resolves, and
+/// the `python3` App Execution Alias stub can block when spawned without a
+/// console). Select at compile time; tests skip-guard on missing interpreters.
+fn python3_program() -> &'static str {
+    #[cfg(windows)]
+    {
+        "python"
+    }
+    #[cfg(not(windows))]
+    {
+        "python3"
+    }
+}
+
 /// The truthfulness primitive shared by the app canary and `sandbox.report`:
 /// `hz-sandbox-exec -- /bin/echo` either runs the program (confinement applied)
 /// or exits non-zero with a reason. It must never exit 0 without running the
@@ -65,11 +79,12 @@ fn hz_sandbox_exec_canary_is_never_silent() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_denies_bpf_syscall() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let script = bpf_fixture();
     let out = Command::new(bin)
-        .args(["--", "python3", script.to_str().unwrap()])
+        .args(["--", python3_program(), script.to_str().unwrap()])
         .output()
         .expect("spawn hz-sandbox-exec");
     if out.status.code() == Some(2) {
@@ -80,7 +95,7 @@ fn hz_sandbox_exec_denies_bpf_syscall() {
     }
     let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
     let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
-    if stderr.contains("no such file") || stderr.contains("not found") || text.contains("argument list") {
+    if stderr.contains("no such file") || stderr.contains("not found") || stderr.to_lowercase().contains("cannot find the file") || text.contains("argument list") {
         return;
     }
     assert!(
@@ -90,6 +105,7 @@ fn hz_sandbox_exec_denies_bpf_syscall() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_landlock_denies_outside_workspace() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
@@ -124,7 +140,7 @@ except PermissionError as e:
     );
     let out = Command::new(bin)
         .env("HZ_SANDBOX_FS_ROOT", &root)
-        .args(["--", "python3", "-c", &probe])
+        .args(["--", python3_program(), "-c", &probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     let _ = std::fs::remove_dir_all(&root);
@@ -134,7 +150,7 @@ except PermissionError as e:
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -145,6 +161,7 @@ except PermissionError as e:
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_landlock_read_only_denies_workspace_write() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
@@ -172,7 +189,7 @@ except PermissionError as e:
     let out = Command::new(bin)
         .env("HZ_SANDBOX_FS_ROOT", &root)
         .env("HZ_SANDBOX_FS_MODE", "read-only")
-        .args(["--", "python3", "-c", &probe])
+        .args(["--", python3_program(), "-c", &probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     let after = std::fs::read_to_string(&target).unwrap_or_default();
@@ -182,7 +199,7 @@ except PermissionError as e:
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -194,6 +211,7 @@ except PermissionError as e:
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_ro_paths_denies_protected_subtree_write() {
     use std::time::{SystemTime, UNIX_EPOCH};
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
@@ -235,12 +253,12 @@ except PermissionError as e:
         .env("HZ_SANDBOX_FS_ROOT", &root)
         .env("HZ_SANDBOX_FS_MODE", "workspace-write")
         .env("HZ_SANDBOX_FS_RO_PATHS", &ro)
-        .args(["--", "python3", "-c", &probe])
+        .args(["--", python3_program(), "-c", &probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         let _ = std::fs::remove_dir_all(&root);
         return;
     }
@@ -253,7 +271,7 @@ except PermissionError as e:
         .env("HZ_SANDBOX_FS_MODE", "read-only")
         .args([
             "--",
-            "python3",
+            python3_program(),
             "-c",
             &format!(
                 "from pathlib import Path\np=Path({hook_path:?})\ntry:\n p.write_text('x')\n print('WROTE')\nexcept PermissionError:\n print('DENIED')"
@@ -282,6 +300,7 @@ except PermissionError as e:
 /// Outbound TCP CONNECT denial (default netns or explicit `HZ_SANDBOX_CHILD_NET=off`).
 /// Does not prove routed proxy-only egress — honesty helper `netnsConnectDenialPosture` (TS).
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_child_net_off_denies_connect() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let probe = r#"
@@ -296,7 +315,7 @@ except OSError as e:
 "#;
     let out = Command::new(bin)
         .env("HZ_SANDBOX_CHILD_NET", "off")
-        .args(["--", "python3", "-c", probe])
+        .args(["--", python3_program(), "-c", probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     if skip_if_host_refuses(&out, "hz_sandbox_exec_network_off") {
@@ -304,7 +323,7 @@ except OSError as e:
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -315,6 +334,7 @@ except OSError as e:
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_child_net_off_denies_tcp_connect_port_443() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let probe = r#"
@@ -329,7 +349,7 @@ except OSError as e:
 "#;
     let out = Command::new(bin)
         .env("HZ_SANDBOX_CHILD_NET", "off")
-        .args(["--", "python3", "-c", probe])
+        .args(["--", python3_program(), "-c", probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     if skip_if_host_refuses(&out, "hz_sandbox_exec_network_off") {
@@ -337,7 +357,7 @@ except OSError as e:
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -349,6 +369,7 @@ except OSError as e:
 
 /// `HZ_SANDBOX_VETH_CREATE=1` with `HZ_SANDBOX_VETH_JOIN=1` must fail closed (ruling **329**).
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_create_fail_closed_mutual_exclusive() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let out = Command::new(bin)
@@ -356,12 +377,12 @@ fn hz_sandbox_exec_veth_create_fail_closed_mutual_exclusive() {
         .env("HZ_SANDBOX_VETH_CREATE", "1")
         .env("HZ_SANDBOX_VETH_JOIN", "1")
         .env("HZ_SANDBOX_VETH_NETNS", "hz-veth-create-mutex-329")
-        .args(["--", "python3", "-c", "print('RAN')"])
+        .args(["--", python3_program(), "-c", "print('RAN')"])
         .output()
         .expect("spawn hz-sandbox-exec");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -373,6 +394,7 @@ fn hz_sandbox_exec_veth_create_fail_closed_mutual_exclusive() {
 
 /// When CAP_NET_ADMIN + `ip` exist, in-wrapper veth create leaves host if in child netns (ruling **329**).
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_create_plumbs_host_in_child() {
     let ip_ok = Command::new("ip")
         .args(["-V"])
@@ -397,14 +419,14 @@ print("HOST_LINK", sys.argv[1] in out)
         .env("HZ_SANDBOX_VETH_CREATE", "1")
         .env("HZ_SANDBOX_VETH_HOST", &host)
         .env("HZ_SANDBOX_VETH_PEER", &peer)
-        .args(["--", "python3", "-c", probe, &host])
+        .args(["--", python3_program(), "-c", probe, &host])
         .output()
         .expect("spawn hz-sandbox-exec");
     let _ = Command::new("ip").args(["link", "del", &host]).status();
     let _ = Command::new("ip").args(["link", "del", &peer]).status();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     if !out.status.success() {
@@ -418,17 +440,18 @@ print("HOST_LINK", sys.argv[1] in out)
 
 /// ADDR/route env without CREATE must fail closed (ruling **331**).
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_addr_fail_closed_without_create() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let out = Command::new(bin)
         .env("HZ_SANDBOX_CHILD_NET", "off")
         .env("HZ_SANDBOX_VETH_PEER_ADDR", "10.199.0.1/30")
-        .args(["--", "python3", "-c", "print('RAN')"])
+        .args(["--", python3_program(), "-c", "print('RAN')"])
         .output()
         .expect("spawn hz-sandbox-exec");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -440,6 +463,7 @@ fn hz_sandbox_exec_veth_addr_fail_closed_without_create() {
 
 /// When CAP_NET_ADMIN + `ip`/`nsenter` exist, CREATE may install child default route (ruling **332** slice).
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_create_default_route_in_child() {
     let ip_ok = Command::new("ip")
         .args(["-V"])
@@ -472,14 +496,14 @@ print("DEFAULT_VIA", "default via" in out)
         .env("HZ_SANDBOX_VETH_PEER_ADDR", "10.199.0.1/30")
         .env("HZ_SANDBOX_VETH_HOST_ADDR", "10.199.0.2/30")
         .env("HZ_SANDBOX_VETH_DEFAULT_ROUTE", "1")
-        .args(["--", "python3", "-c", probe])
+        .args(["--", python3_program(), "-c", probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     let _ = Command::new("ip").args(["link", "del", &host]).status();
     let _ = Command::new("ip").args(["link", "del", &peer]).status();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     if !out.status.success() {
@@ -493,6 +517,7 @@ print("DEFAULT_VIA", "default via" in out)
 
 /// When CAP_NET_ADMIN + `ip`/`nsenter` exist, CREATE may assign child host ADDR (ruling **331**).
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_create_assigns_host_addr() {
     let ip_ok = Command::new("ip")
         .args(["-V"])
@@ -524,14 +549,14 @@ print("HOST_ADDR", "10.199.0.2" in out)
         .env("HZ_SANDBOX_VETH_PEER", &peer)
         .env("HZ_SANDBOX_VETH_PEER_ADDR", "10.199.0.1/30")
         .env("HZ_SANDBOX_VETH_HOST_ADDR", "10.199.0.2/30")
-        .args(["--", "python3", "-c", probe, &host])
+        .args(["--", python3_program(), "-c", probe, &host])
         .output()
         .expect("spawn hz-sandbox-exec");
     let _ = Command::new("ip").args(["link", "del", &host]).status();
     let _ = Command::new("ip").args(["link", "del", &peer]).status();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     if !out.status.success() {
@@ -545,17 +570,18 @@ print("HOST_ADDR", "10.199.0.2" in out)
 
 /// `HZ_SANDBOX_VETH_JOIN=1` without a prepared netns must fail closed (ruling **324**).
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_join_fail_closed_without_netns_path() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let out = Command::new(bin)
         .env("HZ_SANDBOX_CHILD_NET", "off")
         .env("HZ_SANDBOX_VETH_JOIN", "1")
-        .args(["--", "python3", "-c", "print('RAN')"])
+        .args(["--", python3_program(), "-c", "print('RAN')"])
         .output()
         .expect("spawn hz-sandbox-exec");
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -566,6 +592,7 @@ fn hz_sandbox_exec_veth_join_fail_closed_without_netns_path() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_join_fail_closed_missing_prepared_netns() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let missing = "/var/run/netns/hz-veth-join-missing-324-probe";
@@ -573,7 +600,7 @@ fn hz_sandbox_exec_veth_join_fail_closed_missing_prepared_netns() {
         .env("HZ_SANDBOX_CHILD_NET", "off")
         .env("HZ_SANDBOX_VETH_JOIN", "1")
         .env("HZ_SANDBOX_VETH_NETNS", missing)
-        .args(["--", "python3", "-c", "print('RAN')"])
+        .args(["--", python3_program(), "-c", "print('RAN')"])
         .output()
         .expect("spawn hz-sandbox-exec");
     if std::path::Path::new(missing).exists() {
@@ -581,7 +608,7 @@ fn hz_sandbox_exec_veth_join_fail_closed_missing_prepared_netns() {
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     assert!(
@@ -593,6 +620,7 @@ fn hz_sandbox_exec_veth_join_fail_closed_missing_prepared_netns() {
 
 /// When CAP_NET_ADMIN + `ip` exist, parent-prepared netns join keeps the child in that netns.
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_veth_join_enters_prepared_netns() {
     let ip_ok = Command::new("ip")
         .args(["-V"])
@@ -621,13 +649,13 @@ print("JOIN_NS", open("/proc/self/ns/net").readlink())
         .env("HZ_SANDBOX_CHILD_NET", "off")
         .env("HZ_SANDBOX_VETH_JOIN", "1")
         .env("HZ_SANDBOX_VETH_NETNS", &ns)
-        .args(["--", "python3", "-c", probe])
+        .args(["--", python3_program(), "-c", probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     let _ = Command::new("ip").args(["netns", "del", &ns]).status();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     if !out.status.success() {
@@ -647,6 +675,7 @@ print("JOIN_NS", open("/proc/self/ns/net").readlink())
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn hz_sandbox_exec_isolates_network() {
     let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
     let probe = r#"
@@ -660,7 +689,7 @@ except OSError as e:
     print("BLOCKED", e.errno if getattr(e, "errno", None) else e)
 "#;
     let out = Command::new(bin)
-        .args(["--", "python3", "-c", probe])
+        .args(["--", python3_program(), "-c", probe])
         .output()
         .expect("spawn hz-sandbox-exec");
     if skip_if_host_refuses(&out, "hz_sandbox_exec_isolates_network") {
@@ -668,7 +697,7 @@ except OSError as e:
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") {
+    if stderr.to_lowercase().contains("no such file") || stderr.to_lowercase().contains("not found") || stderr.to_lowercase().contains("cannot find the file") {
         return;
     }
     // pre_exec failure surfaces as a non-zero spawn without CONNECTED.
@@ -692,10 +721,14 @@ fn kernel_sandbox_report_never_claims_enforcement_when_canary_fails() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::create_dir_all(&dir);
 
+    #[cfg(windows)]
+    let broken_helper = env!("CARGO_BIN_EXE_hz-kernel");
+    #[cfg(not(windows))]
+    let broken_helper = "/bin/false";
     let mut child = Command::new(bin)
         .arg("--state-dir")
         .arg(&dir)
-        .env("HZ_SANDBOX_EXEC_BIN", "/bin/false")
+        .env("HZ_SANDBOX_EXEC_BIN", broken_helper)
         .env("HZ_SUPERVISOR_LEASE", "0")
         .env_remove("HZ_SANDBOX_EXEC")
         .stdin(Stdio::piped())

@@ -165,6 +165,12 @@
 **Ruling 1228 (2026-12-11):** SessionStore mutation ≠ OwnerLog API pin. Never shell-net `enforced`.
 **Ruling 1229 (2026-12-11):** code_mode Landlock stdin poll (hz-sandbox-exec O_NONBLOCK + readSync keep-alive). Never shell-net `enforced`.
 **Ruling 1230 (2026-12-11):** MCP resources/prompts catalog retention on report (not subscribe). Never shell-net `enforced`.
+**Ruling 1264 (2026-12-12):** stream-only `sysctl` read (write forms ArbitraryFs). Never shell-net `enforced`.
+**Ruling 1263 (2026-12-12):** net-config argv LikelyNet (`ip`/`iptables`/`host`). Never shell-net `enforced`.
+**Ruling 1262 (2026-12-12):** jsonl-chain-head ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1261 (2026-12-12):** reconcile-latch write ≠ OwnerLog API pin. Never shell-net `enforced`.
+**Ruling 1260 (2026-12-12):** process-wrapper argv ArbitraryFs (`timeout`/`nice`/`nohup`). Never shell-net `enforced`.
+**Ruling 1259 (2026-12-12):** one-path `sponge` in-kernel write + observe-settle. Never shell-net `enforced`.
 **Ruling 1258 (2026-12-11):** process killers classify ArbitraryFs (`kill`/`pkill`). Never shell-net `enforced`.
 **Ruling 1257 (2026-12-11):** stream-only process/socket inspect argv (`ps`/`ss`/`lsof`). Never shell-net `enforced`.
 **Ruling 1256 (2026-12-11):** stream-only calculator argv (`bc`/`expr`/`numfmt`). Never shell-net `enforced`.

@@ -1608,6 +1608,8 @@ export interface KernelRequestMap {
       exitCode?: number;
       /** Captured output, already capped by the kernel; present for `shell.exec`. */
       stdout?: string;
+      /** Drained session log text; present for `process.spawn.write` (**1220**) and `shell_session.write` (**1116**) kernel results. */
+      output?: string;
       stderr?: string;
       stdoutDigest?: string;
       stderrDigest?: string;

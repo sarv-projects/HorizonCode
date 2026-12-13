@@ -7,6 +7,7 @@ import { linkSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { EventTypes, newId, nowIso } from "../../src/contracts";
+import { reconcileLatchWriteIsOwnerLog } from "../../src/core/effect-reconcile-latch-store";
 import {
   __resetEffectReconcileBlockForTests,
   assessEffectReconcileBlock,
@@ -258,6 +259,12 @@ describe("observe-pending gate (rulings 333, 334)", () => {
     expect(
       effectReconcileBlockObservePendingRefusal(workspace, "apply_patch", { patch: "*** off.ts\n+x" }, host),
     ).toBeUndefined();
+  });
+});
+
+describe("reconcile latch honesty (ruling 1261)", () => {
+  test("spine Bun reconcile-latch write is not OwnerLog", () => {
+    expect(reconcileLatchWriteIsOwnerLog()).toBe(false);
   });
 });
 

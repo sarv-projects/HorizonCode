@@ -2,11 +2,11 @@
 
 > **Goal: NOT COMPLETE.** LICENSE deferred. Never claim shell-net egress **`enforced`**. Nothing is **RELEASED**.
 >
-> **Authoritative status:** [`28-implementation-status.md`](28-implementation-status.md) §3 through ruling **1258**. Live snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). Queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Progress: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md).
+> **Authoritative status:** [`28-implementation-status.md`](28-implementation-status.md) §3 through ruling **1264**. Live snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md). Queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Progress: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md).
 
 ## Session outcome
 
-P0 spine residuals continued shipping on `main` working tree. Living docs + CURRENT_RUN synced to ceiling **1258**. Goal remains **NOT COMPLETE**; P0-1…4 done-bars still OPEN.
+P0 spine residuals continued shipping on `main` working tree. Living docs + CURRENT_RUN synced to ceiling **1264**. Goal remains **NOT COMPLETE**; P0-1…4 done-bars still OPEN.
 
 ## Done (this stretch — not done-bars)
 
@@ -22,7 +22,7 @@ P0 spine residuals continued shipping on `main` working tree. Living docs + CURR
 
 - P0-1…4 done-bars (EffectHost universal, full postimage, full R170, product routed egress)
 - SessionStore SQLite OwnerLog; Windows ConPTY OwnerLog; full MCP live subscribe
-- Shell pipe-stage→stdin rewrite; sponge reduced shape (code present, no TESTED ruling yet)
+- Shell pipe-stage→stdin rewrite; sponge **1259** TESTED; pipe-stage→stdin still OPEN
 - Full R172 human issuer; LICENSE
 
 ## Owner input

@@ -255,6 +255,6 @@ mod tests {
             "retroactiveCasBackfill": true
         });
         let err = refuse_retroactive_cas_backfill(&row).unwrap_err();
-        assert!(err.contains("refuses retroactive CAS backfill"), "{err}");
+        assert!(err.contains("retroactive CAS backfill refused"), "{err}");
     }
 }

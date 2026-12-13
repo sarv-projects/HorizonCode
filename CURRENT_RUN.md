@@ -2,9 +2,9 @@
 
 > **Taking over?** [`AGENTS.md`](AGENTS.md) → [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md). Build: [`docs/33-handoff.md`](docs/33-handoff.md). LICENSE deferred.
 >
-> ## Live (2026-12-12) — P0 spine reduce through ruling **1258**
+> ## Live (2026-12-12) — P0 spine reduce through ruling **1266**
 >
-> **Goal: NOT COMPLETE.** Authoritative rulings through **1258** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
+> **Goal: NOT COMPLETE.** Authoritative rulings through **1264** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
 >
 > ### Done this stretch (summary — see `docs/28` §3 for evidence)
 > - **P0-1 residuals:** ambient Bun refuse/skip sweep (**1167–1209**+), code_mode OwnerLog detach/framed/write-chain/Landlock (**1223–1229**), MCP catalog retention + subscribe honesty pins (**1230**/**1239**/**1240**/**1246**/**1250**), SessionStore/ConPTY/jsonl/ledger ≠ OwnerLog pins (**1228**/**1249**/**1252**/**1253**/**1254**), Windows shell_session piped honesty (**1210**/**1212**).
@@ -13,7 +13,7 @@
 >
 > ### Not done (hard bars still OPEN)
 > - **P0-1** Universal EffectHost — SessionStore SQLite OwnerLog; real Windows ConPTY OwnerLog; full MCP live push subscribe; hooks.json OwnerLog execute; remaining ambient spine writers.
-> - **P0-2** Full postimage / historical replay — shell pipe-stage→stdin rewrite; arbitrary FS/net observe; sponge reduced shape in-tree but **not** yet a numbered TESTED ruling.
+> - **P0-2** Full postimage / historical replay — shell pipe-stage→stdin rewrite; arbitrary FS/net observe; sponge reduced shape **1259** TESTED (pipe-stage→stdin still OPEN).
 > - **P0-3** Full R170 — mandatory cross-process Bun/SQLite/MCP kernel barrier; arbitrary shell UNKNOWN settle.
 > - **P0-4** Product routed egress — never advertise shell-net **`enforced`**.
 > - Wave-0: full R172 human issuer; G1 untrusted-path residuals; H-29 Windows detach; H-31 TOCTOU. LICENSE deferred.

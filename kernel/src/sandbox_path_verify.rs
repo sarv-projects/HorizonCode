@@ -111,6 +111,46 @@ pub struct PathIdentity {
     pub inode: u64,
 }
 
+/// Windows stable identity: volume serial + file index from
+/// `GetFileInformationByHandle` (same pattern as `workspace_binding`).
+/// Replaces the former `(0, len)` stub, under which every same-length
+/// file swap compared equal and parent-dir pins always matched.
+#[cfg(windows)]
+fn windows_path_identity(path: &Path) -> Result<PathIdentity, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+
+    let handle = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|e| {
+            format!(
+                "HZ_PRECONDITION_FAILED: mutation path identity open failed for {}: {e}",
+                path.display()
+            )
+        })?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok =
+        unsafe { GetFileInformationByHandle(handle.as_raw_handle() as HANDLE, &mut info) };
+    if ok == 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: mutation path identity query failed for {}: {err}",
+            path.display()
+        ));
+    }
+    Ok(PathIdentity {
+        device: info.dwVolumeSerialNumber as u64,
+        inode: ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64),
+    })
+}
+
 /// Refuse symlink leaves; return stable identity for a later recheck.
 pub fn path_identity_nofollow(path: &Path) -> Result<PathIdentity, String> {
     let meta = fs::symlink_metadata(path).map_err(|e| {
@@ -134,7 +174,11 @@ pub fn path_identity_nofollow(path: &Path) -> Result<PathIdentity, String> {
             inode: meta.ino(),
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_path_identity(path)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok(PathIdentity {
             device: 0,
@@ -178,7 +222,11 @@ pub fn dir_identity_nofollow(path: &Path) -> Result<PathIdentity, String> {
             inode: meta.ino(),
         })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        windows_path_identity(path)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Ok(PathIdentity {
             device: 0,
