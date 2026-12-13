@@ -114,6 +114,32 @@ test("HZ_PROVIDER and HZ_MODEL override the config file", () => {
   expect(loadConfig({ HZ_BASE_URL: "https://env.example" }, defaults.file).sources.baseUrl).toBe("env");
 });
 
+test("API keys: provider-specific env beats generic HZ_API_KEY (1269)", () => {
+  cleanEnv();
+  const { file } = homeWithConfig(JSON.stringify({ provider: "anthropic" }));
+  const cfg = loadConfig({ ANTHROPIC_API_KEY: "ant-specific", HZ_API_KEY: "generic-hz" }, file);
+  expect(cfg.provider).toBe("anthropic");
+  expect(cfg.apiKey).toBe("ant-specific");
+});
+
+test("API keys: OPENAI_BASE_URL honored for openai provider (1269)", () => {
+  cleanEnv();
+  const { file } = homeWithConfig();
+  const cfg = loadConfig(
+    { OPENAI_API_KEY: "sk-x", OPENAI_BASE_URL: "https://api.groq.com/openai/v1" },
+    file,
+  );
+  expect(cfg.provider).toBe("openai");
+  expect(cfg.baseUrl).toBe("https://api.groq.com/openai/v1");
+});
+
+test("API keys: lone gsk_ key does not select openai (1269)", () => {
+  cleanEnv();
+  const { file } = homeWithConfig();
+  const cfg = loadConfig({ OPENAI_API_KEY: "gsk_lone" }, file);
+  expect(cfg.provider).toBe("mock");
+});
+
 test("API keys: HZ_API_KEY beats the file, the file beats nothing", () => {
   cleanEnv();
   const { file } = homeWithConfig(JSON.stringify({ provider: "openai", apiKey: "file-key" }));

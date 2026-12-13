@@ -2360,6 +2360,8 @@ Evidence: `cargo test --bin hz-kernel test_in_kernel_ln` / `observe_intended_fs_
 
 1268. **Secret masking — JSON-quoted values + vendor key shapes (2026-12-13; TESTED).** `maskSecrets` (`app/src/core/compaction.ts:487`) gains a JSON rule (`"token|secret|password|api-key|credential|authorization…":"***"`, key preserved) plus `nvapi-`/`AIza`/JWT shapes: serialized dumps, transcripts, replay exports, and provider error previews previously leaked quoted secrets verbatim because the key regex cannot cross the closing quote before `:`. Test also guards the 0600 mode assertion to non-win32 (mode bits don't bind there). Evidence: `bun test tests/core/compaction.test.ts tests/core/request-dump.test.ts` (23 pass). Goal **NOT COMPLETE**.
 
+1269. **Config honesty — provider-specific credentials beat generic `HZ_API_KEY`; `OPENAI_BASE_URL` honored; lone `gsk_` never selects OpenAI (2026-12-13; TESTED).** Precedence inverts to provider-specific env/file/catalog-env > `HZ_API_KEY` > store in all three resolvers (`app/src/core/config.ts` loadConfig + catalog credential), so a multi-provider host cannot cross-send one vendor's key to another. `OPENAI_BASE_URL` now supplies the openai provider base URL (Groq-style endpoints). A lone `gsk_` key without a base URL no longer falls through to `openai` (which disclosed the Groq credential to api.openai.com); detection falls to mock. Evidence: `bun test tests/core/config.test.ts tests/core/models-dev-v2-catalog.test.ts` (32 pass). Note: `env-trust.test.ts` launcher test fails pre-existing on win32 (bash path mangling in harness). Goal **NOT COMPLETE**.
+
 
 
 

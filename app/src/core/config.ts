@@ -1229,7 +1229,9 @@ function detectProvider(env: EnvLike): ProviderName | undefined {
   if (openAiKey && !isGroqKey) return "openai";
   if (str(env.GEMINI_API_KEY) || str(env.GOOGLE_API_KEY)) return "google";
   if (str(env.NVIDIA_API_KEY)) return "nvidia";
-  if (openAiKey) return "openai";
+  // A lone `gsk_` (Groq) key with no base URL must NOT select OpenAI: that
+  // would disclose the Groq credential to api.openai.com (ruling **1269**).
+  // With OPENAI_BASE_URL/HZ_BASE_URL set it routes via the openai branch above.
   return undefined;
 }
 
@@ -1243,9 +1245,6 @@ export function detectAvailableProviders(env: EnvLike): ProviderName[] {
   }
   if (str(env.GEMINI_API_KEY) || str(env.GOOGLE_API_KEY)) list.push("google");
   if (str(env.NVIDIA_API_KEY)) list.push("nvidia");
-  if (openAiKey?.startsWith("gsk_") && !list.includes("openai")) {
-    list.push("openai");
-  }
   return list;
 }
 
@@ -1322,8 +1321,8 @@ function resolveCatalogProviderCredential(
   fileApiKey: string | undefined,
   home: string,
 ): { credential: Credential; wantsKey: boolean; apiKeySource?: HzConfig["sources"]["apiKey"] } {
-  const fromHz = str(env.HZ_API_KEY);
-  if (fromHz !== undefined) return { credential: { kind: "apiKey", value: fromHz }, wantsKey: true, apiKeySource: "env" };
+  // Provider-specific sources beat the generic HZ_API_KEY (ruling **1269**):
+  // file apiKey → provider env names → HZ_API_KEY → credential store.
   if (fileApiKey !== undefined) {
     return { credential: { kind: "apiKey", value: fileApiKey }, wantsKey: true, apiKeySource: "file" };
   }
@@ -1331,6 +1330,8 @@ function resolveCatalogProviderCredential(
     const val = str(env[envName]);
     if (val !== undefined) return { credential: { kind: "apiKey", value: val }, wantsKey: true, apiKeySource: "env" };
   }
+  const fromHz = str(env.HZ_API_KEY);
+  if (fromHz !== undefined) return { credential: { kind: "apiKey", value: fromHz }, wantsKey: true, apiKeySource: "env" };
   const fromStore = credentialFromStore(provider.id, home);
   if (fromStore !== undefined) {
     return {
@@ -1526,12 +1527,17 @@ export function loadConfig(
       : provider === "mock"
         ? undefined
         : DEFAULT_BASE_URLS[provider as Exclude<ProviderName, "mock">];
-  const baseUrl = envBase ?? fileBase ?? defaultBase;
+  // OPENAI_BASE_URL is honored for the openai provider only (ruling **1269**):
+  // Groq and other OpenAI-compatible endpoints are routinely pointed to this way.
+  const openAiBase = provider === "openai" ? str(env.OPENAI_BASE_URL) : undefined;
+  const baseUrl = envBase ?? openAiBase ?? fileBase ?? defaultBase;
 
   const envKey = str(env.HZ_API_KEY);
   const detectedKey = selectedEntry || selectedCatalogProvider ? undefined : providerKey(provider as ProviderName, env);
   const registryKey = resolved?.credential.kind === "apiKey" ? resolved.credential.value : undefined;
-  const apiKey = envKey ?? fileKey ?? detectedKey ?? registryKey;
+  // Provider-specific env key beats the generic HZ_API_KEY (ruling **1269**):
+  // a multi-provider host must never cross-send one vendor's key to another.
+  const apiKey = detectedKey ?? envKey ?? fileKey ?? registryKey;
 
   // NF-073: HZ_MAX_STEPS / HZ_MAX_TOKENS / HZ_MAX_WALL_MS, 0 = unlimited.
   const budget: RunBudget = {};
@@ -1616,8 +1622,8 @@ export function loadConfig(
     sources: {
       provider: providerSource,
       model: envModel ? "env" : fileModel ? "file" : registryModel ? "file" : "default",
-      baseUrl: envBase ? "env" : fileBase ? "file" : "default",
-      apiKey: envKey ? "env" : fileKey ? "file" : detectedKey ? "env" : (registryKeySource ?? "none"),
+      baseUrl: envBase || openAiBase ? "env" : fileBase ? "file" : "default",
+      apiKey: detectedKey ? "env" : envKey ? "env" : fileKey ? "file" : (registryKeySource ?? "none"),
     },
   };
 }

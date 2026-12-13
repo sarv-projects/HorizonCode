@@ -582,7 +582,7 @@ describe("catalog-backed provider resolution and protocol dispatch", () => {
     expect(cfgEnv.resolved?.credential).toEqual({ kind: "apiKey", value: "sk-ds-env" });
     expect(missingKey(cfgEnv)).toBeNull();
 
-    // 2. HZ_API_KEY wins over catalogProvider.env[]
+    // 2. catalogProvider.env[] (provider-specific) wins over generic HZ_API_KEY (1269)
     const cfgHz = loadConfig(
       {
         HOME: home,
@@ -593,7 +593,7 @@ describe("catalog-backed provider resolution and protocol dispatch", () => {
       },
       cfgFile,
     );
-    expect(cfgHz.resolved?.credential).toEqual({ kind: "apiKey", value: "sk-hz-override" });
+    expect(cfgHz.resolved?.credential).toEqual({ kind: "apiKey", value: "sk-ds-env" });
 
     // 3. Missing key reports catalog env var cleanly
     const cfgMissing = loadConfig({ HOME: home, HZ_MODELS_SNAPSHOT: snap, HZ_PROVIDER: "deepseek" }, cfgFile);
