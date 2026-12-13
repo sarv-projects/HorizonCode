@@ -1201,6 +1201,21 @@ export interface KernelRequestMap {
     params: { root: string; query: string; glob?: string; caseSensitive?: boolean; maxResults?: number };
     result: { matches: Array<{ path: string; line: number; text: string }>; count: number; filesScanned: number; truncated: boolean; engine: string };
   };
+  /** Fast kernel repo map (`kernel/src/fast_repo_map.rs`); parity-gated by ruling **1273**. */
+  "repo.map": {
+    params: { root: string; maxFiles?: number; maxSymbols?: number };
+    result: {
+      engine: string;
+      fileCount: number;
+      symbolCount: number;
+      files: Array<{
+        path: string;
+        rank: number;
+        symbols: Array<{ name: string; kind: string; line: number }>;
+        imports: string[];
+      }>;
+    };
+  };
   ping: {
     params: Record<string, never>;
     result: {
@@ -1671,6 +1686,11 @@ export const KERNEL_METHODS: KernelMethod[] = [
   "effect.owner.recover",
   "effect.owner.postimage.verify",
   "egress.connect.listen",
+  "fs.glob",
+  "fs.grep",
+  "fs.edit_ladder",
+  "repo.map",
+  "reconcile.gate",
 ];
 
 /* --------------------------- Server protocol --------------------------- */
