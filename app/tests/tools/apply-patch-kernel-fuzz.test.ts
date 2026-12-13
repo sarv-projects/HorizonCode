@@ -223,6 +223,18 @@ describe("apply-patch kernel fuzz (ruling 299)", () => {
     expect(resolved?.new).toBe("alpha beta fixed");
   });
 
+  test("tied best score with differing window text refuses kernel resolve (1272)", () => {
+    const before = "alpha betaX\nalpha betaY\n";
+    const chunk = {
+      oldLines: ["alpha beta"],
+      newLines: ["alpha beta fixed"],
+      eofAnchored: false,
+    };
+    const lines = before.replace(/\r\n/g, "\n").split("\n").slice(0, -1);
+    expect(bunApplyPatchFirstHitLevenshteinStart(lines, chunk.oldLines)).toBeUndefined();
+    expect(resolveKernelApplyPatchChunkEdit(before, chunk, { HZ_EFFECT_HOST_EDIT_REPAIR: "1" })).toBeUndefined();
+  });
+
   test("unique dominant score is kernel policy not Bun first-hit", () => {
     const line =
       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaXbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";

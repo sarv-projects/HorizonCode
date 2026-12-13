@@ -38,7 +38,7 @@ async function ctxHavingRead(ws: string, opts: { rel?: string; sessionId?: strin
 describe("the unicode-fold rung (FEAT-002)", () => {
   test("the ladder names unicode-fold between indent-normalised and the looser rungs", () => {
     // Guards the EDIT_LADDER contract directly; fails if the rung is removed or re-ordered.
-    expect(EDIT_LADDER).toEqual(["exact", "indent-normalised", "unicode-fold", "3-way merge", "line-patch"]);
+    expect(EDIT_LADDER).toEqual(["exact", "indent-normalised", "unicode-fold", "elision", "3-way merge", "line-patch"]);
   });
 
   test("(a) folds smart quotes / dashes / exotic spaces and applies uniquely", async () => {
@@ -96,6 +96,72 @@ describe("the unicode-fold rung (FEAT-002)", () => {
     expect(r.ok).toBe(true);
     expect(r.output).toBe("Replaced 1 occurrence(s) in f.txt (matched via unicode-fold)");
     expect(readFixture(ws, "f.txt")).toBe('value: "set",\n');
+  });
+});
+
+describe("the elision rung (1272, aider try_dotdotdots)", () => {
+  test("paired pieces apply and the interior between them is preserved", async () => {
+    const file = "head1\nhead2\nMIDDLE\ntail1\ntail2\n";
+    const ws = makeWorkspace({ "f.txt": file });
+    const r = await editTool.execute(
+      { path: "f.txt", old: "head1\nhead2\n...\ntail1\ntail2", new: "HEAD1\nhead2\n...\ntail1\nTAIL2" },
+      await ctxHavingRead(ws),
+    );
+    expect(r.ok).toBe(true);
+    expect(r.output).toBe("Replaced 1 occurrence(s) in f.txt (matched via elision)");
+    expect(readFixture(ws, "f.txt")).toBe("HEAD1\nhead2\nMIDDLE\ntail1\nTAIL2\n");
+  });
+
+  test("unpaired ... markers refuse with nothing written", async () => {
+    const file = "alpha\nbeta\n";
+    const ws = makeWorkspace({ "f.txt": file });
+    const r = await editTool.execute(
+      { path: "f.txt", old: "alpha\n...\nbeta", new: "ALPHA\nbeta" },
+      await ctxHavingRead(ws),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("elision");
+    expect(readFixture(ws, "f.txt")).toBe(file);
+  });
+
+  test("a piece matching more than once refuses as ambiguous", async () => {
+    const file = "alpha\nx\nalpha\ny\nomega\n";
+    const ws = makeWorkspace({ "f.txt": file });
+    const r = await editTool.execute(
+      { path: "f.txt", old: "alpha\n...\nomega", new: "ALPHA\n...\nomega" },
+      await ctxHavingRead(ws),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("elision");
+    expect(readFixture(ws, "f.txt")).toBe(file);
+  });
+
+  test("a missing middle piece refuses instead of falling through to line-patch", async () => {
+    const file = "keep-one\nmid\nkeep-two\n";
+    const ws = makeWorkspace({ "f.txt": file });
+    const r = await editTool.execute(
+      {
+        path: "f.txt",
+        old: "keep-one\n...\nmissing-end\n...\nkeep-two",
+        new: "KEEP\n...\nmissing-new\n...\nkeep-two",
+      },
+      await ctxHavingRead(ws),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("elision");
+    expect(readFixture(ws, "f.txt")).toBe(file);
+  });
+
+  test("an empty old piece with new content (append-style) refuses", async () => {
+    const file = "a\nb\n";
+    const ws = makeWorkspace({ "f.txt": file });
+    const r = await editTool.execute(
+      { path: "f.txt", old: "a\n...", new: "a\n...\nappended" },
+      await ctxHavingRead(ws),
+    );
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("elision");
+    expect(readFixture(ws, "f.txt")).toBe(file);
   });
 });
 

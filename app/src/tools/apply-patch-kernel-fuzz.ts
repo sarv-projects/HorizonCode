@@ -245,7 +245,7 @@ export function findUniqueLevenshteinLineWindow(fileLines: string[], wantLines: 
   return atBest[0];
 }
 
-type LevenshteinQualifyingWindow = { start: number; sim: number };
+type LevenshteinQualifyingWindow = { start: number; sim: number; text: string };
 
 function levenshteinQualifyingWindows(fileLines: string[], wantLines: string[]): LevenshteinQualifyingWindow[] {
   const n = wantLines.length;
@@ -253,9 +253,9 @@ function levenshteinQualifyingWindows(fileLines: string[], wantLines: string[]):
   const wantBlock = wantLines.join("\n");
   const out: LevenshteinQualifyingWindow[] = [];
   for (let s = 0; s + n <= fileLines.length; s += 1) {
-    const window = fileLines.slice(s, s + n);
-    const sim = applyPatchBlockSimilarity(window.join("\n"), wantBlock);
-    if (sim >= APPLY_PATCH_LEVENSHTEIN_THRESHOLD) out.push({ start: s, sim });
+    const text = fileLines.slice(s, s + n).join("\n");
+    const sim = applyPatchBlockSimilarity(text, wantBlock);
+    if (sim >= APPLY_PATCH_LEVENSHTEIN_THRESHOLD) out.push({ start: s, sim, text });
   }
   return out;
 }
@@ -275,6 +275,8 @@ export function findFirstHitTiedQualifyingLevenshteinWindow(
   if (qualifying.some((q) => q.sim !== maxSim)) return undefined;
   const atMax = qualifying.filter((q) => q.sim === maxSim);
   if (atMax.length < 2) return undefined;
+  // Ruling **1272**: tied band with differing window texts is ambiguous.
+  if (new Set(atMax.map((q) => q.text)).size > 1) return undefined;
   return qualifying[0]!.start;
 }
 
@@ -289,12 +291,20 @@ export function bunApplyPatchFirstHitLevenshteinStart(
   const n = wantLines.length;
   if (n === 0 || n > fileLines.length) return undefined;
   const wantBlock = wantLines.join("\n");
+  const qualifying: Array<{ start: number; sim: number; text: string }> = [];
   for (let s = 0; s + n <= fileLines.length; s += 1) {
-    const window = fileLines.slice(s, s + n);
-    const sim = applyPatchBlockSimilarity(window.join("\n"), wantBlock);
-    if (sim >= APPLY_PATCH_LEVENSHTEIN_THRESHOLD) return s;
+    const text = fileLines.slice(s, s + n).join("\n");
+    const sim = applyPatchBlockSimilarity(text, wantBlock);
+    if (sim >= APPLY_PATCH_LEVENSHTEIN_THRESHOLD) qualifying.push({ start: s, sim, text });
   }
-  return undefined;
+  if (qualifying.length === 0) return undefined;
+  // Ruling **1272** mirror of apply-patch.ts rung 4: tied best score with
+  // differing window text is ambiguous; otherwise position beats score
+  // (rulings **687**/**1231**) — first qualifying window wins.
+  const best = Math.max(...qualifying.map((q) => q.sim));
+  const atBest = qualifying.filter((q) => q.sim === best);
+  if (atBest.length > 1 && new Set(atBest.map((q) => q.text)).size > 1) return undefined;
+  return qualifying[0]!.start;
 }
 
 export type ApplyPatchScoreMatchPolicy = "bun_first_hit" | "kernel_unique_dominant";

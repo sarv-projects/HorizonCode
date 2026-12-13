@@ -484,8 +484,15 @@ export const OCCURRENCE_PREVIEW_MAX_LEN = 80;
  * higher-confidence rung than the trim merge or the anchor patch. An exact match
  * still wins before it (exact beats fold); fold still wins before 3-way merge
  * and line-patch (fold beats the looser rungs).
+ *
+ * "elision" (ruling **1272**) sits between unicode-fold and 3-way merge: a
+ * `...` line in old/new splits both into pieces (aider `try_dotdotdots`);
+ * each non-empty old piece must match exactly once, sequentially, and the
+ * file text between pieces is preserved verbatim. When elision markers are
+ * present it is authoritative — a failed elision refuses instead of falling
+ * through to merge/line-patch, which would splice literal `...` lines in.
  */
-export const EDIT_LADDER = ["exact", "indent-normalised", "unicode-fold", "3-way merge", "line-patch"] as const;
+export const EDIT_LADDER = ["exact", "indent-normalised", "unicode-fold", "elision", "3-way merge", "line-patch"] as const;
 export type EditRung = (typeof EDIT_LADDER)[number];
 
 /**
@@ -588,6 +595,122 @@ function candidatesIndent(fileLines: string[], oldLines: string[]): number[] {
 function candidatesUnicode(fileLines: string[], oldLines: string[]): number[] {
   const oldNorm = oldLines.map(normalizeForMatch);
   return windowsMatching(fileLines, oldLines.length, (w) => w.map(normalizeForMatch), oldNorm);
+}
+
+/* --------------------- elision rung (ruling 1272) --------------------- */
+
+/** A line that is only `...` (any surrounding whitespace) marks elided text. */
+const ELISION_LINE = /^\s*\.\.\.\s*$/;
+
+function splitElision(lines: string[]): { pieces: string[][]; dots: string[] } {
+  const pieces: string[][] = [[]];
+  const dots: string[] = [];
+  for (const line of lines) {
+    if (ELISION_LINE.test(line)) {
+      dots.push(line);
+      pieces.push([]);
+    } else {
+      (pieces[pieces.length - 1] as string[]).push(line);
+    }
+  }
+  return { pieces, dots };
+}
+
+type ElisionOutcome =
+  | { kind: "match"; start: number; end: number; replacement: string[] }
+  | { kind: "refuse"; detail: string }
+  | { kind: "none" };
+
+/**
+ * Aider `try_dotdotdots` reduced to HZ unique-match discipline (ruling **1272**):
+ * split old/new on `...` lines (counts and marker strings must pair exactly),
+ * locate each non-empty old piece EXACTLY ONCE sequentially (from the end of
+ * the previous piece), and splice the paired new pieces with the untouched
+ * interior preserved. An empty old piece paired with new text (aider's
+ * append-at-end sub-case) refuses: it has no anchor to locate uniquely.
+ */
+function tryElision(fileLines: string[], oldLines: string[], newLines: string[]): ElisionOutcome {
+  const oldSplit = splitElision(oldLines);
+  const newSplit = splitElision(newLines);
+  if (oldSplit.dots.length === 0 && newSplit.dots.length === 0) return { kind: "none" };
+  if (oldSplit.dots.length !== newSplit.dots.length) {
+    return {
+      kind: "refuse",
+      detail:
+        `unpaired ... markers (old has ${oldSplit.dots.length}, new has ${newSplit.dots.length}); ` +
+        `pair every ... line in old with the identical ... line in new, or remove them`,
+    };
+  }
+  for (let i = 0; i < oldSplit.dots.length; i += 1) {
+    if (oldSplit.dots[i] !== newSplit.dots[i]) {
+      return {
+        kind: "refuse",
+        detail: `unmatched ... markers (marker ${i + 1} differs between old and new); the ... lines must be identical on both sides`,
+      };
+    }
+  }
+
+  const spans: Array<{ start: number; end: number } | null> = [];
+  let cursor = 0;
+  for (let i = 0; i < oldSplit.pieces.length; i += 1) {
+    const part = oldSplit.pieces[i] as string[];
+    const repl = newSplit.pieces[i] as string[];
+    if (part.length === 0) {
+      if (repl.length > 0) {
+        return {
+          kind: "refuse",
+          detail:
+            `piece ${i + 1} has replacement text but no old text to anchor it; ` +
+            `include the surrounding lines in old instead of eliding to them`,
+        };
+      }
+      spans.push(null);
+      continue;
+    }
+    const starts: number[] = [];
+    for (let s = cursor; s + part.length <= fileLines.length; s += 1) {
+      if (sameLines(fileLines.slice(s, s + part.length), part)) starts.push(s);
+    }
+    if (starts.length === 0) {
+      const head = (part.find((l) => l.trim() !== "") ?? part[0] ?? "").trim();
+      return {
+        kind: "refuse",
+        detail: `piece ${i + 1} not found in the file (starts with "${head}"); elision pieces must appear verbatim and in order`,
+      };
+    }
+    if (starts.length > 1) {
+      const lines = starts.map((s) => `${s + 1}-${s + part.length}`).join(", ");
+      return {
+        kind: "refuse",
+        detail: `piece ${i + 1} is ambiguous: it matches at lines ${lines}; add surrounding context so each piece matches exactly once`,
+      };
+    }
+    const start = starts[0] as number;
+    spans.push({ start, end: start + part.length - 1 });
+    cursor = start + part.length;
+  }
+
+  const located = spans.filter((s): s is { start: number; end: number } => s !== null);
+  if (located.length === 0) {
+    return { kind: "refuse", detail: "no searchable piece between the ... markers; provide the lines around the elided text" };
+  }
+  const start = (located[0] as { start: number }).start;
+  const end = (located[located.length - 1] as { end: number }).end;
+  const replacement: string[] = [];
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i];
+    if (span === null || span === undefined) continue;
+    replacement.push(...(newSplit.pieces[i] as string[]));
+    // Preserve the untouched interior between this piece and the next located piece.
+    for (let j = i + 1; j < spans.length; j += 1) {
+      const next = spans[j];
+      if (next !== null && next !== undefined) {
+        for (let k = span.end + 1; k < next.start; k += 1) replacement.push(fileLines[k] as string);
+        break;
+      }
+    }
+  }
+  return { kind: "match", start, end, replacement };
 }
 
 /** Rung 4: three-way merge — every line equal after trimming. */
@@ -1163,20 +1286,51 @@ export const editTool: Tool = {
         const newLines = newLf.split("\n");
 
         let found: Candidate | null = null;
+        let elisionReplacement: string[] | null = null;
         if (!fuzzyDisabled) {
-          const rungs: Array<{ rung: EditRung; starts: number[] }> = [
+          const earlyRungs: Array<{ rung: EditRung; starts: number[] }> = [
             { rung: "indent-normalised", starts: candidatesIndent(fileLines, oldLines) },
             { rung: "unicode-fold", starts: candidatesUnicode(fileLines, oldLines) },
-            { rung: "3-way merge", starts: candidatesMerge(fileLines, oldLines) },
-            { rung: "line-patch", starts: candidatesLinePatch(fileLines, oldLines) },
           ];
-          for (const step of rungs) {
+          for (const step of earlyRungs) {
             if (step.starts.length === 1) {
               found = { start: step.starts[0] as number, end: (step.starts[0] as number) + oldLines.length - 1, rung: step.rung };
               break;
             }
             if (step.starts.length > 1) {
               return fail(ambiguousFailure(rel, step.rung, step.starts, oldLines.length, attempts));
+            }
+          }
+          // Elision (ruling **1272**): when ... markers are present this rung is
+          // authoritative — a refusal fails here instead of falling through to
+          // merge/line-patch, which would splice literal "..." lines into the file.
+          if (found === null) {
+            const elision = tryElision(fileLines, oldLines, newLines);
+            if (elision.kind === "refuse") {
+              const tail =
+                attempts > MAX_EDIT_REFLECTIONS
+                  ? `reflection limit reached (max_reflections=${MAX_EDIT_REFLECTIONS}) \u2014 read the file again; fuzzy matching is disabled for this file until an edit succeeds`
+                  : `reflection: ${attempts}/${MAX_EDIT_REFLECTIONS} \u2014 fix this call using the feedback above; a second failure disables fuzzy matching for this file`;
+              return fail(`elision refused in ${rel}: ${elision.detail} (no edit applied)\n${tail}`);
+            }
+            if (elision.kind === "match") {
+              found = { start: elision.start, end: elision.end, rung: "elision" };
+              elisionReplacement = elision.replacement;
+            }
+          }
+          if (found === null) {
+            const lateRungs: Array<{ rung: EditRung; starts: number[] }> = [
+              { rung: "3-way merge", starts: candidatesMerge(fileLines, oldLines) },
+              { rung: "line-patch", starts: candidatesLinePatch(fileLines, oldLines) },
+            ];
+            for (const step of lateRungs) {
+              if (step.starts.length === 1) {
+                found = { start: step.starts[0] as number, end: (step.starts[0] as number) + oldLines.length - 1, rung: step.rung };
+                break;
+              }
+              if (step.starts.length > 1) {
+                return fail(ambiguousFailure(rel, step.rung, step.starts, oldLines.length, attempts));
+              }
             }
           }
         }
@@ -1186,7 +1340,9 @@ export const editTool: Tool = {
 
         rung = found.rung;
         const window = fileLines.slice(found.start, found.end + 1);
-        const replacement = reindent(newLines, commonIndentPrefix(window));
+        // Elision carries its own spliced replacement (paired pieces + preserved
+        // interior); other rungs reindent the model's new text to the window.
+        const replacement = elisionReplacement ?? reindent(newLines, commonIndentPrefix(window));
         // Splice into the original line model: head/tail lines keep their exact
         // bytes, the replacement block takes the matched region's native ending.
         after = spliceWithEndings(model, found.start, found.end, replacement);

@@ -332,6 +332,19 @@ describe("apply_patch fuzz ladder", () => {
     expect(readFixture(ws, "a.txt")).toBe("the quick brown FOX\n");
   });
 
+  test("rung 4: tied best similarity with differing window text refuses (1272)", async () => {
+    const ws = makeWorkspace({ "a.txt": "alpha betaX\nalpha betaY\n" });
+    const ctx = await ctxHavingRead(ws, ["a.txt"]);
+    const r = await applyPatchTool.execute(
+      { input: wrap("*** Update File: a.txt\n@@\n-alpha beta\n+alpha beta fixed") },
+      ctx,
+    );
+    // Sole chunk refused -> tool fails closed (no chunks matched), file untouched.
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("no chunks matched");
+    expect(readFixture(ws, "a.txt")).toBe("alpha betaX\nalpha betaY\n");
+  });
+
   test("rung 5: EOF-anchored match adds +10000", async () => {
     const ws = makeWorkspace({ "a.txt": "head\nmid\nlast\n" });
     const ctx = await ctxHavingRead(ws, ["a.txt"]);

@@ -270,14 +270,26 @@ function findWindow(fileLines: string[], want: string[], from: number, eofAnchor
     const window = fileLines.slice(s, s + n);
     if (equalLines(window.map(collapseWs), wantCollapsed)) return { start: s, fuzz: base + 500, similarity: 1 };
   }
-  // (4) Levenshtein similarity over the joined block
+  // (4) Levenshtein similarity over the joined block. Ruling **1272**: a tie
+  // for best score between windows with DIFFERING text is ambiguous — refuse
+  // (chunk skipped upstream) instead of first-hit applying to the wrong span.
+  // Identical-text ties keep ruling 687 first-hit semantics.
   const wantJoined = want.join("\n");
+  const qualifying: Array<{ start: number; sim: number; text: string }> = [];
   for (const s of starts) {
     const window = fileLines.slice(s, s + n);
-    const sim = similarity(window.join("\n"), wantJoined);
-    if (sim >= SIMILARITY_THRESHOLD) return { start: s, fuzz: base + 1000, similarity: sim };
+    const text = window.join("\n");
+    const sim = similarity(text, wantJoined);
+    if (sim >= SIMILARITY_THRESHOLD) qualifying.push({ start: s, sim, text });
   }
-  return null;
+  if (qualifying.length === 0) return null;
+  const best = Math.max(...qualifying.map((q) => q.sim));
+  const atBest = qualifying.filter((q) => q.sim === best);
+  if (atBest.length > 1 && new Set(atBest.map((q) => q.text)).size > 1) return null;
+  // Otherwise position still beats score (rulings **687**/**1231**): first
+  // qualifying window in search order wins, even at a lower similarity.
+  const first = qualifying[0] as { start: number; sim: number };
+  return { start: first.start, fuzz: base + 1000, similarity: first.sim };
 }
 
 function equalLines(a: string[], b: string[]): boolean {
