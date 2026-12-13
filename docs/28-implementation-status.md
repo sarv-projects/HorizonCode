@@ -2388,6 +2388,8 @@ Evidence: `cargo test --bin hz-kernel test_in_kernel_ln` / `observe_intended_fs_
 
 1282. **Session-search quarantine-heal parity (2026-12-13; TESTED).** Grok `xai-grok-session-search` recovery reduced in `app/src/core/session-search.ts`: `isUnusableSessionSearchDbError` classifies by specific phrases only (bad FTS queries never heal); `healSessionSearchDb` reprobes (`PRAGMA integrity_check`, readonly), then under the cross-process file lock quarantines db+sidecars to `.corrupt.<ts>` siblings, recreates the schema empty, and bumps `sessionSearchCacheEpoch()`. Wired retry-once into `searchSessions` (was catch-all `[]` forever), `upsertSessionSearch`, and `removeSessionSearch`. Also fixes an `openDb` handle leak on schema-exec failure that blocked the quarantine rename on Windows. Evidence: `bun test tests/core/session-search.test.ts` (9 pass) + typecheck exit 0. Goal **NOT COMPLETE**.
 
+1283. **Docs hygiene — upstream pins refreshed to updated clone HEADs (2026-12-13; TESTED).** `docs/research/upstream-pins.md` re-verified against the updated `repo_take/` clones (`git rev-parse HEAD` + `remote get-url`): codex `405de5bd…`, oh-my-pi `18eece43…`, opencode `e63e5a4b…` (remote now `anomalyco/opencode`), deepseek-harness `bb6cdc38…`; grok-build/aider unchanged; missing clones added (codebase-memory-mcp, engram-mcp, learn-harness-engineering, pi, plandex, claude-code-src). Historical research-note blob links keep their time-of-writing SHAs (noted in-file). Evidence: diff confined to `upstream-pins.md`; doc-ruling-consistency green. Goal **NOT COMPLETE**.
+
 
 
 
