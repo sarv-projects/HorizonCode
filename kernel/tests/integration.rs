@@ -4848,6 +4848,75 @@ fn egress_connect_listen_denies_and_allows_without_enforcement_claim() {
     assert_eq!(stopped["stopped"], json!(true));
 }
 
+/// Joint parked-Ask end-to-end (ruling **1303**): real kernel process parks an
+/// Ask CONNECT behind a stamp file; an external decision file releases it
+/// (forward off -> 502, never an immediate 403).
+#[test]
+fn egress_park_ask_joint_kernel_stamp_decision_releases_connect() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let dir = TempDir::new("egress-park-joint");
+    write_egress_connect_policy(
+        dir.path(),
+        json!([{ "host": "park.kernel.test", "decision": "ask" }]),
+    );
+    let mut kernel = Kernel::start_with_env(
+        dir.path(),
+        &[
+            ("HZ_SUPERVISOR_LEASE", "0"),
+            ("HZ_EGRESS_PARK_ASK", "1"),
+            ("HZ_EGRESS_HOLD_SECONDS", "10"),
+        ],
+    );
+    let started = kernel.ok(
+        "egress.connect.listen",
+        json!({ "action": "start", "port": 0, "forward": false }),
+    );
+    let port = started["port"].as_u64().expect("port") as u16;
+    sleep(Duration::from_millis(50));
+
+    let client_thread = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect to listener");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        stream
+            .write_all(b"CONNECT park.kernel.test:443 HTTP/1.1\r\nHost: park.kernel.test:443\r\n\r\n")
+            .unwrap();
+        let mut buf = [0u8; 512];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        String::from_utf8_lossy(&buf[..n]).to_string()
+    });
+
+    // Poll for the stamp, verify its authority, then land the decision.
+    let park_dir = dir.path().join("egress-park");
+    let mut stamp_id: Option<String> = None;
+    for _ in 0..100 {
+        if let Ok(entries) = fs::read_dir(&park_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(id) = name.strip_suffix(".json") {
+                    stamp_id = Some(id.to_string());
+                    break;
+                }
+            }
+        }
+        if stamp_id.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    let stamp_id = stamp_id.expect("kernel wrote a park stamp");
+    let stamp_text = fs::read_to_string(park_dir.join(format!("{}.json", stamp_id))).unwrap();
+    assert!(stamp_text.contains("park.kernel.test:443"), "{stamp_text}");
+    fs::write(park_dir.join(format!("{}.decision", stamp_id)), "allow").unwrap();
+
+    let response = client_thread.join().expect("client thread");
+    assert!(response.contains("502"), "allowed park proceeds to forward check: {response}");
+
+    let stopped = kernel.ok("egress.connect.listen", json!({ "action": "stop" }));
+    assert_eq!(stopped["stopped"], json!(true));
+}
+
 /* --------------------------- 9. sandbox-mode ladder --------------------------- */
 
 // FEAT-004: the fail-closed SandboxMode ladder over `sandbox.report`.
