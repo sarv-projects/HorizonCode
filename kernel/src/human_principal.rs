@@ -159,9 +159,29 @@ pub fn verify_human_approval_signature(
     sig_hex: &str,
     payload_utf8: &str,
 ) -> Result<(), String> {
+    verify_ed25519_inner(pub_key_spki_hex, sig_hex, payload_utf8, "human approval")
+}
+
+/// Generic Ed25519 verification for other signed artifacts (managed policy,
+/// ruling **1280**); `label` names the artifact in refusal messages.
+pub fn verify_ed25519_signature(
+    pub_key_spki_hex: &str,
+    sig_hex: &str,
+    payload_utf8: &str,
+    label: &str,
+) -> Result<(), String> {
+    verify_ed25519_inner(pub_key_spki_hex, sig_hex, payload_utf8, label)
+}
+
+fn verify_ed25519_inner(
+    pub_key_spki_hex: &str,
+    sig_hex: &str,
+    payload_utf8: &str,
+    label: &str,
+) -> Result<(), String> {
     let raw_pub = extract_raw_ed25519_pubkey(pub_key_spki_hex)?;
     let sig_bytes = decode_hex(sig_hex)
-        .map_err(|e| format!("HZ_PRECONDITION_FAILED: invalid humanSig hex: {e}"))?;
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: invalid signature hex: {e}"))?;
     if sig_bytes.len() != 64 {
         return Err(format!(
             "HZ_PRECONDITION_FAILED: Ed25519 signature must be 64 bytes, got {} bytes",
@@ -172,8 +192,10 @@ pub fn verify_human_approval_signature(
     verifier
         .verify(payload_utf8.as_bytes(), &sig_bytes)
         .map_err(|_| {
-            "HZ_PRECONDITION_FAILED: Ed25519 human approval signature verification failed"
-                .to_string()
+            format!(
+                "HZ_PRECONDITION_FAILED: Ed25519 {} signature verification failed",
+                label
+            )
         })
 }
 

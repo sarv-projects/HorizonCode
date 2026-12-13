@@ -1464,14 +1464,34 @@ fn read_policy_rules(path: &Path) -> Result<Option<Vec<PolicyRule>>, PolicyError
         .map_err(|e| PolicyError::Shape(format!("not valid JSON: {}", e)))?;
     let items = match parsed {
         Value::Array(items) => items,
-        Value::Object(mut map) => match map.remove("rules") {
-            Some(Value::Array(items)) => items,
-            _ => {
-                return Err(PolicyError::Shape(
-                    "expected a JSON array of rules".to_string(),
-                ))
+        Value::Object(mut map) => {
+            let rules_value = match map.remove("rules") {
+                Some(Value::Array(items)) => Value::Array(items),
+                _ => {
+                    return Err(PolicyError::Shape(
+                        "expected a JSON array of rules".to_string(),
+                    ))
+                }
+            };
+            // Managed-policy envelope (ruling **1280**): when present, verify
+            // identity -> signature -> payload hash -> expiry BEFORE any rule
+            // is served. Absent envelope = legacy unsigned local policy.
+            if let Some(envelope) = map.get(crate::managed_policy::MANAGED_POLICY_ENVELOPE_KEY) {
+                let keys = crate::managed_policy::trusted_managed_policy_keys_from_env()
+                    .map_err(PolicyError::Shape)?;
+                crate::managed_policy::verify_managed_policy_envelope(
+                    envelope,
+                    &rules_value,
+                    &keys,
+                    crate::time::now_millis(),
+                )
+                .map_err(PolicyError::Shape)?;
             }
-        },
+            match rules_value {
+                Value::Array(items) => items,
+                _ => unreachable!("rules_value checked above"),
+            }
+        }
         _ => {
             return Err(PolicyError::Shape(
                 "expected a JSON array of rules".to_string(),

@@ -32,6 +32,7 @@ mod guard;
 mod host_supervisor_lease;
 mod human_principal;
 mod jsonl_append;
+mod managed_policy;
 mod os_file_lock;
 mod parity_spec;
 mod peer_auth;
