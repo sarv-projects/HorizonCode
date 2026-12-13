@@ -353,13 +353,12 @@ export interface NotifyConfig {
  */
 export const CONFIG_UNSET = "__HZ_UNSET__";
 
-/** Keys a workspace file may layer over the user config (narrowing / style only). */
-export const WORKSPACE_CONFIG_LAYER_KEYS = new Set([
-  "permissionMode",
-  "autonomy",
-  "theme",
-  "toolFormat",
-]);
+/**
+ * Keys a workspace file may layer over the user config (style only).
+ * `permissionMode`/`autonomy` are user-only since ruling **1267**: a cloned
+ * repo must never widen its own approval posture over the user's config.
+ */
+export const WORKSPACE_CONFIG_LAYER_KEYS = new Set(["theme", "toolFormat"]);
 
 export function isConfigUnset(value: unknown): boolean {
   return value === CONFIG_UNSET;
