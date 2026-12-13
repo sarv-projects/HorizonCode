@@ -420,3 +420,22 @@ test("maskSecrets hides tokens in command lines", () => {
   expect(out).not.toContain("abcdefghij12345");
   expect(out).toContain("curl");
 });
+
+test("maskSecrets hides JSON-quoted secret values (1268)", () => {
+  const out = maskSecrets(JSON.stringify({ apiKey: "supersecretvalue123", token: "plain-token-value-123" }));
+  expect(out).not.toContain("supersecretvalue123");
+  expect(out).not.toContain("plain-token-value-123");
+  expect(out).toContain('"apiKey"');
+  const spaced = maskSecrets('{ "password": "hunter2", "note": "keep-me" }');
+  expect(spaced).not.toContain("hunter2");
+  expect(spaced).toContain("keep-me");
+});
+
+test("maskSecrets hides vendor key shapes (1268)", () => {
+  const out = maskSecrets(
+    "nvapi-AAAAbbbbccccdddd AIzaSyAAAAbbbbccccdddd eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signaturepart123",
+  );
+  expect(out).not.toContain("AAAAbbbbccccdddd");
+  expect(out).not.toContain("AIzaSyAAAA");
+  expect(out).not.toContain("signaturepart123");
+});

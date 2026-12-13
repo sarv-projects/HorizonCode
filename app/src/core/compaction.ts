@@ -486,10 +486,19 @@ export function tokensIn(messages: readonly ChatMsg[]): number {
 /** Mask secret-like values in a command line before it reaches the summary. */
 export function maskSecrets(text: string): string {
   return text
+    // JSON-quoted secret values (ruling **1268**): the key regex below cannot
+    // cross the closing quote before `:`, so JSON dumps leaked verbatim.
+    .replace(
+      /"([^"\s]*(?:token|secret|password|passwd|pwd|api[-_]?key|apikey|credential|authorization|access[-_]?key|private[-_]?key)[^"\s]*)"\s*:\s*"[^"]*"/gi,
+      '"$1":"***"',
+    )
     .replace(/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1***@")
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***")
     .replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "$1-***")
     .replace(/\b(gh[pousr]_|xox[abprs]-|AKIA)[A-Za-z0-9_-]{8,}/g, "$1***")
+    .replace(/\bnvapi-[A-Za-z0-9_-]{8,}/g, "nvapi-***")
+    .replace(/\bAIza[A-Za-z0-9_-]{10,}/g, "AIza***")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "***")
     .replace(/((?:token|key|secret|password|passwd|pwd|apikey|api_key|api-key|auth)[A-Za-z0-9_-]*\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"']+)/gi, "$1***");
 }
 

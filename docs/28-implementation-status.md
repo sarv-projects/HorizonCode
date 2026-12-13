@@ -2358,6 +2358,8 @@ Evidence: `cargo test --bin hz-kernel test_in_kernel_ln` / `observe_intended_fs_
 
 1267. **Config honesty — workspace file cannot widen `permissionMode`/`autonomy` (2026-12-13; TESTED).** Removes both keys from `WORKSPACE_CONFIG_LAYER_KEYS` (`app/src/core/config.ts:357`): a cloned repo's `.hz/state/config.json` previously layered `accept-edits`/`autonomy:unattended` over the user's config, contradicting the workspace-narrows-only invariant. Theme/toolFormat layering unchanged. Evidence: `bun test tests/core/config-unset.test.ts tests/core/config.test.ts` (15 pass). Goal **NOT COMPLETE**.
 
+1268. **Secret masking — JSON-quoted values + vendor key shapes (2026-12-13; TESTED).** `maskSecrets` (`app/src/core/compaction.ts:487`) gains a JSON rule (`"token|secret|password|api-key|credential|authorization…":"***"`, key preserved) plus `nvapi-`/`AIza`/JWT shapes: serialized dumps, transcripts, replay exports, and provider error previews previously leaked quoted secrets verbatim because the key regex cannot cross the closing quote before `:`. Test also guards the 0600 mode assertion to non-win32 (mode bits don't bind there). Evidence: `bun test tests/core/compaction.test.ts tests/core/request-dump.test.ts` (23 pass). Goal **NOT COMPLETE**.
+
 
 
 

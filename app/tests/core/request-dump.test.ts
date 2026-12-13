@@ -26,7 +26,9 @@ describe("HZ_DEBUG_REQUESTS", () => {
     process.env.HZ_DEBUG_REQUESTS = file;
     await maybeDumpProviderRequest("openai", { apiKey: "sk-secret-abc", messages: [] });
     const mode = statSync(file).mode & 0o777;
-    expect(mode).toBe(0o600);
+    // POSIX mode bits do not bind on win32 (stat reports 0666-based modes);
+    // the 0600 chmod is still issued, the assertion is unix-only.
+    if (process.platform !== "win32") expect(mode).toBe(0o600);
     const line = readFileSync(file, "utf8").trim();
     expect(line).toContain("openai");
     expect(line).not.toContain("sk-secret-abc");
