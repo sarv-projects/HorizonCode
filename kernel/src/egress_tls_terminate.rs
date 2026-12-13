@@ -381,15 +381,99 @@ pub struct CredentialRule {
     pub real_secret: String,
 }
 
+/// Shared in-flight body-byte budget for terminated rewrites (ruling **1279**,
+/// codex `HTTP_BODY_DELTA_BYTE_BUDGET` reduced): total bytes held by live
+/// leases across all brokers sharing this budget may not exceed the cap.
+/// Leases release on drop (RAII); a poisoned lock refuses (fail closed).
+pub const TERMINATED_BODY_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+pub struct BodyBudget {
+    outstanding: Mutex<usize>,
+    cap: usize,
+}
+
+impl Default for BodyBudget {
+    fn default() -> Self {
+        Self::new(TERMINATED_BODY_BUDGET_BYTES)
+    }
+}
+
+impl BodyBudget {
+    pub fn new(cap: usize) -> Self {
+        Self {
+            outstanding: Mutex::new(0),
+            cap,
+        }
+    }
+
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+
+    pub fn outstanding(&self) -> usize {
+        self.outstanding.lock().map(|v| *v).unwrap_or(usize::MAX)
+    }
+
+    /// Lease `bytes` of budget, or `None` when it would exceed the cap
+    /// (including a single body larger than the cap). Zero bytes always lease.
+    pub fn try_acquire(&self, bytes: usize) -> Option<BodyLease<'_>> {
+        let mut held = self.outstanding.lock().ok()?;
+        if bytes == 0 {
+            return Some(BodyLease { budget: self, bytes: 0 });
+        }
+        if bytes > self.cap || *held > self.cap.saturating_sub(bytes) {
+            return None;
+        }
+        *held += bytes;
+        Some(BodyLease { budget: self, bytes })
+    }
+}
+
+/// RAII handle releasing its budget bytes on drop.
+#[derive(Debug)]
+pub struct BodyLease<'a> {
+    budget: &'a BodyBudget,
+    bytes: usize,
+}
+
+impl Drop for BodyLease<'_> {
+    fn drop(&mut self) {
+        if self.bytes == 0 {
+            return;
+        }
+        if let Ok(mut held) = self.budget.outstanding.lock() {
+            *held = held.saturating_sub(self.bytes);
+        }
+    }
+}
+
 /// Selective TLS MITM & fail-closed HTTP/1.1 credential broker.
 #[derive(Debug, Clone, Default)]
 pub struct CredentialBroker {
     rules: Vec<CredentialRule>,
+    body_budget: Arc<BodyBudget>,
 }
 
 impl CredentialBroker {
     pub fn new(rules: Vec<CredentialRule>) -> Self {
-        Self { rules }
+        Self {
+            rules,
+            body_budget: Arc::new(BodyBudget::default()),
+        }
+    }
+
+    /// Broker with an explicit shared body budget (tests / tuned caps).
+    pub fn with_body_budget(rules: Vec<CredentialRule>, cap: usize) -> Self {
+        Self {
+            rules,
+            body_budget: Arc::new(BodyBudget::new(cap)),
+        }
+    }
+
+    /// The shared body budget (clones of a broker share one budget).
+    pub fn body_budget(&self) -> &Arc<BodyBudget> {
+        &self.body_budget
     }
 
     pub fn rules(&self) -> &[CredentialRule] {
@@ -428,6 +512,21 @@ impl CredentialBroker {
             .ok_or_else(|| "incomplete HTTP/1.1 headers: missing \\r\\n\\r\\n boundary".to_string())?;
         let head_bytes = &raw_request[..boundary];
         let body_bytes = &raw_request[boundary + 4..];
+
+        // Body budget lease (ruling **1279**): held for the whole rewrite so
+        // concurrent terminated bodies cannot collectively exceed the shared
+        // cap. Fail-closed when exhausted or the body alone exceeds the cap.
+        let _body_lease = self
+            .body_budget
+            .try_acquire(body_bytes.len())
+            .ok_or_else(|| {
+                format!(
+                    "fail-closed: terminated request body budget exhausted ({} bytes requested, {} outstanding of {} cap)",
+                    body_bytes.len(),
+                    self.body_budget.outstanding(),
+                    self.body_budget.cap()
+                )
+            })?;
 
         let head_str = std::str::from_utf8(head_bytes)
             .map_err(|_| "invalid UTF-8 in HTTP/1.1 request headers".to_string())?;
@@ -977,6 +1076,89 @@ mod tests {
         assert!(rewritten_str.contains("Connection: close\r\n"));
         // Content-Length updated from 27 to 30 ("sk-live-1234567890" is 3 bytes longer than "HZ_SECRET_TOKEN").
         assert!(rewritten_str.contains("Content-Length: 30\r\n"));
+    }
+
+    fn budget_broker(cap: usize) -> CredentialBroker {
+        CredentialBroker::with_body_budget(
+            vec![CredentialRule {
+                host: "api.openai.com".to_string(),
+                methods: vec!["POST".to_string()],
+                path_prefix: "/v1/".to_string(),
+                placeholder: "HZ_SECRET_TOKEN".to_string(),
+                real_secret: "sk-live-1234567890".to_string(),
+            }],
+            cap,
+        )
+    }
+
+    const BUDGET_RAW: &str = concat!(
+        "POST /v1/responses HTTP/1.1\r\n",
+        "Host: api.openai.com\r\n",
+        "Authorization: Bearer HZ_SECRET_TOKEN\r\n",
+        "Content-Length: 27\r\n",
+        "\r\n",
+        "{\"token\":\"HZ_SECRET_TOKEN\"}"
+    );
+
+    #[test]
+    fn body_budget_lease_releases_on_drop() {
+        let budget = BodyBudget::new(100);
+        {
+            let lease = budget.try_acquire(60).expect("60 of 100 fits");
+            assert_eq!(budget.outstanding(), 60);
+            assert!(budget.try_acquire(41).is_none(), "41 more exceeds the cap");
+            let lease2 = budget.try_acquire(40).expect("40 more exactly fits");
+            assert_eq!(budget.outstanding(), 100);
+            drop(lease);
+            drop(lease2);
+        }
+        assert_eq!(budget.outstanding(), 0);
+    }
+
+    #[test]
+    fn body_budget_refuses_oversized_single_body_and_exhaustion() {
+        // cap smaller than the 27-byte body: refused even when idle
+        let tiny = budget_broker(8);
+        let err = tiny
+            .rewrite_http1_request("api.openai.com", BUDGET_RAW.as_bytes())
+            .unwrap_err();
+        assert!(err.contains("budget"), "{}", err);
+
+        // cap fits the body, but a held lease exhausts it; drop frees it
+        let broker = budget_broker(27);
+        let lease = broker
+            .body_budget()
+            .try_acquire(27)
+            .expect("full-cap lease");
+        let err = broker
+            .rewrite_http1_request("api.openai.com", BUDGET_RAW.as_bytes())
+            .unwrap_err();
+        assert!(err.contains("budget"), "{}", err);
+        drop(lease);
+        assert!(broker
+            .rewrite_http1_request("api.openai.com", BUDGET_RAW.as_bytes())
+            .is_ok());
+    }
+
+    #[test]
+    fn body_budget_ignores_zero_body_requests() {
+        let broker = budget_broker(1);
+        let lease = broker.body_budget().try_acquire(1).expect("lease the cap");
+        // GET with no body: nothing to budget, rewrite proceeds on headers
+        let raw = b"GET /v1/models HTTP/1.1\r\nHost: api.openai.com\r\n\r\n";
+        let get_broker = CredentialBroker::with_body_budget(
+            vec![CredentialRule {
+                host: "api.openai.com".to_string(),
+                methods: vec!["GET".to_string()],
+                path_prefix: "/v1/".to_string(),
+                placeholder: "HZ_SECRET_TOKEN".to_string(),
+                real_secret: "sk-live-1234567890".to_string(),
+            }],
+            1,
+        );
+        let _lease2 = get_broker.body_budget().try_acquire(1).expect("lease");
+        assert!(get_broker.rewrite_http1_request("api.openai.com", raw).is_ok());
+        drop(lease);
     }
 
     #[test]
