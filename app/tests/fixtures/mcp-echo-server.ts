@@ -158,6 +158,31 @@ async function handle(message: Record<string, unknown>): Promise<void> {
     reply(id, { tools: TOOLS });
     return;
   }
+  if (method === "resources/list") {
+    reply(id, {
+      resources: [
+        { uri: "skill://demo/SKILL.md", name: "demo", description: "Demo skill from MCP", mimeType: "text/markdown" },
+        { uri: "file:///notes/readme.txt", name: "readme", mimeType: "text/plain" },
+      ],
+    });
+    return;
+  }
+  if (method === "resources/read") {
+    const params = message.params !== null && typeof message.params === "object" && !Array.isArray(message.params)
+      ? (message.params as Record<string, unknown>)
+      : {};
+    const uri = typeof params.uri === "string" ? params.uri : "";
+    if (uri === "skill://demo/SKILL.md") {
+      reply(id, {
+        contents: [
+          { uri, mimeType: "text/markdown", text: "# demo skill\n\nDo the demo thing.\n" },
+        ],
+      });
+      return;
+    }
+    replyError(id, -32002, `resource not found: ${uri}`);
+    return;
+  }
   if (method === "tools/call") {
     const params = message.params !== null && typeof message.params === "object" && !Array.isArray(message.params)
       ? (message.params as Record<string, unknown>)

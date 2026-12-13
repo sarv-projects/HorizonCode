@@ -161,6 +161,16 @@ export interface McpResourceInfo {
   mimeType?: string;
 }
 
+/** One text resource read (ruling **1289**): concatenated text contents. */
+export interface McpResourceContent {
+  uri: string;
+  mimeType?: string;
+  text: string;
+}
+
+/** Cap on total text returned by one `resources/read` (1 MiB). */
+export const MCP_MAX_RESOURCE_TEXT_BYTES = 1024 * 1024;
+
 /** A server tool as `tools/list` reported it (claims only — see R-tools-19). */
 export interface McpToolInfo {
   name: string;
@@ -686,6 +696,21 @@ export class McpClient implements McpToolCaller {
     );
   }
 
+  /**
+   * Read one resource's TEXT contents (ruling **1289**; skills-from-MCP read
+   * half). Blob contents refuse — previews are text-only. Total text is
+   * capped at `MCP_MAX_RESOURCE_TEXT_BYTES`.
+   */
+  async readResource(uri: string, opts?: { timeoutMs?: number }): Promise<McpResourceContent> {
+    if (this.stopping) throw new McpTransportError(this.serverId, "readResource: client was stopped");
+    if (this.stateValue !== "connected" || this.proc === undefined) {
+      throw new McpTransportError(this.serverId, "readResource: not connected");
+    }
+    const budget = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : MCP_CALL_TIMEOUT_MS;
+    const result = await this.request("resources/read", { uri }, budget);
+    return parseResourceRead(result, this.serverId, uri);
+  }
+
   private settlePending(pending: PendingCall, message: Record<string, unknown>): void {
     if ("error" in message && message.error !== null && message.error !== undefined) {
       const error = message.error as { code?: unknown; message?: unknown };
@@ -914,6 +939,33 @@ export class McpClient implements McpToolCaller {
 }
 
 /* -------------------------------- parsing -------------------------------- */
+
+/** Map one `resources/read` result to its text contents; blobs refuse. */
+export function parseResourceRead(result: unknown, serverId: string, uri: string): McpResourceContent {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+    throw new McpProtocolError(serverId, "resources/read returned no object");
+  }
+  const contents = (result as { contents?: unknown }).contents;
+  if (!Array.isArray(contents)) {
+    throw new McpProtocolError(serverId, "resources/read returned no contents array");
+  }
+  let mimeType: string | undefined;
+  let text = "";
+  for (const item of contents) {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    if (typeof raw.blob === "string") {
+      throw new McpProtocolError(serverId, `resources/read blob content unsupported for ${uri} (text only)`);
+    }
+    if (typeof raw.text !== "string") continue;
+    if (mimeType === undefined && typeof raw.mimeType === "string") mimeType = raw.mimeType;
+    text += raw.text;
+    if (new TextEncoder().encode(text).length > MCP_MAX_RESOURCE_TEXT_BYTES) {
+      throw new McpProtocolError(serverId, `resources/read text exceeds ${MCP_MAX_RESOURCE_TEXT_BYTES} bytes for ${uri}`);
+    }
+  }
+  return { uri, mimeType, text };
+}
 
 /** Map one `tools/list` result to the reduced tool shape; junk entries are skipped. */
 export function parseResourcesList(result: unknown, serverId: string): McpResourceInfo[] {
