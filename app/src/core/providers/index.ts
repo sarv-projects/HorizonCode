@@ -206,9 +206,20 @@ export function makeProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
   if (entries.length === 0) return primary;
   const targets = [{ provider: primary, model: config.model }];
   for (const entry of entries) {
-    if (entry.provider === undefined || entry.provider === config.provider) {
+    const sameProvider =
+      entry.provider === undefined ||
+      entry.provider === config.provider ||
+      entry.provider === config.resolved?.name;
+    if (sameProvider && entry.baseUrl === undefined) {
       targets.push({ provider: primary, model: entry.model });
-    } else {
+    } else if (sameProvider && entry.baseUrl !== undefined) {
+      // Per-entry baseUrl override (ruling **1287**): rebuild on the same
+      // provider/resolved shape with the override endpoint.
+      const derived: HzConfig = config.resolved
+        ? { ...config, model: entry.model, resolved: { ...config.resolved, baseUrl: entry.baseUrl } }
+        : { ...config, model: entry.model, baseUrl: entry.baseUrl };
+      targets.push({ provider: makePrimaryProvider(derived, opts), model: entry.model });
+    } else if (entry.provider !== undefined) {
       // Cross-provider entry (ruling **1285**): derive a config for the other
       // builtin provider (its conventional env key wins; primary key is the
       // last resort) and build that provider through the same primary path.
@@ -217,6 +228,7 @@ export function makeProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
         provider: entry.provider,
         model: entry.model,
         resolved: undefined,
+        baseUrl: entry.baseUrl ?? config.baseUrl,
         apiKey: conventionalProviderKey(entry.provider) ?? config.apiKey,
       };
       targets.push({ provider: makePrimaryProvider(derived, opts), model: entry.model });

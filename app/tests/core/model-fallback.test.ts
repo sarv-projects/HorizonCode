@@ -180,6 +180,17 @@ describe("model fallback provider (1284)", () => {
     expect(parseModelFallbackEntries("Bad Provider:x, ok-model")).toEqual([{ model: "ok-model" }]);
   });
 
+  test("entries may carry @baseUrl overrides (1287)", () => {
+    expect(parseModelFallbackEntries("anthropic:claude-y@https://proxy.example/v1")).toEqual([
+      { provider: "anthropic", model: "claude-y", baseUrl: "https://proxy.example/v1" },
+    ]);
+    expect(parseModelFallbackEntries("m2@http://127.0.0.1:8000/v1")).toEqual([
+      { model: "m2", baseUrl: "http://127.0.0.1:8000/v1" },
+    ]);
+    // a non-URL @ suffix stays part of the model id
+    expect(parseModelFallbackEntries("model@latest")).toEqual([{ model: "model@latest" }]);
+  });
+
   test("parseModelFallbacks trims, drops empties, dedupes in order", () => {
     expect(parseModelFallbacks(undefined)).toEqual([]);
     expect(parseModelFallbacks("")).toEqual([]);

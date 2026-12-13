@@ -32,6 +32,8 @@ export interface ModelFallbackEntry {
   /** Cross-provider id when the entry was `provider:model`; absent = same provider. */
   provider?: string;
   model: string;
+  /** Per-entry base URL override from a `model@https://…` suffix (ruling **1287**). */
+  baseUrl?: string;
 }
 
 const FALLBACK_PROVIDER_RE = /^[a-z][a-z0-9-]*$/;
@@ -47,8 +49,20 @@ export function parseModelFallbackEntries(raw: string | undefined): ModelFallbac
   const out: ModelFallbackEntry[] = [];
   const seen = new Set<string>();
   for (const part of raw.split(",")) {
-    const entry = part.trim();
+    let entry = part.trim();
     if (entry === "") continue;
+    // Optional `@https://…` baseUrl suffix FIRST (ruling **1287**): its colon
+    // must not be mistaken for the provider separator. A non-URL @ suffix
+    // stays part of the model id.
+    let baseUrl: string | undefined;
+    const atHttp = Math.max(entry.lastIndexOf("@http://"), entry.lastIndexOf("@https://"));
+    if (atHttp > 0) {
+      const suffix = entry.slice(atHttp + 1);
+      if (!/\s/.test(suffix)) {
+        baseUrl = suffix;
+        entry = entry.slice(0, atHttp);
+      }
+    }
     const colon = entry.indexOf(":");
     let parsed: ModelFallbackEntry;
     if (colon >= 0) {
@@ -60,8 +74,9 @@ export function parseModelFallbackEntries(raw: string | undefined): ModelFallbac
     } else {
       parsed = { model: entry };
     }
+    if (baseUrl !== undefined) parsed = { ...parsed, baseUrl };
     if (parsed.model === "") continue;
-    const key = `${parsed.provider ?? ""}\0${parsed.model}`;
+    const key = `${parsed.provider ?? ""}\0${parsed.model}\0${parsed.baseUrl ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(parsed);
