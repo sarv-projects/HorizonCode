@@ -4948,6 +4948,93 @@ fn git_commit_settles_only_pinned_files_via_private_index() {
     assert!(traversal.contains("HZ_PRECONDITION_FAILED"), "{traversal}");
 }
 
+/// PTY daemon proxy (ruling **1318**, design P1): with `HZ_PTY_DAEMON=1`
+/// shell_session runs in hz-pty-daemon and survives a kernel restart.
+#[cfg(unix)]
+#[test]
+fn pty_daemon_proxy_survives_kernel_restart() {
+    // Ensure the daemon binary exists next to the kernel binary under test.
+    let kernel_bin = std::path::Path::new(env!("CARGO_BIN_EXE_hz-kernel"));
+    let daemon_bin = kernel_bin.with_file_name("hz-pty-daemon");
+    if !daemon_bin.exists() {
+        let status = std::process::Command::new("cargo")
+            .args(["build", "--locked", "--bin", "hz-pty-daemon"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .status()
+            .expect("cargo build hz-pty-daemon");
+        assert!(status.success(), "cargo build hz-pty-daemon failed");
+    }
+    assert!(daemon_bin.exists(), "hz-pty-daemon binary missing at {}", daemon_bin.display());
+
+    let state = TempDir::new("pty-daemon-state");
+    let ws = TempDir::new("pty-daemon-ws");
+    let envs: [(&str, &str); 4] = [
+        ("HZ_SUPERVISOR_LEASE", "0"),
+        ("HZ_EFFECT_HOST_KERNEL_EXTENDED", "1"),
+        ("HZ_PTY_DAEMON", "1"),
+        ("HZ_KERNEL_WORKSPACE_ROOT", ws.path().to_str().unwrap()),
+    ];
+    let write_until = |kernel: &mut Kernel, sid: &str, input: &str, needle: &str, effect: &str| {
+        for _ in 0..20 {
+            let out = kernel.ok(
+                "effect.execute",
+                json!({
+                    "effectId": effect, "sandboxRoot": ws.path(),
+                    "dispatch": { "kind": "shell_session.write", "spec": { "sessionId": sid, "input": input } }
+                }),
+            );
+            if out["output"].as_str().unwrap_or("").contains(needle) {
+                return out;
+            }
+            if !input.is_empty() {
+                let out2 = kernel.ok(
+                    "effect.execute",
+                    json!({
+                        "effectId": format!("{effect}-poll"), "sandboxRoot": ws.path(),
+                        "dispatch": { "kind": "shell_session.write", "spec": { "sessionId": sid, "input": "" } }
+                    }),
+                );
+                if out2["output"].as_str().unwrap_or("").contains(needle) {
+                    return out2;
+                }
+            }
+            sleep(Duration::from_millis(100));
+        }
+        panic!("output never contained {needle:?}");
+    };
+
+    let mut k1 = Kernel::start_with_env(state.path(), &envs);
+    let started = k1.ok(
+        "effect.execute",
+        json!({
+            "effectId": "pty-1", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "shell_session.start", "spec": { "command": "cat" } }
+        }),
+    );
+    assert_eq!(started["ptyDaemon"], json!(true), "{started}");
+    let sid = started["sessionId"].as_str().expect("sessionId").to_string();
+    let first = write_until(&mut k1, &sid, "first-line\n", "first-line", "pty-w1");
+    assert_eq!(first["ptyDaemon"], json!(true), "{first}");
+
+    // Kernel restart: daemon and session survive.
+    let _ = k1.child.kill();
+    let _ = k1.child.wait();
+    sleep(Duration::from_millis(150));
+
+    let mut k2 = Kernel::start_with_env(state.path(), &envs);
+    let second = write_until(&mut k2, &sid, "second-line\n", "second-line", "pty-w2");
+    let output = second["output"].as_str().unwrap_or("");
+    assert!(output.contains("first-line"), "ring replay after restart: {output}");
+    let closed = k2.ok(
+        "effect.execute",
+        json!({
+            "effectId": "pty-close", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "shell_session.close", "spec": { "sessionId": sid } }
+        }),
+    );
+    assert_eq!(closed["verdict"], "settled", "{closed}");
+}
+
 /// Selective-commit deletions (ruling **1308**): a `{path, deleted:true}` pin
 /// commits the tracked file's removal; a still-present file refuses.
 #[test]

@@ -7354,6 +7354,202 @@ fn drain_to_log(mut reader: impl Read + Send + 'static, log_path: PathBuf) {
 static SHELL_SESSION_PERSISTENT: LazyLock<Mutex<HashMap<String, ShellSessionPersistent>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/* ----------------------- PTY daemon proxy (1318) ----------------------- */
+
+fn pty_daemon_enabled() -> bool {
+    std::env::var("HZ_PTY_DAEMON").map(|v| v.trim() == "1").unwrap_or(false)
+}
+
+fn pty_daemon_state_dir(sandbox_root: Option<&Path>) -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("HZ_PTY_DAEMON_STATE_DIR") {
+        let trimmed = dir.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    sandbox_root.and_then(|root| shell_session_stamp_dir(root).parent().map(Path::to_path_buf))
+}
+
+#[cfg(unix)]
+fn pty_daemon_secret(state_dir: &Path) -> Result<String, String> {
+    let path = state_dir.join("pty-daemon.secret");
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let trimmed = existing.trim().to_string();
+        if !trimmed.is_empty() {
+            return Ok(trimmed);
+        }
+    }
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    std::fs::write(&path, &secret)
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot persist pty-daemon secret: {e}"))?;
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(secret)
+}
+
+#[cfg(unix)]
+fn ensure_pty_daemon(state_dir: &Path) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    use std::os::unix::net::UnixStream;
+    use std::os::unix::process::CommandExt;
+    let socket = state_dir.join("pty-daemon.sock");
+    if UnixStream::connect(&socket).is_ok() {
+        return Ok(socket);
+    }
+    let secret = pty_daemon_secret(state_dir)?;
+    let bin = match std::env::var("HZ_PTY_DAEMON_BIN") {
+        Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
+        _ => std::env::current_exe()
+            .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot locate current exe for pty-daemon: {e}"))?
+            .with_file_name("hz-pty-daemon"),
+    };
+    if !bin.exists() {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon: daemon binary missing at {} (set HZ_PTY_DAEMON_BIN)",
+            bin.display()
+        ));
+    }
+    let mut cmd = Command::new(&bin);
+    cmd.arg("--state-dir")
+        .arg(state_dir)
+        .env("HZ_PTY_DAEMON_SECRET", &secret)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn()
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot spawn hz-pty-daemon: {e}"))?;
+    for _ in 0..30 {
+        if UnixStream::connect(&socket).is_ok() {
+            return Ok(socket);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon: daemon socket never came up"
+            .to_string(),
+    )
+}
+
+#[cfg(not(unix))]
+fn ensure_pty_daemon(_state_dir: &Path) -> Result<PathBuf, String> {
+    Err(
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon requires a unix daemon (P1; ConPTY is design P3)"
+            .to_string(),
+    )
+}
+
+#[cfg(unix)]
+fn pty_daemon_rpc(
+    state_dir: &Path,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write as _};
+    use std::os::unix::net::UnixStream;
+    let socket = ensure_pty_daemon(state_dir)?;
+    let secret = pty_daemon_secret(state_dir)?;
+    let mut stream = UnixStream::connect(&socket)
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon connect failed: {e}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon timeout setup failed: {e}"))?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon clone failed: {e}"))?,
+    );
+    writeln!(
+        stream,
+        "{}",
+        json!({ "id": 1, "method": "hello", "params": { "secret": secret } })
+    )
+    .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello failed: {e}"))?;
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello read failed: {e}"))?;
+    let hello: Value = serde_json::from_str(line.trim())
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello bad reply: {e}"))?;
+    if hello.get("error").is_some() {
+        return Err("HZ_PRECONDITION_FAILED: pty-daemon hello unauthorized".to_string());
+    }
+    writeln!(stream, "{}", json!({ "id": 2, "method": method, "params": params }))
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} send failed: {e}"))?;
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} read failed: {e}"))?;
+    let reply: Value = serde_json::from_str(line.trim())
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} bad reply: {e}"))?;
+    if let Some(err) = reply.get("error").and_then(Value::as_str) {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.{method} via pty-daemon: {err}"
+        ));
+    }
+    reply
+        .get("result")
+        .cloned()
+        .ok_or_else(|| "HZ_PRECONDITION_FAILED: pty-daemon reply missing result".to_string())
+}
+
+#[cfg(not(unix))]
+fn pty_daemon_rpc(_state_dir: &Path, _method: &str, _params: Value) -> Result<Value, String> {
+    Err(
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon requires a unix daemon (P1; ConPTY is design P3)"
+            .to_string(),
+    )
+}
+
+/// Minimal standard-alphabet base64 decode for daemon ring reads (1318).
+fn b64_decode(text: &str) -> Vec<u8> {
+    fn val(c: u8) -> u32 {
+        match c {
+            b'A'..=b'Z' => (c - b'A') as u32,
+            b'a'..=b'z' => (c - b'a' + 26) as u32,
+            b'0'..=b'9' => (c - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => 0,
+        }
+    }
+    let bytes: Vec<u8> = text.bytes().filter(|b| *b != b'=').collect();
+    let mut out = Vec::new();
+    for chunk in bytes.chunks(4) {
+        let mut n: u32 = 0;
+        for (i, c) in chunk.iter().enumerate() {
+            n |= val(*c) << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    out
+}
+
+fn pty_daemon_read_output(state_dir: &Path, session_id: &str) -> Result<String, String> {
+    let read = pty_daemon_rpc(
+        state_dir,
+        "read",
+        json!({ "sessionId": session_id, "afterOffset": 0 }),
+    )?;
+    let encoded = read.get("dataB64").and_then(Value::as_str).unwrap_or("");
+    Ok(String::from_utf8_lossy(&b64_decode(encoded)).to_string())
+}
+
 fn shell_session_stamp_dir(sandbox_root: &Path) -> PathBuf {
     let legacy = sandbox_root.join(".hzcode");
     if legacy.is_dir() {
@@ -7462,6 +7658,58 @@ fn execute_shell_session_start(
     let cols = clamp_pty_dim(spec.get("cols").and_then(Value::as_u64), 80);
     let rows = clamp_pty_dim(spec.get("rows").and_then(Value::as_u64), 24);
 
+    // Ruling **1318**: daemon proxy — the session lives in hz-pty-daemon
+    // and survives this kernel process.
+    if pty_daemon_enabled() {
+        let state_dir = pty_daemon_state_dir(Some(&resolved_root)).ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.start via pty-daemon: no daemon state dir"
+                .to_string()
+        })?;
+        let created = pty_daemon_rpc(
+            &state_dir,
+            "create",
+            json!({
+                "sessionId": short_id,
+                "command": command,
+                "cwd": resolved_cwd.to_string_lossy(),
+                "cols": cols,
+                "rows": rows,
+            }),
+        )?;
+        thread::sleep(Duration::from_millis(80));
+        let output = pty_daemon_read_output(&state_dir, &short_id).unwrap_or_default();
+        let backend = created.get("backend").and_then(Value::as_str).unwrap_or("").to_string();
+        let phases = ledger.record_hermetic(effect_id);
+        let verdict = reconcile(
+            &phases,
+            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+            Some(true),
+            None,
+            Some(true),
+        );
+        return Ok(json!({
+            "verdict": verdict.as_str(),
+            "effectId": effect_id,
+            "phases": ["allow", "execute", "observe"],
+            "kind": "shell_session.start",
+            "admission": "shell-session-started",
+            "sessionId": short_id,
+            "pid": created.get("pid"),
+            "logPath": state_dir.join("pty-sessions").join(format!("{short_id}.log")).to_string_lossy(),
+            "command": command,
+            "output": output,
+            "pty": backend == "posix_openpt",
+            "ptyBackend": backend,
+            "ptyDaemon": true,
+            "cols": cols,
+            "rows": rows,
+            "winsizeApplied": backend == "posix_openpt",
+            "sigwinchSent": false,
+            "shellCwd": resolved_cwd.to_string_lossy(),
+            "resultDigestStable": true,
+        }));
+    }
     let (child, stdin, pty, pty_backend, sigwinch_sent) = spawn_shell_session_child(
         command,
         &resolved_cwd,
@@ -7759,6 +8007,42 @@ fn execute_shell_session_write(
                 .to_string(),
         );
     }
+    if pty_daemon_enabled() {
+        let root = optional_string_param(params, "sandboxRoot")?.map(PathBuf::from);
+        let state_dir = pty_daemon_state_dir(root.as_deref()).ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.write via pty-daemon: no daemon state dir"
+                .to_string()
+        })?;
+        if !input.is_empty() {
+            pty_daemon_rpc(
+                &state_dir,
+                "write",
+                json!({ "sessionId": session_id, "text": input }),
+            )?;
+        }
+        thread::sleep(Duration::from_millis(80));
+        let output = pty_daemon_read_output(&state_dir, session_id)?;
+        let phases = ledger.record_hermetic(effect_id);
+        let verdict = reconcile(
+            &phases,
+            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+            Some(true),
+            None,
+            Some(true),
+        );
+        return Ok(json!({
+            "verdict": verdict.as_str(),
+            "effectId": effect_id,
+            "phases": ["allow", "execute", "observe"],
+            "kind": "shell_session.write",
+            "admission": "shell-session-wrote",
+            "sessionId": session_id,
+            "output": output,
+            "ptyDaemon": true,
+            "resultDigestStable": true,
+        }));
+    }
     let log_path = {
         let mut map = match SHELL_SESSION_PERSISTENT.lock() {
             Ok(g) => g,
@@ -7820,6 +8104,41 @@ fn execute_shell_session_resize(
         })?;
     let cols = clamp_pty_dim(spec.get("cols").and_then(Value::as_u64), 80);
     let rows = clamp_pty_dim(spec.get("rows").and_then(Value::as_u64), 24);
+    if pty_daemon_enabled() {
+        let root = optional_string_param(params, "sandboxRoot")?.map(PathBuf::from);
+        let state_dir = pty_daemon_state_dir(root.as_deref()).ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.resize via pty-daemon: no daemon state dir"
+                .to_string()
+        })?;
+        let resized = pty_daemon_rpc(
+            &state_dir,
+            "resize",
+            json!({ "sessionId": session_id, "cols": cols, "rows": rows }),
+        )?;
+        let phases = ledger.record_hermetic(effect_id);
+        let verdict = reconcile(
+            &phases,
+            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+            Some(true),
+            None,
+            Some(true),
+        );
+        return Ok(json!({
+            "verdict": verdict.as_str(),
+            "effectId": effect_id,
+            "phases": ["allow", "execute", "observe"],
+            "kind": "shell_session.resize",
+            "admission": "shell-session-resized",
+            "sessionId": session_id,
+            "cols": cols,
+            "rows": rows,
+            "winsizeApplied": true,
+            "sigwinchSent": resized.get("sigwinchSent").and_then(Value::as_bool).unwrap_or(false),
+            "ptyDaemon": true,
+            "resultDigestStable": true,
+        }));
+    }
     {
         let mut map = match SHELL_SESSION_PERSISTENT.lock() {
             Ok(g) => g,
@@ -7902,6 +8221,33 @@ fn execute_shell_session_close(
             "HZ_PRECONDITION_FAILED: effect.execute shell_session.close requires non-empty spec.sessionId"
                 .to_string()
         })?;
+    if pty_daemon_enabled() {
+        let root = optional_string_param(params, "sandboxRoot")?.map(PathBuf::from);
+        let state_dir = pty_daemon_state_dir(root.as_deref()).ok_or_else(|| {
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.close via pty-daemon: no daemon state dir"
+                .to_string()
+        })?;
+        pty_daemon_rpc(&state_dir, "close", json!({ "sessionId": session_id }))?;
+        let phases = ledger.record_hermetic(effect_id);
+        let verdict = reconcile(
+            &phases,
+            Some(HERMETIC_OBSERVE_RECEIPT_ID),
+            Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+            Some(true),
+            None,
+            Some(true),
+        );
+        return Ok(json!({
+            "verdict": verdict.as_str(),
+            "effectId": effect_id,
+            "phases": ["allow", "execute", "observe"],
+            "kind": "shell_session.close",
+            "admission": "shell-session-closed",
+            "sessionId": session_id,
+            "ptyDaemon": true,
+            "resultDigestStable": true,
+        }));
+    }
     let mut map = match SHELL_SESSION_PERSISTENT.lock() {
         Ok(g) => g,
         Err(e) => e.into_inner(),
