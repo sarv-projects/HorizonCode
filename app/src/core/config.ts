@@ -194,16 +194,24 @@ export interface HzConfig {
   };
 }
 
-/** One configured MCP server (stdio only in v1). */
+/**
+ * One configured MCP server. Exactly one transport: stdio (`command`) or
+ * Streamable HTTP (`url`, ruling **1292** — ambient-Bun only, refused under
+ * EffectHost-on until a kernel HTTP executor exists).
+ */
 export interface McpServerConfig {
   /** The slug that namespaces this server's tools: `[a-z0-9-]+`. */
   id: string;
-  /** The program to start (spawned through the one owned-spawn path). */
-  command: string;
+  /** The program to start (spawned through the one owned-spawn path). Stdio form only. */
+  command?: string;
   args?: string[];
   /** Extra environment entries for the child; hzcode's env is scrubbed first. */
   env?: Record<string, string>;
   cwd?: string;
+  /** Streamable HTTP endpoint (`https://…/mcp`). HTTP form only. */
+  url?: string;
+  /** Extra HTTP headers for the HTTP form (e.g. authorization). */
+  headers?: Record<string, string>;
 }
 
 /** The parsed `mcp` config section: what to start, and what was skipped. */
@@ -837,7 +845,33 @@ export function parseMcpServer(value: unknown, index: number): McpServerConfig |
     return `${where}.id must match [a-z0-9-] (got ${JSON.stringify(raw.id ?? null)})`;
   }
   const command = typeof raw.command === "string" ? raw.command.trim() : "";
-  if (command === "") return `${where}.command must be a non-empty string`;
+  let url: string | undefined;
+  if (raw.url !== undefined) {
+    if (typeof raw.url !== "string" || raw.url.trim() === "") return `${where}.url must be a non-empty string`;
+    url = raw.url.trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return `${where}.url must be a valid http(s) URL`;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return `${where}.url must be an http(s) URL`;
+    }
+    if (command !== "") return `${where} must specify only one of url (HTTP) or command (stdio), not both`;
+  } else if (command === "") {
+    return `${where}.command must be a non-empty string`;
+  }
+  let headers: Record<string, string> | undefined;
+  if (raw.headers !== undefined) {
+    if (raw.headers === null || typeof raw.headers !== "object" || Array.isArray(raw.headers)) {
+      return `${where}.headers must be an object of strings`;
+    }
+    for (const [key, item] of Object.entries(raw.headers as Record<string, unknown>)) {
+      if (typeof item !== "string") return `${where}.headers.${key} must be a string`;
+    }
+    headers = { ...(raw.headers as Record<string, string>) };
+  }
   let args: string[] | undefined;
   if (raw.args !== undefined) {
     if (!Array.isArray(raw.args) || raw.args.some((arg) => typeof arg !== "string")) {
@@ -860,7 +894,10 @@ export function parseMcpServer(value: unknown, index: number): McpServerConfig |
     if (typeof raw.cwd !== "string" || raw.cwd.trim() === "") return `${where}.cwd must be a non-empty string`;
     cwd = raw.cwd;
   }
-  const server: McpServerConfig = { id, command };
+  const server: McpServerConfig = { id };
+  if (command !== "") server.command = command;
+  if (url !== undefined) server.url = url;
+  if (headers !== undefined) server.headers = headers;
   if (args !== undefined) server.args = args;
   if (env !== undefined) server.env = env;
   if (cwd !== undefined) server.cwd = cwd;

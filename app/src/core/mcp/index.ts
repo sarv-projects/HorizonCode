@@ -39,7 +39,7 @@ import type { ApprovalRequest, GuardAction, GuardDecision } from "../../contract
 import { canonicalJson, sha256Hex } from "../canon";
 import { parseMcpServer, type McpConfig, type McpServerConfig } from "../config";
 import { effectHostMcpAmbientSpawnRefusal } from "../effect-host-posture";
-import { tryKernelMcpInvokeRoute } from "../effect-kernel-mutation-route";
+import { effectHostKernelMode, tryKernelMcpInvokeRoute } from "../effect-kernel-mutation-route";
 import { guardEffectivelyAllows } from "../guard-g1-wire";
 import type { KernelClient } from "../kernel";
 import { kernelStateDir } from "../owned-spawn";
@@ -312,7 +312,10 @@ interface ServerRecord {
  * fail-closed shape when the guard is unreachable.
  */
 export function mcpSpawnAction(server: McpServerConfig): GuardAction {
-  const programDigest = sha256Hex(canonicalJson({ command: server.command, args: server.args ?? [] })).slice(0, 16);
+  const programDigest =
+    server.url !== undefined
+      ? sha256Hex(canonicalJson({ url: server.url })).slice(0, 16)
+      : sha256Hex(canonicalJson({ command: server.command, args: server.args ?? [] })).slice(0, 16);
   return { kind: "spawn", target: `mcp ${server.id} ${programDigest}` };
 }
 
@@ -635,6 +638,56 @@ export class McpManager {
     return true;
   }
 
+  /** Streamable HTTP connect (ruling **1292**): same registry wiring as stdio, no child process. */
+  private async connectHttpServer(
+    server: McpServerConfig,
+    hooks: McpManagerHooks,
+    record: ServerRecord,
+  ): Promise<void> {
+    const factory = this.opts.clientFactory ?? ((opts: McpClientOptions) => new McpClient(opts));
+    let client: McpClient;
+    try {
+      client = factory({
+        serverId: server.id,
+        url: server.url,
+        headers: server.headers,
+        stateDir: kernelStateDir(hooks.workspace),
+        connectTimeoutMs: this.opts.connectTimeoutMs,
+        callTimeoutMs: this.opts.callTimeoutMs,
+        maxInFlight: this.opts.maxInFlight,
+        onTools: (_serverId, tools) => {
+          registerMcpTools(server.id, tools, client);
+          record.tools = tools.length;
+        },
+        onDown: (_serverId, error) => {
+          record.state = "down";
+          record.reason = error.message;
+          hooks.onNotice(`mcp: server ${server.id} is down — ${error.message}`);
+        },
+        onNotice: (message) => hooks.onNotice(message),
+      });
+    } catch (err) {
+      record.reason = err instanceof Error ? err.message : String(err);
+      hooks.onNotice(`mcp: server ${server.id} not started — ${record.reason}`);
+      return;
+    }
+    record.client = client;
+    try {
+      await client.connect();
+      record.state = "connected";
+      record.reason = undefined;
+      hooks.onNotice(`mcp: server ${server.id} connected (${client.tools.length} tool(s))`);
+    } catch (err) {
+      record.reason = err instanceof Error ? err.message : String(err);
+      hooks.onNotice(`mcp: server ${server.id} failed to connect — ${record.reason}`);
+      try {
+        await client.stop();
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+
   private async connectServer(server: McpServerConfig, hooks: McpManagerHooks): Promise<void> {
     const record: ServerRecord = {
       config: server,
@@ -645,6 +698,27 @@ export class McpManager {
       listChangedGeneration: 0,
     };
     this.servers.set(server.id, record);
+
+    // Streamable HTTP (ruling **1292**): ambient-Bun transport only — there is
+    // no kernel HTTP executor yet, so under EffectHost-on the server is
+    // refused outright (never silently downgraded to an ambient fetch loop).
+    if (server.url !== undefined) {
+      if (effectHostKernelMode(process.env) !== "off") {
+        const refusal =
+          "Streamable HTTP MCP transport is not kernel-routed yet; refused under EffectHost (set HZ_EFFECT_HOST_KERNEL=off for ambient HTTP)";
+        record.reason = refusal;
+        hooks.onNotice(`mcp: server ${server.id} not started — ${refusal}`);
+        return;
+      }
+      const admitFail = await this.admitSpawn(server, hooks);
+      if (admitFail !== undefined) {
+        record.reason = admitFail;
+        hooks.onNotice(`mcp: server ${server.id} not started — ${admitFail}`);
+        return;
+      }
+      await this.connectHttpServer(server, hooks, record);
+      return;
+    }
 
     const spawnRefusal = effectHostMcpAmbientSpawnRefusal(server.id);
     if (spawnRefusal !== undefined) {

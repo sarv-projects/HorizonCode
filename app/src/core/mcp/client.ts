@@ -204,8 +204,12 @@ export interface McpToolCaller {
 
 export interface McpClientOptions {
   serverId: string;
-  /** The program to start (config `command`). */
-  command: string;
+  /** The program to start (config `command`). Stdio form only. */
+  command?: string;
+  /** Streamable HTTP endpoint (ruling **1292**). HTTP form only; mutually exclusive with `command`. */
+  url?: string;
+  /** Extra HTTP headers (HTTP form only). */
+  headers?: Record<string, string>;
   args?: string[];
   /** Extra environment entries merged ON TOP of the scrubbed environment. */
   env?: Record<string, string>;
@@ -327,6 +331,10 @@ class Semaphore {
 export class McpClient implements McpToolCaller {
   readonly serverId: string;
   private readonly command: string;
+  private readonly httpUrl: string | undefined;
+  private readonly httpHeaders: Record<string, string>;
+  private httpSessionId: string | undefined;
+  private readonly httpControllers = new Set<AbortController>();
   private readonly args: string[];
   private readonly env: Record<string, string>;
   private readonly cwd: string | undefined;
@@ -359,11 +367,28 @@ export class McpClient implements McpToolCaller {
     if (typeof opts?.serverId !== "string" || opts.serverId.trim() === "") {
       throw new McpError("config", String(opts?.serverId ?? ""), "serverId is required");
     }
-    if (typeof opts?.command !== "string" || opts.command.trim() === "") {
+    const hasUrl = typeof opts?.url === "string" && opts.url.trim() !== "";
+    if (!hasUrl && (typeof opts?.command !== "string" || opts.command.trim() === "")) {
       throw new McpError("config", opts.serverId, "command is required");
     }
+    if (hasUrl && typeof opts.command === "string" && opts.command.trim() !== "") {
+      throw new McpError("config", opts.serverId, "specify only one of url (HTTP) or command (stdio), not both");
+    }
+    if (hasUrl) {
+      let parsed: URL;
+      try {
+        parsed = new URL(opts.url as string);
+      } catch {
+        throw new McpError("config", opts.serverId, "url must be a valid http(s) URL");
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new McpError("config", opts.serverId, "url must be an http(s) URL");
+      }
+    }
     this.serverId = opts.serverId;
-    this.command = opts.command;
+    this.command = opts.command ?? "";
+    this.httpUrl = hasUrl ? (opts.url as string).trim() : undefined;
+    this.httpHeaders = opts.headers ?? {};
     this.args = Array.isArray(opts.args) ? opts.args.filter((arg): arg is string => typeof arg === "string") : [];
     this.env = opts.env ?? {};
     this.cwd = opts.cwd;
@@ -473,6 +498,14 @@ export class McpClient implements McpToolCaller {
       return;
     }
     this.stopping = true;
+    for (const controller of this.httpControllers) {
+      try {
+        controller.abort();
+      } catch {
+        /* already aborted */
+      }
+    }
+    this.httpControllers.clear();
     this.stateValue = "stopped";
     this.toolsValue = [];
     // Unregister immediately: a stopped server has no callable tools, and the
@@ -485,6 +518,7 @@ export class McpClient implements McpToolCaller {
   /* ----------------------------- connection ----------------------------- */
 
   private async spawnAndHandshake(): Promise<McpToolInfo[]> {
+    if (this.httpUrl !== undefined) return this.httpHandshake();
     const spawnRefusal = effectHostMcpAmbientSpawnRefusal(this.serverId);
     if (spawnRefusal !== undefined) {
       throw new McpTransportError(this.serverId, spawnRefusal);
@@ -553,6 +587,180 @@ export class McpClient implements McpToolCaller {
     const tools = await this.listToolsForDiscovery(deadline);
     this.toolsValue = tools;
     return tools;
+  }
+
+  /* ------------------------- Streamable HTTP (1292) ------------------------- *
+   * Reduced form: POST JSON-RPC per request; session id captured from the
+   * initialize response; notifications/initialized POSTed; responses may be
+   * a single JSON body or an SSE stream (read until the matching id lands).
+   * No GET server-stream (list_changed over HTTP is not subscribed — the
+   * manager's unsupported stamps stay honest) and no reconnect machinery —
+   * a transport failure surfaces typed and the human/manager retries.
+   */
+
+  private async httpHandshake(): Promise<McpToolInfo[]> {
+    const deadline = Date.now() + this.connectTimeoutMs;
+    this.buffer = "";
+    this.pendingCalls.clear();
+    const initialized = await this.request(
+      "initialize",
+      {
+        protocolVersion: MCP_PROTOCOL_VERSION,
+        capabilities: {},
+        clientInfo: { name: MCP_CLIENT_NAME, version: MCP_CLIENT_VERSION },
+      },
+      deadline - Date.now(),
+    );
+    if (initialized === null || typeof initialized !== "object") {
+      throw new McpProtocolError(this.serverId, "initialize returned no object");
+    }
+    await this.httpNotify("notifications/initialized", undefined, deadline - Date.now());
+    const tools = await this.listToolsForDiscovery(deadline);
+    this.toolsValue = tools;
+    return tools;
+  }
+
+  private async httpNotify(method: string, params: unknown, timeoutMs: number): Promise<void> {
+    const url = this.httpUrl as string;
+    const controller = new AbortController();
+    this.httpControllers.add(controller);
+    const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
+    try {
+      await fetch(url, {
+        method: "POST",
+        headers: this.httpHeadersForRequest(),
+        body: JSON.stringify(params === undefined ? { jsonrpc: "2.0", method } : { jsonrpc: "2.0", method, params }),
+        signal: controller.signal,
+      });
+    } catch {
+      /* notifications are fire-and-forget */
+    } finally {
+      clearTimeout(timer);
+      this.httpControllers.delete(controller);
+    }
+  }
+
+  private httpHeadersForRequest(): Record<string, string> {
+    return {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      ...this.httpHeaders,
+      ...(this.httpSessionId !== undefined ? { "mcp-session-id": this.httpSessionId } : {}),
+    };
+  }
+
+  private async requestHttp(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    const url = this.httpUrl as string;
+    if (this.stopping) throw new McpTransportError(this.serverId, `${method}: client was stopped`);
+    if (signal?.aborted) throw new McpAbortedError(this.serverId, `${method}: aborted`);
+    if (timeoutMs <= 0) throw new McpTimeoutError(this.serverId, `${method}: deadline expired before dispatch`);
+    const id = this.nextId++;
+    const controller = new AbortController();
+    this.httpControllers.add(controller);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onAbort = (): void => controller.abort();
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          headers: this.httpHeadersForRequest(),
+          body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+          signal: controller.signal,
+        });
+      } catch (err) {
+        if (signal?.aborted) throw new McpAbortedError(this.serverId, `${method}: aborted`);
+        throw new McpTransportError(
+          this.serverId,
+          `${method}: HTTP transport failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      const session = response.headers.get("mcp-session-id");
+      if (session) this.httpSessionId = session;
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        throw new McpRpcError(this.serverId, response.status, `${method}: HTTP ${response.status} ${detail.slice(0, 200)}`);
+      }
+      const contentType = response.headers.get("content-type") ?? "";
+      let message: Record<string, unknown> | undefined;
+      if (contentType.includes("text/event-stream") && response.body !== null) {
+        message = await this.readSseResponseMessage(response.body, id, Math.max(0, timeoutMs));
+      } else {
+        const text = await response.text();
+        const parsed: unknown = JSON.parse(text);
+        message = parsed as Record<string, unknown>;
+      }
+      if (message === undefined) {
+        throw new McpTimeoutError(this.serverId, `${method}: no response with id ${id} before deadline`);
+      }
+      if ("error" in message && message.error !== null && message.error !== undefined) {
+        const error = message.error as { code?: unknown; message?: unknown };
+        const code = typeof error.code === "number" ? error.code : undefined;
+        const text = typeof error.message === "string" ? error.message : safeJson(error);
+        throw new McpRpcError(this.serverId, code, `${method}: ${text}`);
+      }
+      return message.result;
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      this.httpControllers.delete(controller);
+    }
+  }
+
+  /** Read an SSE stream until the JSON-RPC response for `id` arrives. */
+  private async readSseResponseMessage(
+    body: ReadableStream<Uint8Array>,
+    id: number,
+    _timeoutMs: number,
+  ): Promise<Record<string, unknown> | undefined> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let idx: number;
+        while ((idx = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice("data:".length).trim();
+          if (data === "") continue;
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+          const msg = parsed as Record<string, unknown>;
+          if (msg.id === id) {
+            try {
+              await reader.cancel();
+            } catch {
+              /* stream already closing */
+            }
+            return msg;
+          }
+          // Notifications / other ids on this stream: dropped (reduced form).
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        /* already released */
+      }
+    }
+    return undefined;
   }
 
   /* ------------------------------ transport ------------------------------ */
@@ -660,8 +868,13 @@ export class McpClient implements McpToolCaller {
     }
   }
 
+  /** Live transport: stdio child running, or HTTP session established (1292). */
+  private transportLive(): boolean {
+    return this.httpUrl !== undefined || this.proc !== undefined;
+  }
+
   private async refreshTools(): Promise<void> {
-    if (this.stateValue !== "connected" || this.proc === undefined) return;
+    if (this.stateValue !== "connected" || !this.transportLive()) return;
     try {
       const deadline = Date.now() + this.connectTimeoutMs;
       const tools = await this.listToolsForDiscovery(deadline);
@@ -685,7 +898,7 @@ export class McpClient implements McpToolCaller {
    */
   async listResources(opts?: { timeoutMs?: number }): Promise<McpResourceInfo[]> {
     if (this.stopping) throw new McpTransportError(this.serverId, "listResources: client was stopped");
-    if (this.stateValue !== "connected" || this.proc === undefined) {
+    if (this.stateValue !== "connected" || !this.transportLive()) {
       throw new McpTransportError(this.serverId, "listResources: not connected");
     }
     const budget = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : this.connectTimeoutMs;
@@ -703,7 +916,7 @@ export class McpClient implements McpToolCaller {
    */
   async readResource(uri: string, opts?: { timeoutMs?: number }): Promise<McpResourceContent> {
     if (this.stopping) throw new McpTransportError(this.serverId, "readResource: client was stopped");
-    if (this.stateValue !== "connected" || this.proc === undefined) {
+    if (this.stateValue !== "connected" || !this.transportLive()) {
       throw new McpTransportError(this.serverId, "readResource: not connected");
     }
     const budget = opts?.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : MCP_CALL_TIMEOUT_MS;
@@ -724,6 +937,7 @@ export class McpClient implements McpToolCaller {
 
   /** One request/response round trip; `timeoutMs` is the caller's remaining budget. */
   private request(method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+    if (this.httpUrl !== undefined) return this.requestHttp(method, params, timeoutMs, signal);
     const proc = this.proc;
     if (proc === undefined || this.stopping || this.stateValue === "stopped") {
       return Promise.reject(new McpTransportError(this.serverId, `${method}: no live transport`));
@@ -780,6 +994,10 @@ export class McpClient implements McpToolCaller {
   }
 
   private notify(method: string, params?: unknown): void {
+    if (this.httpUrl !== undefined) {
+      void this.httpNotify(method, params, this.callTimeoutMs);
+      return;
+    }
     void this.write(params === undefined ? { jsonrpc: "2.0", method } : { jsonrpc: "2.0", method, params }).catch((err) => {
       this.onNotice?.(`mcp server ${this.serverId}: ${errorMessage(err)}`);
     });
