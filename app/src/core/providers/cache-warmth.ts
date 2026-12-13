@@ -16,10 +16,11 @@
  * rehydrating is cheaper than (or equal to) pinging.
  *
  * AUTO-PING IS AN OWNER CALL. Nothing here schedules a heartbeat, starts a
- * timer or sends anything on the wire. The companion stub
- * (`anthropic-cache-keepalive.ts`) stays a no-op notice; this module only
- * supplies the arithmetic and an optional status-bar segment so a human/owner
- * can make the decision with the numbers in front of them.
+ * timer or sends anything on the wire. The companion scheduler
+ * (`anthropic-cache-keepalive.ts`) gained a live 1-token ping in ruling
+ * **1274** (opt-in via `HZ_ANTHROPIC_CACHE_KEEPALIVE_MS`); this module still
+ * only supplies the arithmetic and an optional status-bar segment so a
+ * human/owner can make the decision with the numbers in front of them.
  */
 
 import type { Catalog } from "../catalog/catalog";

@@ -95,6 +95,8 @@ import {
   type ModelsPollStop,
 } from "./catalog/catalog-poll";
 import {
+  buildAnthropicCacheKeepalivePing,
+  parseAnthropicCacheKeepaliveMaxPings,
   startAnthropicCacheKeepalive,
   type AnthropicCacheKeepaliveStop,
 } from "./providers/anthropic-cache-keepalive";
@@ -603,6 +605,11 @@ class HzRuntimeImpl implements HzRuntime {
 
   get providerName(): string {
     return this.provider.name;
+  }
+
+  /** Live provider instance for the cache-keepalive ping (ruling **1274**). */
+  get providerInstance(): Provider {
+    return this.provider;
   }
 
   get kernelMode(): KernelMode {
@@ -2683,6 +2690,26 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
         if (msgs.length === 0) return undefined;
         return formatCacheablePrefixMeasure(measureCacheablePrefix(msgs));
       },
+      // Live 1-token warming re-send (ruling **1274**, aider steal). Refused
+      // while a turn is in flight, for non-Anthropic providers, and while a
+      // spend limit is configured (ping spend would bypass the spend ledger).
+      ping: buildAnthropicCacheKeepalivePing({
+        provider: () => impl!.providerInstance,
+        model: () => impl!.model,
+        system: () =>
+          systemPrompt(impl!.workspace, new Date(), {
+            tools: toolSpecs(session.id).map((spec) => spec.name),
+            kernelMode: impl!.kernelMode,
+            planMode: impl!.planMode(),
+          }),
+        messages: () => impl!.history(),
+        tools: () => toolSpecs(session.id),
+        canPing: () =>
+          impl!.providerName === "anthropic" &&
+          !impl!.turnInFlight() &&
+          spendLimitMicroFromEnv() === 0,
+      }),
+      maxPings: parseAnthropicCacheKeepaliveMaxPings(),
     }),
   );
   impl.beginAutoDreamIdleHook(maybeScheduleAutoDream(workspace, { env: process.env }));
