@@ -15,7 +15,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::egress::{self, EgressDecision, EgressPolicy, Origin};
 use crate::egress_tls_intercept::{intercept_refuse_forward_from_env, INTERCEPT_REFUSE_BODY};
-use crate::egress_tls_peek::{parse_tls_client_hello_sni, tls_peek_enabled_from_env};
+use crate::egress_tls_peek::{
+    client_hello_verdict, parse_tls_client_hello_sni, tls_peek_enabled_from_env, ClientHelloVerdict,
+};
 use crate::egress_tls_terminate;
 
 const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
@@ -492,6 +494,15 @@ fn try_acquire_connection(
     }
 }
 
+/// Some(reason) when a peeked ClientHello must refuse the tunnel (ruling **1278**).
+fn peek_refusal_reason(peek_buf: &[u8], expected_host: &str) -> Option<&'static str> {
+    match client_hello_verdict(peek_buf, expected_host) {
+        Some(ClientHelloVerdict::EchPresent) => Some("ECH present (SNI unverifiable)"),
+        Some(ClientHelloVerdict::SniMismatch(_)) => Some("SNI does not match CONNECT authority"),
+        _ => None,
+    }
+}
+
 fn pipe_forward_with_optional_tls_peek(
     client: TcpStream,
     mut upstream: TcpStream,
@@ -501,9 +512,26 @@ fn pipe_forward_with_optional_tls_peek(
     permit: ConnectionPermit,
 ) {
     let authority_log = authority.to_string();
+    let expected_host = parse_connect_target(authority)
+        .map(|(host, _)| host)
+        .unwrap_or_else(|| authority.to_string());
     let _ = client.set_nonblocking(false);
     let _ = upstream.set_nonblocking(false);
     let initial_owned: Vec<u8> = initial_body.to_vec();
+    // Peek enforcement (ruling **1278**): refuse ECH / SNI-mismatch hellos
+    // fail-closed (tunnel teardown) instead of log-only. A hello completing
+    // in the pipelined initial bytes is refused before anything is forwarded.
+    if tls_peek && !initial_owned.is_empty() {
+        if let Some(reason) = peek_refusal_reason(&initial_owned, &expected_host) {
+            eprintln!(
+                "[egress.tls.peek] refused authority={} reason={}",
+                authority_log, reason
+            );
+            let _ = client.shutdown(std::net::Shutdown::Both);
+            let _ = upstream.shutdown(std::net::Shutdown::Both);
+            return;
+        }
+    }
     if !initial_owned.is_empty() {
         let _ = upstream.write_all(&initial_owned);
     }
@@ -523,13 +551,21 @@ fn pipe_forward_with_optional_tls_peek(
         // Hold ConnectionPermit in the spawned forwarding thread until client->upstream closes.
         let _permit = permit_thread;
         let mut peek_buf = Vec::new();
-        let mut sni_logged = false;
+        let mut peek_decided = false;
         let mut buf = [0u8; 4096];
         if peek_flag && !initial_owned.is_empty() {
             peek_buf.extend_from_slice(&initial_owned);
-            if let Some(sni) = parse_tls_client_hello_sni(&peek_buf) {
-                sni_logged = true;
-                eprintln!("[egress.tls.peek] authority={} sni={sni}", authority_log);
+            if peek_refusal_reason(&peek_buf, &expected_host).is_some() {
+                // Already refused pre-forward by the caller path; belt-and-braces.
+                let _ = u_write.shutdown(std::net::Shutdown::Both);
+                let _ = c_read.shutdown(std::net::Shutdown::Both);
+                return;
+            }
+            if client_hello_verdict(&peek_buf, &expected_host) == Some(ClientHelloVerdict::Ok) {
+                peek_decided = true;
+                if let Some(sni) = parse_tls_client_hello_sni(&peek_buf) {
+                    eprintln!("[egress.tls.peek] authority={} sni={sni}", authority_log);
+                }
             }
         }
         loop {
@@ -537,11 +573,27 @@ fn pipe_forward_with_optional_tls_peek(
                 Ok(0) => break,
                 Ok(n) => {
                     let chunk = &buf[..n];
-                    if peek_flag && !sni_logged && peek_buf.len() < TLS_PEEK_ACCUM_MAX {
+                    if peek_flag && !peek_decided && peek_buf.len() < TLS_PEEK_ACCUM_MAX {
                         peek_buf.extend_from_slice(chunk);
-                        if let Some(sni) = parse_tls_client_hello_sni(&peek_buf) {
-                            sni_logged = true;
-                            eprintln!("[egress.tls.peek] authority={} sni={sni}", authority_log);
+                        if let Some(reason) = peek_refusal_reason(&peek_buf, &expected_host) {
+                            // Refuse BEFORE forwarding the completing chunk:
+                            // teardown tears down both directions (the main
+                            // thread's copy then ends on EOF/error).
+                            eprintln!(
+                                "[egress.tls.peek] refused authority={} reason={}",
+                                authority_log, reason
+                            );
+                            let _ = u_write.shutdown(std::net::Shutdown::Both);
+                            let _ = c_read.shutdown(std::net::Shutdown::Both);
+                            return;
+                        }
+                        if client_hello_verdict(&peek_buf, &expected_host)
+                            == Some(ClientHelloVerdict::Ok)
+                        {
+                            peek_decided = true;
+                            if let Some(sni) = parse_tls_client_hello_sni(&peek_buf) {
+                                eprintln!("[egress.tls.peek] authority={} sni={sni}", authority_log);
+                            }
                         }
                     }
                     if u_write.write_all(chunk).is_err() {
@@ -1012,6 +1064,133 @@ mod tests {
         let mut buf = [0u8; 8];
         let n = client.read(&mut buf).unwrap();
         assert_eq!(&buf[..n], b"ping");
+
+        let _ = slot.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn client_hello(exts: &[(u16, Vec<u8>)]) -> Vec<u8> {
+        let mut ext_block = Vec::new();
+        for (ty, data) in exts {
+            ext_block.extend_from_slice(&ty.to_be_bytes());
+            ext_block.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            ext_block.extend_from_slice(data);
+        }
+        let cipher_suites: [u8; 2] = [0x13, 0x01];
+        let compression: [u8; 1] = [0x00];
+        let body_len = 2 + 32 + 1 + 2 + cipher_suites.len() + 1 + compression.len() + 2 + ext_block.len();
+        let mut body = vec![0u8; body_len];
+        let mut o = 0usize;
+        body[o..o + 2].copy_from_slice(&0x0303u16.to_be_bytes());
+        o += 2;
+        body[o..o + 32].fill(0xab);
+        o += 32;
+        body[o] = 0;
+        o += 1;
+        body[o..o + 2].copy_from_slice(&(cipher_suites.len() as u16).to_be_bytes());
+        o += 2;
+        body[o..o + cipher_suites.len()].copy_from_slice(&cipher_suites);
+        o += cipher_suites.len();
+        body[o] = compression.len() as u8;
+        o += 1;
+        body[o..o + compression.len()].copy_from_slice(&compression);
+        o += compression.len();
+        body[o..o + 2].copy_from_slice(&(ext_block.len() as u16).to_be_bytes());
+        o += 2;
+        body[o..o + ext_block.len()].copy_from_slice(&ext_block);
+        let mut handshake = vec![0u8; 4 + body.len()];
+        handshake[0] = 0x01;
+        handshake[1] = ((body.len() >> 16) & 0xff) as u8;
+        handshake[2] = ((body.len() >> 8) & 0xff) as u8;
+        handshake[3] = (body.len() & 0xff) as u8;
+        handshake[4..].copy_from_slice(&body);
+        let mut record = vec![0u8; 5 + handshake.len()];
+        record[0] = 0x16;
+        record[1] = 0x03;
+        record[2] = 0x01;
+        record[3..5].copy_from_slice(&(handshake.len() as u16).to_be_bytes());
+        record[5..].copy_from_slice(&handshake);
+        record
+    }
+
+    fn sni_data(hostname: &str) -> Vec<u8> {
+        // RFC 6066 ext data: list_len [= 3 + host], name_type, name_len, host.
+        let hb = hostname.as_bytes();
+        let mut data = Vec::new();
+        data.extend_from_slice(&((3 + hb.len()) as u16).to_be_bytes());
+        data.push(0);
+        data.extend_from_slice(&(hb.len() as u16).to_be_bytes());
+        data.extend_from_slice(hb);
+        data
+    }
+
+    #[test]
+    fn tls_peek_refuses_sni_mismatch_before_forwarding_hello() {
+        let echo = EchoListener::bind(("127.0.0.1", 0)).unwrap();
+        let echo_port = echo.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        thread::spawn(move || {
+            for stream in echo.incoming().flatten() {
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    let mut s = stream;
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut buf = vec![0u8; 4096];
+                    match s.read(&mut buf) {
+                        Ok(n) => {
+                            buf.truncate(n);
+                            let _ = tx.send(buf);
+                        }
+                        Err(_) => {
+                            let _ = tx.send(Vec::new());
+                        }
+                    }
+                });
+            }
+        });
+
+        let dir = tempfile_unique("egress-connect-peek-mismatch");
+        fs::write(
+            dir.join("egress.json"),
+            r#"[{"host":"127.0.0.1","decision":"allow"}]"#,
+        )
+        .unwrap();
+
+        let mut slot = ListenerSlot::new();
+        let started = slot
+            .start_internal(&dir, 0, Some(true), Some(true), None, true, 16)
+            .unwrap();
+        let proxy_port = started["port"].as_u64().unwrap() as u16;
+        thread::sleep(Duration::from_millis(50));
+
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        let req = format!(
+            "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+            echo_port, echo_port
+        );
+        client.write_all(req.as_bytes()).unwrap();
+        let mut resp = [0u8; 256];
+        let n = client.read(&mut resp).unwrap();
+        assert!(String::from_utf8_lossy(&resp[..n]).contains("200"));
+
+        // ClientHello whose SNI is not the CONNECT authority host.
+        let hello = client_hello(&[(0x0000u16, sni_data("evil.test"))]);
+        client.write_all(&hello).unwrap();
+        let _ = client.set_read_timeout(Some(Duration::from_secs(3)));
+        let mut sink = [0u8; 64];
+        let read_result = client.read(&mut sink);
+        // Tunnel torn down: EOF or reset, and the upstream never saw the hello.
+        assert!(
+            matches!(read_result, Ok(0)) || read_result.is_err(),
+            "expected closed tunnel, got {:?}",
+            read_result.map(|n| n.to_string())
+        );
+        let upstream_got = rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default();
+        assert!(
+            upstream_got.is_empty(),
+            "echo upstream must not receive a mismatched-SNI hello, got {} bytes",
+            upstream_got.len()
+        );
 
         let _ = slot.stop();
         let _ = fs::remove_dir_all(&dir);
