@@ -4848,6 +4848,106 @@ fn egress_connect_listen_denies_and_allows_without_enforcement_claim() {
     assert_eq!(stopped["stopped"], json!(true));
 }
 
+fn git_ok(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git spawn");
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+fn sha256_hex_of(path: &Path) -> String {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    fs::File::open(path).unwrap().read_to_end(&mut buf).unwrap();
+    let mut hasher = Sha256::new();
+    hasher.update(&buf);
+    format!("{:x}", hasher.finalize())
+}
+
+/// Selective commit (ruling **1304**): kernel `git.commit` stages ONLY the
+/// pinned files via a private temp index and commits them under OwnerLog;
+/// foreign modifications stay uncommitted and the real index is untouched.
+#[test]
+fn git_commit_settles_only_pinned_files_via_private_index() {
+    let state = TempDir::new("git-commit-state");
+    let ws = TempDir::new("git-commit-ws");
+    fs::write(ws.path().join("a.txt"), "base-a\n").unwrap();
+    fs::write(ws.path().join("b.txt"), "base-b\n").unwrap();
+    git_ok(ws.path(), &["init", "-q"]);
+    git_ok(ws.path(), &["config", "user.email", "t@example.test"]);
+    git_ok(ws.path(), &["config", "user.name", "Tester"]);
+    git_ok(ws.path(), &["add", "-A"]);
+    git_ok(ws.path(), &["commit", "-qm", "base"]);
+
+    // Agent changes a.txt; a foreign edit changes b.txt afterwards.
+    fs::write(ws.path().join("a.txt"), "agent-a\n").unwrap();
+    fs::write(ws.path().join("b.txt"), "foreign-b\n").unwrap();
+    let a_sha = sha256_hex_of(&ws.path().join("a.txt"));
+
+    fs::write(
+        state.path().join("policy.json"),
+        r#"[{"kind":"fs.write","scope":"*","decision":"allow"}]"#,
+    )
+    .unwrap();
+    let mut kernel = Kernel::start_with_env(
+        state.path(),
+        &[
+            ("HZ_SUPERVISOR_LEASE", "0"),
+            ("HZ_KERNEL_WORKSPACE_ROOT", ws.path().to_str().unwrap()),
+        ],
+    );
+    let settled = kernel.ok(
+        "effect.execute",
+        json!({
+            "effectId": "git-commit-1", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "git.commit", "spec": {
+                "message": "agent change a",
+                "files": [{ "path": "a.txt", "sha256": a_sha }]
+            } }
+        }),
+    );
+    assert_eq!(settled["verdict"], "settled", "{settled}");
+    let sha = settled["commitSha"].as_str().expect("commitSha").to_string();
+    assert_eq!(sha.len(), 40, "{settled}");
+
+    // a.txt committed with agent content; b.txt still dirty-uncommitted.
+    assert_eq!(git_ok(ws.path(), &["show", "HEAD:a.txt"]).trim(), "agent-a");
+    let status = git_ok(ws.path(), &["status", "--porcelain"]);
+    assert!(status.contains("b.txt"), "foreign b.txt must stay uncommitted: {status}");
+    assert!(!status.contains("a.txt"), "a.txt must be clean after commit: {status}");
+    assert_eq!(git_ok(ws.path(), &["rev-parse", "HEAD"]).trim(), sha);
+
+    // Digest mismatch refuses before any commit.
+    let refused = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "git-commit-2", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "git.commit", "spec": {
+                "message": "stale",
+                "files": [{ "path": "b.txt", "sha256": a_sha }]
+            } }
+        }),
+    );
+    assert!(refused.contains("HZ_PRECONDITION_FAILED"), "{refused}");
+    assert_eq!(git_ok(ws.path(), &["rev-parse", "HEAD"]).trim(), sha);
+
+    // Traversal refuses.
+    let traversal = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "git-commit-3", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "git.commit", "spec": {
+                "message": "escape",
+                "files": [{ "path": "../escape.txt", "sha256": a_sha }]
+            } }
+        }),
+    );
+    assert!(traversal.contains("HZ_PRECONDITION_FAILED"), "{traversal}");
+}
+
 /// Joint parked-Ask end-to-end (ruling **1303**): real kernel process parks an
 /// Ask CONNECT behind a stamp file; an external decision file releases it
 /// (forward off -> 502, never an immediate 403).

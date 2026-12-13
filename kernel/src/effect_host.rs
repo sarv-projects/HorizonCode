@@ -77,6 +77,7 @@ fn is_hermetic_execute_kind(kind: &str) -> bool {
             | "fs.rename"
             | "fs.batch"
             | "shell.exec"
+            | "git.commit"
     )
 }
 
@@ -3282,6 +3283,276 @@ fn execute_fs_write(
         None,
         &resolved,
     )
+}
+
+/* ------------------------- git.commit (ruling 1304) ------------------------- */
+
+const GIT_COMMIT_MAX_FILES: usize = 512;
+const GIT_COMMIT_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const GIT_COMMIT_MAX_MESSAGE_BYTES: usize = 4096;
+
+/// Parse + validate `spec.files` for git.commit: (relative path, sha256 hex)
+/// pairs. Shared by execute, authorization, kernel-state refusal, and
+/// observe-settle so every phase sees the same file set.
+pub fn parse_git_commit_files(params: &Value) -> Result<Vec<(String, String)>, String> {
+    let spec = dispatch_spec(params)?;
+    let files = spec
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "effect.execute git.commit requires spec.files array".to_string())?;
+    if files.is_empty() || files.len() > GIT_COMMIT_MAX_FILES {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute git.commit files must hold 1..={GIT_COMMIT_MAX_FILES} entries"
+        ));
+    }
+    let mut out = Vec::with_capacity(files.len());
+    for (i, f) in files.iter().enumerate() {
+        let path = f
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("effect.execute git.commit files[{i}].path must be a non-empty string"))?
+            .to_string();
+        let sha = f
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| format!("effect.execute git.commit files[{i}].sha256 must be a non-empty string"))?
+            .to_string();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute git.commit files[{i}].sha256 must be lowercase sha256 hex"
+            ));
+        }
+        let p = Path::new(&path);
+        if p.is_absolute() || path.starts_with('\\') {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute git.commit files[{i}].path must be relative: {path}"
+            ));
+        }
+        if path.split(['/', '\\']).any(|seg| seg == "..") {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute git.commit files[{i}].path must not traverse: {path}"
+            ));
+        }
+        if path.split(['/', '\\']).next() == Some(".git") {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute git.commit files[{i}].path must not target .git internals: {path}"
+            ));
+        }
+        out.push((path.replace('\\', "/"), sha));
+    }
+    Ok(out)
+}
+
+fn run_git(root: &Path, index_file: Option<&Path>, args: &[&str]) -> Result<String, String> {
+    let mut cmd = Command::new("git");
+    cmd.args(args)
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE");
+    if let Some(idx) = index_file {
+        cmd.env("GIT_INDEX_FILE", idx);
+    }
+    let out = cmd.output().map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute git.commit requires git on PATH: {e}")
+    })?;
+    if !out.status.success() {
+        let stderr: String = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect();
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: git {:?} failed: {}",
+            args.first().unwrap_or(&""),
+            stderr
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// Selective commit: stage ONLY the digest-pinned files through a private
+/// temp index (the workspace's real index is never touched), commit with a
+/// caller message, and settle under the OwnerLog with the HEAD sha.
+fn execute_git_commit(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let sandbox_root = string_param(params, "sandboxRoot")?;
+    let root = Path::new(&sandbox_root);
+    if !root.join(".git").exists() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute git.commit sandboxRoot is not a git work tree (no .git)"
+                .to_string(),
+        );
+    }
+    let spec = dispatch_spec(params)?;
+    let message = spec
+        .get("message")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "effect.execute git.commit requires non-empty spec.message".to_string())?
+        .to_string();
+    if message.len() > GIT_COMMIT_MAX_MESSAGE_BYTES || message.contains('\0') {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute git.commit message too long or contains NUL".to_string(),
+        );
+    }
+    let files = parse_git_commit_files(params)?;
+    // Pin every file before any git mutation: containment, no symlink leaf,
+    // exact current-content digest.
+    let mut rel_paths: Vec<String> = Vec::with_capacity(files.len());
+    for (rel, expected_sha) in &files {
+        let candidate = candidate_read_path(root, rel);
+        if !crate::guard::path_contained_in(root, &candidate) {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute git.commit path must resolve inside sandboxRoot: {rel}"
+            ));
+        }
+        refuse_symlink_leaf_candidate(&candidate, "git.commit")?;
+        let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
+            format!("HZ_PRECONDITION_FAILED: effect.execute git.commit path could not be resolved: {rel}")
+        })?;
+        let resolved = crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
+        let meta = std::fs::metadata(&resolved).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: effect.execute git.commit cannot stat {rel}: {e}")
+        })?;
+        if !meta.is_file() || meta.len() > GIT_COMMIT_MAX_FILE_BYTES {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute git.commit {rel} is not a regular file within size cap"
+            ));
+        }
+        let bytes = std::fs::read(&resolved).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: effect.execute git.commit cannot read {rel}: {e}")
+        })?;
+        if crate::canon::sha256_bytes(&bytes) != *expected_sha {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute git.commit {rel} digest mismatch (stale plan)"
+            ));
+        }
+        rel_paths.push(rel.clone());
+    }
+
+    // Private temp index seeded from the real one.
+    let sanitized_effect: String = effect_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .collect();
+    let tmp_index = std::env::temp_dir().join(format!(
+        "hz-git-index-{}-{}-{}",
+        std::process::id(),
+        sanitized_effect,
+        crate::time::now_millis()
+    ));
+    let cleanup = |p: &Path| {
+        let _ = std::fs::remove_file(p);
+        let lock = PathBuf::from(format!("{}.lock", p.to_string_lossy()));
+        let _ = std::fs::remove_file(lock);
+    };
+    let result = (|| -> Result<String, String> {
+        let real_index_out = run_git(root, None, &["rev-parse", "--git-path", "index"])?;
+        let real_index_rel = real_index_out.trim();
+        let real_index = if Path::new(real_index_rel).is_absolute() {
+            PathBuf::from(real_index_rel)
+        } else {
+            root.join(real_index_rel)
+        };
+        if real_index.exists() {
+            std::fs::copy(&real_index, &tmp_index).map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: git.commit cannot seed temp index: {e}")
+            })?;
+        }
+        let mut add_args: Vec<&str> = vec!["add", "--"];
+        add_args.extend(rel_paths.iter().map(String::as_str));
+        run_git(root, Some(&tmp_index), &add_args)?;
+        run_git(root, Some(&tmp_index), &["commit", "-q", "-m", &message])?;
+        let head = run_git(root, None, &["rev-parse", "HEAD"])?;
+        Ok(head.trim().to_string())
+    })();
+    cleanup(&tmp_index);
+    let commit_sha = result?;
+    // Sync the REAL index for pinned files only (digest re-verified) so the
+    // work tree is clean for them; other staged/foreign state is untouched.
+    // Best-effort: a sync failure leaves a stale index entry (status noise),
+    // never a wrong commit — reported via `indexSynced`.
+    let mut index_synced = true;
+    for (rel, expected_sha) in &files {
+        let candidate = root.join(rel);
+        let ok = std::fs::read(&candidate)
+            .map(|b| crate::canon::sha256_bytes(&b) == *expected_sha)
+            .unwrap_or(false);
+        if !ok || run_git(root, None, &["add", "--", rel]).is_err() {
+            index_synced = false;
+        }
+    }
+    if commit_sha.len() != 40 || !commit_sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute git.commit HEAD is not a commit sha: {commit_sha}"
+        ));
+    }
+
+    let phases = ledger.record_hermetic(effect_id);
+    let verdict = reconcile(
+        &phases,
+        Some(HERMETIC_OBSERVE_RECEIPT_ID),
+        Some(HERMETIC_OBSERVE_RECEIPT_SEQ),
+        Some(true),
+        None,
+        Some(true),
+    );
+    Ok(json!({
+        "verdict": verdict.as_str(),
+        "effectId": effect_id,
+        "phases": ["allow", "execute", "observe"],
+        "postimageObservationStable": true,
+        "resultDigestStable": true,
+        "contentDigest": commit_sha,
+        "resultDigest": commit_sha,
+        "commitSha": commit_sha,
+        "committedFiles": rel_paths,
+        "indexSynced": index_synced,
+    }))
+}
+
+/// Recovery proof for git.commit: HEAD's tree must contain every pinned file
+/// with the exact blob the work tree holds now (git hash-object/ls-tree).
+pub fn observe_intended_git_commit_settlement(params: &Value) -> Result<Value, String> {
+    let sandbox_root = string_param(params, "sandboxRoot")?;
+    let root = Path::new(&sandbox_root);
+    let files = parse_git_commit_files(params)?;
+    for (rel, expected_sha) in &files {
+        let candidate = candidate_read_path(root, rel);
+        if !crate::guard::path_contained_in(root, &candidate) {
+            return Err(
+                "HZ_PRECONDITION_FAILED: observe-settle git.commit path outside sandboxRoot".to_string(),
+            );
+        }
+        let bytes = std::fs::read(&candidate).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: observe-settle git.commit cannot read {rel}: {e}")
+        })?;
+        if crate::canon::sha256_bytes(&bytes) != *expected_sha {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: observe-settle git.commit {rel} digest does not match dispatch intent"
+            ));
+        }
+        let work_blob = run_git(root, None, &["hash-object", "--", rel])?;
+        let tree = run_git(root, None, &["ls-tree", "HEAD", "--", rel])?;
+        let head_blob = tree
+            .split_whitespace()
+            .nth(2)
+            .ok_or_else(|| format!("HZ_PRECONDITION_FAILED: observe-settle git.commit {rel} absent from HEAD tree"))?;
+        if head_blob != work_blob.trim() {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: observe-settle git.commit {rel} HEAD blob differs from pinned content"
+            ));
+        }
+    }
+    Ok(json!({
+        "verdict": "settled",
+        "effectId": params.get("effectId"),
+        "phases": ["allow", "execute", "observe"],
+        "postimageObservationStable": true,
+        "resultDigestStable": true,
+    }))
 }
 
 /// Reduced OwnerLog multi-file exact write/edit/rename: verify *all* preimages
@@ -7922,15 +8193,23 @@ pub fn execute_params(params: &Value, ledger: &mut HermeticEffectLedger) -> Resu
         }
         return execute_shell_exec(params, ledger, &effect_id);
     }
+    if kind.eq_ignore_ascii_case("git.commit") {
+        if optional_string_param(params, "sandboxRoot")?.is_none() {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute for dispatch kind \"git.commit\" is not implemented in the kernel; TypeScript owns real tool execution".to_string(),
+            );
+        }
+        return execute_git_commit(params, ledger, &effect_id);
+    }
     if !is_hermetic_execute_kind(kind) {
         return Err(format!(
-            "HZ_PRECONDITION_FAILED: effect.execute dispatch kind {:?} is unknown; only hermetic pure/echo/test/fs.read/fs.write/fs.edit/fs.delete/fs.rename/fs.batch/shell.exec (with sandboxRoot) are supported",
+            "HZ_PRECONDITION_FAILED: effect.execute dispatch kind {:?} is unknown; only hermetic pure/echo/test/fs.read/fs.write/fs.edit/fs.delete/fs.rename/fs.batch/shell.exec/git.commit (with sandboxRoot) are supported",
             kind
         ));
     }
     if optional_string_param(params, "sandboxRoot")?.is_some() {
         return Err(
-            "HZ_PRECONDITION_FAILED: effect.execute sandboxRoot is only valid for fs.read, fs.write, fs.edit, fs.delete, fs.rename, fs.batch, and shell.exec"
+            "HZ_PRECONDITION_FAILED: effect.execute sandboxRoot is only valid for fs.read, fs.write, fs.edit, fs.delete, fs.rename, fs.batch, shell.exec, and git.commit"
                 .to_string(),
         );
     }

@@ -1366,9 +1366,10 @@ pub fn recover(
             "fs.rename" => effect_host::observe_intended_fs_rename_settlement(&replay)?,
             "fs.batch" => effect_host::observe_intended_fs_batch_settlement(&replay)?,
             "shell.exec" => effect_host::observe_intended_shell_exec_settlement(&replay)?,
+            "git.commit" => effect_host::observe_intended_git_commit_settlement(&replay)?,
             _ => {
                 return Err(format!(
-                    "HZ_PRECONDITION_FAILED: owner observe-settle for {effect_id} supports fs.write, fs.edit, fs.delete, fs.rename, fs.batch, reduced shell FS postimage settle, and caller-asserted read-only shell.exec only (got {kind})"
+                    "HZ_PRECONDITION_FAILED: owner observe-settle for {effect_id} supports fs.write, fs.edit, fs.delete, fs.rename, fs.batch, git.commit, reduced shell FS postimage settle, and caller-asserted read-only shell.exec only (got {kind})"
                 ));
             }
         };
@@ -1479,6 +1480,7 @@ pub fn is_mutating(params: &Value) -> bool {
             | "hook.exec"
             | "mcp.invoke"
             | "home.write"
+            | "git.commit"
     )
 }
 
@@ -1595,6 +1597,12 @@ fn refuse_kernel_state_target(state_dir: &Path, params: &Value, kind: &str) -> R
                     "HZ_PRECONDITION_FAILED: missing mutation target path".to_string()
                 })?;
             refuse_one_kernel_state_path(state_dir, root, raw)?;
+        }
+        return Ok(());
+    }
+    if kind == "git.commit" {
+        for (raw, _sha) in crate::effect_host::parse_git_commit_files(params)? {
+            refuse_one_kernel_state_path(state_dir, root, &raw)?;
         }
         return Ok(());
     }
@@ -1795,6 +1803,32 @@ fn authorize_direct_effect(
                     resolved.to_string_lossy().into_owned(),
                 ));
             }
+        }
+    } else if kind == "git.commit" {
+        // Guard vocabulary maps each pinned file to fs.write (batch precedent,
+        // ruling 1304); the executor itself pins digests + containment again.
+        let root = params
+            .get("sandboxRoot")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: effect.execute sandboxRoot required for authorization"
+                    .to_string()
+            })?;
+        let root = Path::new(root);
+        for (raw, _sha) in crate::effect_host::parse_git_commit_files(params)? {
+            let candidate = root.join(&raw);
+            if !crate::guard::path_contained_in(root, &candidate) {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: Guard mutation target path outside sandboxRoot".into(),
+                );
+            }
+            let resolved = crate::guard::lexical_resolve(&candidate)
+                .ok_or_else(|| "HZ_PRECONDITION_FAILED: Guard target cannot resolve".to_string())?;
+            targets.push((
+                "fs.write".to_string(),
+                resolved.to_string_lossy().into_owned(),
+            ));
         }
     } else {
         let root = params
