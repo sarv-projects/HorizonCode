@@ -15,6 +15,7 @@ import type { HzConfig } from "../config";
 import { PROVIDER_NAMES } from "../config";
 import { createAnthropicProvider } from "./anthropic";
 import { createAzureOpenAiProvider } from "./azure";
+import { createBedrockProvider } from "./bedrock";
 import { createGoogleProvider } from "./google";
 import { createMockProvider } from "./mock";
 import { createOllamaProvider } from "./ollama";
@@ -38,6 +39,7 @@ import { wrapXmlToolProvider } from "./toolconv/wrap-xml";
 export { createMockProvider, MOCK_GREETING } from "./mock";
 export { createAnthropicProvider, toAnthropicMessages, toAnthropicTools } from "./anthropic";
 export { createAzureOpenAiProvider, azureChatCompletionsUrl, DEFAULT_AZURE_API_VERSION } from "./azure";
+export { createBedrockProvider, signBedrockRequest, bedrockConverseUrl } from "./bedrock";
 export { createOpenAiProvider, toOpenAiMessages, toOpenAiTools } from "./openai";
 export { createOpenAiCompatibleProvider } from "./openai-compatible";
 export type { OpenAiCompatibleOptions } from "./openai-compatible";
@@ -196,6 +198,8 @@ function conventionalProviderKey(provider: string): string | undefined {
       return pick("NVIDIA_API_KEY");
     case "azure":
       return pick("AZURE_OPENAI_API_KEY");
+    case "bedrock":
+      return pick("AWS_ACCESS_KEY_ID");
     default:
       return undefined;
   }
@@ -393,6 +397,33 @@ function makePrimaryProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
           : missingKeyProvider("azure", "AZURE_OPENAI_API_KEY"),
         config,
       );
+    case "bedrock": {
+      // Bedrock Converse: SigV4 env credentials only (ruling **1291**); the
+      // region comes from the endpoint host, else AWS_REGION env.
+      const accessKeyId = process.env.AWS_ACCESS_KEY_ID?.trim();
+      const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY?.trim();
+      if (!accessKeyId || !secretAccessKey) {
+        return withToolFormat(missingKeyProvider("bedrock", "AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY"), config);
+      }
+      const endpoint = config.baseUrl ?? "https://bedrock-runtime.us-east-1.amazonaws.com";
+      const region =
+        /bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com/.exec(endpoint)?.[1] ??
+        process.env.AWS_REGION?.trim() ??
+        process.env.AWS_DEFAULT_REGION?.trim() ??
+        "us-east-1";
+      return withToolFormat(
+        createBedrockProvider({
+          credentials: {
+            accessKeyId,
+            secretAccessKey,
+            sessionToken: process.env.AWS_SESSION_TOKEN?.trim() || undefined,
+          },
+          region,
+          endpoint,
+        }),
+        config,
+      );
+    }
     case "ollama":
       // No key required: a local server (a key only fronts a proxy deployment).
       return withToolFormat(createOllamaProvider({ apiKey: config.apiKey, baseUrl: config.baseUrl, messageFormatter: formatter }), config);
