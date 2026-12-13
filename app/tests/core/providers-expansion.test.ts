@@ -510,7 +510,7 @@ describe("config and factory", () => {
   }
 
   test("google, nvidia and ollama are provider names with their own defaults", () => {
-    expect([...PROVIDER_NAMES]).toEqual(["anthropic", "openai", "google", "nvidia", "ollama", "mock"]);
+    expect([...PROVIDER_NAMES]).toEqual(["anthropic", "openai", "google", "nvidia", "ollama", "azure", "mock"]);
     expect(DEFAULT_MODELS.google).toBe("gemini-2.5-flash");
     expect(DEFAULT_MODELS.nvidia).toBe("minimaxai/minimax-m3.1-flash");
     expect(DEFAULT_MODELS.ollama).toBe("llama3.1");

@@ -50,9 +50,9 @@ import {
 } from "./config-class-keys";
 import { resolveAnyProvider } from "./provider-presets";
 
-export type ProviderName = "anthropic" | "openai" | "google" | "nvidia" | "ollama" | "mock";
+export type ProviderName = "anthropic" | "openai" | "google" | "nvidia" | "ollama" | "azure" | "mock";
 
-export const PROVIDER_NAMES: readonly ProviderName[] = ["anthropic", "openai", "google", "nvidia", "ollama", "mock"];
+export const PROVIDER_NAMES: readonly ProviderName[] = ["anthropic", "openai", "google", "nvidia", "ollama", "azure", "mock"];
 
 /**
  * Model used when nothing else is configured, per provider.
@@ -73,6 +73,8 @@ export const DEFAULT_MODELS: Record<ProviderName, string> = {
   // models.dev's current NVIDIA default; the catalog snapshot also carries it.
   nvidia: "minimaxai/minimax-m3.1-flash",
   ollama: "llama3.1",
+  // Azure: the model slot holds the DEPLOYMENT name (user-defined per resource).
+  azure: "gpt-4o-mini",
   mock: "mock-1",
 };
 
@@ -94,6 +96,8 @@ export const DEFAULT_BASE_URLS: Record<Exclude<ProviderName, "mock">, string> = 
   // to a base that already ends in /v1 (openAiChatCompletionsUrl).
   nvidia: "https://integrate.api.nvidia.com/v1",
   ollama: "http://127.0.0.1:11434",
+  // Placeholder resource host; users point HZ_BASE_URL at their own resource.
+  azure: "https://resource.openai.azure.com",
 };
 
 export interface HzConfig {
@@ -809,7 +813,7 @@ export async function persistNotifyConfig(notify: NotifyConfig, home: string = h
 function normalizeProvider(value: string | undefined): ProviderName | undefined {
   if (!value) return undefined;
   const lower = value.toLowerCase();
-  return lower === "anthropic" || lower === "openai" || lower === "google" || lower === "nvidia" || lower === "ollama" || lower === "mock"
+  return lower === "anthropic" || lower === "openai" || lower === "google" || lower === "nvidia" || lower === "ollama" || lower === "azure" || lower === "mock"
     ? lower
     : undefined;
 }
@@ -1253,6 +1257,7 @@ function providerKey(provider: ProviderName, env: EnvLike): string | undefined {
   if (provider === "openai") return str(env.OPENAI_API_KEY);
   if (provider === "google") return str(env.GEMINI_API_KEY) ?? str(env.GOOGLE_API_KEY);
   if (provider === "nvidia") return str(env.NVIDIA_API_KEY);
+  if (provider === "azure") return str(env.AZURE_OPENAI_API_KEY) ?? str(env.AZURE_API_KEY);
   return undefined;
 }
 
@@ -1530,7 +1535,15 @@ export function loadConfig(
   // OPENAI_BASE_URL is honored for the openai provider only (ruling **1269**):
   // Groq and other OpenAI-compatible endpoints are routinely pointed to this way.
   const openAiBase = provider === "openai" ? str(env.OPENAI_BASE_URL) : undefined;
-  const baseUrl = envBase ?? openAiBase ?? fileBase ?? defaultBase;
+  // Azure resource-name expansion (models.dev parity, ruling **1290**): the
+  // builtin azure adapter keeps the catalog's AZURE_RESOURCE_NAME endpoint rule.
+  const azureResourceBase =
+    provider === "azure"
+      ? str(env.AZURE_RESOURCE_NAME) !== undefined
+        ? `https://${str(env.AZURE_RESOURCE_NAME)}.openai.azure.com`
+        : undefined
+      : undefined;
+  const baseUrl = envBase ?? openAiBase ?? fileBase ?? azureResourceBase ?? defaultBase;
 
   const envKey = str(env.HZ_API_KEY);
   const detectedKey = selectedEntry || selectedCatalogProvider ? undefined : providerKey(provider as ProviderName, env);

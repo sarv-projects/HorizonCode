@@ -14,6 +14,7 @@ import type { Provider, ProviderEvent } from "../../contracts";
 import type { HzConfig } from "../config";
 import { PROVIDER_NAMES } from "../config";
 import { createAnthropicProvider } from "./anthropic";
+import { createAzureOpenAiProvider } from "./azure";
 import { createGoogleProvider } from "./google";
 import { createMockProvider } from "./mock";
 import { createOllamaProvider } from "./ollama";
@@ -36,6 +37,7 @@ import { wrapXmlToolProvider } from "./toolconv/wrap-xml";
 
 export { createMockProvider, MOCK_GREETING } from "./mock";
 export { createAnthropicProvider, toAnthropicMessages, toAnthropicTools } from "./anthropic";
+export { createAzureOpenAiProvider, azureChatCompletionsUrl, DEFAULT_AZURE_API_VERSION } from "./azure";
 export { createOpenAiProvider, toOpenAiMessages, toOpenAiTools } from "./openai";
 export { createOpenAiCompatibleProvider } from "./openai-compatible";
 export type { OpenAiCompatibleOptions } from "./openai-compatible";
@@ -192,6 +194,8 @@ function conventionalProviderKey(provider: string): string | undefined {
       return pick("GEMINI_API_KEY", "GOOGLE_API_KEY");
     case "nvidia":
       return pick("NVIDIA_API_KEY");
+    case "azure":
+      return pick("AZURE_OPENAI_API_KEY");
     default:
       return undefined;
   }
@@ -374,6 +378,19 @@ function makePrimaryProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
               messageFormatter: formatter,
             })
           : missingKeyProvider("nvidia", "NVIDIA_API_KEY"),
+        config,
+      );
+    case "azure":
+      // Azure OpenAI: deployment-scoped URL + api-key header (ruling **1290**).
+      // config.baseUrl is the resource endpoint; config.model is the deployment.
+      return withToolFormat(
+        config.apiKey
+          ? createAzureOpenAiProvider({
+              endpoint: config.baseUrl ?? "https://resource.openai.azure.com",
+              apiKey: config.apiKey,
+              messageFormatter: formatter,
+            })
+          : missingKeyProvider("azure", "AZURE_OPENAI_API_KEY"),
         config,
       );
     case "ollama":

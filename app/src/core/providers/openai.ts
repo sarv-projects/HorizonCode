@@ -77,6 +77,16 @@ export interface OpenAiWireSettings {
   messageFormatter?: MessageFormatter;
   /** Optional extra request headers (from catalog/provider metadata). */
   headers?: Record<string, string>;
+  /**
+   * ADDITIVE (ruling **1290**, Azure): per-request chat-completions URL
+   * (deployment-scoped). Absent = `openAiChatCompletionsUrl(baseUrl)`.
+   */
+  chatCompletionsUrl?: (model: string) => string;
+  /**
+   * ADDITIVE (ruling **1290**, Azure): authorization header NAME
+   * (default "authorization"; Azure uses "api-key" with the raw key value).
+   */
+  authorizationHeaderName?: string;
 }
 
 const DEFAULT_BASE_URL = "https://api.openai.com";
@@ -238,14 +248,18 @@ async function* streamOpenAiCompatibleInner(
   // A keyless host (Credential kind "none") gets no Authorization header; the
   // header is data, never derived from the provider id.
   const authHeader = settings.getAuthorization?.() ?? settings.authorization;
-  if (authHeader && authHeader.trim() !== "") headers.authorization = authHeader;
+  if (authHeader && authHeader.trim() !== "") {
+    headers[settings.authorizationHeaderName ?? "authorization"] = authHeader;
+  }
 
   let response: Response;
   const retries: string[] = [];
   const retryAttempts = Math.max(1, Math.floor(settings.retry?.attempts ?? DEFAULT_RETRY_ATTEMPTS));
   const post = () =>
     fetchWithRetry(
-      openAiChatCompletionsUrl(baseUrl),
+      settings.chatCompletionsUrl !== undefined
+        ? settings.chatCompletionsUrl(wire.model)
+        : openAiChatCompletionsUrl(baseUrl),
       {
         method: "POST",
         headers,
