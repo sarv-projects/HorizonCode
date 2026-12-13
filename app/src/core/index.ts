@@ -964,7 +964,7 @@ class HzRuntimeImpl implements HzRuntime {
       ...(liveKey ? { apiKey: liveKey } : {}),
       ...(baseUrl ? { baseUrl } : {}),
     };
-    this.provider = makeProvider(nextCfg);
+    this.provider = makeProvider(nextCfg, { kernel: this.kernel });
     Object.assign(this.config, nextCfg);
     this.currentModel = nextModel;
     return { provider: preset?.id ?? adapterProvider, model: nextModel };
@@ -2423,14 +2423,16 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   if (trustStartup !== undefined) startupNotices.push(trustStartup);
   if (config.theme !== undefined) setThemeMode(config.theme);
   const model = opts?.model && opts.model.trim() !== "" ? opts.model.trim() : config.model;
-  const provider = makeProvider(config, { mockFlag: opts?.mock === true });
-  const store = new SessionStore(workspace);
-
   let impl: HzRuntimeImpl | null = null;
+  // Kernel constructed before the provider so OAuth refresh commits can land
+  // through the OwnerLog home route from the first turn (ruling **1305**);
+  // `start()` still runs below, after `impl` exists for mode-change notes.
   const kernel = new KernelClient({
     workspace,
     onModeChange: (_mode, reason) => impl?.note(`kernel: ${reason}`),
   });
+  const provider = makeProvider(config, { mockFlag: opts?.mock === true, kernel });
+  const store = new SessionStore(workspace);
   const kernelMode = await kernel.start();
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
   // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be

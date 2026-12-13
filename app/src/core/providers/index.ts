@@ -12,6 +12,7 @@
 
 import type { Provider, ProviderEvent } from "../../contracts";
 import type { HzConfig } from "../config";
+import type { KernelClient } from "../kernel-client";
 import { PROVIDER_NAMES } from "../config";
 import { createAnthropicProvider } from "./anthropic";
 import { createAzureOpenAiProvider } from "./azure";
@@ -81,6 +82,8 @@ export function recordWsRouteOutcome(
 export interface MakeProviderOptions {
   /** Force the offline mock provider regardless of the configuration. */
   mockFlag?: boolean;
+  /** Kernel client threaded to OAuth refresh commits (ruling **1305**). */
+  kernel?: KernelClient;
 }
 
 /** A provider that explains, in one event, which key is missing. */
@@ -284,6 +287,7 @@ function makePrimaryProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
             credential: resolved.credential,
             oauth: resolved.oauth,
             home,
+            kernel: opts.kernel,
             messageFormatter: formatter,
             headers: resolved.headers,
             ...(resolved.toolIdMaxLength !== undefined

@@ -18,6 +18,7 @@ import { homedir } from "node:os";
 import type { Credential, Provider, ProviderEvent, ProviderRequest } from "../../contracts";
 import { refreshOAuthAccessToken } from "../auth/refresh";
 import { OAuthCredentialHandle } from "../auth/store";
+import type { KernelClient } from "../kernel-client";
 import type { ProviderOAuthEndpoints } from "../config";
 import type { MessageFormatter } from "./message-formatter";
 import { streamOpenAiCompatible } from "./openai";
@@ -33,6 +34,8 @@ export interface OpenAiCompatibleOptions {
   maxTokens?: number;
   oauth?: ProviderOAuthEndpoints;
   home?: string;
+  /** Kernel client for OwnerLog-routed OAuth refresh commits (ruling **1305**). */
+  kernel?: KernelClient;
   /** H-4: optional config-selected formatter; absent → native converter. */
   messageFormatter?: MessageFormatter;
   /** Optional extra request headers (from catalog/provider metadata). */
@@ -77,7 +80,7 @@ export function createOpenAiCompatibleProvider(opts: OpenAiCompatibleOptions): P
     onUnauthorized:
       opts.oauth && credential.kind === "oauth"
         ? async () => {
-            const next = await refreshOAuthAccessToken(opts.name, opts.oauth!, home);
+            const next = await refreshOAuthAccessToken(opts.name, opts.oauth!, home, fetch, opts.kernel);
             if (!next || next.kind !== "oauth") return false;
             credential = next;
             oauthHandle?.bindCredential(next);
