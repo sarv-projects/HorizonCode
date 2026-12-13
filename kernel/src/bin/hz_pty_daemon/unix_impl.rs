@@ -108,6 +108,39 @@ struct DaemonState {
     sessions_dir: PathBuf,
     sessions: Mutex<HashMap<String, Session>>,
     boot_id: String,
+    last_activity_ms: std::sync::atomic::AtomicI64,
+}
+
+impl DaemonState {
+    fn touch(&self) {
+        self.last_activity_ms
+            .store(now_millis(), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn live_count(&self) -> usize {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut live = 0;
+        for session in map.values_mut() {
+            if matches!(session.child.try_wait(), Ok(None)) {
+                live += 1;
+            }
+        }
+        live
+    }
+}
+
+/// Grace-window exit predicate (ruling **1321**): exit when no live
+/// session holds the daemon and it has been idle past the grace window.
+/// `grace_secs == 0` disables exit (daemon lives until killed).
+fn idle_should_exit(last_activity_ms: i64, live: usize, grace_secs: u64, now_ms: i64) -> bool {
+    grace_secs > 0 && live == 0 && now_ms - last_activity_ms > (grace_secs as i64) * 1000
+}
+
+fn grace_secs_from_env() -> u64 {
+    std::env::var("HZ_PTY_DAEMON_GRACE_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(60)
 }
 
 impl DaemonState {
@@ -346,7 +379,7 @@ fn spawn_session_child(
                     });
                 }
                 match cmd.spawn() {
-                    Ok(mut child) => {
+                    Ok(child) => {
                         drop(slave);
                         let master_fd = master.into_raw_fd();
                         let _ = apply_winsize(master_fd, cols, rows);
@@ -601,6 +634,7 @@ fn handle_list(state: &DaemonState) -> Result<Value, String> {
 }
 
 fn dispatch(state: &DaemonState, method: &str, params: &Value) -> Result<Value, String> {
+    state.touch();
     match method {
         "ping" => {
             let n = state.sessions.lock().unwrap_or_else(|e| e.into_inner()).len();
@@ -751,15 +785,31 @@ pub fn main() {
         sessions_dir,
         sessions: Mutex::new(HashMap::new()),
         boot_id,
+        last_activity_ms: std::sync::atomic::AtomicI64::new(now_millis()),
     });
-    for stream in listener.incoming() {
-        match stream {
-            Ok(s) => {
+    let grace_secs = grace_secs_from_env();
+    let _ = listener.set_nonblocking(true);
+    loop {
+        match listener.accept() {
+            Ok((s, _)) => {
+                state.touch();
                 let st = Arc::clone(&state);
                 let sec = secret.clone();
                 thread::spawn(move || handle_connection(s, st, sec));
             }
-            Err(_) => thread::sleep(Duration::from_millis(10)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if idle_should_exit(
+                    state.last_activity_ms.load(std::sync::atomic::Ordering::SeqCst),
+                    state.live_count(),
+                    grace_secs,
+                    now_millis(),
+                ) {
+                    let _ = std::fs::remove_file(&socket_path);
+                    return;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(50)),
         }
     }
 }
@@ -784,6 +834,7 @@ mod tests {
                 sessions_dir,
                 sessions: Mutex::new(HashMap::new()),
                 boot_id: "test-boot".to_string(),
+                last_activity_ms: std::sync::atomic::AtomicI64::new(now_millis()),
             }),
             dir,
         )
@@ -995,6 +1046,18 @@ mod tests {
         }
         assert!(found, "socket read never returned child output");
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn idle_exit_predicate() {
+        // grace 60s, idle 61s, no live sessions -> exit
+        assert!(idle_should_exit(0, 0, 60, 61_000));
+        // still within grace -> stay
+        assert!(!idle_should_exit(0, 0, 60, 59_000));
+        // live session holds the daemon regardless of idle time
+        assert!(!idle_should_exit(0, 1, 60, 3_600_000));
+        // grace 0 disables exit entirely
+        assert!(!idle_should_exit(0, 0, 0, 3_600_000));
     }
 
     #[test]
