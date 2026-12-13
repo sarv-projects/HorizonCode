@@ -2365,6 +2365,9 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
       case "skill":
         await runSkillSlashCommand(arg, runtime, renderer, workspace);
         break;
+      case "commit":
+        await runCommitSlashCommand(arg, runtime, renderer, workspace);
+        break;
       case "focus":
         focusModeOn = !focusModeOn;
         renderer.notice(
@@ -3160,6 +3163,50 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
   }
 
   return await done;
+}
+
+/**
+ * `/commit [message]` — selective-commit surface (ruling **1310**). Bare
+ * `/commit` shows the read-only would-commit preview; `/commit <message>`
+ * commits agent-only files through the kernel `git.commit` OwnerLog route
+ * (rulings 1304/1308/1309). Without a runtime kernel client it previews
+ * only and says so.
+ */
+export async function runCommitSlashCommand(
+  arg: string,
+  runtime: Runtime,
+  renderer: Renderer,
+  workspace: string,
+): Promise<void> {
+  const message = arg.trim();
+  const previewMod = await import("../core/selective-commit-preview");
+  const preview = previewMod.previewSelectiveCommitForWorkspace(workspace);
+  const formatted = previewMod.formatSelectiveCommitPreview(preview);
+  if (message === "") {
+    renderer.notice(formatted);
+    return;
+  }
+  const kernelClient = (runtime as { kernelClient?: unknown }).kernelClient;
+  if (kernelClient === undefined) {
+    renderer.notice(
+      `/commit: kernel client unavailable in this runtime — preview only (commit needs the kernel git.commit route):\n${formatted}`,
+    );
+    return;
+  }
+  const routeMod = await import("../core/selective-commit-route");
+  const outcome = await routeMod.tryKernelSelectiveCommitRoute(
+    kernelClient as never,
+    workspace,
+    runtime.sessionId,
+    `tui-commit-${Date.now()}`,
+    preview,
+    message,
+  );
+  renderer.notice(
+    outcome.ok
+      ? `committed ${outcome.commitSha?.slice(0, 12) ?? "?"} (${outcome.committedFiles?.join(", ") ?? ""})`
+      : `/commit refused: ${outcome.error ?? "unknown"}`,
+  );
 }
 
 const SAFE_SKILL_NAME = /^[A-Za-z0-9._-]+$/;

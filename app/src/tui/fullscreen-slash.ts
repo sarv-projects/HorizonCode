@@ -13,6 +13,7 @@ import {
   runConvoCommand,
   runMemoryCommand,
   runModeCommand,
+  runCommitSlashCommand,
   runPlanCommand,
   runSkillSlashCommand,
   runThemeCommand,
@@ -167,6 +168,9 @@ export async function tryRunFullscreenLocalSlash(
         return true;
       case "skill":
         await runSkillSlashCommand(arg, runtime, renderer, workspace);
+        return true;
+      case "commit":
+        await runCommitSlashCommand(arg, runtime, renderer, workspace);
         return true;
       case "focus": {
         const on = ctx.toggleFocusMode ? ctx.toggleFocusMode() : false;

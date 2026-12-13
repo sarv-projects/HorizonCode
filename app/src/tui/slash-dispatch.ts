@@ -38,6 +38,7 @@ export const FULLSCREEN_LOCAL_SLASH_NAMES = [
   "snapshot",
   "tasks",
   "skill",
+  "commit",
   "focus",
   "btw",
   "image",

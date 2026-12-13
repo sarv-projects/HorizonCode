@@ -5,7 +5,7 @@
  * journaled change to the agent or to foreign edits, and show exactly what a
  * selective commit WOULD include. This module writes nothing and runs no
  * git subprocess — the commit write is the kernel `git.commit` OwnerLog
- * route dispatched by `./selective-commit-route` (rulings **1304**/**1309**).
+ * route dispatched by `./selective-commit-route` (rulings 1304 and 1309).
  *
  * Attribution rule (per file, entries collapsed earliest-baseline ->
  * last-entry): the file is `agent-only` iff the current on-disk sha256

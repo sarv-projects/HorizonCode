@@ -98,6 +98,7 @@ export const BUILTIN_SLASH_REGISTRY: readonly SlashCommandRow[] = [
   { name: "focus", usage: "/focus", description: "toggle quiet focus mode (hide verbose tool output)" },
   { name: "btw", usage: "/btw <question>", description: "ask a side question without derailing the main thread" },
   { name: "skill", usage: "/skill [list|save <name> [description]]", description: "list or save reusable workspace skills" },
+  { name: "commit", usage: "/commit [message]", description: "preview, or selectively commit, agent-only changes (kernel git.commit)" },
   { name: "status", usage: "/status", description: "show session, kernel, model, and reconcile status" },
   { name: "notify", usage: "/notify [bell|desktop|status|off]", description: "configure turn-completion notifications" },
   { name: "reconcile", usage: "/reconcile [--probe]", description: "inspect and reconcile UNKNOWN effects (observe-only)" },
