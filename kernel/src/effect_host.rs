@@ -3183,6 +3183,28 @@ fn execute_fs_rename(
     )
 }
 
+/// User config dir resolution mirroring TS `userConfigDir()` (ruling **1293**):
+/// `HZ_HOME_CONFIG_DIR` override (tests/embedders), else legacy `~/.hzcode`
+/// when it exists, else `~/.config/horizon`.
+pub(crate) fn home_config_dir() -> PathBuf {
+    if let Ok(override_dir) = std::env::var("HZ_HOME_CONFIG_DIR") {
+        let trimmed = override_dir.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let legacy = home.join(".hzcode");
+    if legacy.exists() {
+        legacy
+    } else {
+        home.join(".config").join("horizon")
+    }
+}
+
 fn execute_fs_write(
     params: &Value,
     ledger: &mut HermeticEffectLedger,

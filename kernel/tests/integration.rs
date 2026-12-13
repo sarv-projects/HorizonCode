@@ -102,6 +102,75 @@ fn start_multi_owner(state_dir: &Path) -> Kernel {
 }
 
 #[test]
+fn home_write_settles_under_bound_kernel_and_stays_in_home_config() {
+    // Ruling 1293: home.write carries NO sandboxRoot; the kernel resolves the
+    // user config dir itself and normalizes to an fs.write under it. A direct
+    // fs.write at that root is still bound-refused, and traversal is refused.
+    let state = TempDir::new("home-write-state");
+    let ws = TempDir::new("home-write-ws");
+    let home_cfg = TempDir::new("home-write-config");
+    fs::write(
+        state.path().join("policy.json"),
+        r#"[{"kind":"fs.write","scope":"*","decision":"allow"}]"#,
+    )
+    .unwrap();
+    let mut kernel = Kernel::start_with_env(
+        state.path(),
+        &[
+            ("HZ_SUPERVISOR_LEASE", "0"),
+            ("HZ_KERNEL_WORKSPACE_ROOT", ws.path().to_str().unwrap()),
+            ("HZ_HOME_CONFIG_DIR", home_cfg.path().to_str().unwrap()),
+        ],
+    );
+
+    let settled = kernel.ok(
+        "effect.execute",
+        json!({
+            "effectId": "home-one",
+            "dispatch": { "kind": "home.write", "spec": { "path": "skills/demo/SKILL.md", "text": "# demo\n" } }
+        }),
+    );
+    assert_eq!(settled["verdict"], "settled", "{settled}");
+    assert!(settled["ownerReceiptId"].as_str().is_some(), "{settled}");
+    assert_eq!(
+        fs::read_to_string(home_cfg.path().join("skills/demo/SKILL.md")).unwrap(),
+        "# demo\n"
+    );
+
+    // A caller-supplied sandboxRoot on home.write is refused (kernel resolves).
+    let with_root = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "home-two", "sandboxRoot": home_cfg.path(),
+            "dispatch": { "kind": "home.write", "spec": { "path": "x.txt", "text": "NO" } }
+        }),
+    );
+    assert!(with_root.contains("HZ_PRECONDITION_FAILED"), "{with_root}");
+
+    // Direct fs.write at the home root stays bound-refused.
+    let direct = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "home-three", "sandboxRoot": home_cfg.path(),
+            "dispatch": { "kind": "fs.write", "spec": { "path": "direct.txt", "text": "NO" } }
+        }),
+    );
+    assert!(direct.contains("sandboxRoot does not equal"), "{direct}");
+    assert!(!home_cfg.path().join("direct.txt").exists());
+
+    // Traversal out of the home config root is refused.
+    let traversal = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "home-four",
+            "dispatch": { "kind": "home.write", "spec": { "path": "../escape.txt", "text": "NO" } }
+        }),
+    );
+    assert!(traversal.contains("HZ_PRECONDITION_FAILED"), "{traversal}");
+    assert!(!home_cfg.path().parent().unwrap().join("escape.txt").exists());
+}
+
+#[test]
 fn owner_effects_serialise_and_block_unknown_across_processes() {
     let state = TempDir::new("owner-fence");
     let sandbox = TempDir::new("owner-workspace");

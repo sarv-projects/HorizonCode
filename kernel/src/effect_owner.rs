@@ -1478,6 +1478,7 @@ pub fn is_mutating(params: &Value) -> bool {
             | "shell.exec"
             | "hook.exec"
             | "mcp.invoke"
+            | "home.write"
     )
 }
 

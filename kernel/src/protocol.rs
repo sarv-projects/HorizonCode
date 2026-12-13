@@ -780,11 +780,53 @@ impl Kernel {
             // Kernel-owned, cross-process five-phase effect execution.
             // The OS owner lock covers prepare, execute, postimage and settle.
             "effect.execute" => {
+                // Home-config write route (ruling **1293**): `home.write` carries
+                // NO sandboxRoot — the kernel resolves the user config dir and
+                // normalizes to an fs.write under it BEFORE the bound-root check
+                // (which stays in force for caller-supplied sandboxRoots).
+                let dispatch_kind = params
+                    .get("dispatch")
+                    .and_then(|d| d.get("kind"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let is_home_write = dispatch_kind == "home.write";
+                let normalized_home: Option<Value> = if is_home_write {
+                    if params
+                        .get("sandboxRoot")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    {
+                        return Err(
+                            "HZ_PRECONDITION_FAILED: home.write must not supply sandboxRoot; the kernel resolves the user config dir"
+                                .to_string(),
+                        );
+                    }
+                    let mut cloned = params.clone();
+                    if let Some(obj) = cloned.as_object_mut() {
+                        obj.insert(
+                            "sandboxRoot".to_string(),
+                            Value::String(
+                                effect_host::home_config_dir().to_string_lossy().into_owned(),
+                            ),
+                        );
+                        if let Some(dispatch) = obj.get_mut("dispatch").and_then(Value::as_object_mut) {
+                            dispatch.insert("kind".to_string(), Value::String("fs.write".to_string()));
+                        }
+                    }
+                    Some(cloned)
+                } else {
+                    None
+                };
+                let params = normalized_home.as_ref().unwrap_or(params);
                 if effect_owner::is_mutating(params) {
                     if let Err(err) = &self.workspace_binding {
                         return Err(err.clone());
                     }
-                    if let Ok(Some(binding)) = &self.workspace_binding {
+                    if is_home_write {
+                        // Bound-workspace equality does not apply: the root was
+                        // kernel-resolved above, never caller-supplied.
+                    } else if let Ok(Some(binding)) = &self.workspace_binding {
                         let supplied = params
                             .get("sandboxRoot")
                             .and_then(Value::as_str)
