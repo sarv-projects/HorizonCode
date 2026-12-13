@@ -45,7 +45,7 @@ import {
   symbolGraphEnabled,
 } from "./symbol-graph";
 import { buildRepoMapWithLadder, effectiveRepoMapBudget } from "./repo-map-ladder";
-import { sessionHasFilesInContext } from "./repo-map-context";
+import { conversationIdentsForSession, sessionHasFilesInContext } from "./repo-map-context";
 import {
   cochangeCachePath,
   cochangesEnabled,
@@ -67,6 +67,22 @@ const DAMPING = 0.85;
 const ITERATIONS = 30;
 const FOCUS_EDGE_MULTIPLIER = 10;
 const FOCUS_IDENT_MULTIPLIER = 50;
+/** Aider steals (ruling **1271**): prompt-mentioned idents boost their definers. */
+const MENTIONED_IDENT_MULTIPLIER = 10;
+/** Idents defined in more files than this are discounted (aider >5 definers). */
+const MANY_DEFINERS_THRESHOLD = 5;
+const MANY_DEFINERS_MULTIPLIER = 0.1;
+
+/**
+ * Aider ident-shape weight (`repomap.py` ranking): long snake_case/camelCase
+ * identifiers are distinctive references (x10); leading-underscore idents
+ * are likely private/noise (x0.1); everything else neutral.
+ */
+export function identShapeMultiplier(ident: string): number {
+  if (ident.startsWith("_")) return 0.1;
+  if (ident.length >= 8 && (ident.includes("_") || /[a-z][A-Z]/.test(ident))) return 10;
+  return 1;
+}
 
 /** Directory names never walked. `.hz` (canonical) and `.hzcode` (legacy) hold runtime state, not source. */
 const SKIP_DIRS = new Set([
@@ -508,6 +524,11 @@ export interface RepoMapOptions {
    * synchronously; absent or flag off => the lexical map is byte-identical.
    */
   cochangeBonuses?: ReadonlyMap<string, number>;
+  /**
+   * Identifiers named in the conversation (aider `get_ident_mentions` reduced,
+   * ruling **1271**): edges to their definers carry MENTIONED_IDENT_MULTIPLIER.
+   */
+  mentionedIdents?: readonly string[];
 }
 
 export interface RepoMapResult {
@@ -633,12 +654,20 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult | { empty: tru
 
   if (infos.length === 0) return { empty: true };
 
-  // Def file per ident (first definer wins; deterministic by walk order).
-  const defFile = new Map<string, string>();
-  for (const info of infos) for (const def of info.defs) if (!defFile.has(def)) defFile.set(def, info.rel);
+  // Def files per ident (ruling **1271**: edges feed EVERY definer, aider
+  // MultiDiGraph-style, instead of first-definer-wins only).
+  const defFiles = new Map<string, string[]>();
+  for (const info of infos) {
+    for (const def of info.defs) {
+      const list = defFiles.get(def) ?? [];
+      list.push(info.rel);
+      defFiles.set(def, list);
+    }
+  }
 
   const focusIdents = new Set<string>();
   for (const info of infos) if (focusSet.has(info.rel)) for (const def of info.defs) focusIdents.add(def);
+  const mentionedIdents = new Set(opts.mentionedIdents ?? []);
 
   const allFiles = infos.map((i) => i.rel);
   const edges = new Map<string, Map<string, number>>();
@@ -650,10 +679,17 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult | { empty: tru
   for (const from of infos) {
     const fromMultiplier = focusSet.has(from.rel) ? FOCUS_EDGE_MULTIPLIER : 1;
     for (const [ident, count] of from.tokenCounts) {
-      const to = defFile.get(ident);
-      if (to === undefined || to === from.rel) continue;
-      const weight = Math.sqrt(count) * (1 + (focusIdents.has(ident) ? FOCUS_IDENT_MULTIPLIER : 0)) * fromMultiplier;
-      addEdge(from.rel, to, weight);
+      const definers = defFiles.get(ident);
+      if (definers === undefined) continue;
+      const shape =
+        identShapeMultiplier(ident) *
+        (definers.length > MANY_DEFINERS_THRESHOLD ? MANY_DEFINERS_MULTIPLIER : 1) *
+        (mentionedIdents.has(ident) ? MENTIONED_IDENT_MULTIPLIER : 1);
+      const base = Math.sqrt(count) * (1 + (focusIdents.has(ident) ? FOCUS_IDENT_MULTIPLIER : 0)) * fromMultiplier * shape;
+      for (const to of definers) {
+        if (to === from.rel) continue;
+        addEdge(from.rel, to, base);
+      }
     }
   }
 
@@ -833,6 +869,7 @@ export const repoMapTool: Tool = {
         indexFile,
         hasFilesInContext,
         contextWindowTokens: ctx.contextWindowTokens,
+        mentionedIdents: conversationIdentsForSession(ctx.sessionId),
       };
       // EXPERIMENTAL (HZ_REPO_COCHANGE=1): compute the bounded git co-change
       // bonuses before the synchronous build. Fail-closed inside the helper

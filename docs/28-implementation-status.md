@@ -2364,6 +2364,8 @@ Evidence: `cargo test --bin hz-kernel test_in_kernel_ln` / `observe_intended_fs_
 
 1270. **Provider failure taxonomy — 402/insufficient-credits is QUOTA, never retried (2026-12-13; TESTED).** Steal from aider `ExInfo` instance override (`repo_take/aider/aider/exceptions.py:102`): `insufficient.?credits?` joins the QUOTA regex and bare HTTP 402 maps to QUOTA in `classifyProviderFailure` (`app/src/core/providers/failure-codes.ts`), so billing exhaustion stops at 1 attempt instead of falling through UNKNOWN to the full retry budget. Evidence: `bun test tests/core/failure-codes-retry.test.ts tests/core/provider-failure-codes.test.ts` (11 pass). Goal **NOT COMPLETE**.
 
+1271. **RepoMap ranking — aider mentioned-ident/shape weights + multi-definer edges (2026-12-13; TESTED).** Steals from aider `repomap.py` ranking: conversation-mentioned idents (tracked session-scoped in `repo-map-context.ts`, fed by the loop's existing `noteConversationMessage`) boost their definers ×10 via `RepoMapOptions.mentionedIdents`; long snake/camel idents ×10 and leading-underscore ×0.1 via exported `identShapeMultiplier`; idents with >5 definers ×0.1; edges now feed **every** defining file instead of first-definer-wins. Evidence: `bun test tests/tools/repo-map.test.ts -t "aider weight steals"` (3 pass) + context/ladder suites (12 pass). Note: 8 pre-existing win32 failures in repo-map.test.ts (forward-slash path assertions vs `src\a.ts` rendering) verified present at HEAD without this slice. Goal **NOT COMPLETE**.
+
 
 
 

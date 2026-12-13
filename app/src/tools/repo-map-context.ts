@@ -140,6 +140,53 @@ export function noteFileInSession(sessionId: string, ...paths: unknown[]): void 
 export function noteConversationMessage(sessionId: string, text: string): void {
   if (typeof sessionId !== "string" || sessionId === "") return;
   noteFileInSession(sessionId, ...filePathMentions(text));
+  noteIdentsInSession(sessionId, ...identMentions(text));
+}
+
+/** Split free-form conversation text into candidate identifier mentions (aider `get_ident_mentions` reduced). */
+export function identMentions(text: string): string[] {
+  if (typeof text !== "string" || text === "") return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+    const ident = m[0];
+    if (ident.length < 3 || seen.has(ident)) continue;
+    seen.add(ident);
+    out.push(ident);
+    if (out.length >= 256) break;
+  }
+  return out;
+}
+
+const MAX_IDENTS_PER_SESSION = 512;
+const sessionIdents = new Map<string, Set<string>>();
+
+/** Record identifier mentions a tool touched / conversation named (bounded). */
+export function noteIdentsInSession(sessionId: string, ...idents: unknown[]): void {
+  if (typeof sessionId !== "string" || sessionId === "") return;
+  let set = sessionIdents.get(sessionId);
+  if (set === undefined) {
+    if (sessionIdents.size >= MAX_SESSIONS) {
+      const oldest = sessionIdents.keys().next().value;
+      if (oldest !== undefined) sessionIdents.delete(oldest);
+    }
+    set = new Set<string>();
+    sessionIdents.set(sessionId, set);
+  }
+  for (const value of idents) {
+    if (typeof value !== "string" || value.length < 3) continue;
+    set.add(value);
+    if (set.size > MAX_IDENTS_PER_SESSION) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+  }
+}
+
+/** The deduped identifiers currently in this session's conversation context. */
+export function conversationIdentsForSession(sessionId: string): readonly string[] {
+  const set = sessionIdents.get(sessionId);
+  return set === undefined ? [] : [...set];
 }
 
 /** The deduped files currently in this session's conversation context. */
@@ -168,7 +215,9 @@ export function sessionHasFilesInContext(sessionId: string): boolean {
 /** Test/diagnostic helpers. */
 export function resetFileContextSession(sessionId: string): void {
   sessionFiles.delete(sessionId);
+  sessionIdents.delete(sessionId);
 }
 export function resetAllFileContext(): void {
   sessionFiles.clear();
+  sessionIdents.clear();
 }

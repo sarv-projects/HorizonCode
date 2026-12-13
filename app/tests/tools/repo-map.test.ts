@@ -16,6 +16,7 @@ import {
   buildRepoMap,
   countIdents,
   extractDefs,
+  identShapeMultiplier,
   isTestPath,
   pickByBudget,
   rankFiles,
@@ -515,5 +516,62 @@ describe.skipIf(!onUnix)("the persistent index permissions", () => {
     if ("empty" in second) throw new Error("unexpected empty");
     expect(modeOf(indexFile)).toBe(0o600);
     expect(modeOf(repoMapCacheDir(ws))).toBe(0o700);
+  });
+});
+
+describe("aider weight steals (1271)", () => {
+  test("identShapeMultiplier: snake/camel long idents boost, leading underscore penalised", () => {
+    expect(identShapeMultiplier("snake_long_name")).toBe(10);
+    expect(identShapeMultiplier("camelLongName")).toBe(10);
+    expect(identShapeMultiplier("_hidden_long")).toBe(0.1);
+    expect(identShapeMultiplier("plain")).toBe(1);
+    expect(identShapeMultiplier("a_b")).toBe(1);
+  });
+
+  test("mentionedIdents boost the defining file above an equal-weight peer", () => {
+    const ws = makeWorkspace({
+      "src/entry.ts": "export function entryFn() {\n  return alphaThing() + omegaThing();\n}\n",
+      "src/aaa.ts": "export function alphaThing() { return 1; }\n",
+      "src/zzz.ts": "export function omegaThing() { return 2; }\n",
+    });
+    try {
+      resetRepoMapCache();
+      const plain = buildRepoMap({ root: ws, cwd: ws });
+      if ("empty" in plain) throw new Error("unexpected empty");
+      const plainBody = bodyOf(plain.map);
+      expect(plainBody.indexOf("alphaThing")).toBeLessThan(plainBody.indexOf("omegaThing"));
+
+      resetRepoMapCache();
+      const boosted = buildRepoMap({ root: ws, cwd: ws, mentionedIdents: ["omegaThing"] });
+      if ("empty" in boosted) throw new Error("unexpected empty");
+      const boostedBody = bodyOf(boosted.map);
+      expect(boostedBody.indexOf("omegaThing")).toBeLessThan(boostedBody.indexOf("alphaThing"));
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test("edges feed every defining file, not only the first definer", () => {
+    const ws = makeWorkspace({
+      "src/entry.ts": "export function entryFn() {\n  return sharedFn();\n}\n",
+      "src/aaa.ts": "export function unrelatedUnref() { return 0; }\n",
+      "src/mmm.ts": "export function sharedFn() { return 1; }\n",
+      "src/zzz.ts": "export function sharedFn() { return 2; }\n",
+    });
+    try {
+      resetRepoMapCache();
+      const res = buildRepoMap({ root: ws, cwd: ws });
+      if ("empty" in res) throw new Error("unexpected empty");
+      const body = bodyOf(res.map);
+      // zzz.ts (second definer) must outrank the unreferenced aaa.ts.
+      expect(body.indexOf("sharedFn")).toBeGreaterThan(-1);
+      const zzzAt = body.indexOf("zzz.ts");
+      const aaaAt = body.indexOf("aaa.ts");
+      expect(zzzAt).toBeGreaterThan(-1);
+      expect(aaaAt).toBeGreaterThan(-1);
+      expect(zzzAt).toBeLessThan(aaaAt);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
   });
 });
