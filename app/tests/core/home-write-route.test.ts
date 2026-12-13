@@ -5,7 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { GuardDecision } from "../../src/contracts";
-import { tryKernelHomeWriteRoute } from "../../src/core/home-write-route";
+import { tryKernelHomeWriteRoute, tryKernelHomeWriteRouteBytes } from "../../src/core/home-write-route";
 import type { KernelClient } from "../../src/core/kernel-client";
 
 interface FakeKernel {
@@ -105,6 +105,22 @@ describe("tryKernelHomeWriteRoute (1293)", () => {
       expect(out?.error).toContain("home.write");
     }
     expect(calls.effects).toEqual([]);
+  });
+
+  test("bytes variant dispatches spec.bytes with caller preimage digest (1300)", async () => {
+    const { kernel, calls } = fakeKernel({ decision: "allow" });
+    const bytes = new Uint8Array([0x00, 0xff, 0x10, 0x41]);
+    const out = await tryKernelHomeWriteRouteBytes(
+      kernel,
+      { relPath: "credentials.db", bytes, effectId: "home-bytes-1", expectedPreimageDigest: "cd".repeat(32) },
+      {},
+    );
+    expect(out?.ok).toBe(true);
+    const spec = (calls.effects[0]?.dispatch as { spec: Record<string, unknown> }).spec;
+    expect(spec.path).toBe("credentials.db");
+    expect(spec.bytes).toEqual([0, 255, 16, 65]);
+    expect(spec.expectedPreimageDigest).toBe("cd".repeat(32));
+    expect(spec.text).toBeUndefined();
   });
 
   test("unknown verdict surfaces as failure", async () => {

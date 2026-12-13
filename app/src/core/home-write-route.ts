@@ -14,6 +14,7 @@
  * not by itself change any existing call site.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import type { ApprovalRequest, GuardAction } from "../contracts";
@@ -68,12 +69,7 @@ export async function tryKernelHomeWriteRoute(
   args: HomeWriteRouteArgs,
   opts: HomeWriteRouteOpts = {},
 ): Promise<HomeWriteRouteOutcome> {
-  const invalid = validateRelPath(args.relPath);
-  if (invalid !== undefined) return { ok: false, error: invalid };
-
   const absTarget = path.join(userConfigDir(), args.relPath);
-  const action: GuardAction = { kind: "fs.write", target: absTarget };
-
   let before: string | null = null;
   let exists = false;
   try {
@@ -82,6 +78,68 @@ export async function tryKernelHomeWriteRoute(
   } catch {
     before = null;
   }
+  return dispatchHomeWrite(
+    kernel,
+    args.relPath,
+    args.effectId,
+    { text: args.text },
+    before !== null ? sha256Hex(before) : exists ? undefined : null,
+    opts,
+  );
+}
+
+export interface HomeWriteRouteBytesArgs {
+  relPath: string;
+  bytes: Uint8Array;
+  effectId: string;
+  /** Pin the preimage by sha256 hex; null asserts missing; absent computes from disk. */
+  expectedPreimageDigest?: string | null;
+}
+
+/**
+ * Write raw `bytes` through the home route (ruling **1300**; kernel spec
+ * `bytes` array form). Used by whole-file binary stores (credential db)
+ * whose writers mutate a temp copy and land it atomically here.
+ */
+export async function tryKernelHomeWriteRouteBytes(
+  kernel: KernelClient,
+  args: HomeWriteRouteBytesArgs,
+  opts: HomeWriteRouteOpts = {},
+): Promise<HomeWriteRouteOutcome> {
+  let digest = args.expectedPreimageDigest;
+  if (digest === undefined) {
+    const absTarget = path.join(userConfigDir(), args.relPath);
+    try {
+      digest = existsSync(absTarget)
+        ? createHash("sha256").update(readFileSync(absTarget)).digest("hex")
+        : null;
+    } catch {
+      digest = undefined;
+    }
+  }
+  return dispatchHomeWrite(
+    kernel,
+    args.relPath,
+    args.effectId,
+    { bytes: [...args.bytes] },
+    digest,
+    opts,
+  );
+}
+
+async function dispatchHomeWrite(
+  kernel: KernelClient,
+  relPath: string,
+  effectId: string,
+  payload: { text: string } | { bytes: number[] },
+  expectedPreimageDigest: string | null | undefined,
+  opts: HomeWriteRouteOpts,
+): Promise<HomeWriteRouteOutcome> {
+  const invalid = validateRelPath(relPath);
+  if (invalid !== undefined) return { ok: false, error: invalid };
+
+  const absTarget = path.join(userConfigDir(), relPath);
+  const action: GuardAction = { kind: "fs.write", target: absTarget };
 
   const decision = await kernel.checkGuard(action, undefined, undefined, opts.sessionId);
   if (decision.decision === "deny") {
@@ -93,7 +151,7 @@ export async function tryKernelHomeWriteRoute(
       opts.approve !== undefined
         ? await opts.approve(
             {
-              title: `Write ${args.relPath}`,
+              title: `Write ${relPath}`,
               detail: `home config write (${absTarget})`,
               kind: "fs.write",
             },
@@ -111,17 +169,13 @@ export async function tryKernelHomeWriteRoute(
   }
 
   const result = await kernel.executeEffect({
-    effectId: args.effectId,
+    effectId,
     dispatch: {
       kind: "home.write",
       spec: {
-        path: args.relPath,
-        text: args.text,
-        ...(before !== null
-          ? { expectedPreimageDigest: sha256Hex(before) }
-          : !exists
-            ? { expectedPreimageDigest: null }
-            : {}),
+        path: relPath,
+        ...payload,
+        ...(expectedPreimageDigest !== undefined ? { expectedPreimageDigest } : {}),
       },
     },
     ...(leaseId !== undefined ? { leaseId } : {}),
@@ -134,7 +188,7 @@ export async function tryKernelHomeWriteRoute(
       verdict: "settled",
       contentDigest: result.contentDigest,
       ownerReceiptId: result.ownerReceiptId,
-      output: `home.write settled ${args.relPath}${result.ownerReceiptId ? ` (receipt ${result.ownerReceiptId})` : ""}`,
+      output: `home.write settled ${relPath}${result.ownerReceiptId ? ` (receipt ${result.ownerReceiptId})` : ""}`,
     };
   }
   return {
