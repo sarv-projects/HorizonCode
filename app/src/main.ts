@@ -1343,11 +1343,12 @@ export async function runLoginCommand(args: string[]): Promise<number> {
   const { loadConfig } = await import("./core/config");
   const { providerHasOAuth, runOAuthLogout, runOAuthLogoutViaKernel, runPkceLogin } = await import("./core/auth/login");
   const { providerHasDeviceOAuth, runDeviceCodeLogin } = await import("./core/auth/device");
+  const { cliApproveFromStdin } = await import("./core/cli-approve");
   const config = loadConfig();
   const entry = config.providers?.providers.find((p) => p.id === provider.toLowerCase());
   // Ruling **1306**: under EffectHost-on the credential commits land through
-  // the OwnerLog home route (sync writers refuse there). No approval callback
-  // is wired in this CLI path — a guard `ask` fails closed with its reason.
+  // the OwnerLog home route (sync writers refuse there). Ruling **1313**:
+  // guard asks prompt on TTY stdin ([y/N], default deny); non-TTY declines.
   let authKernel: KernelClient | undefined;
   if (effectHostKernelMode(process.env) !== "off") {
     authKernel = new KernelClient({ workspace: process.cwd() });
@@ -1362,7 +1363,7 @@ export async function runLoginCommand(args: string[]): Promise<number> {
   if (verb === "logout") {
     try {
       if (authKernel !== undefined) {
-        await runOAuthLogoutViaKernel(authKernel, provider.toLowerCase());
+        await runOAuthLogoutViaKernel(authKernel, provider.toLowerCase(), undefined, { approve: cliApproveFromStdin });
       } else {
         runOAuthLogout(provider.toLowerCase());
       }
@@ -1391,7 +1392,7 @@ export async function runLoginCommand(args: string[]): Promise<number> {
       return 1;
     }
     try {
-      await runDeviceCodeLogin(entry, { kernel: authKernel });
+      await runDeviceCodeLogin(entry, { kernel: authKernel, approve: cliApproveFromStdin });
       await stopAuthKernel();
       return 0;
     } catch (e) {
@@ -1407,7 +1408,7 @@ export async function runLoginCommand(args: string[]): Promise<number> {
     return 1;
   }
   try {
-    await runPkceLogin(entry, undefined, { kernel: authKernel });
+    await runPkceLogin(entry, undefined, { kernel: authKernel, approve: cliApproveFromStdin });
     await stopAuthKernel();
     return 0;
   } catch (e) {
