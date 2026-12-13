@@ -110,6 +110,32 @@ describe("selective commit preview (1288)", () => {
     expect(text).toContain("would commit: 1");
   });
 
+  test("agent-deleted file (write-to-empty journal, missing on disk) is a deletion pin (1309)", () => {
+    const e = entry({ afterSha256: sha256Hex(""), tool: "write" });
+    const preview = previewSelectiveCommit([e], reader({}));
+    const f = preview.files[0]!;
+    expect(f.status).toBe("agent-only");
+    expect(f.deleted).toBe(true);
+    expect(f.wouldCommit).toBe(true);
+    const dels = f.hunks.flatMap((h) => h.lines).filter((l) => l.kind === "del").map((l) => l.text);
+    expect(dels).toContain("line two");
+  });
+
+  test("foreign-deleted file (last sha not empty) stays unattributable (1309)", () => {
+    const preview = previewSelectiveCommit([entry({})], reader({}));
+    expect(preview.files[0]?.status).toBe("unattributable");
+    expect(preview.files[0]?.deleted).toBeFalsy();
+  });
+
+  test("created-then-deleted file would-commit nothing (1309)", () => {
+    const e = entry({ before: null, afterSha256: sha256Hex(""), tool: "write" });
+    const preview = previewSelectiveCommit([e], reader({}));
+    const f = preview.files[0]!;
+    expect(f.status).toBe("agent-only");
+    expect(f.wouldCommit).toBe(false);
+    expect(f.deleted).toBeFalsy();
+  });
+
   test("empty journal previews empty", () => {
     const preview = previewSelectiveCommit([], reader({}));
     expect(preview.files).toEqual([]);

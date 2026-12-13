@@ -35,9 +35,14 @@ export async function tryKernelSelectiveCommitRoute(
   if (typeof message !== "string" || message.trim() === "") {
     return { ok: false, error: "git.commit requires a non-empty message" };
   }
-  const files: Array<{ path: string; sha256: string }> = [];
+  const files: Array<{ path: string; sha256: string } | { path: string; deleted: true }> = [];
   for (const file of preview.files) {
     if (!file.wouldCommit) continue;
+    // Deletion pin (ruling **1309**): kernel requires the file already absent.
+    if (file.deleted === true) {
+      files.push({ path: file.rel, deleted: true });
+      continue;
+    }
     let content: string;
     try {
       content = readFileSync(file.resolved, "utf8");

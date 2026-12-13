@@ -114,6 +114,31 @@ describe("tryKernelSelectiveCommitRoute (1304)", () => {
     expect(out.error).toContain("unknown");
   });
 
+  test("agent-deleted file dispatches a deleted pin without reading disk (1309)", async () => {
+    const { workspace, resolved } = workspaceWithAgentFile();
+    const preview = previewSelectiveCommit(
+      [
+        {
+          at: 1,
+          sessionId: "s1",
+          path: resolved,
+          rel: "src/a.ts",
+          before: "line one\nline two\n",
+          afterSha256: sha256Hex(""),
+          tool: "write",
+        },
+      ],
+      () => null,
+    );
+    const { kernel, effects } = fakeKernel();
+    const out = await tryKernelSelectiveCommitRoute(kernel, workspace, "s1", "sel-del", preview, "remove a");
+    expect(out.ok).toBe(true);
+    expect(effects[0]?.dispatch).toMatchObject({
+      kind: "git.commit",
+      spec: { files: [{ path: "src/a.ts", deleted: true }] },
+    });
+  });
+
   test("empty message refuses locally", async () => {
     const { workspace, resolved, content } = workspaceWithAgentFile();
     const preview = agentOnlyPreview(workspace, resolved, content);

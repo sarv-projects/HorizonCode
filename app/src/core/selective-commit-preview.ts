@@ -4,8 +4,8 @@
  * The first slice of selective commit (oh-my-pi steal): attribute every
  * journaled change to the agent or to foreign edits, and show exactly what a
  * selective commit WOULD include. This module writes nothing and runs no
- * git subprocess — the actual commit write remains a kernel OwnerLog route
- * (git is ArbitraryFs today, refuse-before-spawn).
+ * git subprocess — the commit write is the kernel `git.commit` OwnerLog
+ * route dispatched by `./selective-commit-route` (rulings **1304**/**1309**).
  *
  * Attribution rule (per file, entries collapsed earliest-baseline ->
  * last-entry): the file is `agent-only` iff the current on-disk sha256
@@ -20,6 +20,10 @@ import { sha256Hex } from "../contracts";
 import type { ChangeEntry } from "../tools/change-journal";
 import { reloadFromDisk } from "../tools/change-journal";
 import { diffLines } from "./vcs-line-diff";
+
+/** sha256 of the empty string — the journal's write-to-empty (delete) mark. */
+export const SELECTIVE_COMMIT_EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+const EMPTY_SHA256 = SELECTIVE_COMMIT_EMPTY_SHA256;
 
 export type SelectiveCommitFileStatus = "agent-only" | "mixed" | "unattributable";
 
@@ -42,6 +46,8 @@ export interface SelectiveCommitFile {
   status: SelectiveCommitFileStatus;
   /** True when the file's baseline is "did not exist" (agent created it). */
   created: boolean;
+  /** True when the agent deleted a baseline file (ruling **1309**). */
+  deleted?: boolean;
   /** Hunks from baseline to current content (empty when unattributable). */
   hunks: SelectiveCommitHunk[];
   /** True iff status is agent-only AND there is a net change. */
@@ -140,6 +146,37 @@ export function previewSelectiveCommit(
     }
     const current = readCurrent(acc.resolved);
     if (current === null) {
+      // Deletion attribution (ruling **1309**): apply_patch delete ops journal
+      // as write-to-empty (afterSha256 = sha256("")). Missing + empty-sha +
+      // real baseline ⇒ the agent deleted it; a created-then-deleted file
+      // nets to nothing committable.
+      if (acc.lastAfterSha256 === EMPTY_SHA256 && !acc.preimageLost) {
+        if (acc.created) {
+          files.push({
+            rel: acc.rel,
+            resolved: acc.resolved,
+            status: "agent-only",
+            created: true,
+            hunks: [],
+            wouldCommit: false,
+            reason: "created then deleted by the agent; nothing to commit",
+          });
+          continue;
+        }
+        if (acc.before !== null) {
+          files.push({
+            rel: acc.rel,
+            resolved: acc.resolved,
+            status: "agent-only",
+            created: false,
+            deleted: true,
+            hunks: hunksFromDiff(acc.before, ""),
+            wouldCommit: true,
+            reason: "deleted by the agent (journal write-to-empty); tracked removal commits",
+          });
+          continue;
+        }
+      }
       files.push({
         rel: acc.rel,
         resolved: acc.resolved,
@@ -185,7 +222,7 @@ export function formatSelectiveCommitPreview(preview: SelectiveCommitPreview): s
     const adds = f.hunks.reduce((n, h) => n + h.lines.filter((l) => l.kind === "add").length, 0);
     const dels = f.hunks.reduce((n, h) => n + h.lines.filter((l) => l.kind === "del").length, 0);
     lines.push(
-      `  ${f.rel} [${f.status}]${f.created ? " (created)" : ""} +${adds}/-${dels} — ${f.reason}`,
+      `  ${f.rel} [${f.status}]${f.created ? " (created)" : ""}${f.deleted === true ? " (deleted)" : ""} +${adds}/-${dels} — ${f.reason}`,
     );
   }
   lines.push(`would commit: ${preview.wouldCommitCount} file(s)`);
