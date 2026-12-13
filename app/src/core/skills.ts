@@ -27,7 +27,8 @@
 
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
-import { effectHostKernelMode } from "./effect-kernel-mutation-route";
+import { effectHostKernelMode, tryKernelWriteRoute } from "./effect-kernel-mutation-route";
+import type { KernelClient } from "./kernel-client";
 import * as os from "node:os";
 import * as path from "node:path";
 import { skillsDir as resolveWorkspaceSkillsDir, userSkillsDir } from "./paths";
@@ -346,16 +347,12 @@ export interface SaveVerifiedSkillResult {
  * `<workspace>/.hz/state/skills/<name>/scripts/run.ts` with `0600` permissions,
  * validating `name`, refusing symlinks, and stripping invisible Unicode.
  */
-export function saveVerifiedSkill(
-  workspace: string,
-  opts: SaveVerifiedSkillOptions,
-): SaveVerifiedSkillResult {
-  // Ruling 1185: under EffectHost-on refuse ambient Bun skill crystallize write (OwnerLog route OPEN).
-  if (effectHostKernelMode(process.env) !== "off") {
-    throw new Error(
-      "[effect-host-kernel] saveVerifiedSkill refused: ambient Bun write blocked under EffectHost",
-    );
-  }
+/** Shared validation + file rendering for both crystallize paths (ruling **1294**). */
+function buildVerifiedSkillFiles(opts: SaveVerifiedSkillOptions): {
+  name: string;
+  cleanScript: string;
+  skillMd: string;
+} {
   const name = typeof opts?.name === "string" ? opts.name.trim() : "";
   if (!VERIFIED_SKILL_NAME_RE.test(name)) {
     throw new Error(
@@ -369,24 +366,9 @@ export function saveVerifiedSkill(
   const cleanLang = stripSkillInvisibleUnicode(opts.language ?? "ts")
     .replace(/[^A-Za-z0-9_-]/g, "")
     .trim() || "ts";
-
-  const resolvedWorkspace = path.resolve(workspace);
-  const hzDir = path.join(resolvedWorkspace, ".hz");
-  const stateDir = path.join(hzDir, "state");
-  const skillsRoot = path.join(stateDir, "skills");
-  const skillDir = path.join(skillsRoot, name);
-  const scriptsDir = path.join(skillDir, "scripts");
-  const skillMdPath = path.join(skillDir, "SKILL.md");
-  const scriptPath = path.join(scriptsDir, "run.ts");
-
-  for (const p of [resolvedWorkspace, hzDir, stateDir, skillsRoot, skillDir, scriptsDir, skillMdPath, scriptPath]) {
-    assertNoSymlink(p);
-  }
-
   const backtickRuns = cleanScript.match(/`+/g);
   const maxBackticks = backtickRuns ? Math.max(...backtickRuns.map((run) => run.length)) : 0;
   const fence = "`".repeat(Math.max(4, maxBackticks + 1));
-
   const skillMd = [
     "---",
     `name: ${name}`,
@@ -404,6 +386,34 @@ export function saveVerifiedSkill(
     fence,
     "",
   ].join("\n");
+  return { name, cleanScript, skillMd };
+}
+
+export function saveVerifiedSkill(
+  workspace: string,
+  opts: SaveVerifiedSkillOptions,
+): SaveVerifiedSkillResult {
+  // Ruling 1185: under EffectHost-on refuse ambient Bun skill crystallize write.
+  // Ruling **1294**: `saveVerifiedSkillViaKernel` below is the OwnerLog route.
+  if (effectHostKernelMode(process.env) !== "off") {
+    throw new Error(
+      "[effect-host-kernel] saveVerifiedSkill refused: ambient Bun write blocked under EffectHost",
+    );
+  }
+  const { name, cleanScript, skillMd } = buildVerifiedSkillFiles(opts);
+
+  const resolvedWorkspace = path.resolve(workspace);
+  const hzDir = path.join(resolvedWorkspace, ".hz");
+  const stateDir = path.join(hzDir, "state");
+  const skillsRoot = path.join(stateDir, "skills");
+  const skillDir = path.join(skillsRoot, name);
+  const scriptsDir = path.join(skillDir, "scripts");
+  const skillMdPath = path.join(skillDir, "SKILL.md");
+  const scriptPath = path.join(scriptsDir, "run.ts");
+
+  for (const p of [resolvedWorkspace, hzDir, stateDir, skillsRoot, skillDir, scriptsDir, skillMdPath, scriptPath]) {
+    assertNoSymlink(p);
+  }
 
   // P0-3/1039: workspace Bun R170 fence around skill crystallization writes.
   withEffectR170BunMutationFenceSync(resolvedWorkspace, () => {
@@ -418,5 +428,65 @@ export function saveVerifiedSkill(
     }
   });
 
+  return { skillDir, skillMdPath, scriptPath };
+}
+
+/**
+ * Kernel-routed crystallize (ruling **1294**): the EffectHost-on successor to
+ * `saveVerifiedSkill`. Both files land through the OwnerLog fs.write route
+ * (`tryKernelWriteRoute`) — one settled effect per file, so the pair is not
+ * atomic across files (a failed second write leaves the SKILL.md in place,
+ * exactly like the sync path's two sequential writes under its fence).
+ * Validation, invisible-Unicode stripping, and symlink refusal mirror the
+ * sync path via the shared builder.
+ */
+export async function saveVerifiedSkillViaKernel(
+  kernel: KernelClient,
+  workspace: string,
+  sessionId: string,
+  opts: SaveVerifiedSkillOptions,
+): Promise<SaveVerifiedSkillResult> {
+  const { name, cleanScript, skillMd } = buildVerifiedSkillFiles(opts);
+  const resolvedWorkspace = path.resolve(workspace);
+  const skillDir = path.join(resolvedWorkspace, ".hz", "state", "skills", name);
+  const skillMdPath = path.join(skillDir, "SKILL.md");
+  const scriptPath = path.join(skillDir, "scripts", "run.ts");
+  for (const p of [
+    resolvedWorkspace,
+    path.join(resolvedWorkspace, ".hz"),
+    path.join(resolvedWorkspace, ".hz", "state"),
+    path.join(resolvedWorkspace, ".hz", "state", "skills"),
+    skillDir,
+    path.join(skillDir, "scripts"),
+    skillMdPath,
+    scriptPath,
+  ]) {
+    assertNoSymlink(p);
+  }
+
+  const mdRel = `.hz/state/skills/${name}/SKILL.md`;
+  const mdOutcome = await tryKernelWriteRoute(kernel, resolvedWorkspace, sessionId, `skill-${name}-md`, {
+    path: mdRel,
+    content: skillMd,
+  });
+  if (mdOutcome === undefined || !mdOutcome.result.ok) {
+    throw new Error(
+      `saveVerifiedSkillViaKernel: SKILL.md write failed (${
+        mdOutcome === undefined ? "kernel route unavailable" : (mdOutcome.result.error ?? mdOutcome.result.output ?? "unknown")
+      })`,
+    );
+  }
+  const runRel = `.hz/state/skills/${name}/scripts/run.ts`;
+  const runOutcome = await tryKernelWriteRoute(kernel, resolvedWorkspace, sessionId, `skill-${name}-run`, {
+    path: runRel,
+    content: cleanScript,
+  });
+  if (runOutcome === undefined || !runOutcome.result.ok) {
+    throw new Error(
+      `saveVerifiedSkillViaKernel: scripts/run.ts write failed (${
+        runOutcome === undefined ? "kernel route unavailable" : (runOutcome.result.error ?? runOutcome.result.output ?? "unknown")
+      })`,
+    );
+  }
   return { skillDir, skillMdPath, scriptPath };
 }

@@ -3236,6 +3236,14 @@ export async function runSkillSlashCommand(
         opts: { name: string; description: string; script: string; language?: string },
       ) => unknown | Promise<unknown>)
     | undefined;
+  let saveVerifiedSkillViaKernel:
+    | ((
+        kernel: unknown,
+        ws: string,
+        sessionId: string,
+        opts: { name: string; description: string; script: string; language?: string },
+      ) => unknown | Promise<unknown>)
+    | undefined;
   try {
     const skillsSpec = "../core/skills";
     const skillsMod = (await import(skillsSpec)) as Record<string, unknown>;
@@ -3245,11 +3253,19 @@ export async function runSkillSlashCommand(
         opts: { name: string; description: string; script: string; language?: string },
       ) => unknown | Promise<unknown>;
     }
+    if (typeof skillsMod.saveVerifiedSkillViaKernel === "function") {
+      saveVerifiedSkillViaKernel = skillsMod.saveVerifiedSkillViaKernel as (
+        kernel: unknown,
+        ws: string,
+        sessionId: string,
+        opts: { name: string; description: string; script: string; language?: string },
+      ) => unknown | Promise<unknown>;
+    }
   } catch {
     /* ignore */
   }
 
-  if (typeof saveVerifiedSkill !== "function") {
+  if (typeof saveVerifiedSkill !== "function" && typeof saveVerifiedSkillViaKernel !== "function") {
     renderer.notice("skill save unavailable: saveVerifiedSkill is not supported in this build");
     return;
   }
@@ -3272,11 +3288,24 @@ export async function runSkillSlashCommand(
       renderer.notice("no verified code_mode script body available to save");
       return;
     }
-    const saved = await saveVerifiedSkill(workspace, {
-      name,
-      description: description || `Verified code_mode skill ${name}`,
-      script: scriptBody,
-    });
+    // Ruling **1294**: under EffectHost-on the ambient sync save is refused;
+    // crystallize through the kernel OwnerLog route when the runtime owns a
+    // kernel client, else fall back to the sync host path (EffectHost-off).
+    const kernelClient = (runtime as { kernelClient?: unknown }).kernelClient;
+    const saved =
+      effectHostKernelMode(process.env) !== "off" &&
+      kernelClient !== undefined &&
+      typeof saveVerifiedSkillViaKernel === "function"
+        ? await saveVerifiedSkillViaKernel(kernelClient, workspace, runtime.sessionId, {
+            name,
+            description: description || `Verified code_mode skill ${name}`,
+            script: scriptBody,
+          })
+        : await saveVerifiedSkill!(workspace, {
+            name,
+            description: description || `Verified code_mode skill ${name}`,
+            script: scriptBody,
+          });
     const savedPath =
       saved && typeof saved === "object" && typeof (saved as { skillMdPath?: unknown }).skillMdPath === "string"
         ? ` (${(saved as { skillMdPath: string }).skillMdPath})`

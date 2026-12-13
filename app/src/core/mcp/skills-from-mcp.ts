@@ -58,7 +58,7 @@ export async function previewMcpSkillResource(
     bytes: new TextEncoder().encode(content.text).length,
     crystallize:
       mode !== "off"
-        ? "refused under EffectHost: saveVerifiedSkill ambient write blocked (OwnerLog route OPEN, ruling 1185)"
+        ? "ambient saveVerifiedSkill refused under EffectHost; use saveVerifiedSkillViaKernel (kernel OwnerLog route, ruling 1294)"
         : "available via saveVerifiedSkill (host command only; preview writes nothing)",
   };
 }

@@ -232,6 +232,8 @@ import {
 /** The runtime the TUI drives: the base contract plus the hooks it offers. */
 export interface HzRuntime extends Runtime {
   readonly workspace: string;
+  /** Live kernel client when this runtime owns one (ruling **1294**). */
+  readonly kernelClient?: KernelClient;
   config: HzConfig;
   /** Register (or clear, with a non-function) this instance's approval handler. */
   setApprovalHandler(fn: ApprovalHandler): void;
@@ -610,6 +612,11 @@ class HzRuntimeImpl implements HzRuntime {
   /** Live provider instance for the cache-keepalive ping (ruling **1274**). */
   get providerInstance(): Provider {
     return this.provider;
+  }
+
+  /** Live kernel client for kernel-routed host commands (ruling **1294**). */
+  get kernelClient(): KernelClient {
+    return this.kernel;
   }
 
   get kernelMode(): KernelMode {
