@@ -6,8 +6,11 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { Provider, ProviderEvent, ProviderRequest } from "../../src/contracts";
+import { loadConfig } from "../../src/core/config";
+import { makeProvider } from "../../src/core/providers/index";
 import {
   createModelFallbackProvider,
+  parseModelFallbackEntries,
   parseModelFallbacks,
 } from "../../src/core/providers/model-fallback";
 
@@ -143,6 +146,38 @@ describe("model fallback provider (1284)", () => {
 
   test("empty targets refused at construction", () => {
     expect(() => createModelFallbackProvider([])).toThrow(/at least one/);
+  });
+
+  test("cross-provider wiring: google missing key falls back to anthropic entry (1285)", async () => {
+    const prev = process.env.HZ_FALLBACK_MODELS;
+    process.env.HZ_FALLBACK_MODELS = "anthropic:claude-fallback-test";
+    try {
+      const missingPath = `${process.cwd()}/.hz-fallback-test-missing-config.json`;
+      const cfg = loadConfig({ HZ_PROVIDER: "google", HZ_MODEL: "gemini-2.5-flash" }, missingPath);
+      const provider = makeProvider(cfg);
+      const events = await drain(provider, req({ model: "gemini-2.5-flash" }));
+      expect(events[0]?.type).toBe("notice");
+      expect(JSON.stringify(events[0])).toContain("gemini-2.5-flash");
+      expect(JSON.stringify(events[0])).toContain("claude-fallback-test");
+      const last = events[events.length - 1];
+      expect(last?.type).toBe("error");
+      expect(JSON.stringify(last)).toContain("No API key for anthropic");
+    } finally {
+      if (prev === undefined) delete process.env.HZ_FALLBACK_MODELS;
+      else process.env.HZ_FALLBACK_MODELS = prev;
+    }
+  });
+
+  test("parseModelFallbackEntries splits provider:model, bare entries stay same-provider", () => {
+    expect(parseModelFallbackEntries("openai:gpt-x, m2, anthropic:claude-y")).toEqual([
+      { provider: "openai", model: "gpt-x" },
+      { model: "m2" },
+      { provider: "anthropic", model: "claude-y" },
+    ]);
+    expect(parseModelFallbackEntries("a:b:c")).toEqual([{ provider: "a", model: "b:c" }]);
+    expect(parseModelFallbackEntries("")).toEqual([]);
+    expect(parseModelFallbackEntries(undefined)).toEqual([]);
+    expect(parseModelFallbackEntries("Bad Provider:x, ok-model")).toEqual([{ model: "ok-model" }]);
   });
 
   test("parseModelFallbacks trims, drops empties, dedupes in order", () => {

@@ -19,7 +19,7 @@ import { createMockProvider } from "./mock";
 import { createOllamaProvider } from "./ollama";
 import { createOpenAiProvider } from "./openai";
 import { createOpenAiCompatibleProvider } from "./openai-compatible";
-import { createModelFallbackProvider, parseModelFallbacks } from "./model-fallback";
+import { createModelFallbackProvider, parseModelFallbackEntries } from "./model-fallback";
 import { wrapProviderWithResponsesSteer } from "./responses-steer-product";
 import { formatterFromResolvedConfig } from "./message-formatter";
 import { wrapAnthropicToolProvider } from "./toolconv/wrap-anthropic";
@@ -49,7 +49,9 @@ export {
 } from "./ws-fallback-latch";
 export {
   createModelFallbackProvider,
+  parseModelFallbackEntries,
   parseModelFallbacks,
+  type ModelFallbackEntry,
   type ModelFallbackTarget,
   type ModelFallbackInfo,
 } from "./model-fallback";
@@ -171,15 +173,56 @@ function withToolFormat(provider: Provider, config: HzConfig): Provider {
  * (ruling **1284**): `HZ_FALLBACK_MODELS=a,b` retries a pre-output failure on
  * the same provider with model a, then b. Absent env = primary only.
  */
+/** Conventional env-key name per builtin provider (mirrors config.ts). */
+function conventionalProviderKey(provider: string): string | undefined {
+  const env = process.env;
+  const pick = (...names: string[]): string | undefined => {
+    for (const n of names) {
+      const v = env[n];
+      if (typeof v === "string" && v.trim() !== "") return v;
+    }
+    return undefined;
+  };
+  switch (provider) {
+    case "anthropic":
+      return pick("ANTHROPIC_API_KEY");
+    case "openai":
+      return pick("OPENAI_API_KEY");
+    case "google":
+      return pick("GEMINI_API_KEY", "GOOGLE_API_KEY");
+    case "nvidia":
+      return pick("NVIDIA_API_KEY");
+    default:
+      return undefined;
+  }
+}
+
 export function makeProvider(config: HzConfig, opts: MakeProviderOptions = {}): Provider {
   const primary = makePrimaryProvider(config, opts);
   if (opts.mockFlag === true || config.provider === "mock" || config.model === "") return primary;
-  const fallbacks = parseModelFallbacks(process.env.HZ_FALLBACK_MODELS).filter((m) => m !== config.model);
-  if (fallbacks.length === 0) return primary;
-  return createModelFallbackProvider([
-    { provider: primary, model: config.model },
-    ...fallbacks.map((model) => ({ provider: primary, model })),
-  ]);
+  const entries = parseModelFallbackEntries(process.env.HZ_FALLBACK_MODELS).filter(
+    (e) => !(e.model === config.model && (e.provider === undefined || e.provider === config.provider)),
+  );
+  if (entries.length === 0) return primary;
+  const targets = [{ provider: primary, model: config.model }];
+  for (const entry of entries) {
+    if (entry.provider === undefined || entry.provider === config.provider) {
+      targets.push({ provider: primary, model: entry.model });
+    } else {
+      // Cross-provider entry (ruling **1285**): derive a config for the other
+      // builtin provider (its conventional env key wins; primary key is the
+      // last resort) and build that provider through the same primary path.
+      const derived: HzConfig = {
+        ...config,
+        provider: entry.provider,
+        model: entry.model,
+        resolved: undefined,
+        apiKey: conventionalProviderKey(entry.provider) ?? config.apiKey,
+      };
+      targets.push({ provider: makePrimaryProvider(derived, opts), model: entry.model });
+    }
+  }
+  return createModelFallbackProvider(targets);
 }
 
 /** The single configured provider (fallback wrapping lives in `makeProvider`). */

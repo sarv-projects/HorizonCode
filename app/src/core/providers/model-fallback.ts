@@ -28,6 +28,47 @@ export interface ModelFallbackInfo {
   message: string;
 }
 
+export interface ModelFallbackEntry {
+  /** Cross-provider id when the entry was `provider:model`; absent = same provider. */
+  provider?: string;
+  model: string;
+}
+
+const FALLBACK_PROVIDER_RE = /^[a-z][a-z0-9-]*$/;
+
+/**
+ * Parse fallback entries (ruling **1285**): each comma entry is either
+ * `model` (same provider as primary) or `provider:model` (split on the FIRST
+ * colon; provider must be a bare lowercase id — anything else is treated as
+ * a same-provider model id). Trim/drop-empty/dedupe by (provider, model).
+ */
+export function parseModelFallbackEntries(raw: string | undefined): ModelFallbackEntry[] {
+  if (raw === undefined) return [];
+  const out: ModelFallbackEntry[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(",")) {
+    const entry = part.trim();
+    if (entry === "") continue;
+    const colon = entry.indexOf(":");
+    let parsed: ModelFallbackEntry;
+    if (colon >= 0) {
+      // `provider:model` form: a malformed provider part drops the entry
+      // rather than forwarding a garbage model id to the primary provider.
+      const providerPart = entry.slice(0, colon);
+      if (!FALLBACK_PROVIDER_RE.test(providerPart)) continue;
+      parsed = { provider: providerPart, model: entry.slice(colon + 1).trim() };
+    } else {
+      parsed = { model: entry };
+    }
+    if (parsed.model === "") continue;
+    const key = `${parsed.provider ?? ""}\0${parsed.model}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(parsed);
+  }
+  return out;
+}
+
 /** Parse `HZ_FALLBACK_MODELS` (comma list; trim/drop-empty/dedupe, order kept). */
 export function parseModelFallbacks(raw: string | undefined): string[] {
   if (raw === undefined) return [];
