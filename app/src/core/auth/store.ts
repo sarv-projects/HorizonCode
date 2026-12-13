@@ -14,13 +14,21 @@ import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { userConfigDir } from "../paths";
 import {
   deleteOAuthTokenDb,
+  deleteOAuthTokenDbViaKernel,
   migrateLegacyOAuthJsonFiles,
   oauthCredentialsDbPath,
   readOAuthTokenDb,
   writeOAuthTokenDb,
+  writeOAuthTokenDbViaKernel,
   type StoredOAuthToken,
 } from "./credential-db";
-import { bumpOAuthRefreshGeneration, readOAuthRefreshGeneration } from "./oauth-refresh-notify";
+import type { HomeWriteRouteOpts } from "../home-write-route";
+import type { KernelClient } from "../kernel-client";
+import {
+  bumpOAuthRefreshGeneration,
+  bumpOAuthRefreshGenerationViaKernel,
+  readOAuthRefreshGeneration,
+} from "./oauth-refresh-notify";
 
 export type { StoredOAuthToken };
 
@@ -73,6 +81,50 @@ export async function writeOAuthToken(token: StoredOAuthToken, home: string = ho
     /* */
   }
   return undefined;
+}
+
+/**
+ * Kernel-routed sibling of `writeOAuthToken` (ruling **1302**): db lands via
+ * `home.write` bytes (ruling 1300), the refresh generation via the home
+ * text route, legacy flat JSON cleared. The home route runs its own guard
+ * check, so no separate preds admission. Returns a refusal string or
+ * undefined (sync shape); db-route failures throw like the sync writer.
+ */
+export async function writeOAuthTokenViaKernel(
+  kernel: KernelClient,
+  token: StoredOAuthToken,
+  home: string = homedir(),
+  opts: HomeWriteRouteOpts = {},
+): Promise<string | undefined> {
+  await writeOAuthTokenDbViaKernel(kernel, token, home, opts);
+  await bumpOAuthRefreshGenerationViaKernel(kernel, token.provider, home, opts);
+  try {
+    unlinkSync(oauthTokenPath(token.provider, home));
+  } catch {
+    /* migrated away from flat files */
+  }
+  try {
+    chmodSync(oauthCredentialsDbPath(home), 0o600);
+  } catch {
+    /* */
+  }
+  return undefined;
+}
+
+/** Kernel-routed sibling of `deleteOAuthToken` (ruling **1302**). */
+export async function deleteOAuthTokenViaKernel(
+  kernel: KernelClient,
+  provider: string,
+  home: string = homedir(),
+  opts: HomeWriteRouteOpts = {},
+): Promise<boolean> {
+  const removed = await deleteOAuthTokenDbViaKernel(kernel, provider, home, opts);
+  try {
+    unlinkSync(oauthTokenPath(provider, home));
+  } catch {
+    /* */
+  }
+  return removed;
 }
 
 export function readOAuthToken(provider: string, home: string = homedir()): StoredOAuthToken | undefined {

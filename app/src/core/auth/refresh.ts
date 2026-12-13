@@ -11,7 +11,14 @@ import type { Credential } from "../../contracts";
 import type { ProviderOAuthEndpoints } from "../config";
 import { appendOAuthClientAuth } from "./oauth-params";
 import { withOAuthRefreshLock } from "./oauth-lock";
-import { credentialFromStore, readOAuthToken, writeOAuthToken, type StoredOAuthToken } from "./store";
+import type { KernelClient } from "../kernel-client";
+import {
+  credentialFromStore,
+  readOAuthToken,
+  writeOAuthToken,
+  writeOAuthTokenViaKernel,
+  type StoredOAuthToken,
+} from "./store";
 
 const pendingByProvider = new Map<string, Promise<Credential | undefined>>();
 
@@ -56,6 +63,7 @@ async function refreshOAuthAccessTokenLocked(
   endpoints: ProviderOAuthEndpoints,
   home: string,
   fetcher: typeof fetch,
+  kernel?: KernelClient,
 ): Promise<Credential | undefined> {
   return withOAuthRefreshLock(provider, home, async () => {
     const stored = readOAuthToken(provider, home);
@@ -106,7 +114,12 @@ async function refreshOAuthAccessTokenLocked(
     } else if (stored.expiresAt) {
       next.expiresAt = stored.expiresAt;
     }
-    const refused = await writeOAuthToken(next, home);
+    // Ruling **1302**: with a kernel client the commit lands via the OwnerLog
+    // home route; without one the sync writer keeps its ruling-1180 refusal.
+    const refused =
+      kernel !== undefined
+        ? await writeOAuthTokenViaKernel(kernel, next, home)
+        : await writeOAuthToken(next, home);
     if (refused !== undefined) throw new Error(refused);
     notifyOAuthAccountRotated({ providerId: provider, reason: "retryable_failures" });
     return credentialFromStore(provider, home);
@@ -118,11 +131,13 @@ export async function refreshOAuthAccessToken(
   endpoints: ProviderOAuthEndpoints,
   home: string = homedir(),
   fetcher: typeof fetch = fetch,
+  /** Kernel client for OwnerLog-routed persistence (ruling **1302**); additive. */
+  kernel?: KernelClient,
 ): Promise<Credential | undefined> {
   const key = `${path.resolve(home)}\0${provider}`;
   const inFlight = pendingByProvider.get(key);
   if (inFlight) return inFlight;
-  const work = refreshOAuthAccessTokenLocked(provider, endpoints, home, fetcher);
+  const work = refreshOAuthAccessTokenLocked(provider, endpoints, home, fetcher, kernel);
   pendingByProvider.set(key, work);
   try {
     return await work;

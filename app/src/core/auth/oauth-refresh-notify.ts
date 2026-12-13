@@ -11,6 +11,8 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../effect-kernel-mutation-route";
+import { tryKernelHomeWriteRoute, type HomeWriteRouteOpts } from "../home-write-route";
+import type { KernelClient } from "../kernel-client";
 import { userConfigDir } from "../paths";
 
 export function oauthRefreshNotifyPath(provider: string, home: string = homedir()): string {
@@ -43,6 +45,32 @@ export async function admitOAuthRefreshNotifyWrite(
     .replace(/^preds write refused:/, "oauth-refresh-notify refused:")
     .replace(/^preds write denied/, "oauth-refresh-notify denied")
     .replace(/^preds fs\.write requires approval/, "oauth-refresh-notify fs.write requires approval");
+}
+
+/**
+ * Kernel-routed generation bump (ruling **1302**): lands
+ * `oauth/<provider>.refresh.gen` through the `home.write` text route.
+ * Returns the new generation, or undefined when the route refuses (mirrors
+ * the sync bump's refusal semantics — callers treat bump as best-effort).
+ */
+export async function bumpOAuthRefreshGenerationViaKernel(
+  kernel: KernelClient,
+  provider: string,
+  home: string = homedir(),
+  opts: HomeWriteRouteOpts = {},
+): Promise<number | undefined> {
+  const next = readOAuthRefreshGeneration(provider, home) + 1;
+  const safe = provider.replace(/[^a-zA-Z0-9._-]+/g, "_");
+  const outcome = await tryKernelHomeWriteRoute(
+    kernel,
+    {
+      relPath: `oauth/${safe}.refresh.gen`,
+      text: `${next}\n`,
+      effectId: `oauth-refresh-gen-${provider}`,
+    },
+    opts,
+  );
+  return outcome.ok ? next : undefined;
 }
 
 /** Atomically bump and return the new generation (starts at 1 on first write). */
