@@ -4948,6 +4948,56 @@ fn git_commit_settles_only_pinned_files_via_private_index() {
     assert!(traversal.contains("HZ_PRECONDITION_FAILED"), "{traversal}");
 }
 
+/// Rename-as-pair composition (ruling **1322**): a rename commits atomically
+/// as digest-pinned create + deletion pin in one git.commit.
+#[test]
+fn git_commit_rename_as_create_plus_delete_pins() {
+    let state = TempDir::new("git-commit-rename-state");
+    let ws = TempDir::new("git-commit-rename-ws");
+    fs::write(ws.path().join("old.txt"), "payload\n").unwrap();
+    git_ok(ws.path(), &["init", "-q"]);
+    git_ok(ws.path(), &["config", "user.email", "t@example.test"]);
+    git_ok(ws.path(), &["config", "user.name", "Tester"]);
+    git_ok(ws.path(), &["add", "-A"]);
+    git_ok(ws.path(), &["commit", "-qm", "base"]);
+
+    // Agent rename: new.txt written (journal create), old.txt removed.
+    fs::write(ws.path().join("new.txt"), "payload\n").unwrap();
+    fs::remove_file(ws.path().join("old.txt")).unwrap();
+    let new_sha = sha256_hex_of(&ws.path().join("new.txt"));
+
+    fs::write(
+        state.path().join("policy.json"),
+        r#"[{"kind":"fs.write","scope":"*","decision":"allow"}]"#,
+    )
+    .unwrap();
+    let mut kernel = Kernel::start_with_env(
+        state.path(),
+        &[
+            ("HZ_SUPERVISOR_LEASE", "0"),
+            ("HZ_KERNEL_WORKSPACE_ROOT", ws.path().to_str().unwrap()),
+        ],
+    );
+    let settled = kernel.ok(
+        "effect.execute",
+        json!({
+            "effectId": "git-rename-1", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "git.commit", "spec": {
+                "message": "rename old to new",
+                "files": [
+                    { "path": "new.txt", "sha256": new_sha },
+                    { "path": "old.txt", "deleted": true }
+                ]
+            } }
+        }),
+    );
+    assert_eq!(settled["verdict"], "settled", "{settled}");
+    assert_eq!(git_ok(ws.path(), &["show", "HEAD:new.txt"]).trim(), "payload");
+    assert!(git_ok(ws.path(), &["ls-tree", "HEAD", "--", "old.txt"]).trim().is_empty());
+    let status = git_ok(ws.path(), &["status", "--porcelain"]);
+    assert!(status.trim().is_empty(), "rename pair must leave a clean tree: {status}");
+}
+
 /// PTY daemon proxy (ruling **1318**, design P1): with `HZ_PTY_DAEMON=1`
 /// shell_session runs in hz-pty-daemon and survives a kernel restart.
 #[cfg(unix)]
