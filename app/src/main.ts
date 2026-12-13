@@ -1937,8 +1937,17 @@ async function runReviewForkWorkerEntry(jobPath: string): Promise<number> {
       allowUntrusted: false,
       errors: [],
     });
-    const provider = makeProvider({ ...config, model: job.model }, {});
-    await runReviewForkWorker(job, { provider, spend: ledger });
+    // Ruling **1314**: review-fork OAuth refreshes land via a dedicated
+    // kernel client under EffectHost-on (worker has no runtime of its own).
+    const kernel =
+      effectHostKernelMode(process.env) !== "off" ? new KernelClient({ workspace: job.workspace }) : undefined;
+    try {
+      if (kernel !== undefined) await kernel.start();
+      const provider = makeProvider({ ...config, model: job.model }, { kernel });
+      await runReviewForkWorker(job, { provider, spend: ledger });
+    } finally {
+      await kernel?.close().catch(() => undefined);
+    }
     fs.rmSync(jobPath, { force: true });
   } catch {
     /* a detached worker must never surface an error into a finished turn */

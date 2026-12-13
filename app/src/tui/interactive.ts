@@ -1068,7 +1068,12 @@ export async function runConvoCommand(
           const home = process.env.HOME?.trim() || homedir();
           const cfg = loadConfig(process.env, defaultConfigPath(home), workspace);
           evaluator = createProviderEvaluator({
-            provider: makeProvider({ ...cfg, model: evaluatorModel }),
+            // Ruling **1314**: evaluator OAuth refreshes commit through the
+            // runtime kernel's home route, same as the primary provider.
+            provider: makeProvider(
+              { ...cfg, model: evaluatorModel },
+              { kernel: (runtime as { kernelClient?: never }).kernelClient },
+            ),
             model: evaluatorModel,
           });
           renderer.notice(dim(`  Independent evaluator model: ${evaluatorModel}`));
