@@ -46,7 +46,8 @@ const CTX_CODES = /context_length_exceeded|model_context_window_exceeded|request
  */
 const CTX_EXCLUSIONS =
   /rate.?limit|too.?many.?requests|throttl|too.?many.?tokens(?: per day)?,? please wait|max[_ ]tokens must be less than/i;
-const QUOTA = /quota.?exceeded|insufficient.?quota|billing|credit.?balance|usage.?limit/i;
+const QUOTA =
+  /quota.?exceeded|insufficient.?(?:quota|credits?)|billing|credit.?balance|usage.?limit/i;
 const ACCOUNT_QUOTA = /account.?(?:quota|limit)|organization.?(?:quota|limit)/i;
 const OVERLOAD = /overloaded|capacity|temporarily.?unavailable|high.?demand/i;
 
@@ -82,6 +83,9 @@ export function classifyProviderFailure(status: number, body?: string): Provider
   if (status === 529) return "OVERLOADED";
   if (status >= 500) return "TRANSIENT";
   if (status === 413) return "CONTEXT_WINDOW_EXCEEDED";
+  // 402 Payment Required: billing/credit exhaustion is terminal, never retry
+  // (aider ExInfo special-case, ruling **1270**).
+  if (status === 402) return "QUOTA";
   return "UNKNOWN";
 }
 

@@ -3,7 +3,11 @@
  * and the x-should-retry header override seam.
  */
 import { describe, expect, test } from "bun:test";
-import { classifyProviderFailure } from "../../src/core/providers/failure-codes";
+import {
+  classifyProviderFailure,
+  isRetryableFailureCode,
+  retryAttemptsForFailureCode,
+} from "../../src/core/providers/failure-codes";
 import {
   retryOverrideFromHeaders,
   shouldRetryResponse,
@@ -32,6 +36,14 @@ describe("context overflow vs throttle classification", () => {
 
   test("account quota on 429 maps to QUOTA, not RATE_LIMIT", () => {
     expect(classifyProviderFailure(429, "insufficient quota for organization")).toBe("QUOTA");
+  });
+
+  test("402 insufficient credits is QUOTA and never retried (1270)", () => {
+    expect(classifyProviderFailure(402, "insufficient credits")).toBe("QUOTA");
+    expect(classifyProviderFailure(402, "Insufficient credit balance")).toBe("QUOTA");
+    expect(classifyProviderFailure(402)).toBe("QUOTA");
+    expect(isRetryableFailureCode("QUOTA")).toBe(false);
+    expect(retryAttemptsForFailureCode("QUOTA", 4)).toBe(1);
   });
 });
 

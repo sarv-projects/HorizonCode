@@ -2362,6 +2362,8 @@ Evidence: `cargo test --bin hz-kernel test_in_kernel_ln` / `observe_intended_fs_
 
 1269. **Config honesty — provider-specific credentials beat generic `HZ_API_KEY`; `OPENAI_BASE_URL` honored; lone `gsk_` never selects OpenAI (2026-12-13; TESTED).** Precedence inverts to provider-specific env/file/catalog-env > `HZ_API_KEY` > store in all three resolvers (`app/src/core/config.ts` loadConfig + catalog credential), so a multi-provider host cannot cross-send one vendor's key to another. `OPENAI_BASE_URL` now supplies the openai provider base URL (Groq-style endpoints). A lone `gsk_` key without a base URL no longer falls through to `openai` (which disclosed the Groq credential to api.openai.com); detection falls to mock. Evidence: `bun test tests/core/config.test.ts tests/core/models-dev-v2-catalog.test.ts` (32 pass). Note: `env-trust.test.ts` launcher test fails pre-existing on win32 (bash path mangling in harness). Goal **NOT COMPLETE**.
 
+1270. **Provider failure taxonomy — 402/insufficient-credits is QUOTA, never retried (2026-12-13; TESTED).** Steal from aider `ExInfo` instance override (`repo_take/aider/aider/exceptions.py:102`): `insufficient.?credits?` joins the QUOTA regex and bare HTTP 402 maps to QUOTA in `classifyProviderFailure` (`app/src/core/providers/failure-codes.ts`), so billing exhaustion stops at 1 attempt instead of falling through UNKNOWN to the full retry budget. Evidence: `bun test tests/core/failure-codes-retry.test.ts tests/core/provider-failure-codes.test.ts` (11 pass). Goal **NOT COMPLETE**.
+
 
 
 
