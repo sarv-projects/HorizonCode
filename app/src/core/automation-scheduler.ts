@@ -39,6 +39,36 @@ export interface AutomationJob {
 
 export type AutomationExecutor = (job: AutomationJob) => Promise<void>;
 
+/** Minimal send surface the prompt executor needs (runtime `send`). */
+export interface AutomationSendResult {
+  text: string;
+  aborted: boolean;
+  exit?: { terminal: string; detail?: string };
+}
+
+/**
+ * Executor factory (ruling **1298**): runs the job prompt through the
+ * runtime send path. Aborted turns and non-`succeeded` terminals fail the
+ * job (status recorded by the scheduler); approvals inside the turn keep
+ * the ambient posture — unattended asks deny by default.
+ */
+export function makeAutomationPromptExecutor(
+  send: (
+    text: string,
+    cb: { onEvent: (ev: unknown) => void },
+  ) => Promise<AutomationSendResult>,
+): AutomationExecutor {
+  return async (job) => {
+    const result = await send(job.prompt, { onEvent: () => undefined });
+    if (result.aborted) throw new Error(`automation job ${job.id} aborted`);
+    if (result.exit !== undefined && result.exit.terminal !== "succeeded") {
+      throw new Error(
+        `automation job ${job.id} ended ${result.exit.terminal}${result.exit.detail ? `: ${result.exit.detail}` : ""}`,
+      );
+    }
+  };
+}
+
 /* --------------------------------- cron --------------------------------- */
 
 export interface ParsedCron {

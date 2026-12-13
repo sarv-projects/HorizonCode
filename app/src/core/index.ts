@@ -101,6 +101,7 @@ import {
   type AnthropicCacheKeepaliveStop,
 } from "./providers/anthropic-cache-keepalive";
 import { egressParkAskEnabled, startEgressParkBridge } from "./egress-park-bridge";
+import { createAutomationScheduler, makeAutomationPromptExecutor } from "./automation-scheduler";
 import {
   formatCacheablePrefixMeasure,
   measureCacheablePrefix,
@@ -402,6 +403,8 @@ class HzRuntimeImpl implements HzRuntime {
   private autoDreamHandle?: AutoDreamHandle;
   /** Optional egress park bridge stop (ruling **1296**, `HZ_EGRESS_PARK_ASK=1`). */
   private egressParkBridgeStop?: () => void;
+  /** Optional automation scheduler stop (ruling **1298**, `HZ_AUTOMATION=1`). */
+  private automationSchedulerStop?: () => void;
   /** Durable EffectHost ledger (ruling 224); shared across turns for this runtime. */
   private readonly effectHost: EffectHost;
   /**
@@ -451,6 +454,10 @@ class HzRuntimeImpl implements HzRuntime {
   }
 
   /** Start the egress park bridge (ruling **1296**); approval via this runtime's handler. */
+  beginAutomationScheduler(stop: () => void): void {
+    this.automationSchedulerStop = stop;
+  }
+
   beginEgressParkBridge(): void {
     const bridge = startEgressParkBridge({
       stateDir: this.kernel.stateDir,
@@ -2359,6 +2366,8 @@ class HzRuntimeImpl implements HzRuntime {
     this.anthropicCacheKeepaliveStop = undefined;
     this.egressParkBridgeStop?.();
     this.egressParkBridgeStop = undefined;
+    this.automationSchedulerStop?.();
+    this.automationSchedulerStop = undefined;
     this.autoDreamHandle?.cancel();
     this.autoDreamHandle = undefined;
     await this.mcp?.stop();
@@ -2737,6 +2746,17 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   impl.beginAutoDreamIdleHook(maybeScheduleAutoDream(workspace, { env: process.env }));
   // Parked-Ask bridge (ruling **1296**): only when the kernel park is armed.
   if (egressParkAskEnabled(process.env)) impl.beginEgressParkBridge();
+  // Automation scheduler (ruling **1298**): opt-in via HZ_AUTOMATION=1; jobs
+  // run through this runtime's send path with ambient approval defaults.
+  if ((process.env.HZ_AUTOMATION ?? "").trim() === "1") {
+    const scheduler = createAutomationScheduler({
+      workspace,
+      executor: makeAutomationPromptExecutor((text, cb) => impl!.send(text, cb)),
+      onNotice: (message) => impl!.note(message),
+    });
+    scheduler.start();
+    impl.beginAutomationScheduler(() => scheduler.stop());
+  }
   const savedGrants = await hydrateSavedGrants(kernel, workspace, session.id, SESSION_LEASE_TTL_MS);
   if (savedGrants > 0) {
     impl.note(

@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   createAutomationScheduler,
+  makeAutomationPromptExecutor,
   nextCronRun,
   parseCronExpression,
   type AutomationJob,
@@ -140,6 +141,24 @@ describe("automation scheduler (1297)", () => {
     expect(calls).toBe(1);
     a.stop();
     b.stop();
+  });
+
+  test("prompt executor maps send outcomes to job status", async () => {
+    const job = baseJob();
+    const ok = makeAutomationPromptExecutor(async (text, cb) => {
+      expect(text).toBe("run the nightly check");
+      expect(typeof cb.onEvent).toBe("function");
+      return { text: "done", aborted: false, exit: { terminal: "succeeded" } };
+    });
+    await ok(job);
+    const aborted = makeAutomationPromptExecutor(async () => ({ text: "", aborted: true }));
+    await expect(aborted(job)).rejects.toThrow("aborted");
+    const failed = makeAutomationPromptExecutor(async () => ({
+      text: "",
+      aborted: false,
+      exit: { terminal: "failed", detail: "provider_error" },
+    }));
+    await expect(failed(job)).rejects.toThrow("provider_error");
   });
 
   test("cron job next slot advances past the fire time", async () => {
