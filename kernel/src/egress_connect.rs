@@ -25,6 +25,48 @@ const MAX_HEADER_BYTES: usize = 64 * 1024;
 const DEFAULT_MAX_CONCURRENT_CONNECTIONS: usize = 64;
 const TLS_PEEK_ACCUM_MAX: usize = 16 * 1024;
 
+/// Parked-Ask caps/timeouts (ruling **1295**; TS `egress-park.ts` parity:
+/// `EGRESS_DEFAULT_MAX_HELD` = 16, hold default 600s via `HZ_EGRESS_HOLD_SECONDS`).
+pub const MAX_HELD_PARKS: usize = 16;
+pub const DEFAULT_PARK_HOLD_SECS: u64 = 600;
+
+/// Whether Ask decisions park (hold the socket) instead of denying at once.
+pub fn egress_park_ask_enabled_from_env() -> bool {
+    match std::env::var("HZ_EGRESS_PARK_ASK") {
+        Ok(raw) => {
+            let s = raw.trim();
+            s == "1" || s.eq_ignore_ascii_case("true")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Park hold timeout from `HZ_EGRESS_HOLD_SECONDS` (positive int, else default).
+pub fn egress_park_timeout_from_env() -> Duration {
+    match std::env::var("HZ_EGRESS_HOLD_SECONDS") {
+        Ok(raw) => match raw.trim().parse::<u64>() {
+            Ok(secs) if secs > 0 => Duration::from_secs(secs),
+            _ => Duration::from_secs(DEFAULT_PARK_HOLD_SECS),
+        },
+        Err(_) => Duration::from_secs(DEFAULT_PARK_HOLD_SECS),
+    }
+}
+
+/// Directory holding park stamps + decision files (`<state-dir>/egress-park/`).
+pub fn egress_park_dir(state_dir: &Path) -> PathBuf {
+    state_dir.join("egress-park")
+}
+
+/// Stamp file path for one parked Ask (TS watcher reads these).
+pub fn egress_park_stamp_path(state_dir: &Path, stamp_id: &str) -> PathBuf {
+    egress_park_dir(state_dir).join(format!("{}.json", stamp_id))
+}
+
+/// Decision file path the TS bridge writes (`allow`|`deny`) for one parked Ask.
+pub fn egress_park_decision_path(state_dir: &Path, stamp_id: &str) -> PathBuf {
+    egress_park_dir(state_dir).join(format!("{}.decision", stamp_id))
+}
+
 /// Whether outbound CONNECT tunnels are piped when policy admits (TS mirror).
 pub fn forward_enabled_from_env() -> bool {
     match std::env::var("HZ_EGRESS_FORWARD") {
@@ -615,6 +657,123 @@ struct ProxyConfig {
     tls_peek: bool,
     auth_token: Option<String>,
     allow_private_ips: bool,
+    park_ask: bool,
+    park_timeout: Duration,
+    state_dir: PathBuf,
+    held_parks: Arc<AtomicUsize>,
+}
+
+enum ParkOutcome {
+    Allowed,
+    Denied,
+    Gone,
+    Overloaded,
+}
+
+struct ParkHeld(Arc<AtomicUsize>);
+
+impl Drop for ParkHeld {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Hold an Ask-parked CONNECT until the TS bridge lands a decision file, the
+/// egress policy flips, the client disconnects, or the hold timeout expires
+/// (default-deny). Stamp + decision files live in `<state-dir>/egress-park/`.
+fn park_ask_until_decided(
+    client: &mut TcpStream,
+    policy_cache: &Arc<Mutex<PolicyCache>>,
+    config: &ProxyConfig,
+    authority: &str,
+) -> ParkOutcome {
+    if config.held_parks.fetch_add(1, Ordering::SeqCst) >= MAX_HELD_PARKS {
+        config.held_parks.fetch_sub(1, Ordering::SeqCst);
+        return ParkOutcome::Overloaded;
+    }
+    let _held = ParkHeld(Arc::clone(&config.held_parks));
+
+    let sanitized: String = authority
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
+        .collect();
+    let stamp_id = format!(
+        "{}-{}-{}",
+        std::process::id(),
+        sanitized,
+        crate::time::now_millis()
+    );
+    let park_dir = egress_park_dir(&config.state_dir);
+    let stamp_path = egress_park_stamp_path(&config.state_dir, &stamp_id);
+    let decision_path = egress_park_decision_path(&config.state_dir, &stamp_id);
+    let expires_at_ms = crate::time::now_millis() + config.park_timeout.as_millis() as i64;
+    let _ = fs::create_dir_all(&park_dir);
+    let _ = fs::write(
+        &stamp_path,
+        serde_json::json!({
+            "id": stamp_id,
+            "authority": authority,
+            "expiresAtMs": expires_at_ms,
+        })
+        .to_string(),
+    );
+    let cleanup = |decision_path: &Path, stamp_path: &Path| {
+        let _ = fs::remove_file(decision_path);
+        let _ = fs::remove_file(stamp_path);
+    };
+
+    let deadline = std::time::Instant::now() + config.park_timeout;
+    loop {
+        if std::time::Instant::now() >= deadline {
+            cleanup(&decision_path, &stamp_path);
+            return ParkOutcome::Denied;
+        }
+        if let Ok(text) = fs::read_to_string(&decision_path) {
+            match text.trim() {
+                "allow" => {
+                    cleanup(&decision_path, &stamp_path);
+                    return ParkOutcome::Allowed;
+                }
+                "deny" => {
+                    cleanup(&decision_path, &stamp_path);
+                    return ParkOutcome::Denied;
+                }
+                _ => {}
+            }
+        }
+        if let Ok(mut guard) = policy_cache.lock() {
+            match guard.current() {
+                Ok(Some(policy)) => match decide_authority(&policy, authority) {
+                    Ok(d) if connect_admits(d) => {
+                        drop(guard);
+                        cleanup(&decision_path, &stamp_path);
+                        return ParkOutcome::Allowed;
+                    }
+                    Ok(EgressDecision::Deny(_)) => {
+                        drop(guard);
+                        cleanup(&decision_path, &stamp_path);
+                        return ParkOutcome::Denied;
+                    }
+                    _ => {}
+                },
+                _ => {
+                    drop(guard);
+                    cleanup(&decision_path, &stamp_path);
+                    return ParkOutcome::Denied;
+                }
+            }
+        }
+        // Client disconnect probe (peek never consumes pipelined bytes).
+        let _ = client.set_nonblocking(true);
+        let mut one = [0u8; 1];
+        let gone = matches!(client.peek(&mut one), Ok(0));
+        let _ = client.set_nonblocking(false);
+        if gone {
+            cleanup(&decision_path, &stamp_path);
+            return ParkOutcome::Gone;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn handle_client(
@@ -718,7 +877,22 @@ fn handle_client(
         }
     };
 
-    if !connect_admits(decision) {
+    if matches!(decision, EgressDecision::Ask) && config.park_ask {
+        // Parked-Ask hold (ruling **1295**): hold the socket behind a stamp
+        // file; the TS bridge (or a policy flip) resolves it. Timeout denies.
+        match park_ask_until_decided(&mut client, &policy_cache, &config, &authority) {
+            ParkOutcome::Allowed => {}
+            ParkOutcome::Gone => return,
+            ParkOutcome::Overloaded => {
+                write_http_response(&mut client, 503, "CONNECT ask park overloaded");
+                return;
+            }
+            ParkOutcome::Denied => {
+                write_http_response(&mut client, 403, "CONNECT denied (ask)");
+                return;
+            }
+        }
+    } else if !connect_admits(decision) {
         let kind = decision.outcome_tag();
         write_http_response(&mut client, 403, &format!("CONNECT denied ({})", kind));
         return;
@@ -855,6 +1029,10 @@ impl ListenerSlot {
             tls_peek,
             auth_token,
             allow_private_ips,
+            park_ask: egress_park_ask_enabled_from_env(),
+            park_timeout: egress_park_timeout_from_env(),
+            state_dir: state_dir.to_path_buf(),
+            held_parks: Arc::new(AtomicUsize::new(0)),
         };
         let join = thread::spawn(move || {
             let _ = listener.set_nonblocking(true);
@@ -1398,6 +1576,99 @@ mod tests {
         thread::sleep(Duration::from_millis(50));
         assert_eq!(probe_connect_status(port, "any.test:443").unwrap(), 503);
         let _ = slot.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn park_ask_allow_via_decision_stamp_then_timeout_denies() {
+        // Ruling 1295: Ask parks the CONNECT (stamp in egress-park/), a TS
+        // approval lands as <id>.decision = "allow"; timeout denies.
+        let dir = tempfile_unique("egress-park-ask");
+        fs::write(
+            dir.join("egress.json"),
+            r#"[{"host":"ask.test","decision":"ask"}]"#,
+        )
+        .unwrap();
+
+        // Phase 1: decision-file allow releases the park (forward off -> 502).
+        std::env::set_var("HZ_EGRESS_PARK_ASK", "1");
+        std::env::set_var("HZ_EGRESS_HOLD_SECONDS", "10");
+        let mut slot = ListenerSlot::new();
+        let started = slot.start(&dir, 0, Some(false), None).unwrap();
+        let port = started["port"].as_u64().unwrap() as u16;
+        thread::sleep(Duration::from_millis(50));
+
+        let port_clone = port;
+        let client_thread = thread::spawn(move || {
+            let mut client = TcpStream::connect(("127.0.0.1", port_clone)).unwrap();
+            client
+                .write_all(b"CONNECT ask.test:443 HTTP/1.1\r\nHost: ask.test:443\r\n\r\n")
+                .unwrap();
+            let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
+            let mut buf = [0u8; 512];
+            let n = client.read(&mut buf).unwrap_or(0);
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+
+        // Wait for the stamp, then approve.
+        let park_dir = dir.join("egress-park");
+        let mut stamp_id: Option<String> = None;
+        for _ in 0..100 {
+            if let Ok(entries) = fs::read_dir(&park_dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if let Some(id) = name.strip_suffix(".json") {
+                        stamp_id = Some(id.to_string());
+                        break;
+                    }
+                }
+            }
+            if stamp_id.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let stamp_id = stamp_id.expect("park stamp written");
+        fs::write(park_dir.join(format!("{}.decision", stamp_id)), "allow").unwrap();
+
+        let response = client_thread.join().unwrap();
+        assert!(response.contains("502"), "allowed park proceeds to forward check: {response}");
+        // Stamp + decision cleaned up after settle.
+        thread::sleep(Duration::from_millis(100));
+        assert!(!park_dir.join(format!("{}.json", stamp_id)).exists());
+        let _ = slot.stop();
+
+        // Phase 2: short timeout denies with 403.
+        std::env::set_var("HZ_EGRESS_HOLD_SECONDS", "1");
+        let mut slot2 = ListenerSlot::new();
+        let started2 = slot2.start(&dir, 0, Some(false), None).unwrap();
+        let port2 = started2["port"].as_u64().unwrap() as u16;
+        thread::sleep(Duration::from_millis(50));
+        let t0 = std::time::Instant::now();
+        assert_eq!(probe_connect_status(port2, "ask.test:443").unwrap(), 403);
+        assert!(t0.elapsed() < Duration::from_secs(6), "park timeout bounds the wait");
+        let _ = slot2.stop();
+
+        // Phase 3: park disabled (env off) denies immediately, no stamp dir.
+        std::env::remove_var("HZ_EGRESS_PARK_ASK");
+        std::env::remove_var("HZ_EGRESS_HOLD_SECONDS");
+        let dir_off = tempfile_unique("egress-park-off");
+        fs::write(
+            dir_off.join("egress.json"),
+            r#"[{"host":"ask.test","decision":"ask"}]"#,
+        )
+        .unwrap();
+        let mut slot_off = ListenerSlot::new();
+        let started_off = slot_off.start(&dir_off, 0, Some(false), None).unwrap();
+        let port_off = started_off["port"].as_u64().unwrap() as u16;
+        thread::sleep(Duration::from_millis(50));
+        let t0 = std::time::Instant::now();
+        assert_eq!(probe_connect_status(port_off, "ask.test:443").unwrap(), 403);
+        assert!(t0.elapsed() < Duration::from_secs(3), "no park: immediate deny");
+        assert!(!dir_off.join("egress-park").exists(), "no stamp dir when park disabled");
+        let _ = slot_off.stop();
+        let _ = fs::remove_dir_all(&dir_off);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
