@@ -3,10 +3,14 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
 import { SessionStore } from "../../src/core/session";
 import {
+  isUnusableSessionSearchDbError,
+  quarantineSessionSearchDb,
   searchSessions,
+  sessionSearchCacheEpoch,
   sessionSearchDbPath,
   sessionSearchRankScore,
   upsertSessionSearch,
@@ -86,6 +90,78 @@ describe("session FTS sidecar", () => {
     const hits = searchSessions(workspace, "keyword corpus", 10);
     expect(hits[0]?.sessionId).toBe("recency-new");
     expect(sessionSearchRankScore(-1, newUpdated)).toBeLessThan(sessionSearchRankScore(-1, oldUpdated));
+  });
+
+  test("corrupt sidecar is quarantined and recreated empty on search (1282 heal)", () => {
+    upsertSessionSearch(workspace, {
+      sessionId: "heal-me",
+      title: "heal",
+      updated: "2026-01-01T00:00:00.000Z",
+      content: "zebra unicorn content",
+    });
+    const dbPath = sessionSearchDbPath(workspace);
+    writeFileSync(dbPath, Buffer.from("this is not a database at all"));
+    writeFileSync(`${dbPath}-wal`, Buffer.from("wal junk"));
+
+    const epochBefore = sessionSearchCacheEpoch();
+    const hits = searchSessions(workspace, "zebra");
+    expect(hits).toEqual([]);
+    expect(sessionSearchCacheEpoch()).toBe(epochBefore + 1);
+    const siblings = readdirSync(path.dirname(dbPath));
+    expect(siblings.some((s) => s.includes(".corrupt."))).toBe(true);
+    expect(existsSync(dbPath)).toBe(true);
+
+    // Recreated index accepts new docs again.
+    upsertSessionSearch(workspace, {
+      sessionId: "heal-me-2",
+      title: "heal2",
+      updated: "2026-01-02T00:00:00.000Z",
+      content: "zebra unicorn returns",
+    });
+    expect(searchSessions(workspace, "zebra").some((h) => h.sessionId === "heal-me-2")).toBe(true);
+    // Healthy reads do not re-heal.
+    const epochAfter = sessionSearchCacheEpoch();
+    searchSessions(workspace, "zebra");
+    expect(sessionSearchCacheEpoch()).toBe(epochAfter);
+  });
+
+  test("corrupt sidecar heals on upsert instead of throwing", () => {
+    const dbPath = sessionSearchDbPath(workspace);
+    writeFileSync(dbPath, Buffer.from("garbage garbage garbage"));
+    expect(() =>
+      upsertSessionSearch(workspace, {
+        sessionId: "heal-upsert",
+        title: "t",
+        updated: "2026-01-03T00:00:00.000Z",
+        content: "quokka content",
+      }),
+    ).not.toThrow();
+    expect(searchSessions(workspace, "quokka").some((h) => h.sessionId === "heal-upsert")).toBe(true);
+  });
+
+  test("unusable-db classifier catches corruption but not bad FTS queries", () => {
+    expect(isUnusableSessionSearchDbError(new Error("database disk image is malformed"))).toBe(true);
+    expect(isUnusableSessionSearchDbError(new Error("file is not a database"))).toBe(true);
+    expect(isUnusableSessionSearchDbError(new Error("malformed database schema (members)"))).toBe(true);
+    expect(isUnusableSessionSearchDbError(new Error("malformed MATCH expression"))).toBe(false);
+    expect(isUnusableSessionSearchDbError(new Error("database is locked"))).toBe(false);
+    expect(isUnusableSessionSearchDbError("nope")).toBe(false);
+  });
+
+  test("quarantine moves main db and sidecars aside", () => {
+    upsertSessionSearch(workspace, {
+      sessionId: "quar-1",
+      title: "t",
+      updated: "2026-01-04T00:00:00.000Z",
+      content: "quarantine content",
+    });
+    const dbPath = sessionSearchDbPath(workspace);
+    writeFileSync(`${dbPath}-shm`, Buffer.from("shm junk"));
+    const moved = quarantineSessionSearchDb(workspace);
+    expect(moved).toBeDefined();
+    expect(existsSync(dbPath)).toBe(false);
+    expect(existsSync(moved as string)).toBe(true);
+    expect(existsSync(`${dbPath}-shm`)).toBe(false);
   });
 
   test("lastUserPromptPreview is first line of the latest user turn", () => {

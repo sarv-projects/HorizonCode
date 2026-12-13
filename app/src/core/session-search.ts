@@ -9,7 +9,9 @@
 
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
+import { existsSync, renameSync } from "node:fs";
 import * as path from "node:path";
+import { withFileLockSync } from "./file-lock";
 import { chmodSqliteFiles, ensurePrivateDir, ensureWorkspaceStateDir, workspaceStateDir, workspaceStateFile } from "./paths";
 import { assertSqliteReconcileBarrierClear } from "./session";
 
@@ -37,6 +39,110 @@ export function sessionSearchDbPath(workspace: string): string {
   return path.join(workspaceStateDir(workspace), "session_search.db");
 }
 
+/* ------------------- corruption heal (ruling 1282) ------------------- *
+ * Grok `xai-grok-session-search` recovery parity: classify -> reprobe ->
+ * quarantine under a cross-process lock -> recreate empty -> bump epoch.
+ * The sidecar is a rebuildable cache, so healing never loses authority
+ * (session.ts remains the source of truth; reindexSessionSearch refills).
+ */
+
+/** Bumped each time the sidecar is quarantined and recreated (ruling **1282**). */
+let cacheEpoch = 0;
+
+export function sessionSearchCacheEpoch(): number {
+  return cacheEpoch;
+}
+
+/**
+ * True when an error means the on-disk db is unusable (corrupt / not a
+ * database). Specific phrases only — a bare "malformed" would also match a
+ * bad FTS MATCH query, which must never trigger a heal.
+ */
+export function isUnusableSessionSearchDbError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("disk image is malformed") ||
+    lower.includes("malformed database schema") ||
+    lower.includes("is not a database")
+  );
+}
+
+type DbProbe = "healthy" | "unusable" | "inconclusive";
+
+function probeSessionSearchDb(dbPath: string): DbProbe {
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    const rows = db.query("PRAGMA integrity_check").all() as Array<Record<string, unknown>>;
+    const healthy =
+      rows.length > 0 && rows.every((r) => Object.values(r).every((v) => v === "ok"));
+    return healthy ? "healthy" : "unusable";
+  } catch (err) {
+    return isUnusableSessionSearchDbError(err) ? "unusable" : "inconclusive";
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* probe close best-effort */
+    }
+  }
+}
+
+/**
+ * Move the sidecar db (+ `-wal`/`-shm`/`-journal` sidecars) aside to
+ * `<name>.corrupt.<ts>` siblings. Returns the quarantined main path, or
+ * undefined when the main file was absent or could not be renamed.
+ */
+export function quarantineSessionSearchDb(workspace: string): string | undefined {
+  const dbPath = sessionSearchDbPath(workspace);
+  const suffix = `.corrupt.${Date.now()}`;
+  for (const side of ["-wal", "-shm", "-journal"]) {
+    const sidePath = `${dbPath}${side}`;
+    if (!existsSync(sidePath)) continue;
+    try {
+      renameSync(sidePath, `${sidePath}${suffix}`);
+    } catch {
+      /* sidecar left in place (Grok parity: debug-log and continue) */
+    }
+  }
+  if (!existsSync(dbPath)) return undefined;
+  const dest = `${dbPath}${suffix}`;
+  try {
+    renameSync(dbPath, dest);
+    return dest;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Quarantine + recreate an unusable sidecar under the heal lock. Reprobes
+ * first (a concurrent healer may already have fixed it). Returns true when
+ * the on-disk index was replaced (epoch bumped).
+ */
+export function healSessionSearchDb(workspace: string): boolean {
+  const dbPath = sessionSearchDbPath(workspace);
+  ensureWorkspaceStateDir(workspace);
+  ensurePrivateDir(path.dirname(dbPath));
+  let healed = false;
+  try {
+    withFileLockSync(`${dbPath}.lock`, () => {
+      if (probeSessionSearchDb(dbPath) !== "unusable") return;
+      const quarantined = quarantineSessionSearchDb(workspace);
+      // Recreate empty: openDb lays down the schema on a fresh path.
+      const fresh = openDb(workspace);
+      closeDb(fresh, dbPath);
+      cacheEpoch += 1;
+      healed = true;
+      void quarantined;
+    });
+  } catch {
+    return false; // heal lock unavailable: skip quarantine (Grok parity)
+  }
+  return healed;
+}
+
 function escapeFtsToken(token: string): string {
   return token.replace(/["'*]/g, " ").trim();
 }
@@ -60,7 +166,8 @@ function openDb(workspace: string): Database {
   ensurePrivateDir(path.dirname(dbPath));
   const db = new Database(dbPath, { create: true });
   chmodSqliteFiles(dbPath);
-  db.exec(`
+  try {
+    db.exec(`
 CREATE TABLE IF NOT EXISTS ${META} (
   session_id TEXT PRIMARY KEY,
   content_hash TEXT NOT NULL
@@ -73,6 +180,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS ${FTS} USING fts5(
   tokenize='porter'
 );
 `);
+  } catch (err) {
+    // Close before propagating: a leaked handle blocks the heal quarantine
+    // rename on Windows (ruling **1282**).
+    try {
+      db.close();
+    } catch {
+      /* close best-effort */
+    }
+    throw err;
+  }
   chmodSqliteFiles(dbPath);
   return db;
 }
@@ -88,6 +205,19 @@ function closeDb(db: Database, dbPath: string): void {
 /** Upsert one session document; no-op when title+content hash unchanged. */
 export function upsertSessionSearch(workspace: string, doc: SessionSearchDoc): void {
   assertSqliteReconcileBarrierClear("session-search.upsertSessionSearch");
+  try {
+    upsertSessionSearchOnce(workspace, doc);
+  } catch (err) {
+    // Corrupt sidecar (ruling **1282**): quarantine + recreate, retry once.
+    if (isUnusableSessionSearchDbError(err) && healSessionSearchDb(workspace)) {
+      upsertSessionSearchOnce(workspace, doc);
+      return;
+    }
+    throw err;
+  }
+}
+
+function upsertSessionSearchOnce(workspace: string, doc: SessionSearchDoc): void {
   const hash = contentHash(doc.title, doc.content);
   const db = openDb(workspace);
   try {
@@ -116,6 +246,18 @@ export function upsertSessionSearch(workspace: string, doc: SessionSearchDoc): v
 
 export function removeSessionSearch(workspace: string, sessionId: string): void {
   assertSqliteReconcileBarrierClear("session-search.removeSessionSearch");
+  try {
+    removeSessionSearchOnce(workspace, sessionId);
+  } catch (err) {
+    if (isUnusableSessionSearchDbError(err) && healSessionSearchDb(workspace)) {
+      removeSessionSearchOnce(workspace, sessionId);
+      return;
+    }
+    throw err;
+  }
+}
+
+function removeSessionSearchOnce(workspace: string, sessionId: string): void {
   const db = openDb(workspace);
   try {
     db.transaction(() => {
@@ -156,6 +298,27 @@ function snippetFor(content: string, query: string, max = 120): string {
 export function searchSessions(workspace: string, query: string, limit = 20): SessionSearchHit[] {
   const match = ftsQuery(query);
   if (match === undefined) return [];
+  try {
+    return searchSessionsOnce(workspace, query, limit, match);
+  } catch (err) {
+    // Corrupt sidecar (ruling **1282**): heal once, then retry on the fresh index.
+    if (isUnusableSessionSearchDbError(err) && healSessionSearchDb(workspace)) {
+      try {
+        return searchSessionsOnce(workspace, query, limit, match);
+      } catch {
+        return [];
+      }
+    }
+    return [];
+  }
+}
+
+function searchSessionsOnce(
+  workspace: string,
+  query: string,
+  limit: number,
+  match: string,
+): SessionSearchHit[] {
   const db = openDb(workspace);
   try {
     const rows = db
@@ -188,8 +351,6 @@ export function searchSessions(workspace: string, query: string, limit = 20): Se
           a.rank - b.rank || Date.parse(b.updated) - Date.parse(a.updated) || a.sessionId.localeCompare(b.sessionId),
       );
     return ranked.map(({ rank: _rank, ...hit }) => hit);
-  } catch {
-    return [];
   } finally {
     closeDb(db, sessionSearchDbPath(workspace));
   }
