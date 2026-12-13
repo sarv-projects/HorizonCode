@@ -8,7 +8,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { readOAuthTokenDb, writeOAuthTokenDbViaKernel, oauthCredentialsDbPath } from "../../src/core/auth/credential-db";
+import { readOAuthTokenDb, writeOAuthTokenDbViaKernel, deleteOAuthTokenDbViaKernel, oauthCredentialsDbPath } from "../../src/core/auth/credential-db";
 import type { KernelClient } from "../../src/core/kernel-client";
 import { userConfigDir } from "../../src/core/paths";
 import { cleanupTemps, tempDir } from "./helpers";
@@ -67,6 +67,24 @@ describe("writeOAuthTokenDbViaKernel (1300)", () => {
       // Overwrite updates in place.
       await writeOAuthTokenDbViaKernel(fakeKernel(home), { ...TOKEN, accessToken: "access-789" }, home);
       expect(readOAuthTokenDb("openai", home)?.accessToken).toBe("access-789");
+    } finally {
+      if (prev === undefined) delete process.env.HZ_EFFECT_HOST_KERNEL;
+      else process.env.HZ_EFFECT_HOST_KERNEL = prev;
+    }
+  });
+
+  test("delete via kernel removes the row; missing provider is a no-op false", async () => {
+    const prev = process.env.HZ_EFFECT_HOST_KERNEL;
+    process.env.HZ_EFFECT_HOST_KERNEL = "1";
+    try {
+      const home = tempDir("hz-cred-route-delete-");
+      await writeOAuthTokenDbViaKernel(fakeKernel(home), TOKEN, home);
+      expect(deleteOAuthTokenDbViaKernel).toBeDefined();
+      const removed = await deleteOAuthTokenDbViaKernel(fakeKernel(home), "openai", home);
+      expect(removed).toBe(true);
+      expect(readOAuthTokenDb("openai", home)).toBeUndefined();
+      const again = await deleteOAuthTokenDbViaKernel(fakeKernel(home), "openai", home);
+      expect(again).toBe(false);
     } finally {
       if (prev === undefined) delete process.env.HZ_EFFECT_HOST_KERNEL;
       else process.env.HZ_EFFECT_HOST_KERNEL = prev;

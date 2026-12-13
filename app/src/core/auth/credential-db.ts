@@ -258,19 +258,21 @@ export function writeOAuthTokenDb(token: StoredOAuthToken, home: string): void {
 }
 
 /**
- * Kernel-routed credential write (ruling **1300**): mutate a temp copy of
- * the db under the credentials lock, then land the whole file through the
- * `home.write` OwnerLog route (ruling 1293; bytes payload). The sync
- * ambient path above stays the EffectHost-off writer. Whole-file replace
- * is safe here because every credential reader/writer takes the same lock
- * and the db runs in rollback-journal mode (no WAL sidecars to strand).
+ * Shared temp-copy mutate + land for kernel-routed credential writes
+ * (rulings 1300 and 1301): mutate a temp copy of the db under the
+ * credentials lock, then land the whole file through the `home.write`
+ * OwnerLog route (ruling 1293; bytes payload). Whole-file replace is safe
+ * here because every credential reader/writer takes the same lock and the
+ * db runs in rollback-journal mode (no WAL sidecars to strand). Returns the
+ * mutate closure's change count.
  */
-export async function writeOAuthTokenDbViaKernel(
+async function landMutatedCredentialsDb(
   kernel: KernelClient,
-  token: StoredOAuthToken,
   home: string,
-  opts: HomeWriteRouteOpts = {},
-): Promise<void> {
+  effectId: string,
+  mutate: (db: Database) => number,
+  opts: HomeWriteRouteOpts,
+): Promise<number> {
   const resolvedHome = path.resolve(home);
   const dbPath = oauthCredentialsDbPath(resolvedHome);
   const dir = path.dirname(dbPath);
@@ -285,8 +287,50 @@ export async function writeOAuthTokenDbViaKernel(
       copyFileSync(dbPath, tmpPath);
     }
     const db = new Database(tmpPath, { create: true });
+    let changes = 0;
     try {
       ensureSchema(db);
+      changes = mutate(db);
+    } finally {
+      db.close();
+    }
+    const bytes = readFileSync(tmpPath);
+    const outcome = await tryKernelHomeWriteRouteBytes(
+      kernel,
+      {
+        relPath: "credentials.db",
+        bytes,
+        effectId,
+        expectedPreimageDigest: preimageDigest,
+      },
+      opts,
+    );
+    if (!outcome.ok) {
+      throw new Error(outcome.error ?? "home.write credential db refused");
+    }
+    ensureDbMode0600(dbPath);
+    return changes;
+  } finally {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+      /* best-effort temp cleanup */
+    }
+    release();
+  }
+}
+
+export async function writeOAuthTokenDbViaKernel(
+  kernel: KernelClient,
+  token: StoredOAuthToken,
+  home: string,
+  opts: HomeWriteRouteOpts = {},
+): Promise<void> {
+  await landMutatedCredentialsDb(
+    kernel,
+    home,
+    `oauth-cred-${token.provider}`,
+    (db) => {
       const now = new Date().toISOString();
       const payload = canonicalJson({
         provider: token.provider,
@@ -317,32 +361,27 @@ export async function writeOAuthTokenDbViaKernel(
         payload,
         now,
       );
-    } finally {
-      db.close();
-    }
-    const bytes = readFileSync(tmpPath);
-    const outcome = await tryKernelHomeWriteRouteBytes(
-      kernel,
-      {
-        relPath: "credentials.db",
-        bytes,
-        effectId: `oauth-cred-${token.provider}`,
-        expectedPreimageDigest: preimageDigest,
-      },
-      opts,
-    );
-    if (!outcome.ok) {
-      throw new Error(outcome.error ?? "home.write credential db refused");
-    }
-    ensureDbMode0600(dbPath);
-  } finally {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      /* best-effort temp cleanup */
-    }
-    release();
-  }
+      return 1;
+    },
+    opts,
+  );
+}
+
+/** Kernel-routed credential delete (ruling **1301**); false when no row matched. */
+export async function deleteOAuthTokenDbViaKernel(
+  kernel: KernelClient,
+  provider: string,
+  home: string,
+  opts: HomeWriteRouteOpts = {},
+): Promise<boolean> {
+  const changes = await landMutatedCredentialsDb(
+    kernel,
+    home,
+    `oauth-cred-delete-${provider}`,
+    (db) => db.prepare(`DELETE FROM oauth_token WHERE provider=?`).run(provider).changes,
+    opts,
+  );
+  return changes > 0;
 }
 
 export function deleteOAuthTokenDb(provider: string, home: string): boolean {
