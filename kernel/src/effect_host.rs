@@ -3294,7 +3294,7 @@ const GIT_COMMIT_MAX_MESSAGE_BYTES: usize = 4096;
 /// Parse + validate `spec.files` for git.commit: (relative path, sha256 hex)
 /// pairs. Shared by execute, authorization, kernel-state refusal, and
 /// observe-settle so every phase sees the same file set.
-pub fn parse_git_commit_files(params: &Value) -> Result<Vec<(String, String)>, String> {
+pub fn parse_git_commit_files(params: &Value) -> Result<Vec<(String, Option<String>)>, String> {
     let spec = dispatch_spec(params)?;
     let files = spec
         .get("files")
@@ -3313,17 +3313,28 @@ pub fn parse_git_commit_files(params: &Value) -> Result<Vec<(String, String)>, S
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("effect.execute git.commit files[{i}].path must be a non-empty string"))?
             .to_string();
-        let sha = f
-            .get("sha256")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| format!("effect.execute git.commit files[{i}].sha256 must be a non-empty string"))?
-            .to_string();
-        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
-            return Err(format!(
-                "HZ_PRECONDITION_FAILED: effect.execute git.commit files[{i}].sha256 must be lowercase sha256 hex"
-            ));
-        }
+        // Exactly one pin form (ruling **1308**): `sha256` for a present file,
+        // or `deleted: true` for a tracked removal — never both, never neither.
+        let deleted = f.get("deleted").and_then(Value::as_bool).unwrap_or(false);
+        let sha_raw = f.get("sha256").and_then(Value::as_str).filter(|s| !s.is_empty());
+        let sha: Option<String> = if deleted {
+            if sha_raw.is_some() {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute git.commit files[{i}] must not carry both sha256 and deleted"
+                ));
+            }
+            None
+        } else {
+            let s = sha_raw
+                .ok_or_else(|| format!("effect.execute git.commit files[{i}].sha256 must be a non-empty string"))?
+                .to_string();
+            if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute git.commit files[{i}].sha256 must be lowercase sha256 hex"
+                ));
+            }
+            Some(s)
+        };
         let p = Path::new(&path);
         if p.is_absolute() || path.starts_with('\\') {
             return Err(format!(
@@ -3408,6 +3419,21 @@ fn execute_git_commit(
                 "HZ_PRECONDITION_FAILED: effect.execute git.commit path must resolve inside sandboxRoot: {rel}"
             ));
         }
+        if expected_sha.is_none() {
+            // Deletion pin (ruling **1308**): the file must already be gone.
+            match std::fs::symlink_metadata(&candidate) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    rel_paths.push(rel.clone());
+                    continue;
+                }
+                _ => {
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: effect.execute git.commit {rel} is marked deleted but still present"
+                    ));
+                }
+            }
+        }
+        let expected_sha = expected_sha.as_deref().unwrap_or_default();
         refuse_symlink_leaf_candidate(&candidate, "git.commit")?;
         let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
             format!("HZ_PRECONDITION_FAILED: effect.execute git.commit path could not be resolved: {rel}")
@@ -3424,7 +3450,7 @@ fn execute_git_commit(
         let bytes = std::fs::read(&resolved).map_err(|e| {
             format!("HZ_PRECONDITION_FAILED: effect.execute git.commit cannot read {rel}: {e}")
         })?;
-        if crate::canon::sha256_bytes(&bytes) != *expected_sha {
+        if crate::canon::sha256_bytes(&bytes) != expected_sha {
             return Err(format!(
                 "HZ_PRECONDITION_FAILED: effect.execute git.commit {rel} digest mismatch (stale plan)"
             ));
@@ -3477,9 +3503,12 @@ fn execute_git_commit(
     let mut index_synced = true;
     for (rel, expected_sha) in &files {
         let candidate = root.join(rel);
-        let ok = std::fs::read(&candidate)
-            .map(|b| crate::canon::sha256_bytes(&b) == *expected_sha)
-            .unwrap_or(false);
+        let ok = match expected_sha {
+            Some(want) => std::fs::read(&candidate)
+                .map(|b| crate::canon::sha256_bytes(&b) == *want)
+                .unwrap_or(false),
+            None => !candidate.exists(),
+        };
         if !ok || run_git(root, None, &["add", "--", rel]).is_err() {
             index_synced = false;
         }
@@ -3526,10 +3555,26 @@ pub fn observe_intended_git_commit_settlement(params: &Value) -> Result<Value, S
                 "HZ_PRECONDITION_FAILED: observe-settle git.commit path outside sandboxRoot".to_string(),
             );
         }
+        if expected_sha.is_none() {
+            // Deletion pin (ruling **1308**): absent on disk AND absent from HEAD.
+            if candidate.exists() {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: observe-settle git.commit {rel} marked deleted but present"
+                ));
+            }
+            let tree = run_git(root, None, &["ls-tree", "HEAD", "--", rel])?;
+            if !tree.trim().is_empty() {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: observe-settle git.commit {rel} still present in HEAD tree"
+                ));
+            }
+            continue;
+        }
+        let expected_sha = expected_sha.as_deref().unwrap_or_default();
         let bytes = std::fs::read(&candidate).map_err(|e| {
             format!("HZ_PRECONDITION_FAILED: observe-settle git.commit cannot read {rel}: {e}")
         })?;
-        if crate::canon::sha256_bytes(&bytes) != *expected_sha {
+        if crate::canon::sha256_bytes(&bytes) != expected_sha {
             return Err(format!(
                 "HZ_PRECONDITION_FAILED: observe-settle git.commit {rel} digest does not match dispatch intent"
             ));

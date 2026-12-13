@@ -4948,6 +4948,70 @@ fn git_commit_settles_only_pinned_files_via_private_index() {
     assert!(traversal.contains("HZ_PRECONDITION_FAILED"), "{traversal}");
 }
 
+/// Selective-commit deletions (ruling **1308**): a `{path, deleted:true}` pin
+/// commits the tracked file's removal; a still-present file refuses.
+#[test]
+fn git_commit_commits_digest_pinned_deletion() {
+    let state = TempDir::new("git-commit-del-state");
+    let ws = TempDir::new("git-commit-del-ws");
+    fs::write(ws.path().join("keep.txt"), "keep\n").unwrap();
+    fs::write(ws.path().join("gone.txt"), "gone\n").unwrap();
+    git_ok(ws.path(), &["init", "-q"]);
+    git_ok(ws.path(), &["config", "user.email", "t@example.test"]);
+    git_ok(ws.path(), &["config", "user.name", "Tester"]);
+    git_ok(ws.path(), &["add", "-A"]);
+    git_ok(ws.path(), &["commit", "-qm", "base"]);
+
+    fs::write(
+        state.path().join("policy.json"),
+        r#"[{"kind":"fs.write","scope":"*","decision":"allow"}]"#,
+    )
+    .unwrap();
+    let mut kernel = Kernel::start_with_env(
+        state.path(),
+        &[
+            ("HZ_SUPERVISOR_LEASE", "0"),
+            ("HZ_KERNEL_WORKSPACE_ROOT", ws.path().to_str().unwrap()),
+        ],
+    );
+
+    // Delete on disk, then commit the removal. (The present-but-marked-deleted
+    // refusal is exercised AFTER this commit: like every execute-phase Err it
+    // settles UNKNOWN and would block later mutations — OwnerLog semantics.)
+    fs::remove_file(ws.path().join("gone.txt")).unwrap();
+    let settled = kernel.ok(
+        "effect.execute",
+        json!({
+            "effectId": "git-del-1", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "git.commit", "spec": {
+                "message": "remove gone",
+                "files": [{ "path": "gone.txt", "deleted": true }]
+            } }
+        }),
+    );
+    assert_eq!(settled["verdict"], "settled", "{settled}");
+    let sha = settled["commitSha"].as_str().expect("commitSha").to_string();
+    assert!(git_ok(ws.path(), &["ls-tree", "HEAD", "--", "gone.txt"]).trim().is_empty());
+    assert_eq!(git_ok(ws.path(), &["show", "HEAD:keep.txt"]).trim(), "keep");
+    assert_eq!(git_ok(ws.path(), &["rev-parse", "HEAD"]).trim(), sha);
+    assert!(!git_ok(ws.path(), &["status", "--porcelain"]).contains("gone.txt"));
+
+    // Present-but-marked-deleted refuses and creates no commit.
+    fs::write(ws.path().join("gone.txt"), "back again\n").unwrap();
+    let refused_present = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "git-del-2", "sandboxRoot": ws.path(),
+            "dispatch": { "kind": "git.commit", "spec": {
+                "message": "remove gone again",
+                "files": [{ "path": "gone.txt", "deleted": true }]
+            } }
+        }),
+    );
+    assert!(refused_present.contains("HZ_PRECONDITION_FAILED"), "{refused_present}");
+    assert_eq!(git_ok(ws.path(), &["rev-parse", "HEAD"]).trim(), sha);
+}
+
 /// Joint parked-Ask end-to-end (ruling **1303**): real kernel process parks an
 /// Ask CONNECT behind a stamp file; an external decision file releases it
 /// (forward off -> 502, never an immediate 403).
