@@ -1,0 +1,109 @@
+# Windows Confinement Design — closing the `hz-sandbox-exec` win32 residuals (DESIGNED, not built)
+
+> Status: **DESIGN ONLY** (ruling **1307**, 2026-12-13). No code ships with
+> this document. Current state is cited from the tree (`kernel/src/bin/hz_sandbox_exec/win_impl.rs:1`);
+> proposals are marked as such. Shell-net egress must **never** be claimed
+> `enforced` on the basis of anything here until the Phase-3 canary (below)
+> passes — the house honesty rule applies unchanged.
+
+## 1. Current state (verified in tree)
+
+`hz-sandbox-exec` on Windows already implements (adapted from Codex's
+`windows-sandbox-rs`, per its own header):
+
+- **Job Object**: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+  `JOB_OBJECT_LIMIT_ACTIVE_PROCESS=32`, UI limits (clipboard write,
+  desktop switch, global hooks, display settings, exit-windows).
+- **Restricted token + Low integrity**: `CreateRestrictedToken` with
+  `DISABLE_MAX_PRIVILEGE | LUA_TOKEN`, `S-1-16-4096` Low-IL SID.
+- **Loopback proxy confinement**: optional `--proxy-port` /
+  `HZ_SANDBOX_PROXY_PORT` (child traffic funnels to the egress proxy).
+
+Its header names the explicit residuals, reported via `--probe.unforced`:
+
+- Full **AppContainer capability SIDs** — not implemented.
+- **Workspace DACL / deny-read ACLs** — not implemented.
+- **Kernel network-namespace isolation** — not implemented (no win32
+  equivalent; see Phase 3).
+
+Linux parity target: Landlock FS rulesets + TCP deny on ABI ≥ 4
+(`unix_impl.rs`), reported through the same `sandbox.report` ladder
+(`filesystem`/`network` dimensions, `enforced` only when a canary proves
+it — `kernel/src/sandbox.rs`). macOS/other-Unix remains an honest exit-2
+refusal (`main.rs:17`); this design does not change that.
+
+## 2. What "done" means per dimension
+
+| Dimension | Linux today | Windows target |
+|---|---|---|
+| Filesystem | Landlock path-beneath ruleset, `enforced` via canary | Workspace-scoped access via capability SID + DACL denies; `enforced` only after canary (write-outside must fail) |
+| Network | Landlock TCP deny (ABI≥4) or proxy funnel | Proxy funnel (today) → WFP rules via elevated helper (Phase 3) |
+| Resources | rlimits | Job Object limits (today) + memory/cpu caps tuning |
+| UI/clipboard | n/a | Job Object UI limits (today) |
+
+## 3. Phased plan
+
+### Phase 1 — Workspace capability SID + DACL deny-read (no AppContainer)
+
+- Mint a per-workspace capability SID at first confined spawn
+  (`state-dir/win-sandbox/<workspace-digest>.sid`, persisted).
+- Restricted token gains the SID as a capability (`TokenCapabilities`
+  via `CreateRestrictedToken` restricting-SID list).
+- Before spawn, kernel applies **deny-read/deny-write ACEs** for the
+  capability SID on sensitive roots *outside* the workspace that today
+  are reachable (user profile subtrees: `~/.ssh`, browser profile dirs,
+  `%APPDATA%` credential stores) — deny ACEs for a SID the child carries
+  are evaluated before allow ACEs, which is what makes this confinement
+  rather than advisory.
+- Allow ACEs for the workspace root itself (read or read-write per
+  `FsMode`, mirroring Landlock `ACCESS_RO`/`ACCESS_RW`).
+- ACL mutation is itself a kernel OwnerLog effect kind
+  (`sandbox.acl.apply` proposal): recorded, receipted, and reversible
+  (ACE removal on workspace deregistration). ACL writes are the risky
+  part of this phase — a bug can lock the owner out of their own files,
+  so every ACE carries a marker and removal is tested first.
+- Canary (gate for `enforced`): child writes outside workspace → access
+  denied; child reads a deny-ACE'd sentinel file → access denied;
+  child writes inside workspace (rw mode) → succeeds.
+
+### Phase 2 — AppContainer evaluation spike
+
+- Spike only: `CreateAppContainerProfile` per workspace SID with
+  `SECURITY_CAPABILITY_INTERNET_CLIENT` withheld, FS virtualization
+  implications measured (profile redirection breaks tooling that
+  resolves absolute profile paths — the exact failure class Landlock
+  avoids by path-beneath semantics).
+- Decision gate: adopt only if the spike shows the harness's own
+  children (bun/node/git) run unmodified under AppContainer with the
+  proxy funnel; otherwise Phase 1 remains the ceiling and the spike
+  result is recorded as a ruling. **Do not assume AppContainer is the
+  answer** — its virtualization is the known compatibility hazard.
+
+### Phase 3 — Network enforcement via WFP helper
+
+- Optional elevated helper (`hz-wfp-helper`, installed separately,
+  never silently): WFP callout/filter rules keyed by the workspace
+  capability SID — outbound TCP allowed only to the loopback egress
+  proxy port when network is denied; deny-all otherwise.
+- Canary (gate for any network `enforced` claim): direct
+  `connect()` from child to a routable address fails; loopback proxy
+  path succeeds; rules removed cleanly on uninstall.
+- Until the canary passes on a real host, `sandbox.report` keeps
+  reporting the network dimension as **not enforced** on Windows —
+  identical honesty to today's `--probe.unforced` residuals.
+
+## 4. Reporting
+
+`sandbox.report` gains a `win32` backend value only when Phases 1/3
+canaries pass; dimensions report partial guarantees honestly
+(`best_effort` vs `enforced` per dimension, same vocabulary as the
+Landlock ladder). Doctor/posture surfaces must name the remaining
+unforced residuals exactly as `--probe.unforced` does today.
+
+## 5. Non-goals
+
+- No silent elevation, no driver install, no firewall-profile edits
+  without the explicit Phase-3 helper.
+- No AppContainer-by-default (Phase 2 is a gated spike, not a migration).
+- macOS remains refused; this design is Windows-only because the
+  residual is Windows-only.

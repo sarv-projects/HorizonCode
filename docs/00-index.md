@@ -2,7 +2,7 @@
 
 > **Product:** HorizonCode · **Binary:** `hzcode` · **Goal: NOT COMPLETE** (prototype trust spine / P0 bars open). LICENSE deferred. Never claim shell-net egress **`enforced`**.
 >
-> **Coding agents:** [`../AGENTS.md`](../AGENTS.md) — onboarding, backlog-first, **docs are not exhaustive vs the tree**. Queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Authoritative status: [`28-implementation-status.md`](28-implementation-status.md) §3 (rulings through **1306**); live snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md); honesty: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md); stop-of-day: [`STOP-OF-DAY-2026-11-20.md`](STOP-OF-DAY-2026-11-20.md); deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md); competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md). Design set ratified through **RC-18** (RC-1…RC-17 plus event-map discipline); much of docs/01–25 remains **DESIGNED** ahead of code.
+> **Coding agents:** [`../AGENTS.md`](../AGENTS.md) — onboarding, backlog-first, **docs are not exhaustive vs the tree**. Queue: [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). Authoritative status: [`28-implementation-status.md`](28-implementation-status.md) §3 (rulings through **1307**); live snapshot: [`../CURRENT_RUN.md`](../CURRENT_RUN.md); honesty: [`GOAL-PROGRESS.md`](GOAL-PROGRESS.md); stop-of-day: [`STOP-OF-DAY-2026-11-20.md`](STOP-OF-DAY-2026-11-20.md); deep audit: [`audit/deep-audit-2026-11-20.md`](audit/deep-audit-2026-11-20.md); competitive viability: [`audit/competitive-viability-audit-2026-11-20.md`](audit/competitive-viability-audit-2026-11-20.md). Design set ratified through **RC-18** (RC-1…RC-17 plus event-map discipline); much of docs/01–25 remains **DESIGNED** ahead of code.
 >
 > **Gates note:** `bash ops/gates.sh` **9/9** re-verified 2026-11-25 (Waves 1-3 audit remediation) — that is repository-gate VERIFIED, **not** P0/EffectHost/R170/egress done and **not** RELEASED. Historical 2026-11-10 suite counts in older banners are archive only. Build/commands: [`33-handoff.md`](33-handoff.md).
 
@@ -38,6 +38,8 @@ This directory is the authoritative specification for HorizonCode, a coding agen
 | 14 | [`14-surfaces.md`](./14-surfaces.md) | Headless, server, web, desktop, IDE/ACP, MCP server, SDKs, collaboration |
 | 15 | [`15-extensibility.md`](./15-extensibility.md) | Plugins, skills, commands, hooks, workflows, MCP/ACP depth |
 | 16 | [`16-operations.md`](./16-operations.md) | Install & release integrity, CI gates, observability, diagnostics, security ops, runbooks |
+| — | [`design/pty-daemon.md`](./design/pty-daemon.md) | DESIGNED (1307): restart-surviving PTY daemon for `shell_session` — not built |
+| — | [`design/windows-confinement.md`](./design/windows-confinement.md) | DESIGNED (1307): closing win32 sandbox residuals (capability SID/DACL, AppContainer spike, WFP) — not built |
 | 24 | [`24-feature-catalog.md`](./24-feature-catalog.md) | Parity matrix vs the eight primary references (+ the six-source A.9 addendum) + every new feature (NF-001…NF-075) |
 | 25 | [`25-roadmap-and-glossary.md`](./25-roadmap-and-glossary.md) | M0–M8 roadmap (Foundation → Self-improvement) with exit criteria + the full glossary |
 | 26 | [`26-learning-synthesis-2.md`](./26-learning-synthesis-2.md) | Second deep-dive learning record: ten-repo distillation, adoption ledger (NF-051…NF-062), doc-update ledger |
