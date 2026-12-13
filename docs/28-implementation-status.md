@@ -2390,6 +2390,8 @@ Evidence: `cargo test --bin hz-kernel test_in_kernel_ln` / `observe_intended_fs_
 
 1283. **Docs hygiene — upstream pins refreshed to updated clone HEADs (2026-12-13; TESTED).** `docs/research/upstream-pins.md` re-verified against the updated `repo_take/` clones (`git rev-parse HEAD` + `remote get-url`): codex `405de5bd…`, oh-my-pi `18eece43…`, opencode `e63e5a4b…` (remote now `anomalyco/opencode`), deepseek-harness `bb6cdc38…`; grok-build/aider unchanged; missing clones added (codebase-memory-mcp, engram-mcp, learn-harness-engineering, pi, plandex, claude-code-src). Historical research-note blob links keep their time-of-writing SHAs (noted in-file). Evidence: diff confined to `upstream-pins.md`; doc-ruling-consistency green. Goal **NOT COMPLETE**.
 
+1284. **Cross-model fallback chain at the Provider seam (2026-12-13; TESTED, partial).** Aider/litellm fallbacks reduced in new `app/src/core/providers/model-fallback.ts`: `createModelFallbackProvider` tries ordered `{provider, model}` targets, falling through ONLY on pre-output failure (error event or thrown stream before any text/tool_call/thinking) with a `notice` event naming from/to models; mid-output failures surface verbatim (never duplicated); all-fail surfaces the last error. `makeProvider` wires `HZ_FALLBACK_MODELS=a,b` as same-provider fallbacks after the configured primary model (absent env = unchanged). Evidence: `bun test tests/core/model-fallback.test.ts tests/core/providers-expansion.test.ts tests/core/failure-codes-retry.test.ts` (34 pass) + typecheck exit 0. Residual: cross-provider chains (distinct endpoints/credentials per target) not yet wired. Goal **NOT COMPLETE**.
+
 
 
 

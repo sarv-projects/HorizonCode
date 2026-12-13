@@ -2,7 +2,7 @@
 
 > **Taking over?** [`AGENTS.md`](AGENTS.md) → [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md). Build: [`docs/33-handoff.md`](docs/33-handoff.md). LICENSE deferred.
 >
-> ## Live (2026-12-12) — P0 spine reduce through ruling **1283**
+> ## Live (2026-12-12) — P0 spine reduce through ruling **1284**
 >
 > **Goal: NOT COMPLETE.** Authoritative rulings through **1264** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
 >

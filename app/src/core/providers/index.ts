@@ -19,6 +19,7 @@ import { createMockProvider } from "./mock";
 import { createOllamaProvider } from "./ollama";
 import { createOpenAiProvider } from "./openai";
 import { createOpenAiCompatibleProvider } from "./openai-compatible";
+import { createModelFallbackProvider, parseModelFallbacks } from "./model-fallback";
 import { wrapProviderWithResponsesSteer } from "./responses-steer-product";
 import { formatterFromResolvedConfig } from "./message-formatter";
 import { wrapAnthropicToolProvider } from "./toolconv/wrap-anthropic";
@@ -46,6 +47,12 @@ export {
   type WsFallbackLatchOptions,
   type WsLatchState,
 } from "./ws-fallback-latch";
+export {
+  createModelFallbackProvider,
+  parseModelFallbacks,
+  type ModelFallbackTarget,
+  type ModelFallbackInfo,
+} from "./model-fallback";
 import { createWsFallbackLatch, type WsFallbackLatch } from "./ws-fallback-latch";
 
 /** Process-local advisory WS→HTTP fallback latch keyed by routing token (V-2). */
@@ -159,8 +166,24 @@ function withToolFormat(provider: Provider, config: HzConfig): Provider {
   return provider;
 }
 
-/** The provider the runtime will talk to. */
+/**
+ * The provider the runtime will talk to, with the cross-model fallback chain
+ * (ruling **1284**): `HZ_FALLBACK_MODELS=a,b` retries a pre-output failure on
+ * the same provider with model a, then b. Absent env = primary only.
+ */
 export function makeProvider(config: HzConfig, opts: MakeProviderOptions = {}): Provider {
+  const primary = makePrimaryProvider(config, opts);
+  if (opts.mockFlag === true || config.provider === "mock" || config.model === "") return primary;
+  const fallbacks = parseModelFallbacks(process.env.HZ_FALLBACK_MODELS).filter((m) => m !== config.model);
+  if (fallbacks.length === 0) return primary;
+  return createModelFallbackProvider([
+    { provider: primary, model: config.model },
+    ...fallbacks.map((model) => ({ provider: primary, model })),
+  ]);
+}
+
+/** The single configured provider (fallback wrapping lives in `makeProvider`). */
+function makePrimaryProvider(config: HzConfig, opts: MakeProviderOptions = {}): Provider {
   if (opts.mockFlag) return withToolFormat(createMockProvider(), config);
 
   // A registered (config-declared) provider resolves to the generic
