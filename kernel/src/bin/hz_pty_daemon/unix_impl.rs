@@ -255,15 +255,73 @@ fn drain_to_ring<R: Read + Send + 'static>(
     });
 }
 
+fn which_in_path(program: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+/// util-linux `script` backend (kernel 1118 parity): the child runs under a
+/// script-owned PTY; stdin stays a pipe the daemon writes into.
+fn spawn_session_script(
+    script: &Path,
+    command: &str,
+    cwd: &Path,
+    log_path: &Path,
+) -> Result<(Child, SessionStdin, String, Arc<std::sync::atomic::AtomicBool>), String> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = Command::new(script);
+    cmd.args(["-qec", command, "/dev/null"])
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", cwd.to_string_lossy().as_ref())
+        .env("LANG", "C.UTF-8")
+        .env("PAGER", "cat")
+        .env("GIT_PAGER", "cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("spawn script failed: {e}"))?;
+    let stdin = child.stdin.take().ok_or_else(|| "script stdin pipe missing".to_string())?;
+    let truncated = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(out) = child.stdout.take() {
+        drain_to_ring(out, log_path.to_path_buf(), truncated.clone());
+    }
+    if let Some(err) = child.stderr.take() {
+        drain_to_ring(err, log_path.to_path_buf(), truncated.clone());
+    }
+    Ok((child, SessionStdin::Pipe(stdin), "script".to_string(), truncated))
+}
+
 fn spawn_session_child(
     command: &str,
     cwd: &Path,
     log_path: &Path,
     force_pipe: bool,
+    prefer_script: bool,
     cols: u16,
     rows: u16,
 ) -> Result<(Child, SessionStdin, String, Arc<std::sync::atomic::AtomicBool>), String> {
     use std::os::unix::process::CommandExt;
+    let backend_pref = std::env::var("HZ_PTY_BACKEND")
+        .ok()
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    if prefer_script || backend_pref.as_deref() == Some("script") {
+        if let Some(script) = which_in_path("script") {
+            return spawn_session_script(&script, command, cwd, log_path);
+        }
+    }
     if !force_pipe {
         if let Ok(pair) = open_posix_pty_pair() {
             let (master, slave) = pair;
@@ -314,6 +372,11 @@ fn spawn_session_child(
                     }
                 }
             }
+        }
+    }
+    if !force_pipe {
+        if let Some(script) = which_in_path("script") {
+            return spawn_session_script(&script, command, cwd, log_path);
         }
     }
     let mut cmd = Command::new("bash");
@@ -379,10 +442,11 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let rows = clamp_dim(params.get("rows").and_then(Value::as_u64), 24);
     let force_pipe = params.get("backendForce").and_then(Value::as_str) == Some("pipe")
         || std::env::var("HZ_NO_PTY").map(|v| v.trim() == "1").unwrap_or(false);
+    let prefer_script = params.get("backendForce").and_then(Value::as_str) == Some("script");
     let log_path = state.log_path(&id);
     std::fs::write(&log_path, []).map_err(|e| format!("cannot create ring log: {e}"))?;
     let (child, stdin, backend, truncated) =
-        spawn_session_child(command, cwd, &log_path, force_pipe, cols, rows)?;
+        spawn_session_child(command, cwd, &log_path, force_pipe, prefer_script, cols, rows)?;
     let pid = child.id();
     let rec = SessionRecord {
         id: id.clone(),
@@ -810,6 +874,36 @@ mod tests {
             let resized = handle_resize(&state, &json!({ "sessionId": id, "cols": 120, "rows": 40 })).unwrap();
             assert_eq!(resized.get("cols").unwrap().as_u64(), Some(120));
         }
+        handle_close(&state, &json!({ "sessionId": id })).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_script_backend_echoes() {
+        if which_in_path("script").is_none() {
+            return; // util-linux script absent on this host; backend parity untestable here
+        }
+        let (state, dir) = test_state("script");
+        let created = handle_create(
+            &state,
+            &json!({ "command": "printf script-hello", "cwd": dir.to_string_lossy(), "backendForce": "script" }),
+        )
+        .unwrap();
+        let id = created.get("sessionId").unwrap().as_str().unwrap().to_string();
+        assert_eq!(created.get("backend").unwrap().as_str(), Some("script"));
+        let mut found = false;
+        for _ in 0..50 {
+            let read = handle_read(&state, &json!({ "sessionId": id, "afterOffset": 0 })).unwrap();
+            let text = String::from_utf8_lossy(&b64_decode_for_test(read.get("dataB64").unwrap().as_str().unwrap())).to_string();
+            if text.contains("script-hello") {
+                found = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(found, "script backend output never reached the ring");
+        // Resize refuses on non-native backends (kernel 1122 parity).
+        assert!(handle_resize(&state, &json!({ "sessionId": id, "cols": 90, "rows": 20 })).is_err());
         handle_close(&state, &json!({ "sessionId": id })).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
