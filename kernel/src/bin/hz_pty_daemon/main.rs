@@ -7,16 +7,24 @@
 //! state-dir unix socket (0600). Windows runs no daemon in P1 — the
 //! non-unix entry refuses honestly (ConPTY arrives with design P3).
 
-#[cfg(not(unix))]
-fn main() {
-    eprintln!("hz-pty-daemon: unix only in P1 (posix_openpt); Windows ConPTY backend is design P3");
-    std::process::exit(2);
-}
-
 #[cfg(unix)]
 mod unix_impl;
+
+#[cfg(windows)]
+mod win32_impl;
 
 #[cfg(unix)]
 fn main() {
     unix_impl::main();
+}
+
+#[cfg(windows)]
+fn main() {
+    win32_impl::main();
+}
+
+#[cfg(not(any(unix, windows)))]
+fn main() {
+    eprintln!("hz-pty-daemon: unsupported platform (unix socket or ConPTY required)");
+    std::process::exit(2);
 }
