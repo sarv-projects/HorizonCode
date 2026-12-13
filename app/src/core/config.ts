@@ -605,6 +605,88 @@ export function loadUserEnvFile(opts: LoadUserEnvOptions = {}): UserEnvLoad {
 }
 
 /**
+ * Pure merge for the user env file (ruling **1299**): replace the first
+ * `key=`/`export key=` line in place, else append (preserving the trailing
+ * blank line shape of the sync writer). Shared by both save paths.
+ */
+export function mergeUserEnvContent(content: string | null, key: string, value: string): string {
+  const lines = content === null ? [] : content.split(/\r?\n/);
+  const quoted = `"${value.replace(/"/g, '\\"')}"`;
+  const newLine = `${key}=${quoted}`;
+  let replaced = false;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = (lines[i] as string).trim();
+    const withoutExport = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+    const at = withoutExport.indexOf("=");
+    if (at > 0 && withoutExport.slice(0, at).trim() === key) {
+      lines[i] = newLine;
+      replaced = true;
+      break;
+    }
+  }
+  if (!replaced) {
+    if (lines.length > 0 && (lines[lines.length - 1] as string).trim() === "") {
+      lines[lines.length - 1] = newLine;
+      lines.push("");
+    } else {
+      lines.push(newLine);
+      lines.push("");
+    }
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Kernel-routed sibling of `saveUserEnvVar` (ruling **1299**): merges into
+ * `<user config dir>/env` and lands the whole file through the `home.write`
+ * OwnerLog route (ruling 1293) instead of the refused ambient write
+ * (ruling 1175). The kernel resolves the config root itself; `opts.home`
+ * only selects the TS-side merge read for custom-home embeddings.
+ */
+export async function saveUserEnvVarViaKernel(
+  kernel: import("./kernel-client").KernelClient,
+  key: string,
+  value: string,
+  opts: {
+    home?: string;
+    target?: EnvLike;
+    sessionId?: string;
+    effectId?: string;
+    approve?: import("./home-write-route").HomeWriteRouteOpts["approve"];
+  } = {},
+): Promise<{ path: string; saved: boolean; error?: string }> {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    return { path: "", saved: false, error: `invalid environment variable name ${JSON.stringify(key)}` };
+  }
+  const home = opts.home ?? process.env.HOME ?? process.env.USERPROFILE ?? "";
+  const configDir = home === "" ? "" : userConfigDir(home);
+  if (configDir === "") {
+    return { path: "", saved: false, error: "cannot resolve user config directory" };
+  }
+  const file = path.join(configDir, "env");
+  let current: string | null = null;
+  try {
+    current = readFileSync(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      return { path: file, saved: false, error: `cannot read ${file}: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+  const merged = mergeUserEnvContent(current, key, value);
+  const { tryKernelHomeWriteRoute } = await import("./home-write-route");
+  const outcome = await tryKernelHomeWriteRoute(
+    kernel,
+    { relPath: "env", text: merged, effectId: opts.effectId ?? `user-env-${key}` },
+    { approve: opts.approve, sessionId: opts.sessionId },
+  );
+  if (!outcome.ok) {
+    return { path: file, saved: false, error: outcome.error ?? "home.write refused" };
+  }
+  (opts.target ?? process.env)[key] = value;
+  return { path: file, saved: true };
+}
+
+/**
  * Saves or updates an environment variable in `<user config dir>/env`.
  * Enforces 0600 permissions, refuses symlinks, creates the directory 0700 if absent,
  * and sets the variable in target (default `process.env`).
@@ -641,7 +723,7 @@ export function saveUserEnvVar(
     return { path: file, saved: false, error: `cannot create config directory: ${err instanceof Error ? err.message : String(err)}` };
   }
 
-  let lines: string[] = [];
+  let current: string | null = null;
   if (existsSync(file)) {
     let stat;
     try {
@@ -653,39 +735,17 @@ export function saveUserEnvVar(
       return { path: file, saved: false, error: "not a regular file (symlinks are refused)" };
     }
     try {
-      lines = readFileSync(file, "utf8").split(/\r?\n/);
+      current = readFileSync(file, "utf8");
     } catch (err) {
       return { path: file, saved: false, error: `cannot read ${file}: ${err instanceof Error ? err.message : String(err)}` };
     }
   }
-
-  let replaced = false;
-  const quoted = `"${value.replace(/"/g, '\\"')}"`;
-  const newLine = `${key}=${quoted}`;
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    const withoutExport = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
-    const at = withoutExport.indexOf("=");
-    if (at > 0 && withoutExport.slice(0, at).trim() === key) {
-      lines[i] = newLine;
-      replaced = true;
-      break;
-    }
-  }
-  if (!replaced) {
-    if (lines.length > 0 && lines[lines.length - 1].trim() === "") {
-      lines[lines.length - 1] = newLine;
-      lines.push("");
-    } else {
-      lines.push(newLine);
-      lines.push("");
-    }
-  }
+  const merged = mergeUserEnvContent(current, key, value);
 
   try {
     // P0-3/1047: Bun R170 fence keyed on home around user env file persist.
     withEffectR170BunMutationFenceSync(path.resolve(home || configDir), () => {
-      writeFileSync(file, lines.join("\n"), { mode: 0o600 });
+      writeFileSync(file, merged, { mode: 0o600 });
       if (platform !== "win32") {
         chmodSync(file, 0o600);
       }
