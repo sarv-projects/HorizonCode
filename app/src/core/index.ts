@@ -100,6 +100,7 @@ import {
   startAnthropicCacheKeepalive,
   type AnthropicCacheKeepaliveStop,
 } from "./providers/anthropic-cache-keepalive";
+import { egressParkAskEnabled, startEgressParkBridge } from "./egress-park-bridge";
 import {
   formatCacheablePrefixMeasure,
   measureCacheablePrefix,
@@ -399,6 +400,8 @@ class HzRuntimeImpl implements HzRuntime {
   private anthropicCacheKeepaliveStop?: AnthropicCacheKeepaliveStop;
   /** Optional non-blocking Auto-Dream idle consolidation timer handle. */
   private autoDreamHandle?: AutoDreamHandle;
+  /** Optional egress park bridge stop (ruling **1296**, `HZ_EGRESS_PARK_ASK=1`). */
+  private egressParkBridgeStop?: () => void;
   /** Durable EffectHost ledger (ruling 224); shared across turns for this runtime. */
   private readonly effectHost: EffectHost;
   /**
@@ -445,6 +448,16 @@ class HzRuntimeImpl implements HzRuntime {
 
   beginAutoDreamIdleHook(handle: AutoDreamHandle): void {
     this.autoDreamHandle = handle;
+  }
+
+  /** Start the egress park bridge (ruling **1296**); approval via this runtime's handler. */
+  beginEgressParkBridge(): void {
+    const bridge = startEgressParkBridge({
+      stateDir: this.kernel.stateDir,
+      approve: (req) => (this.instanceApproval ?? getApprovalHandler())(req),
+      onNotice: (message) => this.note(message),
+    });
+    this.egressParkBridgeStop = () => bridge.stop();
   }
 
   constructor(args: {
@@ -2344,6 +2357,8 @@ class HzRuntimeImpl implements HzRuntime {
     this.modelsCatalogPollStop = undefined;
     this.anthropicCacheKeepaliveStop?.();
     this.anthropicCacheKeepaliveStop = undefined;
+    this.egressParkBridgeStop?.();
+    this.egressParkBridgeStop = undefined;
     this.autoDreamHandle?.cancel();
     this.autoDreamHandle = undefined;
     await this.mcp?.stop();
@@ -2720,6 +2735,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
     }),
   );
   impl.beginAutoDreamIdleHook(maybeScheduleAutoDream(workspace, { env: process.env }));
+  // Parked-Ask bridge (ruling **1296**): only when the kernel park is armed.
+  if (egressParkAskEnabled(process.env)) impl.beginEgressParkBridge();
   const savedGrants = await hydrateSavedGrants(kernel, workspace, session.id, SESSION_LEASE_TTL_MS);
   if (savedGrants > 0) {
     impl.note(
