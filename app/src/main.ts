@@ -1341,15 +1341,35 @@ export async function runLoginCommand(args: string[]): Promise<number> {
     return 2;
   }
   const { loadConfig } = await import("./core/config");
-  const { providerHasOAuth, runOAuthLogout, runPkceLogin } = await import("./core/auth/login");
+  const { providerHasOAuth, runOAuthLogout, runOAuthLogoutViaKernel, runPkceLogin } = await import("./core/auth/login");
   const { providerHasDeviceOAuth, runDeviceCodeLogin } = await import("./core/auth/device");
   const config = loadConfig();
   const entry = config.providers?.providers.find((p) => p.id === provider.toLowerCase());
+  // Ruling **1306**: under EffectHost-on the credential commits land through
+  // the OwnerLog home route (sync writers refuse there). No approval callback
+  // is wired in this CLI path — a guard `ask` fails closed with its reason.
+  let authKernel: KernelClient | undefined;
+  if (effectHostKernelMode(process.env) !== "off") {
+    authKernel = new KernelClient({ workspace: process.cwd() });
+    await authKernel.start();
+  }
+  const stopAuthKernel = async (): Promise<void> => {
+    if (authKernel !== undefined) {
+      await authKernel.close().catch(() => undefined);
+      authKernel = undefined;
+    }
+  };
   if (verb === "logout") {
     try {
-      runOAuthLogout(provider.toLowerCase());
+      if (authKernel !== undefined) {
+        await runOAuthLogoutViaKernel(authKernel, provider.toLowerCase());
+      } else {
+        runOAuthLogout(provider.toLowerCase());
+      }
+      await stopAuthKernel();
       return 0;
     } catch (e) {
+      await stopAuthKernel();
       process.stderr.write(`hzcode logout: ${errorMessage(e)}\n`);
       return 1;
     }
@@ -1371,9 +1391,11 @@ export async function runLoginCommand(args: string[]): Promise<number> {
       return 1;
     }
     try {
-      await runDeviceCodeLogin(entry);
+      await runDeviceCodeLogin(entry, { kernel: authKernel });
+      await stopAuthKernel();
       return 0;
     } catch (e) {
+      await stopAuthKernel();
       process.stderr.write(`hzcode login: ${errorMessage(e)}\n`);
       return 1;
     }
@@ -1385,9 +1407,11 @@ export async function runLoginCommand(args: string[]): Promise<number> {
     return 1;
   }
   try {
-    await runPkceLogin(entry);
+    await runPkceLogin(entry, undefined, { kernel: authKernel });
+    await stopAuthKernel();
     return 0;
   } catch (e) {
+    await stopAuthKernel();
     process.stderr.write(`hzcode login: ${errorMessage(e)}\n`);
     return 1;
   }

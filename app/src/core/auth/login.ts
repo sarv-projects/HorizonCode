@@ -8,7 +8,16 @@ import type { ProviderOAuthEndpoints, ProviderRegistryEntry } from "../config";
 import { startOAuthCallbackListener } from "./callback-server";
 import { createPkcePair, newOAuthState } from "./pkce";
 import { appendOAuthClientAuth } from "./oauth-params";
-import { credentialsDbPath, deleteOAuthToken, writeOAuthToken, type StoredOAuthToken } from "./store";
+import type { HomeWriteRouteOpts } from "../home-write-route";
+import type { KernelClient } from "../kernel-client";
+import {
+  credentialsDbPath,
+  deleteOAuthToken,
+  deleteOAuthTokenViaKernel,
+  writeOAuthToken,
+  writeOAuthTokenViaKernel,
+  type StoredOAuthToken,
+} from "./store";
 
 export function providerHasOAuth(entry: ProviderRegistryEntry): entry is ProviderRegistryEntry & { oauth: ProviderOAuthEndpoints } {
   return entry.oauth !== undefined && entry.oauth.clientId !== "" && entry.oauth.authorizeUrl !== "" && entry.oauth.tokenUrl !== "";
@@ -17,7 +26,12 @@ export function providerHasOAuth(entry: ProviderRegistryEntry): entry is Provide
 export async function runPkceLogin(
   entry: ProviderRegistryEntry & { oauth: ProviderOAuthEndpoints },
   home: string = homedir(),
-  opts: { fetcher?: typeof fetch } = {},
+  opts: {
+    fetcher?: typeof fetch;
+    /** Kernel client for OwnerLog-routed token commit (ruling **1306**). */
+    kernel?: KernelClient;
+    approve?: HomeWriteRouteOpts["approve"];
+  } = {},
 ): Promise<void> {
   const fetcher = opts.fetcher ?? fetch;
   const { verifier, challenge, method } = createPkcePair();
@@ -74,9 +88,25 @@ export async function runPkceLogin(
   if (typeof tok.expires_in === "number" && Number.isFinite(tok.expires_in)) {
     stored.expiresAt = new Date(Date.now() + tok.expires_in * 1000).toISOString();
   }
-  const refused = await writeOAuthToken(stored, home);
+  const refused =
+    opts.kernel !== undefined
+      ? await writeOAuthTokenViaKernel(opts.kernel, stored, home, { approve: opts.approve })
+      : await writeOAuthToken(stored, home);
   if (refused !== undefined) throw new Error(refused);
   process.stderr.write(`Stored oauth token for ${entry.id} (${credentialsDbPath(home)})\n`);
+}
+
+/** Kernel-routed logout (ruling **1306**); throws like the sync form. */
+export async function runOAuthLogoutViaKernel(
+  kernel: KernelClient,
+  provider: string,
+  home: string = homedir(),
+  opts: HomeWriteRouteOpts = {},
+): Promise<void> {
+  if (!(await deleteOAuthTokenViaKernel(kernel, provider, home, opts))) {
+    throw new Error(`no oauth token for ${provider}`);
+  }
+  process.stderr.write(`Removed oauth token for ${provider} from ${credentialsDbPath(home)}\n`);
 }
 
 export function runOAuthLogout(provider: string, home: string = homedir()): void {

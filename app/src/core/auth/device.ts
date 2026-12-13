@@ -6,7 +6,9 @@ import { homedir } from "node:os";
 import { extractOAuthAccountId } from "./account-identity";
 import type { ProviderOAuthEndpoints, ProviderRegistryEntry } from "../config";
 import { appendOAuthClientAuth } from "./oauth-params";
-import { writeOAuthToken, type StoredOAuthToken } from "./store";
+import type { HomeWriteRouteOpts } from "../home-write-route";
+import type { KernelClient } from "../kernel-client";
+import { writeOAuthToken, writeOAuthTokenViaKernel, type StoredOAuthToken } from "./store";
 
 export type DeviceOAuthEndpoints = ProviderOAuthEndpoints & { deviceAuthorizationUrl: string };
 
@@ -43,7 +45,16 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export async function runDeviceCodeLogin(
   entry: ProviderRegistryEntry & { oauth: DeviceOAuthEndpoints },
-  opts: { home?: string; pollMs?: number; timeoutMs?: number; signal?: AbortSignal; fetcher?: typeof fetch } = {},
+  opts: {
+    home?: string;
+    pollMs?: number;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    fetcher?: typeof fetch;
+    /** Kernel client for OwnerLog-routed token commit (ruling **1306**). */
+    kernel?: KernelClient;
+    approve?: HomeWriteRouteOpts["approve"];
+  } = {},
 ): Promise<void> {
   const home = opts.home ?? homedir();
   const fetcher = opts.fetcher ?? fetch;
@@ -123,7 +134,10 @@ export async function runDeviceCodeLogin(
       if (typeof json.expires_in === "number" && Number.isFinite(json.expires_in)) {
         stored.expiresAt = new Date(Date.now() + json.expires_in * 1000).toISOString();
       }
-      const refused = await writeOAuthToken(stored, home);
+      const refused =
+        opts.kernel !== undefined
+          ? await writeOAuthTokenViaKernel(opts.kernel, stored, home, { approve: opts.approve })
+          : await writeOAuthToken(stored, home);
       if (refused !== undefined) throw new Error(refused);
       process.stderr.write(`Stored oauth token for ${entry.id}\n`);
       return;
