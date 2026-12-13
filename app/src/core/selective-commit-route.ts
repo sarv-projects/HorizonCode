@@ -55,15 +55,24 @@ export async function tryKernelSelectiveCommitRoute(
     return { ok: false, error: "git.commit: no agent-only files to commit in preview" };
   }
 
-  const result = (await kernel.executeEffect({
-    effectId,
-    sandboxRoot: path.resolve(workspace),
-    sessionId,
-    dispatch: {
-      kind: "git.commit",
-      spec: { message: message.trim(), files },
-    },
-  })) as unknown as {
+  let result: unknown;
+  try {
+    result = await kernel.executeEffect({
+      effectId,
+      sandboxRoot: path.resolve(workspace),
+      sessionId,
+      dispatch: {
+        kind: "git.commit",
+        spec: { message: message.trim(), files },
+      },
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      error: `git.commit refused: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  const typed = result as {
     verdict?: string;
     commitSha?: string;
     contentDigest?: string;
@@ -71,16 +80,16 @@ export async function tryKernelSelectiveCommitRoute(
     indexSynced?: boolean;
   };
 
-  if (result.verdict === "settled") {
+  if (typed.verdict === "settled") {
     return {
       ok: true,
-      commitSha: result.commitSha ?? result.contentDigest,
-      committedFiles: result.committedFiles ?? files.map((f) => f.path),
-      indexSynced: result.indexSynced,
+      commitSha: typed.commitSha ?? typed.contentDigest,
+      committedFiles: typed.committedFiles ?? files.map((f) => f.path),
+      indexSynced: typed.indexSynced,
     };
   }
   return {
     ok: false,
-    error: `git.commit outcome unknown (verdict ${result.verdict ?? "missing"}); check git log/status before retrying`,
+    error: `git.commit outcome unknown (verdict ${typed.verdict ?? "missing"}); check git log/status before retrying`,
   };
 }

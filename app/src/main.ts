@@ -1723,23 +1723,75 @@ async function runCommitCommand(rawArgs: string[]): Promise<number> {
   }
   let preview = false;
   let receipt = false;
+  let agentOnly = false;
   let workspace = process.cwd();
   let mock = false;
   const context: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--preview") preview = true;
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write(
+        "usage: hzcode commit [--preview] [--receipt] [--agent-only] [--workspace <path>] [context...]\n" +
+          "  draft a commit message for the staged diff and commit it\n" +
+          "  --agent-only: commit only agent-attributed files via the kernel git.commit route (context words are the message; no message previews)\n",
+      );
+      return 0;
+    } else if (arg === "--preview") preview = true;
     else if (arg === "--receipt") receipt = true;
+    else if (arg === "--agent-only") agentOnly = true;
     else if (arg === "--mock") mock = true;
     else if (arg === "--workspace" && args[i + 1] !== undefined) workspace = args[(i += 1)];
     else if (arg.startsWith("--")) {
       process.stderr.write(
-        `hzcode: commit: unknown option ${arg}\nusage: hzcode commit [--preview] [--receipt] [--attribute-coauthor <email>] [context...]\n`,
+        `hzcode: commit: unknown option ${arg}\nusage: hzcode commit [--preview] [--receipt] [--agent-only] [--attribute-coauthor <email>] [context...]\n`,
       );
       return 2;
     } else context.push(arg);
   }
   workspace = path.resolve(workspace);
+  // Ruling **1311**: --agent-only commits just the journal-attributed files
+  // through the kernel git.commit route (1304); context words are the
+  // message (attribution trailers still apply). No message previews instead
+  // of drafting — model drafting stays the staged-diff path below.
+  if (agentOnly) {
+    const { previewSelectiveCommitForWorkspace, formatSelectiveCommitPreview } = await import(
+      "./core/selective-commit-preview"
+    );
+    const selectivePreview = previewSelectiveCommitForWorkspace(workspace);
+    const explicitMessage = appendAttributionToMessage(context.join(" ").trim(), attribution).trim();
+    if (preview || explicitMessage === "") {
+      process.stdout.write(`${formatSelectiveCommitPreview(selectivePreview)}\n`);
+      return 0;
+    }
+    if (selectivePreview.wouldCommitCount === 0) {
+      process.stderr.write("hzcode: commit: --agent-only: no agent-only changes to commit\n");
+      return 1;
+    }
+    if (receipt) {
+      process.stderr.write("hzcode: commit: --receipt trailer not applied on the --agent-only path\n");
+    }
+    const kernel = new KernelClient({ workspace });
+    try {
+      await kernel.start();
+      const { tryKernelSelectiveCommitRoute } = await import("./core/selective-commit-route");
+      const outcome = await tryKernelSelectiveCommitRoute(
+        kernel,
+        workspace,
+        "cli-commit",
+        `cli-commit-${Date.now()}`,
+        selectivePreview,
+        explicitMessage,
+      );
+      if (!outcome.ok) {
+        process.stderr.write(`hzcode: commit: refused — ${outcome.error ?? "unknown"}\n`);
+        return 1;
+      }
+      process.stdout.write(`committed ${outcome.commitSha ?? "?"} (${outcome.committedFiles?.join(", ") ?? ""})\n`);
+      return 0;
+    } finally {
+      await kernel.close().catch(() => undefined);
+    }
+  }
   const staged = stagedDiff(workspace);
   if ("error" in staged) {
     process.stderr.write(`hzcode: commit: ${staged.error}\n`);
