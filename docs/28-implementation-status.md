@@ -2374,6 +2374,8 @@ Evidence: `cargo test --bin hz-kernel test_in_kernel_ln` / `observe_intended_fs_
 
 1275. **E-5 pure scan — `AI!`/`AI?` watch comments (2026-12-13; TESTED).** Steals aider `FileWatcher.get_ai_comments` (`repo_take/aider/aider/watch.py:69,257`) reduced to a pure text scan in new `app/src/core/watch-comments.ts`: one-liner comments (`#`, `//`, `--`, `;+`) whose payload starts with word `ai` or ends with `ai`/`ai!`/`ai?` (case-insensitive); `scanAiComments` returns `{line, comment, action}` rows and `extractAiComments` the last-action-wins aggregate (`!` = change request, `?` = question, bare `ai` = attention only). Aider quirks preserved: leftmost `;+` beats a later `//` on the same line. No watcher daemon yet — fs.watch feeding changed files into a turn is a later slice. Evidence: `bun test tests/core/watch-comments.test.ts` (10 pass) + typecheck exit 0. Goal **NOT COMPLETE**.
 
+1276. **Test infra — Provider cassette record/replay (2026-12-13; TESTED).** OpenCode http-recorder reduced to HZ's normalized Provider seam in new `app/src/core/providers/cassette.ts`: `createCassetteRecorder` wraps any provider and records sanitized requests (`signal`/`liveSteering` dropped, rest verbatim) plus yielded events (early-break safe via `finally`); `createCassettePlayer` replays entries in order with optional `verifyRequests` deep-equal gating (mismatch fails the turn, never plays the wrong recording), exhaustion as an error event, and aborted-signal consumption parity with `scripted.ts`. `serializeCassette`/`parseCassette` carry a versioned JSON form (unknown versions and malformed shapes refuse); no file I/O — cassettes are sensitive local artifacts. Evidence: `bun test tests/core/cassette.test.ts` (6 pass) + typecheck exit 0. Goal **NOT COMPLETE**.
+
 
 
 
