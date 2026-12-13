@@ -157,6 +157,26 @@ export function decodeSandboxViolation(input: SandboxViolationInput): SandboxVio
   };
 }
 
+/**
+ * Decode for a SANDBOX_UNAVAILABLE posture (ruling **1286**): confinement
+ * cannot be proven on this host, so there is no grant to propose — widening
+ * the mode would remove the boundary rather than grant within it. Always
+ * `refused`; the kernel's typed reason rides along verbatim.
+ */
+export function decodeSandboxUnavailable(
+  mode: SandboxMode,
+  unavailableReason: string,
+): SandboxViolationDecode {
+  return {
+    mode,
+    disposition: "refused",
+    capability: "write",
+    reason:
+      `sandbox confinement unavailable (${unavailableReason}); no grant is proposed — ` +
+      `widening the mode would remove the boundary, not lift it within policy`,
+  };
+}
+
 /** Model-facing card: denial marker + (grantable: grant + escalation hint) or refusal reason. */
 export function formatSandboxViolationDecode(decode: SandboxViolationDecode): string {
   const lines: string[] = [sandboxDenialMarker(decode.mode)];

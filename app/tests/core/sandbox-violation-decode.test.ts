@@ -7,6 +7,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+  decodeSandboxUnavailable,
   decodeSandboxViolation,
   formatSandboxViolationDecode,
 } from "../../src/core/sandbox-violation-decode";
@@ -130,6 +131,19 @@ describe("sandbox violation decode (1281)", () => {
     expect(refusedText).toContain("[sandbox: file access denied under read-only mode]");
     expect(refusedText).not.toContain("escalation available");
     expect(refusedText).toContain("outside");
+  });
+
+  test("unavailable confinement decodes refused (widening is not a grant)", () => {
+    const d = decodeSandboxUnavailable("workspace-write", "no landlock on this host");
+    expect(d.disposition).toBe("refused");
+    expect(d.mode).toBe("workspace-write");
+    expect(d.grant).toBeUndefined();
+    expect(d.escalation).toBeUndefined();
+    expect(d.reason).toContain("unavailable");
+    expect(d.reason).toContain("no landlock on this host");
+    const text = formatSandboxViolationDecode(d);
+    expect(text).toContain("[sandbox: file access denied under workspace-write mode]");
+    expect(text).not.toContain("escalation available");
   });
 
   test("windows-style separators normalize for containment and protection", () => {

@@ -6,6 +6,7 @@ import type { EnforcementOutcome } from "../../src/contracts";
 import {
   SandboxUnavailableError,
   kernelEnforcesProcessSandbox,
+  sandboxEnforcementPosture,
   probeSandboxExec,
   resetSandboxExecProbeCache,
   resolveSandboxChildPolicy,
@@ -80,6 +81,28 @@ describe("kernelEnforcesProcessSandbox", () => {
     };
     expect(await kernelEnforcesProcessSandbox(mockKernel(noProcess))).toBe(false);
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("sandboxEnforcementPosture violation decode (1286)", () => {
+  const env = process.env;
+  afterEach(() => {
+    process.env = env;
+  });
+
+  test("SANDBOX_UNAVAILABLE report attaches a refused violation decode", async () => {
+    process.env = { ...env };
+    delete process.env.HZ_SANDBOX_EXEC;
+    const unavailable: EnforcementOutcome = {
+      status: "sandbox_unavailable",
+      mode: "workspace-write",
+      reason: "workspace-write requires landlock; host has none",
+    };
+    const posture = await sandboxEnforcementPosture(mockKernel(unavailable));
+    expect(posture.enforced).toBe(false);
+    expect(posture.violationDecode?.disposition).toBe("refused");
+    expect(posture.violationDecode?.mode).toBe("workspace-write");
+    expect(posture.reason).toContain("SANDBOX_UNAVAILABLE");
   });
 });
 

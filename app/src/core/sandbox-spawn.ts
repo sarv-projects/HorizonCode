@@ -21,6 +21,10 @@ import * as path from "node:path";
 import type { EnforcementOutcome, SandboxMode, SandboxSpawnKernel } from "../contracts";
 import { resolveSandboxExecBinary } from "./kernel";
 import {
+  decodeSandboxUnavailable,
+  type SandboxViolationDecode,
+} from "./sandbox-violation-decode";
+import {
   WSL_CHILD_NET_NOTICE,
   hostIsWsl,
   resolveSandboxChildNet,
@@ -327,6 +331,8 @@ export interface SandboxEnforcementPosture {
   canary: SandboxExecProbe | null;
   report?: EnforcementOutcome;
   reason?: string;
+  /** Violation→grant decode for unavailable postures (ruling **1286**). */
+  violationDecode?: SandboxViolationDecode;
 }
 
 function postureFailure(
@@ -334,8 +340,9 @@ function postureFailure(
   canary: SandboxExecProbe | null,
   reason: string,
   report?: EnforcementOutcome,
+  violationDecode?: SandboxViolationDecode,
 ): SandboxEnforcementPosture {
-  return { enforced: false, kernelTrusted, canary, report, reason };
+  return { enforced: false, kernelTrusted, canary, report, reason, violationDecode };
 }
 
 /**
@@ -377,6 +384,7 @@ export async function sandboxEnforcementPosture(
         null,
         `the kernel reports SANDBOX_UNAVAILABLE: ${report.reason}`,
         report,
+        decodeSandboxUnavailable(report.mode, report.reason),
       );
     }
     const processEnforced = report.dimensions.some(
@@ -407,7 +415,14 @@ export async function sandboxEnforcementPosture(
 
   const canary = await probeSandboxExec({ policy, env });
   if (!canary.ok) {
-    return postureFailure(kernelTrusted, canary, canary.reason ?? "the sandbox canary failed", report);
+    const canaryReason = canary.reason ?? "the sandbox canary failed";
+    return postureFailure(
+      kernelTrusted,
+      canary,
+      canaryReason,
+      report,
+      decodeSandboxUnavailable(policy.fsMode, canaryReason),
+    );
   }
   return { enforced: true, kernelTrusted, canary, report };
 }

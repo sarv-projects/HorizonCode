@@ -68,6 +68,7 @@ import {
 } from "./sandbox-spawn";
 import { mergeEgressProxyEnv } from "./egress-env";
 import { mergeNetnsEgressProxySpawnEnv } from "./sandbox-netns-proxy";
+import { formatSandboxViolationDecode } from "./sandbox-violation-decode";
 import { mergeSandboxChildNetSpawnEnv } from "./sandbox-child-net";
 import { mergeSandboxExecVethCreateSpawnEnv } from "./sandbox-exec-veth-create";
 import { mergeSandboxExecVethJoinSpawnEnv } from "./sandbox-exec-veth-join";
@@ -199,6 +200,11 @@ async function resolveSpawnPlan(
     });
     if (posture.enforced) return { argv: wrapArgvForSandbox(cmd, bin), wrapped: true, policy };
     reason = posture.reason ?? "the sandbox posture is not verified";
+    if (posture.violationDecode !== undefined) {
+      // Live decode surfacing (ruling **1286**): the refusal explains itself
+      // in the same model-facing card shape as a mode denial.
+      reason += `\n${formatSandboxViolationDecode(posture.violationDecode)}`;
+    }
   } else {
     // An explicit demand (sandboxWrap:true / "required" / HZ_SANDBOX_EXEC=1)
     // wraps only when the live canary passes; otherwise it refuses.
