@@ -356,6 +356,36 @@ pub struct ExecPolicy {
     /// Keyed by `PrefixPattern::index_key()`; several rules may share a program.
     pub rules_by_program: BTreeMap<String, Vec<PrefixRule>>,
     pub network_rules: Vec<NetworkRule>,
+    /// Codex `host_executable` pins (ruling **1277**): canonical executable
+    /// name -> sorted, deduped absolute paths allowed to inherit that name's
+    /// bare-name rules when invoked by absolute path. A lookalike path not in
+    /// the list inherits nothing.
+    pub host_executables: BTreeMap<String, Vec<String>>,
+}
+
+/// String key for path comparison (separators normalized to `/`).
+fn exec_path_key(p: &str) -> String {
+    p.replace('\\', "/")
+}
+
+/// Absolute-exec-path test that also accepts POSIX paths on Windows (policy
+/// data is platform-written; `Path::is_absolute` rejects `/usr/bin/git` on
+/// win32 for lack of a drive prefix).
+fn is_absolute_exec_path(p: &str) -> bool {
+    if p.starts_with('/') || p.starts_with('\\') {
+        return true;
+    }
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+fn exec_path_basename(p: &str) -> Option<String> {
+    let normalized = exec_path_key(p);
+    normalized
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 impl ExecPolicy {
@@ -390,11 +420,54 @@ impl ExecPolicy {
             keys.push(canon);
         }
         let mut matched: Vec<Decision> = Vec::new();
-        for key in keys {
-            if let Some(rules) = self.rules_by_program.get(&key) {
+        for key in &keys {
+            if let Some(rules) = self.rules_by_program.get(key) {
                 for rule in rules {
                     if rule.pattern.matches(argv) {
                         matched.push(rule.decision);
+                    }
+                }
+            }
+        }
+        // Host-executable fallback (ruling **1277**, codex): an ABSOLUTE argv[0]
+        // may inherit bare-name rules by basename — but only when the name has
+        // no pin, or this exact path is pinned for the name (and for the rule's
+        // own program name when that name is pinned). An unpinned lookalike
+        // path (e.g. /tmp/git) inherits nothing.
+        if is_absolute_exec_path(program) {
+            if let Some(basename) = exec_path_basename(program) {
+                let base_key = canonical_key(&basename);
+                let pinned_here = self
+                    .host_executables
+                    .get(&base_key)
+                    .is_none_or(|paths| paths.iter().any(|p| exec_path_key(p) == exec_path_key(program)));
+                if pinned_here {
+                    let mut host_argv = argv.to_vec();
+                    host_argv[0] = basename.clone();
+                    let mut host_keys = vec![basename.clone()];
+                    if base_key != basename {
+                        host_keys.push(base_key);
+                    }
+                    for key in &host_keys {
+                        if let Some(rules) = self.rules_by_program.get(key) {
+                            for rule in rules {
+                                // A rule whose own program name is pinned only
+                                // applies to pinned paths (codex retain rule).
+                                if let Some(paths) =
+                                    self.host_executables.get(&canonical_key(&rule.pattern.first))
+                                {
+                                    if !paths
+                                        .iter()
+                                        .any(|p| exec_path_key(p) == exec_path_key(program))
+                                    {
+                                        continue;
+                                    }
+                                }
+                                if rule.pattern.matches(&host_argv) {
+                                    matched.push(rule.decision);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -416,6 +489,9 @@ impl ExecPolicy {
         }
         for rule in &self.network_rules {
             parts.push(rule.debug_key());
+        }
+        for (name, paths) in &self.host_executables {
+            parts.push(format!("host:{}=[{}]", name, paths.join(",")));
         }
         parts.sort();
         let array = Value::Array(parts.into_iter().map(Value::String).collect());
@@ -502,13 +578,14 @@ pub fn load(state_dir: &Path) -> Result<Option<ExecPolicy>, AllowlistError> {
 }
 
 /// Parse a policy document: either a bare JSON array of rule objects, or an
-/// object `{ "rules": [...], "networkRules": [...] }` (the `policy.json` shape).
+/// object `{ "rules": [...], "networkRules": [...], "hostExecutables": {...} }`
+/// (the `policy.json` shape).
 pub fn parse_policy(text: &str) -> Result<ExecPolicy, AllowlistError> {
     let parsed: Value = serde_json::from_str(text)
         .map_err(|e| AllowlistError::Shape(format!("not valid JSON: {}", e)))?;
 
-    let (rule_items, net_items): (Vec<Value>, Vec<Value>) = match parsed {
-        Value::Array(items) => (items, Vec::new()),
+    let (rule_items, net_items, host_value): (Vec<Value>, Vec<Value>, Option<Value>) = match parsed {
+        Value::Array(items) => (items, Vec::new(), None),
         Value::Object(map) => {
             let rules = match map.get("rules") {
                 Some(Value::Array(items)) => items.clone(),
@@ -528,7 +605,7 @@ pub fn parse_policy(text: &str) -> Result<ExecPolicy, AllowlistError> {
                     ))
                 }
             };
-            (rules, nets)
+            (rules, nets, map.get("hostExecutables").cloned())
         }
         _ => {
             return Err(AllowlistError::Shape(
@@ -555,7 +632,70 @@ pub fn parse_policy(text: &str) -> Result<ExecPolicy, AllowlistError> {
         let index = rule_items.len() + offset;
         policy.add_network_rule(parse_network_rule(index, item)?);
     }
+    if let Some(value) = host_value {
+        policy.host_executables = parse_host_executables(rule_items.len() + net_items.len(), &value)?;
+    }
     Ok(policy)
+}
+
+/// Parse + validate the `hostExecutables` object (codex pinning, ruling
+/// **1277**): bare names only, absolute paths whose basename equals the name,
+/// deduped. Any bad entry is a typed refusal (fail closed).
+fn parse_host_executables(
+    index_base: usize,
+    value: &Value,
+) -> Result<BTreeMap<String, Vec<String>>, AllowlistError> {
+    let obj = value.as_object().ok_or_else(|| AllowlistError::Shape(
+        "\"hostExecutables\" must be an object mapping bare names to absolute paths".to_string(),
+    ))?;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (i, (name, paths_value)) in obj.iter().enumerate() {
+        let invalid = |detail: String| AllowlistError::Rule {
+            index: index_base + i,
+            detail,
+        };
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('\\')
+            || name.chars().any(char::is_whitespace)
+        {
+            return Err(invalid(format!(
+                "host_executable name {:?} must be a bare executable name",
+                name
+            )));
+        }
+        let items = paths_value
+            .as_array()
+            .ok_or_else(|| invalid(format!("hostExecutables[{:?}] must be an array of paths", name)))?;
+        let mut paths: Vec<String> = Vec::new();
+        for item in items {
+            let p = item
+                .as_str()
+                .ok_or_else(|| invalid(format!("hostExecutables[{:?}] entries must be strings", name)))?;
+            if !is_absolute_exec_path(p) {
+                return Err(invalid(format!(
+                    "host_executable paths must be absolute: {:?}",
+                    p
+                )));
+            }
+            match exec_path_basename(p) {
+                Some(base) if canonical_key(&base) == canonical_key(name) => {}
+                _ => {
+                    return Err(invalid(format!(
+                        "host_executable path {:?} basename must equal name {:?}",
+                        p, name
+                    )))
+                }
+            }
+            let key = exec_path_key(p);
+            if !paths.iter().any(|existing| exec_path_key(existing) == key) {
+                paths.push(p.to_string());
+            }
+        }
+        paths.sort();
+        out.insert(canonical_key(name), paths);
+    }
+    Ok(out)
 }
 
 /// Parse a single prefix-rule object (the runtime `amend` entry point). Same
@@ -812,7 +952,23 @@ fn policy_to_value(policy: &ExecPolicy) -> Value {
         .iter()
         .map(network_rule_to_value)
         .collect();
-    json!({ "rules": rules, "networkRules": nets })
+    let mut doc = json!({ "rules": rules, "networkRules": nets });
+    if !policy.host_executables.is_empty() {
+        // Pins must survive amend rewrites (ruling **1277**): dropping them
+        // would silently un-restrict absolute-path inheritance.
+        let hosts: serde_json::Map<String, Value> = policy
+            .host_executables
+            .iter()
+            .map(|(name, paths)| {
+                (
+                    name.clone(),
+                    Value::Array(paths.iter().cloned().map(Value::String).collect()),
+                )
+            })
+            .collect();
+        doc["hostExecutables"] = Value::Object(hosts);
+    }
+    doc
 }
 
 fn prefix_rule_to_value(rule: &PrefixRule) -> Value {
@@ -1138,6 +1294,94 @@ mod tests {
         assert_eq!(p1.fingerprint(), p2.fingerprint());
         let _ = fs::remove_dir_all(&dir1);
         let _ = fs::remove_dir_all(&dir2);
+    }
+    // --- host_executable pinning (ruling 1277, codex steal) ---
+
+    fn host_policy() -> ExecPolicy {
+        let doc = r#"{"rules":[{"program":"git","args":["status"],"decision":"allow"}],
+            "hostExecutables":{"git":["/usr/bin/git","/opt/homebrew/bin/git","/usr/bin/git"]}}"#;
+        parse_policy(doc).expect("host policy parses")
+    }
+
+    #[test]
+    fn host_executable_paths_dedupe_and_pin_bare_rules() {
+        let policy = host_policy();
+        // duplicates collapse; the pin map is keyed by canonical name
+        assert_eq!(
+            policy.host_executables.get("git").map(|v| v.len()),
+            Some(2)
+        );
+        // bare-name invocation still matches via exact rules
+        assert_eq!(
+            policy.evaluate_command(&argv(&["git", "status"])),
+            Some(Decision::Allow)
+        );
+        // a PINNED absolute path inherits the bare-name rules
+        assert_eq!(
+            policy.evaluate_command(&argv(&["/usr/bin/git", "status"])),
+            Some(Decision::Allow)
+        );
+        assert_eq!(
+            policy.evaluate_command(&argv(&["/opt/homebrew/bin/git", "status"])),
+            Some(Decision::Allow)
+        );
+        // an UNPINNED lookalike path inherits nothing (no allowlist opinion)
+        assert_eq!(policy.evaluate_command(&argv(&["/tmp/git", "status"])), None);
+        assert_eq!(
+            policy.evaluate_command(&argv(&["/tmp/evil/git", "status"])),
+            None
+        );
+    }
+
+    #[test]
+    fn host_executable_rejects_bad_shapes() {
+        // relative path
+        let doc = r#"{"rules":[],"hostExecutables":{"git":["git"]}}"#;
+        assert!(parse_policy(doc).is_err(), "relative path must refuse");
+        // name is not a bare executable name
+        let doc2 = r#"{"rules":[],"hostExecutables":{"/usr/bin/git":["/usr/bin/git"]}}"#;
+        assert!(parse_policy(doc2).is_err(), "path-like name must refuse");
+        // path basename does not match the name
+        let doc3 = r#"{"rules":[],"hostExecutables":{"git":["/usr/bin/rg"]}}"#;
+        assert!(parse_policy(doc3).is_err(), "wrong basename must refuse");
+        // non-string path entry
+        let doc4 = r#"{"rules":[],"hostExecutables":{"git":[42]}}"#;
+        assert!(parse_policy(doc4).is_err());
+        // hostExecutables must be an object when present
+        let doc5 = r#"{"rules":[],"hostExecutables":["git"]}"#;
+        assert!(parse_policy(doc5).is_err());
+    }
+
+    #[test]
+    fn host_executable_pins_survive_amend_rewrite() {
+        let dir = scratch("host-amend");
+        fs::write(
+            dir.join(ALLOWLIST_FILE),
+            r#"{"rules":[{"program":"git","args":["status"],"decision":"allow"}],
+                "hostExecutables":{"git":["/usr/bin/git"]}}"#,
+        )
+        .unwrap();
+        // an amend rewrites the whole file; pins must not be dropped
+        let rule = prefix_rule("ls", vec![], Decision::Allow);
+        assert!(amend_allow_prefix_rule(&dir, &rule).unwrap());
+        let policy = load(&dir).unwrap().expect("policy present");
+        assert_eq!(
+            policy.evaluate_command(&argv(&["/usr/bin/git", "status"])),
+            Some(Decision::Allow)
+        );
+        assert_eq!(policy.evaluate_command(&argv(&["/tmp/git", "status"])), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn host_executable_changes_fingerprint() {
+        let mut a = host_policy();
+        let mut b = ExecPolicy::new();
+        b.add_prefix_rule(prefix_rule("git", vec![single("status")], Decision::Allow))
+            .unwrap();
+        assert_ne!(a.fingerprint(), b.fingerprint());
+        a.host_executables.clear();
+        assert_eq!(a.fingerprint(), b.fingerprint());
     }
 }
 
