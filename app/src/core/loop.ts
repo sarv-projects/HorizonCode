@@ -3913,6 +3913,7 @@ async function executeTool(
           rows: routed.rows,
           winsizeApplied: routed.winsizeApplied,
           sigwinchSent: routed.sigwinchSent,
+          ptyDaemon: routed.ptyDaemon,
         });
         deps.effectHost?.recordExecute(
           effectId,

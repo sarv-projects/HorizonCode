@@ -165,6 +165,8 @@ type KernelShellSessionEntry = {
   rows: number;
   winsizeApplied: boolean;
   sigwinchSent: boolean;
+  /** Session lives in hz-pty-daemon (1319). */
+  ptyDaemon: boolean;
 };
 const kernelSessions = new Map<string, KernelShellSessionEntry>();
 
@@ -186,6 +188,7 @@ export function registerKernelShellSession(args: {
   rows?: number;
   winsizeApplied?: boolean;
   sigwinchSent?: boolean;
+  ptyDaemon?: boolean;
 }): void {
   kernelSessions.set(args.id, {
     id: args.id,
@@ -201,6 +204,7 @@ export function registerKernelShellSession(args: {
     rows: typeof args.rows === "number" && Number.isFinite(args.rows) && args.rows > 0 ? Math.trunc(args.rows) : 24,
     winsizeApplied: args.winsizeApplied === true,
     sigwinchSent: args.sigwinchSent === true,
+    ptyDaemon: args.ptyDaemon === true,
   });
 }
 
@@ -216,6 +220,7 @@ export function kernelShellSessionPtyInfo(sessionId: string): {
   rows: number;
   winsizeApplied: boolean;
   sigwinchSent: boolean;
+  ptyDaemon: boolean;
 } | undefined {
   const entry = kernelSessions.get(sessionId);
   if (entry === undefined) return undefined;
@@ -226,6 +231,7 @@ export function kernelShellSessionPtyInfo(sessionId: string): {
     rows: entry.rows,
     winsizeApplied: entry.winsizeApplied,
     sigwinchSent: entry.sigwinchSent,
+    ptyDaemon: entry.ptyDaemon,
   };
 }
 
@@ -657,6 +663,7 @@ async function startSession(args: Record<string, unknown>, ctx: ToolContext): Pr
         rows: started.rows,
         winsizeApplied: started.winsizeApplied,
         sigwinchSent: started.sigwinchSent,
+        ptyDaemon: started.ptyDaemon,
       });
       return { ok: true, output: started.result.output };
     }

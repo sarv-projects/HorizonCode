@@ -1972,6 +1972,8 @@ export type KernelShellSessionStartRouteOutcome = KernelMutationRouteOutcome & {
   winsizeApplied: boolean;
   /** Native start SIGWINCH after TIOCSWINSZ (1128/1138). */
   sigwinchSent: boolean;
+  /** Session lives in hz-pty-daemon and survives kernel restart (1319). */
+  ptyDaemon: boolean;
 };
 
 export async function tryKernelShellSessionStartRoute(
@@ -2028,6 +2030,7 @@ export async function tryKernelShellSessionStartRoute(
       rows?: unknown;
       winsizeApplied?: unknown;
       sigwinchSent?: unknown;
+      ptyDaemon?: unknown;
     };
     const sessionId = typeof resultRecord.sessionId === "string" ? resultRecord.sessionId : "";
     const pid = typeof resultRecord.pid === "number" ? resultRecord.pid : Number(resultRecord.pid);
@@ -2046,6 +2049,7 @@ export async function tryKernelShellSessionStartRoute(
     const rows = Number.isFinite(rowsRaw) && rowsRaw > 0 ? Math.trunc(rowsRaw) : 24;
     const winsizeApplied = resultRecord.winsizeApplied === true;
     const sigwinchSent = resultRecord.sigwinchSent === true;
+    const ptyDaemon = resultRecord.ptyDaemon === true;
     const outputText =
       typeof resultRecord.output === "string" && resultRecord.output.trim() !== ""
         ? resultRecord.output
@@ -2053,7 +2057,8 @@ export async function tryKernelShellSessionStartRoute(
     const ptyTag = ptyBackend !== null ? `; pty=${ptyBackend}` : pty ? "; pty" : "";
     const sizeTag = winsizeApplied ? `; ${cols}x${rows}` : "";
     const sigTag = sigwinchSent ? "; SIGWINCH" : "";
-    const header = `${KERNEL_ROUTE_TAG} kernel shell_session.start (${sessionId}; pid ${pid}${ptyTag}${sizeTag}${sigTag})`;
+    const daemonTag = ptyDaemon ? "; daemon=hz-pty-daemon" : "";
+    const header = `${KERNEL_ROUTE_TAG} kernel shell_session.start (${sessionId}; pid ${pid}${ptyTag}${sizeTag}${sigTag}${daemonTag})`;
     const base = outcomeFromExecuteResult(
       result,
       `${header}\n${outputText}`,
@@ -2073,6 +2078,7 @@ export async function tryKernelShellSessionStartRoute(
       rows,
       winsizeApplied,
       sigwinchSent,
+      ptyDaemon,
     };
   } catch {
     return undefined;

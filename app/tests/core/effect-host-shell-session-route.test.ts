@@ -26,6 +26,9 @@ import { hasRustKernel, restoreEnv, setEnv, snapshotEnv } from "./helpers";
 
 const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel");
 const hasDebugKernel = existsSync(debugKernelPath);
+const daemonBinName = process.platform === "win32" ? "hz-pty-daemon.exe" : "hz-pty-daemon";
+const debugDaemonPath = path.resolve(import.meta.dir, `../../../kernel/target/debug/${daemonBinName}`);
+const hasDebugDaemon = existsSync(debugDaemonPath);
 const dirs: string[] = [];
 
 afterEach(() => {
@@ -179,6 +182,70 @@ describe("shell_session OwnerLog route (ruling 1116/1118/1119)", () => {
           if (prevExt === undefined) delete process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED;
           else process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED = prevExt;
         }
+      } finally {
+        await kernel.close();
+        restoreEnv(snap);
+      }
+    },
+  );
+
+  // Ruling 1319: daemon-backed sessions stamp ptyDaemon through route + registry.
+  test.skipIf(process.platform === "win32" || !hasDebugKernel || !hasDebugDaemon)(
+    "HZ_PTY_DAEMON=1 stamps ptyDaemon on start outcome and registry",
+    async () => {
+      const snap = snapshotEnv();
+      const workspace = mkdtempSync(path.join(tmpdir(), "hz-shell-session-daemon-"));
+      dirs.push(workspace);
+      setEnv({
+        HZ_EFFECT_HOST_KERNEL: "default",
+        HZ_EFFECT_HOST_KERNEL_EXTENDED: "1",
+        HZ_PTY_DAEMON: "1",
+        HZ_PTY_DAEMON_BIN: debugDaemonPath,
+        HZ_KERNEL_BIN: debugKernelPath,
+        HZ_KERNEL_PIN: "off",
+      });
+      const kernel = new KernelClient({
+        workspace,
+        stateDir: path.join(workspace, ".hzcode", "kernel"),
+        pinEnv: { HZ_KERNEL_BIN: debugKernelPath, HZ_KERNEL_PIN: "off" },
+      });
+      try {
+        expect(await kernel.start()).toBe("trusted");
+        const started = await tryKernelShellSessionStartRoute(
+          kernel,
+          workspace,
+          `eff-ss-daemon-${Date.now().toString(36)}`,
+          { command: "cat" },
+          { sessionId: "s-ss", admittedByLoop: true },
+        );
+        expect(started).toBeDefined();
+        expect(started!.result.ok).toBe(true);
+        expect(started!.ptyDaemon).toBe(true);
+        registerKernelShellSession({
+          id: started!.sessionId,
+          pid: started!.pid,
+          command: started!.command,
+          ownerSessionId: "s-ss",
+          workspace,
+          logPath: started!.logPath,
+          kernel,
+          pty: started!.pty,
+          ptyBackend: started!.ptyBackend,
+          cols: started!.cols,
+          rows: started!.rows,
+          winsizeApplied: started!.winsizeApplied,
+          sigwinchSent: started!.sigwinchSent,
+          ptyDaemon: started!.ptyDaemon,
+        });
+        expect(kernelShellSessionPtyInfo(started!.sessionId)?.ptyDaemon).toBe(true);
+        const closed = await tryKernelShellSessionCloseRoute(
+          kernel,
+          workspace,
+          `eff-ss-daemon-close-${Date.now().toString(36)}`,
+          started!.sessionId,
+          { sessionId: "s-ss", admittedByLoop: true },
+        );
+        expect(closed?.result.ok).toBe(true);
       } finally {
         await kernel.close();
         restoreEnv(snap);
