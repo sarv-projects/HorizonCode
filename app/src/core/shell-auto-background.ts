@@ -11,7 +11,11 @@
  * `shell_bg` tool after the shell tool returns; it does not signal processes.
  */
 
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as path from "node:path";
+import { sha256Hex } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
@@ -72,11 +76,80 @@ export interface BackgroundCapture {
   readonly logPath: string;
   readonly startedAtMs: number;
   buffer: string;
+  /** Serialized kernel spill writes (ruling 1380); settled when idle. */
+  writeChain: Promise<void>;
   /** `undefined` while the process is still running. */
   exitCode: number | null | undefined;
   signalCode: string | null | undefined;
 }
 
+/**
+ * Kernel route registration (ruling 1380): set by createRuntime when a
+ * KernelClient exists. Checked per spill write (mode must be trusted then).
+ */
+let spillRoute: { kernel: KernelClient; workspace: string } | undefined;
+
+export function setShellBackgroundRoute(kernel: KernelClient, workspace: string): void {
+  spillRoute = { kernel, workspace };
+}
+
+export function clearShellBackgroundRouteForTests(): void {
+  spillRoute = undefined;
+}
+
+function trustedSpillRoute(): { kernel: KernelClient; workspace: string } | undefined {
+  return spillRoute !== undefined && spillRoute.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+    ? spillRoute
+    : undefined;
+}
+
+async function spillViaKernel(
+  kernel: KernelClient,
+  workspace: string,
+  logPath: string,
+  text: string,
+  append: boolean,
+): Promise<void> {
+  const rel = path.relative(path.resolve(workspace), path.resolve(logPath));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return;
+  mkdirSync(path.dirname(path.resolve(logPath)), { recursive: true });
+  const current = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+  const result = await kernel.executeEffect({
+    effectId: `bg-spill-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: append ? current + text : text,
+        expectedPreimageDigest: existsSync(logPath) ? sha256Hex(current) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] background spill kernel write not settled (verdict ${result.verdict})`);
+  }
+}
+
+/** Kernel-routed initial spill write (ruling 1380, closes 1195 spill OPEN): overwrite semantics. */
+export async function writeBackgroundSpillGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  logPath: string,
+  text: string,
+): Promise<void> {
+  await spillViaKernel(kernel, workspace, logPath, text, false);
+}
+
+/** Kernel-routed streamed spill append (ruling 1380, closes 1195 append OPEN). */
+export async function appendBackgroundSpillGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  logPath: string,
+  chunk: string,
+): Promise<void> {
+  await spillViaKernel(kernel, workspace, logPath, chunk, true);
+}
 const captureByPid = new Map<number, BackgroundCapture>();
 
 /** Start spill + in-memory capture when the shell tool auto-backgrounds. */
@@ -97,11 +170,24 @@ export function beginBackgroundCapture(entry: {
     logPath: entry.logPath,
     startedAtMs: entry.startedAtMs,
     buffer: entry.initialOutput.slice(0, BACKGROUND_CAPTURE_MAX_BYTES),
+    writeChain: Promise.resolve(),
     exitCode: undefined,
     signalCode: undefined,
   };
   captureByPid.set(entry.pid, cap);
-  // Ruling 1195: under EffectHost-on skip ambient Bun background spill (in-memory keep; OwnerLog route OPEN).
+  // Ruling 1380: trusted registered kernel lands the initial spill via OwnerLog.
+  const beginRoute = trustedSpillRoute();
+  if (beginRoute !== undefined) {
+    cap.writeChain = cap.writeChain.then(async () => {
+      try {
+        await writeBackgroundSpillGuarded(beginRoute.kernel, beginRoute.workspace, entry.logPath, entry.initialOutput);
+      } catch {
+        /* spill best-effort */
+      }
+    });
+    return;
+  }
+  // Ruling 1195: under EffectHost-on skip ambient Bun background spill (in-memory keep).
   if (effectHostKernelMode(process.env) !== "off") return;
   // P0-3/1042: Bun R170 fence when background spill is under workspace state (EffectHost off only).
   withEffectR170BunMutationFenceSyncForStateFile(entry.logPath, () => {
@@ -120,6 +206,18 @@ export function appendBackgroundCapture(pid: number, chunk: string): void {
   if (row.buffer.length < BACKGROUND_CAPTURE_MAX_BYTES) {
     const room = BACKGROUND_CAPTURE_MAX_BYTES - row.buffer.length;
     row.buffer += chunk.slice(0, room);
+  }
+  // Ruling 1380: trusted registered kernel appends via the per-capture chain.
+  const appendRoute = trustedSpillRoute();
+  if (appendRoute !== undefined) {
+    row.writeChain = row.writeChain.then(async () => {
+      try {
+        await appendBackgroundSpillGuarded(appendRoute.kernel, appendRoute.workspace, row.logPath, chunk);
+      } catch {
+        /* spill best-effort */
+      }
+    });
+    return;
   }
   // Ruling 1195: under EffectHost-on skip ambient Bun background spill append.
   if (effectHostKernelMode(process.env) !== "off") return;

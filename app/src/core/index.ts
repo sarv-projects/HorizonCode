@@ -108,6 +108,7 @@ import {
 } from "./providers/anthropic-cache-measure";
 import { setRequestDumpRoute } from "./providers/request-dump";
 import { setSpawnLedgerRoute } from "./owned-spawn";
+import { setShellBackgroundRoute } from "./shell-auto-background";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
 import {
@@ -2458,6 +2459,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setRequestDumpRoute(kernel, workspace);
   // Ruling 1378: spawn ledger rows land via kernel OwnerLog when trusted.
   setSpawnLedgerRoute(kernel, workspace);
+  // Ruling 1380: background spills land via kernel OwnerLog when trusted.
+  setShellBackgroundRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
   // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
   // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier
