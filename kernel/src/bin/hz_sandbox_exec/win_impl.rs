@@ -315,9 +315,34 @@ fn create_confined_job() -> Result<HandleGuard, String> {
     Ok(guard)
 }
 
+const SE_GROUP_ENABLED: DWORD = 0x0000_0004;
+
+/// Capability SID shape (ruling **1327**, Windows design Phase 1a):
+/// `S-1-15-3-<a>-<b>-<c>-<d>` with decimal u32 components. Validated before
+/// conversion so a malformed operator/kernel-supplied SID fails closed.
+fn validate_capability_sid(sid: &str) -> Result<(), String> {
+    let rest = sid
+        .strip_prefix("S-1-15-3-")
+        .ok_or_else(|| format!("capability SID must start with S-1-15-3-: {sid}"))?;
+    let parts: Vec<&str> = rest.split('-').collect();
+    if parts.len() != 4 {
+        return Err(format!("capability SID must have 4 components after S-1-15-3-: {sid}"));
+    }
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("capability SID component must be decimal: {sid}"));
+        }
+        part.parse::<u32>()
+            .map_err(|_| format!("capability SID component out of u32 range: {sid}"))?;
+    }
+    Ok(())
+}
+
 /// Construct a Restricted Token (`DISABLE_MAX_PRIVILEGE | LUA_TOKEN`) with Low Integrity
-/// SID (`S-1-16-4096`) for `CreateProcessAsUserW`. Fails closed with a descriptive error.
-fn create_restricted_low_integrity_token() -> Result<HandleGuard, String> {
+/// SID (`S-1-16-4096`) for `CreateProcessAsUserW`. When `capability_sid` is
+/// present it is added as a token capability via the restrict array
+/// (Phase 1a plumbing; DACL enforcement is Phase 1b). Fails closed.
+fn create_restricted_low_integrity_token(capability_sid: Option<&str>) -> Result<HandleGuard, String> {
     let mut proc_token: HANDLE = std::ptr::null_mut();
     let access = TOKEN_DUPLICATE
         | TOKEN_QUERY
@@ -333,6 +358,31 @@ fn create_restricted_low_integrity_token() -> Result<HandleGuard, String> {
     }
     let _proc_guard = HandleGuard(proc_token);
 
+    // Optional capability SID (Phase 1a): converted once, freed after the
+    // token call copies it. Capability SIDs passed in the restrict array
+    // become token capabilities (SE_GROUP_ENABLED).
+    let mut capability_sid_raw: PSID = std::ptr::null_mut();
+    let mut capability_attrib = SidAndAttributes {
+        sid: std::ptr::null_mut(),
+        attributes: SE_GROUP_ENABLED,
+    };
+    let (cap_count, cap_ptr): (DWORD, *const c_void) = match capability_sid {
+        Some(sid_text) => {
+            validate_capability_sid(sid_text)?;
+            let wide = to_wide_nul(sid_text);
+            let parsed = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut capability_sid_raw) };
+            if parsed == 0 || capability_sid_raw.is_null() {
+                return Err(format!(
+                    "ConvertStringSidToSidW(capability SID) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            capability_attrib.sid = capability_sid_raw;
+            (1, &capability_attrib as *const SidAndAttributes as *const c_void)
+        }
+        None => (0, std::ptr::null()),
+    };
+
     let mut restricted: HANDLE = std::ptr::null_mut();
     let created = unsafe {
         CreateRestrictedToken(
@@ -342,12 +392,18 @@ fn create_restricted_low_integrity_token() -> Result<HandleGuard, String> {
             std::ptr::null(),
             0,
             std::ptr::null(),
-            0,
-            std::ptr::null(),
+            cap_count,
+            cap_ptr,
             &mut restricted,
         )
     };
+    if !capability_sid_raw.is_null() {
+        unsafe {
+            LocalFree(capability_sid_raw);
+        }
+    }
     if created == 0 || restricted.is_null() {
+        // (flags probe note retained in git history)
         return Err(format!(
             "CreateRestrictedToken failed: {}",
             std::io::Error::last_os_error()
@@ -560,6 +616,8 @@ pub fn entry() {
     if args.iter().any(|a| a == "--probe") {
         let job_ok = create_confined_job().is_ok();
         let (token_ok, low_il_ok) = probe_restricted_low_integrity_token();
+        let capability_sid_capable =
+            create_restricted_low_integrity_token(Some("S-1-15-3-1-2-3-4")).is_ok();
         let mut enforced = vec!["process-tree-kill", "active-process-cap", "ui-isolation"];
         if token_ok {
             enforced.push("restricted-token-probe");
@@ -567,13 +625,17 @@ pub fn entry() {
         if low_il_ok {
             enforced.push("low-integrity-sid-probe");
         }
+        if capability_sid_capable {
+            enforced.push("capability-token-probe");
+        }
         let enforced_json: Vec<String> = enforced.iter().map(|s| format!("\"{}\"", s)).collect();
         println!(
-            "{{\"ok\":{},\"platform\":\"windows\",\"mode\":\"job-object+restricted-token\",\"enforced\":[{}],\"unforced\":[\"appcontainer-dacl\",\"network-namespace\"],\"restrictedTokenCapable\":{},\"lowIntegrityCapable\":{},\"note\":\"Win32 Job Object enforced; Restricted Token + Low Integrity SID applied via CreateProcessAsUserW; AppContainer DACL & network namespace remain open\"}}",
+            "{{\"ok\":{},\"platform\":\"windows\",\"mode\":\"job-object+restricted-token\",\"enforced\":[{}],\"unforced\":[\"appcontainer-dacl\",\"network-namespace\"],\"restrictedTokenCapable\":{},\"lowIntegrityCapable\":{},\"capabilitySidCapable\":{},\"note\":\"Win32 Job Object enforced; Restricted Token + Low Integrity SID applied via CreateProcessAsUserW; capability SID restrict-array refused on this host (Phase 1a probe); AppContainer DACL & network namespace remain open\"}}",
             job_ok,
             enforced_json.join(","),
             token_ok,
-            low_il_ok
+            low_il_ok,
+            capability_sid_capable
         );
         std::process::exit(if job_ok { 0 } else { 1 });
     }
@@ -581,6 +643,7 @@ pub fn entry() {
     // Parse optional `--workspace <dir>` / `--proxy-port <port>` / `--mode <m>` before `-- <program> [args...]`
     let mut cwd_override: Option<String> = None;
     let mut mode_arg: Option<String> = None;
+    let mut capability_sid_arg: Option<String> = None;
     let mut proxy_port: Option<u16> = std::env::var("HZ_SANDBOX_PROXY_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok());
@@ -593,6 +656,13 @@ pub fn entry() {
                 i += 2;
             } else if args[i] == "--proxy-port" && i + 1 < end {
                 proxy_port = args[i + 1].parse::<u16>().ok();
+                i += 2;
+            } else if args[i] == "--capability-sid" {
+                if i + 1 >= end {
+                    eprintln!("hz-sandbox-exec (windows): --capability-sid requires a value (S-1-15-3-<a>-<b>-<c>-<d>)");
+                    std::process::exit(2);
+                }
+                capability_sid_arg = Some(args[i + 1].clone());
                 i += 2;
             } else if args[i] == "--mode" {
                 if i + 1 >= end {
@@ -609,7 +679,7 @@ pub fn entry() {
     let cmd_args: &[String] = match sep {
         Some(idx) if idx + 1 < args.len() => &args[idx + 1..],
         _ => {
-            eprintln!("hz-sandbox-exec (windows): usage: hz-sandbox-exec [--probe | [--workspace <dir>] [--proxy-port <port>] [--mode <m>] -- <cmd> [args...]]");
+            eprintln!("hz-sandbox-exec (windows): usage: hz-sandbox-exec [--probe | [--workspace <dir>] [--proxy-port <port>] [--mode <m>] [--capability-sid <S-1-15-3-...>] -- <cmd> [args...]]");
             std::process::exit(2);
         }
     };
@@ -680,7 +750,7 @@ pub fn entry() {
             )
         }
     } else {
-        let restricted_token = match create_restricted_low_integrity_token() {
+        let restricted_token = match create_restricted_low_integrity_token(capability_sid_arg.as_deref()) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!(
@@ -754,4 +824,36 @@ pub fn entry() {
         std::process::exit(1);
     }
     std::process::exit(exit_code as i32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_sid_validation() {
+        assert!(validate_capability_sid("S-1-15-3-1-2-3-4").is_ok());
+        assert!(validate_capability_sid("S-1-15-3-1024-2048-4096-8192").is_ok());
+        assert!(validate_capability_sid("S-1-15-3-1-2-3").is_err());
+        assert!(validate_capability_sid("S-1-15-3-1-2-3-4-5").is_err());
+        assert!(validate_capability_sid("S-1-5-32-544").is_err());
+        assert!(validate_capability_sid("s-1-15-3-1-2-3-4").is_err());
+        assert!(validate_capability_sid("S-1-15-3-1-2-3-4294967296").is_err());
+        assert!(validate_capability_sid("S-1-15-3--2-3-4").is_err());
+        assert!(validate_capability_sid("S-1-15-3-a-b-c-d").is_err());
+    }
+
+    #[test]
+    fn capability_sid_restrict_array_refused_on_this_host() {
+        // Ruling 1327 probe finding: every flag/attribute combo returns
+        // ERROR_INVALID_PARAMETER (87) on this Windows build. If this ever
+        // passes, the SetTokenInformation(TokenCapabilities) route should
+        // replace the restrict-array attempt below in the probe field.
+        assert!(create_restricted_low_integrity_token(Some("S-1-15-3-1-2-3-4")).is_err());
+    }
+
+    #[test]
+    fn restricted_token_rejects_bad_capability_sid() {
+        assert!(create_restricted_low_integrity_token(Some("S-1-5-32-544")).is_err());
+    }
 }

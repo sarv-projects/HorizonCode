@@ -65,6 +65,14 @@ refusal (`main.rs:17`); this design does not change that.
 - Canary (gate for `enforced`): child writes outside workspace → access
   denied; child reads a deny-ACE'd sentinel file → access denied;
   child writes inside workspace (rw mode) → succeeds.
+- **Probe finding (ruling 1327, this host):** passing a capability SID
+  (`S-1-15-3-…`) through `CreateRestrictedToken`'s restrict array returns
+  `ERROR_INVALID_PARAMETER` (87) under every flag/attribute combination
+  tried (`DISABLE_MAX_PRIVILEGE` ± `LUA_TOKEN`, `SE_GROUP_ENABLED` ± 0).
+  `--capability-sid` plumbing exists and fails closed; `--probe` reports
+  `capabilitySidCapable:false` honestly. The remaining route is
+  `SetTokenInformation(TokenCapabilities)` (hashed SID array) or an
+  AppContainer token — that is the real Phase-1 entry work, not yet done.
 
 ### Phase 2 — AppContainer evaluation spike
 
