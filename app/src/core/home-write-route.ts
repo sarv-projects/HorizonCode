@@ -29,7 +29,7 @@ import { userConfigDir } from "./paths";
  * address the same file even when `homedir()` was cached at process start
  * (Bun/Linux) before a test mutated `$HOME`.
  */
-function homeConfigRoot(): string {
+export function homeConfigRoot(): string {
   const override = process.env.HZ_HOME_CONFIG_DIR?.trim() ?? "";
   return override !== "" ? path.resolve(override) : userConfigDir();
 }

@@ -115,6 +115,8 @@ import { setCochangeCacheRoute } from "../tools/repo-map-cochanges";
 import { setPathsKernelRoute } from "./paths";
 import { setDurableTodosRoute } from "./durable-todos";
 import { setSavedAllowsRoute } from "./saved-allows-sql";
+import { setModelPrefsRoute } from "../tui/model-preferences";
+import { setSessionPrefsRoute } from "../tui/session-preferences";
 import { setTranscriptRoute } from "./markdown-transcript";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
@@ -789,6 +791,11 @@ class HzRuntimeImpl implements HzRuntime {
 
   setApprovalHandler(fn: ApprovalHandler): void {
     this.instanceApproval = typeof fn === "function" ? fn : undefined;
+  }
+
+  /** Current approval handler: per-instance override or the global (ruling 1394). */
+  approvalHandler(): ApprovalHandler {
+    return this.instanceApproval ?? getApprovalHandler();
   }
 
   setAskUserHandler(fn: import("../contracts").AskUserHandler): void {
@@ -2494,6 +2501,9 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setDurableTodosRoute(kernel, workspace);
   // Ruling 1393: saved-allows SQL + mirror land via kernel OwnerLog when trusted.
   setSavedAllowsRoute(kernel, workspace);
+  // Ruling 1394: TUI model/session prefs land via kernel OwnerLog when trusted.
+  setModelPrefsRoute(kernel, workspace, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
+  setSessionPrefsRoute(kernel, workspace, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
   // Ruling 1388: per-event transcript appends land via kernel OwnerLog when trusted.
   setTranscriptRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
