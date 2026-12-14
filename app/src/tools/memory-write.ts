@@ -8,6 +8,8 @@ import { PROJECT_BANK, parseMemoryBankId, type MemoryBankId } from "../core/memo
 import {
   MEMORY_FILE,
   appendRememberedFactToMemoryIndex,
+  appendRememberedFactToMemoryIndexGuarded,
+  trustedMemoryIndexRoute,
 } from "../core/memory/manifest";
 import { stateRoot } from "../core/paths";
 import { MEMORY_FACT_MAX_CHARS, memoryDbPathForBank } from "../core/memory/store";
@@ -97,8 +99,16 @@ export const memoryRememberTool: Tool = {
       if (result.reason === "too_long") return fail(`content exceeds ${MEMORY_FACT_MAX_CHARS} chars`);
       return { ok: true, output: `no change (duplicate fact in bank ${bank})` };
     }
+    // Ruling 1396: trusted registered kernel lands the index bullet (guard ask
+    // already approved above — consumed once, then kernel lease minted).
+    const memoryIndexRoute = trustedMemoryIndexRoute(ctx.workspace);
     const memoryIndex = syncMemoryMd
-      ? appendRememberedFactToMemoryIndex(ctx.workspace, content)
+      ? memoryIndexRoute !== undefined
+        ? await appendRememberedFactToMemoryIndexGuarded(memoryIndexRoute.kernel, ctx.workspace, content, {
+            approve: async () => true,
+            sessionId: ctx.sessionId,
+          }).catch(() => "skipped" as const)
+        : appendRememberedFactToMemoryIndex(ctx.workspace, content)
       : "skipped";
     const indexNote =
       memoryIndex === "appended"

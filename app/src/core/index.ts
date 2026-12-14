@@ -117,6 +117,7 @@ import { setDurableTodosRoute } from "./durable-todos";
 import { setSavedAllowsRoute } from "./saved-allows-sql";
 import { setModelPrefsRoute } from "../tui/model-preferences";
 import { setSessionPrefsRoute } from "../tui/session-preferences";
+import { setMemoryIndexRoute } from "./memory/manifest";
 import { setTranscriptRoute } from "./markdown-transcript";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
@@ -2504,6 +2505,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   // Ruling 1394: TUI model/session prefs land via kernel OwnerLog when trusted.
   setModelPrefsRoute(kernel, workspace, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
   setSessionPrefsRoute(kernel, workspace, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
+  // Ruling 1396: MEMORY.md index appends land via kernel OwnerLog when trusted.
+  setMemoryIndexRoute(kernel, workspace);
   // Ruling 1388: per-event transcript appends land via kernel OwnerLog when trusted.
   setTranscriptRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /

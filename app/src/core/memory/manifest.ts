@@ -6,7 +6,12 @@
  * the index ask-gated (ruling 148); topic bodies are read-only for the prompt/FTS.
  */
 
+import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { sha256Hex } from "../canon";
+import { guardEffectivelyAllows } from "../guard-g1-wire";
+import type { KernelClient } from "../kernel-client";
+import type { GuardAction } from "../../contracts";
 import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import * as path from "node:path";
@@ -206,9 +211,8 @@ function planMemoryIndexAppend(
 }
 
 export function appendRememberedFactToMemoryIndex(workspace: string, fact: string): MemoryIndexAppendResult {
-  // Ruling 1192: under EffectHost-on skip ambient Bun MEMORY.md append. Kernel route OPEN:
-  // the kernel guard ask-protects MEMORY.md (memory-manifest-protected), so landing
-  // needs lease plumbing through the tool context (named residual, ruling 1373).
+  // Ruling 1192/1396: under EffectHost-on skip ambient Bun MEMORY.md append;
+  // the kernel route is appendRememberedFactToMemoryIndexGuarded (guard-ask lease flow).
   if (effectHostKernelMode(process.env) !== "off") return "skipped";
   const plan = planMemoryIndexAppend(workspace, fact);
   if (plan.kind !== "appended") return plan.kind;
@@ -222,6 +226,81 @@ export function appendRememberedFactToMemoryIndex(workspace: string, fact: strin
 }
 
 
+/**
+ * Kernel route registration (ruling 1396): set by createRuntime when a
+ * KernelClient exists. The memory_remember tool routes through it (its
+ * pre-guard approval is consumed once, then kernel lease is minted).
+ */
+let memoryIndexRoute: { kernel: KernelClient; workspace: string } | undefined;
+
+export function setMemoryIndexRoute(kernel: KernelClient, workspace: string): void {
+  memoryIndexRoute = { kernel, workspace };
+}
+
+export function clearMemoryIndexRouteForTests(): void {
+  memoryIndexRoute = undefined;
+}
+
+export function trustedMemoryIndexRoute(workspace: string): { kernel: KernelClient; workspace: string } | undefined {
+  return memoryIndexRoute !== undefined &&
+    memoryIndexRoute.kernel.mode === "trusted" &&
+    effectHostKernelMode(process.env) !== "off" &&
+    path.resolve(memoryIndexRoute.workspace) === path.resolve(workspace)
+    ? memoryIndexRoute
+    : undefined;
+}
+
+/**
+ * Kernel-routed MEMORY.md index append (ruling 1396, closes 1192 index
+ * OPEN): same planning as sync; guard ask-protection is honored via the
+ * caller approval + one-use lease flow (mirrors home.write dispatch).
+ */
+export async function appendRememberedFactToMemoryIndexGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  fact: string,
+  opts: { approve?: (req: { title: string; detail: string; kind: "fs.write" }, action: GuardAction) => Promise<boolean>; sessionId?: string; leaseTtlMs?: number } = {},
+): Promise<MemoryIndexAppendResult> {
+  const plan = planMemoryIndexAppend(workspace, fact);
+  if (plan.kind !== "appended") return plan.kind;
+  const rel = path.relative(path.resolve(workspace), path.resolve(plan.file));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] appendRememberedFactToMemoryIndexGuarded refused: target outside workspace");
+  }
+  const action: GuardAction = { kind: "fs.write", target: plan.file };
+  const decision = await kernel.checkGuard(action, undefined, undefined, opts.sessionId);
+  if (decision.decision === "deny") {
+    throw new Error(`[effect-host-kernel] MEMORY.md index refused: denied by policy: ${decision.reason ?? "fs.write denied"}`);
+  }
+  let leaseId: string | undefined;
+  if (decision.decision === "ask" && !guardEffectivelyAllows(decision)) {
+    const approved =
+      opts.approve !== undefined
+        ? await opts.approve({ title: "Update MEMORY.md index", detail: plan.file, kind: "fs.write" }, action)
+        : false;
+    if (!approved) throw new Error("[effect-host-kernel] MEMORY.md index declined by user (approval)");
+    const lease = await kernel.makeLease("fs.write", plan.file, opts.leaseTtlMs ?? 120_000, opts.sessionId);
+    leaseId = lease.leaseId;
+  }
+  const result = await kernel.executeEffect({
+    effectId: `memory-index-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    ...(leaseId !== undefined ? { leaseId } : {}),
+    ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: plan.text,
+        expectedPreimageDigest: existsSync(plan.file) ? sha256Hex(readFileSync(plan.file, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] MEMORY.md index kernel write not settled (${result.verdict})`);
+  }
+  return "appended";
+}
 /** Load `.hz/MEMORY.md` when present (not via symlinks), with dual-cap truncation. */
 export function loadMemoryManifest(workspace: string): string | undefined {
   const file = path.join(stateRoot(workspace), MEMORY_FILE);
