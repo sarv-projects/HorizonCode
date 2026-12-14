@@ -297,6 +297,9 @@ describe("kernel apply_patch / ast_edit route", () => {
       workspace,
       stateDir: path.join(workspace, ".hzcode", "kernel"),
     });
+    // Rename composition needs the trusted Rust kernel; without start()
+    // rpc falls back to LocalKernel, which cannot commit it (ruling 1350).
+    await kernel.start();
     const patch = `*** Begin Patch
 *** Update File: src.txt
 *** Move to: dst.txt
