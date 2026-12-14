@@ -1693,6 +1693,7 @@ class HzRuntimeImpl implements HzRuntime {
     // I-4 / ruling 468: opt-in local analytics.ndjson (no network, no chat/keys).
     await appendAnalyticsEvent({
       workspace: this.workspace,
+      kernel: this.kernel,
       event: "session.start",
       sessionId: this.session.id,
       provider: this.provider.name,
@@ -1709,6 +1710,7 @@ class HzRuntimeImpl implements HzRuntime {
     await this.append(streamFor(sessionId), EventTypes.sessionEnd, { sessionId });
     await appendAnalyticsEvent({
       workspace: this.workspace,
+      kernel: this.kernel,
       event: "session.end",
       sessionId,
       provider: this.provider.name,

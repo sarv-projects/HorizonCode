@@ -3595,6 +3595,7 @@ async function executeTool(
       const { appendAnalyticsEvent } = await import("./analytics-log");
       await appendAnalyticsEvent({
         workspace: deps.workspace,
+        kernel: deps.kernel,
         event: "guard.decision",
         sessionId: deps.sessionId,
         terminal: approved ? "approved" : "declined",

@@ -7,7 +7,11 @@
  * Rows must not carry code, chat text, API keys, or secret paths.
  */
 
-import { mkdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { sha256Hex } from "./canon";
+import { withFileLock } from "./file-lock";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { nowIso } from "../contracts";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
@@ -133,6 +137,8 @@ export interface AppendAnalyticsOptions extends Partial<Pick<AnalyticsEventV1, L
   cliPath?: string | boolean;
   /** Injected clock for tests. */
   now?: () => string;
+  /** Trusted kernel for the guarded route (ruling 1365). */
+  kernel?: KernelClient;
 }
 
 export async function admitAnalyticsLogWrite(
@@ -153,16 +159,63 @@ export async function admitAnalyticsLogWrite(
 }
 
 /**
+ * Kernel-routed analytics append (ruling 1365, closes 1179 OPEN):
+ * lock-held CAS fs.write of the whole NDJSON body. Best-effort like
+ * the ambient path — failures return undefined, never throw.
+ */
+async function appendAnalyticsGuarded(
+  kernel: KernelClient,
+  opts: AppendAnalyticsOptions,
+  file: string,
+): Promise<string | undefined> {
+  const rel = path.relative(path.resolve(opts.workspace), file);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+  const refused = await admitAnalyticsLogWrite(file, opts.workspace);
+  if (refused !== undefined) return undefined;
+  const row: AnalyticsEventV1 = {
+    v: 1,
+    ts: (opts.now ?? nowIso)(),
+    event: opts.event,
+    ...analyticsRowFields(opts as unknown as Record<string, unknown>),
+  };
+  try {
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    await withFileLock(`${file}.lock`, async () => {
+      const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+      const result = await kernel.executeEffect({
+        effectId: `analytics-append-${randomBytes(8).toString("hex")}`,
+        sandboxRoot: opts.workspace,
+        dispatch: {
+          kind: "fs.write",
+          spec: {
+            path: rel,
+            text: current + JSON.stringify(row) + "\n",
+            expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+          },
+        },
+      });
+      if (result.verdict !== "settled") throw new Error(`analytics kernel write not settled (${result.verdict})`);
+    });
+    return file;
+  } catch {
+    return undefined;
+  }
+}
+/**
  * Append one NDJSON row when enabled. Best-effort: failures and Guard deny are
  * swallowed so observability never blocks the session (ruling 600 under-admission).
  * Returns the path written, or undefined.
  */
 export async function appendAnalyticsEvent(opts: AppendAnalyticsOptions): Promise<string | undefined> {
   const env = opts.env ?? process.env;
-  // Ruling 1179: under EffectHost-on skip ambient Bun analytics append (best-effort; OwnerLog route OPEN).
-  if (effectHostKernelMode(env as NodeJS.ProcessEnv) !== "off") return undefined;
   const file = resolveAnalyticsLogPath(opts.workspace, env, opts.cliPath);
   if (file === undefined) return undefined;
+  // Ruling 1365: trusted kernel lands the append via OwnerLog fs.write.
+  if (opts.kernel !== undefined && opts.kernel.mode === "trusted" && effectHostKernelMode(env as NodeJS.ProcessEnv) !== "off") {
+    return appendAnalyticsGuarded(opts.kernel, opts, file);
+  }
+  // Ruling 1179: under EffectHost-on skip ambient Bun analytics append (best-effort).
+  if (effectHostKernelMode(env as NodeJS.ProcessEnv) !== "off") return undefined;
 
   const refused = await admitAnalyticsLogWrite(file, opts.workspace);
   if (refused !== undefined) return undefined;
