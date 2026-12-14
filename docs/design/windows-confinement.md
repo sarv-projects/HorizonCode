@@ -83,6 +83,16 @@ refusal (`main.rs:17`); this design does not change that.
   correctly hashed `SID_AND_ATTRIBUTES_HASH` entries (hash algorithm is
   the open research item), or via a full AppContainer token. Profile
   registration itself is proven available for the Phase-2 spike.
+- **Probe finding #3 (ruling 1329):** `SetTokenInformation` class 29
+  (TokenCapabilities) returns `ERROR_BAD_LENGTH` (24) for every layout
+  (count-first inline, pointer+count) and length (16/24/32/40/48) and
+  hash candidate (first-8-bytes, xor, zero) probed on this host; classes
+  26/27 also length-reject, 28/30+ invalid-parameter. The exact expected
+  buffer shape remains unresolved — likely a different
+  `TOKEN_CAPABILITIES` layout than either candidate. This is now a
+  documented research blocker, not a code path: `--capability-sid`
+  plumbing stays fail-closed and `--probe` keeps reporting
+  `capabilitySidCapable:false` until a probe succeeds.
 
 ### Phase 2 — AppContainer evaluation spike
 
