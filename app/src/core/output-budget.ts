@@ -22,8 +22,10 @@
  * never used as accounting. Real usage comes from provider reports.
  */
 
+import { randomBytes } from "node:crypto";
 import * as path from "node:path";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import type { KernelClient } from "./kernel-client";
 import { blobBodyPath, displayBlobBodyPath } from "./blobs";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
@@ -170,6 +172,40 @@ export function writeSpillFile(spill: { file: string; contents: string }): void 
   });
 }
 
+/**
+ * Kernel-routed spill write (ruling 1366): create-exclusive semantics
+ * preserved via CAS-null fs.write; dedup when the file already exists.
+ * Best-effort like `writeSpillFile`: never throws.
+ */
+export async function writeSpillFileGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  spill: { file: string; contents: string },
+): Promise<void> {
+  try {
+    if (existsSync(spill.file)) return;
+    const rel = path.relative(path.resolve(workspace), spill.file);
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return;
+    const dir = path.dirname(spill.file);
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      /* kernel write below still reports honestly */
+    }
+    setOwnerOnly(dir, 0o700);
+    const result = await kernel.executeEffect({
+      effectId: `spill-write-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: { path: rel, text: spill.contents, expectedPreimageDigest: null },
+      },
+    });
+    void result;
+  } catch {
+    /* best-effort: never throws */
+  }
+}
 /**
  * Under-admission (ruling 584): Guard `fs.write` on a spill/blob target before
  * materialising. Returns an error string on deny/ask/guard failure.

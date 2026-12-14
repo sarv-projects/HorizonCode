@@ -9,6 +9,7 @@
  * ends with a turn.done event) and every tool that ran leaves a receipt.
  */
 
+import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
 import type {
@@ -1389,6 +1390,50 @@ export function writeSpillSafely(file: string, contents: string): string | undef
   }
 }
 
+/** Kernel-routed spill write (ruling 1366): mirrors `writeSpillSafely`
+ * refusal semantics; the create lands via kernel fs.write CAS. */
+export async function writeSpillSafelyGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  contents: string,
+): Promise<string | undefined> {
+  const refusal = `refusing to spill: ${file} is not a regular file`;
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+  } catch (err) {
+    return `could not spill the full output: ${errorMessage(err)}`;
+  }
+  let existing: ReturnType<typeof lstatSync> | undefined;
+  try {
+    existing = lstatOrUndefined(file);
+  } catch (err) {
+    return `could not spill the full output: ${errorMessage(err)}`;
+  }
+  if (existing !== undefined) {
+    return existing.isFile() ? undefined : refusal;
+  }
+  const rel = path.relative(path.resolve(workspace), file);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return `could not spill the full output: spill target outside workspace`;
+  }
+  try {
+    const result = await kernel.executeEffect({
+      effectId: `spill-write-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: { path: rel, text: contents, expectedPreimageDigest: null },
+      },
+    });
+    if (result.verdict === "settled") return undefined;
+    const raced = lstatOrUndefined(file);
+    if (raced !== undefined && raced.isFile()) return undefined;
+    return `could not spill the full output: kernel write not settled (${result.verdict})`;
+  } catch (err) {
+    return `could not spill the full output: ${errorMessage(err)}`;
+  }
+}
 /** The spill directory as the marker shows it: relative to the workspace. */
 function displaySpillPath(workspace: string): string {
   const relative = path.relative(path.resolve(workspace), workspaceSpillDir(workspace));
@@ -4743,7 +4788,10 @@ async function runToolCall(
         });
       }
     } else {
-      const refusal = writeSpillSafely(plan.spill.file, plan.spill.contents);
+      const refusal =
+        deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off"
+          ? await writeSpillSafelyGuarded(deps.kernel, deps.workspace, plan.spill.file, plan.spill.contents)
+          : writeSpillSafely(plan.spill.file, plan.spill.contents);
       if (refusal !== undefined) emit(deps.callbacks, { type: "notice", message: refusal });
     }
   }
