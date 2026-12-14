@@ -5511,10 +5511,19 @@ export async function runTurn(
         );
         spendReservedUsd = estimateStepCostUsd(inputEstimate, outputCap, deps.provider.name, deps.model);
         try {
-          const reservation = spendLedger.reserve(spendReservedUsd, {
-            sessionId: deps.sessionId,
-            note: `step ${calls} ${deps.provider.name}/${deps.model}`,
-          });
+          // Ruling 1357: trusted kernel + EffectHost-on routes the ledger
+          // write through OwnerLog; otherwise the sync path (which
+          // refuses ambient under EffectHost-on, fail-closed).
+          const reservation =
+            deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off"
+              ? await spendLedger.reserveGuarded(deps.kernel, spendReservedUsd, {
+                  sessionId: deps.sessionId,
+                  note: `step ${calls} ${deps.provider.name}/${deps.model}`,
+                })
+              : spendLedger.reserve(spendReservedUsd, {
+                  sessionId: deps.sessionId,
+                  note: `step ${calls} ${deps.provider.name}/${deps.model}`,
+                });
           spendReservationId = reservation.id;
         } catch (err) {
           const message = errorMessage(err);
@@ -5561,7 +5570,11 @@ export async function runTurn(
       } catch (err) {
         if (spendLedger !== undefined && spendReservationId !== undefined) {
           try {
-            spendLedger.settle(spendReservationId, spendReservedUsd, "provider call threw");
+            if (deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off") {
+              await spendLedger.settleGuarded(deps.kernel, spendReservationId, spendReservedUsd, "provider call threw");
+            } else {
+              spendLedger.settle(spendReservationId, spendReservedUsd, "provider call threw");
+            }
           } catch (settleErr) {
             emit(deps.callbacks, { type: "notice", message: `spend ledger settle failed: ${errorMessage(settleErr)}` });
           }
@@ -5577,7 +5590,10 @@ export async function runTurn(
           ? enrichUsageCost(turn.usage, deps.provider.name, deps.model).cost?.totalUsd ?? spendReservedUsd
           : spendReservedUsd;
         try {
-          const status = spendLedger.settle(spendReservationId, actualUsd, `step ${calls}`);
+          const status =
+            deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off"
+              ? await spendLedger.settleGuarded(deps.kernel, spendReservationId, actualUsd, `step ${calls}`)
+              : spendLedger.settle(spendReservationId, actualUsd, `step ${calls}`);
           emit(deps.callbacks, {
             type: "notice",
             message: `spend: step ${calls} ~$${actualUsd.toFixed(4)} (workspace spent $${status.spentUsd.toFixed(4)}${Number.isFinite(status.remainingUsd) ? `, remaining $${status.remainingUsd.toFixed(2)}` : ""})`,

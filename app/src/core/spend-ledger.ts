@@ -31,7 +31,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
-import { withFileLockSync } from "./file-lock";
+import { sha256Hex } from "./canon";
+import { withFileLock, withFileLockSync } from "./file-lock";
+import type { KernelClient } from "./kernel-client";
 import { chmodPrivateFile, ensurePrivateDir, workspaceStateDir } from "./paths";
 
 export const SPEND_LEDGER_VERSION = 1 as const;
@@ -311,6 +313,105 @@ export class SpendLedger {
     });
   }
 
+
+  /**
+   * Kernel-routed write (ruling 1357, closes 1191 OPEN): serialized body
+   * lands via kernel `fs.write` OwnerLog effect with a preimage CAS pin.
+   * The cross-process lockfile still serializes read-modify-write.
+   */
+  private async writeGuardedUnlocked(record: SpendLedgerRecord, kernel: KernelClient): Promise<void> {
+    record.updatedAt = new Date().toISOString();
+    const body = JSON.stringify(record, null, 2) + "\n";
+    const rel = path.relative(this.workspace, this.file);
+    const expectedPreimageDigest = existsSync(this.file) ? sha256Hex(readFileSync(this.file, "utf8")) : null;
+    const result = await kernel.executeEffect({
+      effectId: `spend-ledger-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: this.workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: { path: rel, text: body, expectedPreimageDigest },
+      },
+    });
+    if (result.verdict !== "settled") {
+      throw new Error(
+        `[effect-host-kernel] spend ledger kernel write not settled (verdict ${result.verdict}); refusing to continue`,
+      );
+    }
+  }
+
+  /** Guarded read-modify-write: guard admit, lock, mutate, kernel write. */
+  private async withRecordGuarded<T>(
+    kernel: KernelClient,
+    fn: (record: SpendLedgerRecord) => T,
+  ): Promise<T> {
+    const refused = await admitSpendLedgerWrite(this.workspace);
+    if (refused !== undefined) throw new Error(refused);
+    ensurePrivateDir(path.dirname(this.file));
+    return withFileLock(this.lockFile, async () => {
+      const limit = this.limit();
+      const record = this.readUnlocked(limit);
+      expireReservations(record);
+      const result = fn(record);
+      await this.writeGuardedUnlocked(record, kernel);
+      return result;
+    });
+  }
+
+  /** Kernel-routed reserve (ruling 1357). Throws SpendLimitError when full. */
+  async reserveGuarded(
+    kernel: KernelClient,
+    usd: number,
+    meta: { sessionId?: string; runId?: string; note?: string; ttlMs?: number } = {},
+  ): Promise<SpendReservation> {
+    const amount = usdToMicro(usd);
+    if (amount <= 0) throw new SpendLedgerError("invalid", "spend: reservation must be positive");
+    return this.withRecordGuarded(kernel, (record) => {
+      const reserved = record.reservations.reduce((sum, r) => sum + r.amountMicroUsd, 0);
+      if (record.limitMicroUsd > 0 && record.spentMicroUsd + reserved + amount > record.limitMicroUsd) {
+        throw new SpendLimitError(record.limitMicroUsd, record.spentMicroUsd, reserved, amount);
+      }
+      const now = Date.now();
+      const reservation: SpendReservation = {
+        id: `spend-${randomBytes(8).toString("hex")}`,
+        amountMicroUsd: amount,
+        at: new Date(now).toISOString(),
+        expiresAt: new Date(now + (meta.ttlMs ?? this.ttlMs)).toISOString(),
+        ...(meta.sessionId !== undefined ? { sessionId: meta.sessionId } : {}),
+        ...(meta.runId !== undefined ? { runId: meta.runId } : {}),
+        ...(meta.note !== undefined ? { note: meta.note } : {}),
+      };
+      record.reservations.push(reservation);
+      return reservation;
+    });
+  }
+
+  /** Kernel-routed settle (ruling 1357). */
+  async settleGuarded(
+    kernel: KernelClient,
+    id: string,
+    actualUsd: number,
+    note?: string,
+  ): Promise<SpendStatus> {
+    const actual = usdToMicro(actualUsd);
+    return this.withRecordGuarded(kernel, (record) => {
+      const at = record.reservations.findIndex((r) => r.id === id);
+      if (at < 0) throw new SpendLedgerError("unknown-reservation", `spend: unknown reservation ${id}`);
+      record.reservations.splice(at, 1);
+      record.spentMicroUsd += actual;
+      if (note !== undefined) record.updatedAt = new Date().toISOString();
+      return this.statusOf(record);
+    });
+  }
+
+  /** Kernel-routed release (ruling 1357). */
+  async releaseGuarded(kernel: KernelClient, id: string): Promise<SpendStatus> {
+    return this.withRecordGuarded(kernel, (record) => {
+      const at = record.reservations.findIndex((r) => r.id === id);
+      if (at < 0) throw new SpendLedgerError("unknown-reservation", `spend: unknown reservation ${id}`);
+      record.reservations.splice(at, 1);
+      return this.statusOf(record);
+    });
+  }
   status(): SpendStatus {
     return this.withRecord((record) => this.statusOf(record));
   }
