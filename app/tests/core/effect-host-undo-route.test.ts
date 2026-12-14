@@ -44,6 +44,9 @@ describeUndo("tryKernelUndoRoute (ruling 650)", () => {
     writeFileSync(target, "new\n");
     const sessionId = "s-undo-kr";
     bindJournalWorkspace(sessionId, workspace);
+    // Seed the journal with EffectHost off: ambient append is refused
+    // under EffectHost-on (ruling 1193); the undo route itself runs on.
+    setEnv({ HZ_EFFECT_HOST_KERNEL: "off" });
     recordChange(sessionId, {
       path: target,
       rel: "a.txt",
@@ -52,6 +55,7 @@ describeUndo("tryKernelUndoRoute (ruling 650)", () => {
       at: Date.now(),
       tool: "write",
     });
+    setEnv({ HZ_EFFECT_HOST_KERNEL: "require" });
 
     kernel = new KernelClient({
       workspace,

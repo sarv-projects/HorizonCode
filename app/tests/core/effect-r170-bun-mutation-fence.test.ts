@@ -40,10 +40,10 @@ afterAll(() => {
 
 describe("effect-r170-bun-mutation-fence — state path workspace recovery", () => {
   test("workspaceRootFromStatePath finds .hz and legacy .hzcode roots", () => {
-    const ws = "/tmp/proj";
-    expect(workspaceRootFromStatePath(`${ws}/.hz/state/repo-map/index.json`)).toBe(ws);
-    expect(workspaceRootFromStatePath(`${ws}/.hzcode/repo-map/index.json`)).toBe(ws);
-    expect(workspaceRootFromStatePath("/tmp/not-state/file.json")).toBeUndefined();
+    const ws = path.join(path.parse(process.cwd()).root, "tmp", "proj");
+    expect(workspaceRootFromStatePath(path.join(ws, ".hz", "state", "repo-map", "index.json"))).toBe(ws);
+    expect(workspaceRootFromStatePath(path.join(ws, ".hzcode", "repo-map", "index.json"))).toBe(ws);
+    expect(workspaceRootFromStatePath(path.join(path.parse(process.cwd()).root, "tmp", "not-state", "file.json"))).toBeUndefined();
   });
 });
 
@@ -156,7 +156,7 @@ describe("effect-r170-bun-mutation-fence — lock path and acquire/release", () 
     restoreEnv(snap);
   });
 
-  test("change-journal recordChange holds Bun fence under EffectHost-on", () => {
+  test("change-journal recordChange ambient-refused under EffectHost-on (1193 precedence over fence)", () => {
     const ws = workspaceRoot();
     const snap = snapshotEnv();
     setEnv({ HZ_EFFECT_HOST_KERNEL: "default", HZ_EFFECT_R170_BUN: undefined });
@@ -182,11 +182,11 @@ describe("effect-r170-bun-mutation-fence — lock path and acquire/release", () 
       release();
     }
     expect(err).toBeInstanceOf(Error);
-    expect(String(err)).toContain("HZ_PRECONDITION_FAILED: bun-mutation-r170 fence");
+    expect(String(err)).toContain("ambient Bun write blocked under EffectHost");
     restoreEnv(snap);
   });
 
-  test("saved-allows upsert holds Bun fence under EffectHost-on", () => {
+  test("saved-allows upsert ambient-refused under EffectHost-on (1193 precedence over fence)", () => {
     const ws = workspaceRoot();
     const snap = snapshotEnv();
     setEnv({
@@ -210,11 +210,11 @@ describe("effect-r170-bun-mutation-fence — lock path and acquire/release", () 
       release();
     }
     expect(err).toBeInstanceOf(Error);
-    expect(String(err)).toContain("HZ_PRECONDITION_FAILED: bun-mutation-r170 fence");
+    expect(String(err)).toContain("ambient Bun write blocked under EffectHost");
     restoreEnv(snap);
   });
 
-  test("checkpoints recordCheckpoint holds Bun fence under EffectHost-on", () => {
+  test("checkpoints recordCheckpoint ambient-refused under EffectHost-on (1190 precedence + rethrow, ruling 1346)", () => {
     const ws = workspaceRoot();
     const snap = snapshotEnv();
     setEnv({
@@ -233,7 +233,7 @@ describe("effect-r170-bun-mutation-fence — lock path and acquire/release", () 
       release();
     }
     expect(err).toBeInstanceOf(Error);
-    expect(String(err)).toContain("HZ_PRECONDITION_FAILED: bun-mutation-r170 fence");
+    expect(String(err)).toContain("ambient Bun write blocked under EffectHost");
     restoreEnv(snap);
   });
 
@@ -340,7 +340,10 @@ describe("effect-r170-bun-mutation-fence — lock path and acquire/release", () 
 });
 
 describe("effect-r170-bun-mutation-fence — write tool serialization", () => {
-  test("write under EffectHost-on nests journal without self-deadlock", async () => {
+  // Ruling 1193: ambient journal append is refused under EffectHost-on
+  // (OwnerLog route OPEN), so the write tool fails closed instead of
+  // nesting. Fence-nesting itself is covered by the lock tests above.
+  test("write under EffectHost-on fails closed (1193 ambient journal refusal)", async () => {
     const ws = workspaceRoot();
     const snap = snapshotEnv();
     setEnv({
@@ -359,8 +362,8 @@ describe("effect-r170-bun-mutation-fence — write tool serialization", () => {
       receipt: async () => ({}) as never,
     };
     const result = await writeTool.execute({ path: target, content: "hello\n", force: true }, ctx as never);
-    expect(result.ok).toBe(true);
-    expect(readFileSync(target, "utf8")).toBe("hello\n");
+    expect(result.ok).toBe(false);
+    expect(String(result.error ?? result.output ?? "")).toContain("ambient Bun write blocked under EffectHost");
     restoreEnv(snap);
   });
 

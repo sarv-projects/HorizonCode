@@ -185,6 +185,14 @@ interface JournalState {
    * never silently invisible.
    */
   quarantine?: JournalStatus;
+  /**
+   * Entry ids consumed in this process whose tombstone append was
+   * refused (ambient EffectHost block, ruling 1193) or not yet durable.
+   * `loadIntoState` filters these so a reload cannot resurrect an entry
+   * the user already undid (ruling 1346). Memory-only: a restart still
+   * resurrects until a tombstone lands — the named residual stands.
+   */
+  consumedIds: Set<string>;
 }
 
 /** journal file -> state, keyed by the resolved workspace. */
@@ -222,6 +230,7 @@ function stateFor(workspace: string): JournalState {
       file: path.join(workspaceStateDir(resolved), JOURNAL_FILE),
       entries: [],
       pending: [],
+      consumedIds: new Set<string>(),
     };
     JOURNALS.set(key, state);
     loadIntoState(state);
@@ -439,7 +448,8 @@ function loadIntoState(state: JournalState): JournalStatus {
   const { live, status } = parseJournalFile(state.file);
   state.quarantine = status.corrupt === true ? status : undefined;
   const onDisk = new Set(live.map((e) => e.id));
-  state.entries = capEntries([...live, ...state.pending.filter((e) => !onDisk.has(e.id))]);
+  const visible = live.filter((e) => !state.consumedIds.has(e.id));
+  state.entries = capEntries([...visible, ...state.pending.filter((e) => !onDisk.has(e.id) && !state.consumedIds.has(e.id))]);
   return status;
 }
 
@@ -598,6 +608,7 @@ export function consumeEntry(workspace: string, entry: ChangeEntry): boolean {
   if (i === -1) return false;
   const removed = state.entries[i] as JournalEntry;
   state.entries.splice(i, 1);
+  state.consumedIds.add(removed.id);
   const p = state.pending.findIndex((e) => sameEntry(e, entry));
   if (p !== -1) state.pending.splice(p, 1);
   const tombstone: ConsumeTombstone = { consume: removed.id };
@@ -617,7 +628,9 @@ export async function consumeEntryGuarded(workspace: string, entry: ChangeEntry)
     const state = stateFor(workspace);
     const i = state.entries.findIndex((e) => sameEntry(e, entry));
     if (i === -1) return false;
+    const removed = state.entries[i] as JournalEntry;
     state.entries.splice(i, 1);
+    state.consumedIds.add(removed.id);
     const p = state.pending.findIndex((e) => sameEntry(e, entry));
     if (p !== -1) state.pending.splice(p, 1);
     return true;

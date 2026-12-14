@@ -470,11 +470,13 @@ export function recordCheckpoint(
   try {
     persist();
   } catch (err) {
-    if (err instanceof Error && err.message.includes("bun-mutation-r170 fence")) throw err;
+    // Ruling 1346: ambient EffectHost refusals (1190) surface like fence
+    // refusals — swallowing them would silently drop the checkpoint.
+    if (err instanceof Error && (err.message.includes("bun-mutation-r170 fence") || err.message.includes("ambient Bun write blocked"))) throw err;
     try {
       persist();
     } catch (err2) {
-      if (err2 instanceof Error && err2.message.includes("bun-mutation-r170 fence")) throw err2;
+      if (err2 instanceof Error && (err2.message.includes("bun-mutation-r170 fence") || err2.message.includes("ambient Bun write blocked"))) throw err2;
       state.pending.push(record);
       opts.onAppendFailure?.(`checkpoint not persisted to disk (${msg(err)}); kept for this process only`);
     }
