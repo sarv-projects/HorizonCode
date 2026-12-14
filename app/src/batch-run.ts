@@ -27,6 +27,7 @@ import {
   selectBatchRows,
   selectionFromRunnerConfig,
   writeBatchRunnerConfig,
+  writeBatchRunnerConfigGuarded,
   createBatchDrainController,
   executeBatchJob,
   normalizeBatchConcurrency,
@@ -37,6 +38,8 @@ import {
   type BatchJobRow,
 } from "./core/batch-runner";
 import { admitSpendLedgerWrite, SpendLedger, spendLimitMicroFromEnv } from "./core/spend-ledger";
+import { KernelClient } from "./core/kernel";
+import { effectHostKernelMode } from "./core/effect-kernel-mutation-route";
 import type { EvalExecutor } from "./core/evals";
 import { metricContract } from "./core/metrics";
 import { formatBenchmarkManagerReport } from "./core/benchmark-manager";
@@ -294,6 +297,14 @@ export async function runBatchCli(argv: readonly string[], io: BatchCliIo = DEFA
     }
   }
 
+  // Ruling 1387: under EffectHost-on runner-config + row transitions land via OwnerLog.
+  const batchWorkspace = path.resolve(opts.workspace ?? process.cwd());
+  let batchKernel: KernelClient | undefined;
+  if (effectHostKernelMode(process.env) !== "off") {
+    batchKernel = new KernelClient({ workspace: batchWorkspace });
+    await batchKernel.start();
+  }
+  try {
   if (paths.writePath !== undefined) {
     // Under-admission (ruling 581): Guard before runner-config write.
     const refused = await admitExplicitCliOutWrite(paths.writePath, process.cwd());
@@ -303,7 +314,11 @@ export async function runBatchCli(argv: readonly string[], io: BatchCliIo = DEFA
     }
     try {
       const config = buildBatchRunnerConfig(jobPath, cliSelection.opts);
-      writeBatchRunnerConfig(paths.writePath, config);
+      if (batchKernel !== undefined && batchKernel.mode === "trusted") {
+        await writeBatchRunnerConfigGuarded(batchKernel, batchWorkspace, paths.writePath, config);
+      } else {
+        writeBatchRunnerConfig(paths.writePath, config);
+      }
       io.out(`batch runner-config: wrote ${paths.writePath}`);
     } catch (err) {
       io.err(`batch: ${err instanceof Error ? err.message : String(err)}`);
@@ -383,7 +398,7 @@ export async function runBatchCli(argv: readonly string[], io: BatchCliIo = DEFA
   // injected rail (tests) wins. The TTL reservation rail is wall-clock based and
   // lives inside SpendLedger, so the batch inherits it unchanged.
   const limitMicroUsd = spendLimitMicroFromEnv(opts.spendEnv ?? process.env);
-  const spendWorkspace = path.resolve(opts.workspace ?? process.cwd());
+  const spendWorkspace = batchWorkspace;
   let spendRail: BatchSpendRail | undefined = opts.spend;
   if (spendRail === undefined && limitMicroUsd > 0) {
     // Under-admission (ruling 583): Guard before durable spend.json mutate.
@@ -404,6 +419,7 @@ export async function runBatchCli(argv: readonly string[], io: BatchCliIo = DEFA
       rows: selected,
       execute: executor!,
       ...(spendRail === undefined ? {} : { spend: spendRail, reserveUsd }),
+      ...(batchKernel !== undefined ? { kernel: batchKernel, workspace: batchWorkspace } : {}),
       signal,
       concurrency,
       onEvent: (event) => {
@@ -429,6 +445,9 @@ export async function runBatchCli(argv: readonly string[], io: BatchCliIo = DEFA
     `batch execution: ${summary.done} done / ${summary.failed} failed of ${summary.total} selected (${summary.skipped} skipped, ${summary.remaining} remaining${summary.drained ? ", drained" : ""})`,
   );
   return summary.failed === 0 ? 0 : 1;
+  } finally {
+    await batchKernel?.close().catch(() => undefined);
+  }
 }
 
 function summarizeTask(row: BatchJobRow): string {
