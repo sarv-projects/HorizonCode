@@ -30,6 +30,7 @@ import {
   type CatalogProviderProtocol,
   type LoadedCatalog,
 } from "./catalog/catalog";
+import { randomBytes } from "node:crypto";
 import { stateRoot, userConfigDir } from "./paths";
 import { maskSecrets } from "./compaction";
 import type { PermissionMode } from "./permission-mode";
@@ -880,6 +881,64 @@ export async function persistNotifyConfig(notify: NotifyConfig, home: string = h
   return undefined;
 }
 
+/**
+ * Shared kernel-routed user-config merge persist (ruling 1376, closes
+ * 1173 OPEN): admit-gated; merged JSON lands via the OwnerLog `home.write`
+ * route. A custom `home` outside the routed dir refuses honestly.
+ */
+async function persistUserConfigMergeViaKernel(
+  kernel: import("./kernel-client").KernelClient,
+  home: string,
+  merge: (current: ConfigFile) => ConfigFile,
+  label: string,
+  opts: import("./home-write-route").HomeWriteRouteOpts & { effectId?: string } = {},
+): Promise<string | undefined> {
+  const refused = await admitUserConfigWrite(home);
+  if (refused !== undefined) return refused;
+  const file = defaultConfigPath(home);
+  const rel = path.relative(userConfigDir(path.resolve(home)), file);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return `[effect-host-kernel] ${label}ViaKernel refused: config outside the routed user config dir`;
+  }
+  let current: ConfigFile = {};
+  try {
+    current = readConfigFile(file) as ConfigFile;
+  } catch {
+    /* fall through with {} — mirrors sync merge */
+  }
+  const next = merge(current);
+  const { tryKernelHomeWriteRoute } = await import("./home-write-route");
+  const outcome = await tryKernelHomeWriteRoute(
+    kernel,
+    { relPath: rel, text: `${JSON.stringify(next, null, 2)}\n`, effectId: opts.effectId ?? `${label}-${randomBytes(8).toString("hex")}` },
+    opts,
+  );
+  if (!outcome.ok) {
+    return `[effect-host-kernel] ${label} kernel write refused: ${outcome.error ?? "home.write refused"}`;
+  }
+  return undefined;
+}
+
+/** Kernel-routed theme persist (ruling 1376, closes 1173 theme OPEN). */
+export async function persistThemeModeViaKernel(
+  kernel: import("./kernel-client").KernelClient,
+  mode: HzConfig["theme"],
+  home: string = homedir(),
+  opts: import("./home-write-route").HomeWriteRouteOpts & { effectId?: string } = {},
+): Promise<string | undefined> {
+  if (mode === undefined) return undefined;
+  return persistUserConfigMergeViaKernel(kernel, home, (current) => ({ ...current, theme: mode }), "persistThemeMode", opts);
+}
+
+/** Kernel-routed notify persist (ruling 1376, closes 1173 notify OPEN). */
+export async function persistNotifyConfigViaKernel(
+  kernel: import("./kernel-client").KernelClient,
+  notify: NotifyConfig,
+  home: string = homedir(),
+  opts: import("./home-write-route").HomeWriteRouteOpts & { effectId?: string } = {},
+): Promise<string | undefined> {
+  return persistUserConfigMergeViaKernel(kernel, home, (current) => ({ ...current, notify }), "persistNotifyConfig", opts);
+}
 function normalizeProvider(value: string | undefined): ProviderName | undefined {
   if (!value) return undefined;
   const lower = value.toLowerCase();

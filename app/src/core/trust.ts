@@ -6,7 +6,9 @@
  * present surface's digest matches user `trust.json`.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import type { KernelClient } from "./kernel-client";
+import type { HomeWriteRouteOpts } from "./home-write-route";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -235,6 +237,34 @@ export async function saveTrustStore(home: string, store: TrustStoreV1): Promise
   return undefined;
 }
 
+/**
+ * Kernel-routed trust store persist (ruling 1376, closes 1172 OPEN):
+ * admit-gated; lands via the OwnerLog `home.write` route. A custom `home`
+ * outside the routed user config dir refuses honestly.
+ */
+export async function saveTrustStoreViaKernel(
+  kernel: KernelClient,
+  home: string,
+  store: TrustStoreV1,
+  opts: HomeWriteRouteOpts = {},
+): Promise<string | undefined> {
+  const refused = await admitTrustStoreWrite(home);
+  if (refused !== undefined) return refused;
+  const rel = path.relative(userConfigDir(path.resolve(home)), trustStorePath(path.resolve(home)));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return "[effect-host-kernel] saveTrustStoreViaKernel refused: trust store outside the routed user config dir";
+  }
+  const { tryKernelHomeWriteRoute } = await import("./home-write-route");
+  const outcome = await tryKernelHomeWriteRoute(
+    kernel,
+    { relPath: rel, text: `${JSON.stringify(store, null, 2)}\n`, effectId: `trust-store-${randomBytes(8).toString("hex")}` },
+    opts,
+  );
+  if (!outcome.ok) {
+    return `[effect-host-kernel] saveTrustStore kernel write refused: ${outcome.error ?? "home.write refused"}`;
+  }
+  return undefined;
+}
 function findRecord(store: TrustStoreV1, workspace: string): WorkspaceTrustRecord | undefined {
   const ws = path.resolve(workspace);
   return store.records.find((r) => path.resolve(r.workspace) === ws);
@@ -436,7 +466,7 @@ export function trustSurfacesOutOfDate(
   return changed;
 }
 
-export async function bindWorkspaceTrustRecord(home: string, workspace: string, currents: WorkspaceTrustDigests): Promise<string | undefined> {
+export async function bindWorkspaceTrustRecord(home: string, workspace: string, currents: WorkspaceTrustDigests, opts: { kernel?: KernelClient; approve?: HomeWriteRouteOpts["approve"]; sessionId?: string } = {}): Promise<string | undefined> {
   if (home === "") return undefined;
   const store = loadTrustStore(home);
   const ws = path.resolve(workspace);
@@ -455,14 +485,18 @@ export async function bindWorkspaceTrustRecord(home: string, workspace: string, 
   const idx = store.records.findIndex((r) => path.resolve(r.workspace) === ws);
   if (idx >= 0) store.records[idx] = next;
   else store.records.push(next);
+  // Ruling 1376: kernel-routed persist when a trusted kernel is supplied.
+  if (opts.kernel !== undefined && opts.kernel.mode === "trusted") {
+    return saveTrustStoreViaKernel(opts.kernel, home, store, { approve: opts.approve, sessionId: opts.sessionId });
+  }
   return saveTrustStore(home, store);
 }
 
 /** Persist or update the hooks digest binding (merges other workspace digests). */
-export async function bindWorkspaceHooksDigest(home: string, workspace: string, hooksDigest: string): Promise<string | undefined> {
+export async function bindWorkspaceHooksDigest(home: string, workspace: string, hooksDigest: string, opts: { kernel?: KernelClient; approve?: HomeWriteRouteOpts["approve"]; sessionId?: string } = {}): Promise<string | undefined> {
   const currents = collectWorkspaceTrustDigests(workspace);
   currents.hooks = hooksDigest;
-  return bindWorkspaceTrustRecord(home, workspace, currents);
+  return bindWorkspaceTrustRecord(home, workspace, currents, opts);
 }
 
 /** True when `workspace` is listed in `trusted` (each entry resolved absolutely). */

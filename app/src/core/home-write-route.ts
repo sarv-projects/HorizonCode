@@ -23,6 +23,17 @@ import { guardEffectivelyAllows } from "./guard-g1-wire";
 import type { KernelClient } from "./kernel-client";
 import { userConfigDir } from "./paths";
 
+/**
+ * Root the TS-side preimage/guard reads mirror (ruling 1376): the kernel's
+ * `HZ_HOME_CONFIG_DIR` override wins over `userConfigDir()` so both sides
+ * address the same file even when `homedir()` was cached at process start
+ * (Bun/Linux) before a test mutated `$HOME`.
+ */
+function homeConfigRoot(): string {
+  const override = process.env.HZ_HOME_CONFIG_DIR?.trim() ?? "";
+  return override !== "" ? path.resolve(override) : userConfigDir();
+}
+
 export interface HomeWriteRouteArgs {
   /** Workspace-relative-to-config-dir path (no absolute, no `..`). */
   relPath: string;
@@ -69,7 +80,7 @@ export async function tryKernelHomeWriteRoute(
   args: HomeWriteRouteArgs,
   opts: HomeWriteRouteOpts = {},
 ): Promise<HomeWriteRouteOutcome> {
-  const absTarget = path.join(userConfigDir(), args.relPath);
+  const absTarget = path.join(homeConfigRoot(), args.relPath);
   let before: string | null = null;
   let exists = false;
   try {
@@ -108,7 +119,7 @@ export async function tryKernelHomeWriteRouteBytes(
 ): Promise<HomeWriteRouteOutcome> {
   let digest = args.expectedPreimageDigest;
   if (digest === undefined) {
-    const absTarget = path.join(userConfigDir(), args.relPath);
+    const absTarget = path.join(homeConfigRoot(), args.relPath);
     try {
       digest = existsSync(absTarget)
         ? createHash("sha256").update(readFileSync(absTarget)).digest("hex")
@@ -138,7 +149,7 @@ async function dispatchHomeWrite(
   const invalid = validateRelPath(relPath);
   if (invalid !== undefined) return { ok: false, error: invalid };
 
-  const absTarget = path.join(userConfigDir(), relPath);
+  const absTarget = path.join(homeConfigRoot(), relPath);
   const action: GuardAction = { kind: "fs.write", target: absTarget };
 
   const decision = await kernel.checkGuard(action, undefined, undefined, opts.sessionId);
