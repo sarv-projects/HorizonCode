@@ -1,6 +1,6 @@
 # Agent documentation map (2026-11-13)
 
-> Authoritative shipped status: [`28-implementation-status.md`](28-implementation-status.md) §3 (rulings through **1341**). Goal **NOT COMPLETE**. Live: [`../CURRENT_RUN.md`](../CURRENT_RUN.md).
+> Authoritative shipped status: [`28-implementation-status.md`](28-implementation-status.md) §3 (rulings through **1342**). Goal **NOT COMPLETE**. Live: [`../CURRENT_RUN.md`](../CURRENT_RUN.md).
 
 > **Start:** [`../AGENTS.md`](../AGENTS.md) — full onboarding + **docs lag code; backlog drives updates**.  
 > **Queue:** [`FULL-BACKLOG-2026-11-13.md`](FULL-BACKLOG-2026-11-13.md). **Build:** [`33-handoff.md`](33-handoff.md). **This file:** `repo_take/`, code landmarks.
@@ -22,7 +22,7 @@ Do **not** maintain parallel queues in HANDOFF or MASTER — those files redirec
 ## 2. Authority (conflicts)
 
 1. Git + test output  
-2. `28-implementation-status.md` §3 rulings (through **1341**)  
+2. `28-implementation-status.md` §3 rulings (through **1342**)  
 3. `FULL-BACKLOG-2026-11-13.md`  
 4. `GOAL-PROGRESS.md`  
 5. `30-steal-list.md` (evidence; mirrored in FULL §R)
