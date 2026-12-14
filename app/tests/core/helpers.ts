@@ -30,14 +30,29 @@ function kernelCandidateDigest(candidate: string): string | undefined {
   }
 }
 const pinnedKernelDigest = (() => {
-  try {
-    return readFileSync(path.join(repoRoot, "app", "kernel.sha256"), "utf8").trim().split(/\s+/)[0];
-  } catch {
-    return undefined;
+  // Platform manifest first (kernel/kernel.sha256.<platform>), then the
+  // shared manifest, then the legacy app/kernel.sha256 mirror — mirroring
+  // production kernel-pin.ts. Reading only the app mirror (the unix pin)
+  // made win32 pick the extensionless Linux ELF from a shared target dir.
+  const manifests = [
+    path.join(repoRoot, "kernel", `kernel.sha256.${process.platform}`),
+    path.join(repoRoot, "kernel", "kernel.sha256"),
+    path.join(repoRoot, "app", "kernel.sha256"),
+  ];
+  for (const manifest of manifests) {
+    try {
+      const digest = readFileSync(manifest, "utf8").trim().split(/\s+/)[0];
+      if (digest) return digest;
+    } catch {
+      // try next manifest
+    }
   }
+  return undefined;
 })();
 const kernelCandidates = [
+  path.join(repoRoot, "kernel", "target", "release", process.platform === "win32" ? "hz-kernel.exe" : "hz-kernel"),
   path.join(repoRoot, "kernel", "target", "release", "hz-kernel"),
+  path.join(repoRoot, "kernel", "target", "debug", process.platform === "win32" ? "hz-kernel.exe" : "hz-kernel"),
   path.join(repoRoot, "kernel", "target", "debug", "hz-kernel"),
 ];
 export const rustKernelPath =
