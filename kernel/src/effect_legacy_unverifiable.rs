@@ -171,7 +171,7 @@ pub fn refuse_retroactive_cas_backfill(row: &Value) -> Result<(), String> {
     let path = row["path"].as_str().unwrap_or("");
     if valid_digest(digest) && archive.is_empty() && Path::new(path).is_absolute() {
         return Err(
-            "HZ_PRECONDITION_FAILED: legacy postimage row refuses retroactive CAS backfill; re-execute effect instead".into(),
+            "HZ_PRECONDITION_FAILED: legacy postimage row: retroactive CAS backfill refused; re-execute effect instead".into(),
         );
     }
     Err("HZ_PRECONDITION_FAILED: retroactive CAS backfill refused for non-legacy row shape".into())
