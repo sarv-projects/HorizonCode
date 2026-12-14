@@ -185,13 +185,14 @@ pub struct Grant {
 /// client's `fs.edit`) would otherwise reach the policy as an unknown rule and
 /// land on the fallback answer. Keep this list in step with `parse_rule` and
 /// the TS `GuardKind`.
-pub const KNOWN_KINDS: [&str; 6] = [
+pub const KNOWN_KINDS: [&str; 7] = [
     "fs.read",
     "fs.write",
     "shell.exec",
     "net.fetch",
     "spawn",
     "mcp.invoke",
+    "sqlite.exec",
 ];
 
 pub fn known_kind(kind: &str) -> bool {
@@ -1517,6 +1518,7 @@ fn parse_rule(index: usize, item: &Value) -> Result<PolicyRule, PolicyError> {
     if !matches!(
         rule.kind.as_str(),
         "*" | "fs.read" | "fs.write" | "shell.exec" | "net.fetch" | "spawn" | "mcp.invoke"
+            | "sqlite.exec"
     ) {
         return Err(invalid(format!("unknown kind {:?}", rule.kind)));
     }

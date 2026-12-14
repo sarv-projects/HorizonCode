@@ -78,6 +78,7 @@ fn is_hermetic_execute_kind(kind: &str) -> bool {
             | "fs.batch"
             | "shell.exec"
             | "git.commit"
+            | "sqlite.exec"
     )
 }
 
@@ -697,7 +698,7 @@ pub fn verify_expected_preimage(params: &Value, kind: &str) -> Result<(), String
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "HZ_PRECONDITION_FAILED: preimage pin requires a path".to_string())?;
     let root = PathBuf::from(string_param(params, "sandboxRoot")?);
-    verify_one_write_preimage(&root, raw_path, expected, kind == "fs.write")
+    verify_one_write_preimage(&root, raw_path, expected, kind == "fs.write" || kind == "sqlite.exec")
 }
 
 /// Reduced multi-file exact ownership: list of exact `fs.write`, `fs.edit`,
@@ -3322,6 +3323,162 @@ pub(crate) fn home_config_dir() -> PathBuf {
     }
 }
 
+const SQLITE_EXEC_MAX_STATEMENTS: usize = 512;
+const SQLITE_EXEC_MAX_PARAMS: usize = 64;
+
+fn sqlite_json_value(v: &Value) -> Result<rusqlite::types::Value, String> {
+    Ok(match v {
+        Value::Null => rusqlite::types::Value::Null,
+        Value::Bool(b) => rusqlite::types::Value::Integer(if *b { 1 } else { 0 }),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                rusqlite::types::Value::Integer(i)
+            } else if let Some(f) = n.as_f64() {
+                rusqlite::types::Value::Real(f)
+            } else {
+                return Err("HZ_PRECONDITION_FAILED: sqlite.exec param number out of range".to_string());
+            }
+        }
+        Value::String(s) => rusqlite::types::Value::Text(s.clone()),
+        Value::Array(items) => {
+            let mut bytes = Vec::with_capacity(items.len());
+            for item in items {
+                let n = item.as_u64().ok_or_else(|| {
+                    "HZ_PRECONDITION_FAILED: sqlite.exec bytes param must hold integers 0-255".to_string()
+                })?;
+                bytes.push(u8::try_from(n).map_err(|_| {
+                    "HZ_PRECONDITION_FAILED: sqlite.exec bytes param must hold integers 0-255".to_string()
+                })?);
+            }
+            rusqlite::types::Value::Blob(bytes)
+        }
+        _ => {
+            return Err(
+                "HZ_PRECONDITION_FAILED: sqlite.exec params must be null/bool/number/string/bytes".to_string(),
+            )
+        }
+    })
+}
+
+/// Parse + validate `spec.statements` for sqlite.exec: single statements
+/// only (one optional trailing `;`), bounded counts.
+fn parse_sqlite_statements(params: &Value) -> Result<Vec<(String, Vec<rusqlite::types::Value>)>, String> {
+    let spec = dispatch_spec(params)?;
+    let arr = spec
+        .get("statements")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "effect.execute sqlite.exec requires spec.statements array".to_string())?;
+    if arr.is_empty() || arr.len() > SQLITE_EXEC_MAX_STATEMENTS {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statements must hold 1..={SQLITE_EXEC_MAX_STATEMENTS} entries"
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (i, stmt) in arr.iter().enumerate() {
+        let sql_raw = stmt
+            .get("sql")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("effect.execute sqlite.exec statements[{i}].sql must be a non-empty string"))?;
+        let sql = sql_raw.trim();
+        let body = sql.strip_suffix(';').unwrap_or(sql);
+        if body.contains(';') {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statements[{i}] must be a single statement"
+            ));
+        }
+        let raw_params = stmt.get("params").cloned().unwrap_or(Value::Array(vec![]));
+        let params_arr = raw_params.as_array().ok_or_else(|| {
+            format!("effect.execute sqlite.exec statements[{i}].params must be an array")
+        })?;
+        if params_arr.len() > SQLITE_EXEC_MAX_PARAMS {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statements[{i}] params exceeds {SQLITE_EXEC_MAX_PARAMS}"
+            ));
+        }
+        let mut values = Vec::with_capacity(params_arr.len());
+        for p in params_arr {
+            values.push(sqlite_json_value(p)?);
+        }
+        out.push((body.to_string(), values));
+    }
+    Ok(out)
+}
+
+/// Kernel-owned SQLite execution (ruling 1392): open the DB under the
+/// sandbox root, run the prepared statements in one IMMEDIATE transaction,
+/// checkpoint, and settle with the postimage digest. Preimage pins the
+/// main DB file bytes (WAL frames checkpointed before digest).
+fn execute_sqlite_exec(
+    params: &Value,
+    ledger: &mut HermeticEffectLedger,
+    effect_id: &str,
+) -> Result<Value, String> {
+    let sandbox_root = string_param(params, "sandboxRoot")?;
+    let raw_path = write_path_from_spec(params)?;
+    let statements = parse_sqlite_statements(params)?;
+    verify_expected_preimage(params, "fs.write")?;
+    let root = Path::new(&sandbox_root);
+    let candidate = candidate_read_path(root, &raw_path);
+    if !crate::guard::path_contained_in(root, &candidate) {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec path must resolve inside sandboxRoot"
+                .to_string(),
+        );
+    }
+    refuse_symlink_leaf_candidate(&candidate, "sqlite.exec")?;
+    let resolved = crate::guard::lexical_resolve(&candidate).ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec path could not be resolved".to_string()
+    })?;
+    let resolved =
+        crate::sandbox_path_verify::recheck_path_in_sandbox(root, &candidate, Some(&resolved))?;
+    let parent = resolved.parent().ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec path has no parent directory".to_string()
+    })?;
+    if !parent.is_dir() {
+        return Err(
+            "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec parent directory does not exist".to_string(),
+        );
+    }
+    let mut conn = rusqlite::Connection::open(&resolved).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec cannot open database: {e}")
+    })?;
+    conn.execute_batch("PRAGMA busy_timeout = 5000;").map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec pragma failed: {e}")
+    })?;
+    let mut changed: u64 = 0;
+    {
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec begin failed: {e}"))?;
+        for (sql, stmt_params) in &statements {
+            tx.execute(sql, rusqlite::params_from_iter(stmt_params.iter()))
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statement failed: {e}"))?;
+            changed += tx.changes();
+        }
+        tx.commit().map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec commit failed: {e}")
+        })?;
+    }
+    // Best-effort: fold WAL frames into the main file so the postimage
+    // digest covers the logical state. Busy readers can defer this; the
+    // next open replays the WAL correctly regardless.
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    drop(conn);
+    let mut out = finish_fs_postimage_mutation_json(
+        ledger,
+        effect_id,
+        "sqlitePath",
+        &raw_path,
+        Some(crate::effect_evidence::FsMutationResultKind::Write),
+        None,
+        &resolved,
+    )?;
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("sqliteChangedRows".to_string(), json!(changed));
+    }
+    Ok(out)
+}
 fn execute_fs_write(
     params: &Value,
     ledger: &mut HermeticEffectLedger,
@@ -8876,6 +9033,14 @@ pub fn execute_params(params: &Value, ledger: &mut HermeticEffectLedger) -> Resu
     }
     if kind.eq_ignore_ascii_case("fs.read") {
         return execute_fs_read(params, ledger, &effect_id);
+    }
+    if kind.eq_ignore_ascii_case("sqlite.exec") {
+        if optional_string_param(params, "sandboxRoot")?.is_none() {
+            return Err(
+                "HZ_PRECONDITION_FAILED: effect.execute for dispatch kind \"sqlite.exec\" is not implemented in the kernel; TypeScript owns real tool execution".to_string(),
+            );
+        }
+        return execute_sqlite_exec(params, ledger, &effect_id);
     }
     if kind.eq_ignore_ascii_case("fs.write") {
         if optional_string_param(params, "sandboxRoot")?.is_none() {

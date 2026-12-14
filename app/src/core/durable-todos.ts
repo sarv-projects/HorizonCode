@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { canonicalJson, sha256Hex } from "./canon";
 import type { KernelClient } from "./kernel-client";
 import { DURABLE_TODOS, handoffDbPath, resolveHandoffBranch, withHandoffDb } from "./memory/handoff";
@@ -24,7 +24,7 @@ function nextDurableTodoId(rows: DurableTodoRow[]): string {
   }
   return `t${max + 1}`;
 }
-import { stateRoot } from "./paths";
+import { chmodSqliteFiles, stateRoot } from "./paths";
 
 export const OPEN_TODOS_FILE = "open-todos.json";
 export const DURABLE_BRANCH_TRACK_FILE = "durable-todo-branch.json";
@@ -404,8 +404,77 @@ export function loadBranchTodos(workspace: string, branch?: string): DurableTodo
   return loadBranchTodosSqlite(workspace, key);
 }
 
+/**
+ * Kernel-routed durable-todo SQLite save (ruling 1392, closes 1186 SQLite
+ * OPEN): the kernel opens the real WAL DB and runs DELETE+INSERTs in one
+ * IMMEDIATE transaction under OwnerLog (preimage pinned on main-file bytes;
+ * sync writers refuse under EffectHost-on so no ambient writer races it).
+ */
+export async function saveBranchTodosGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  branch: string,
+  rows: DurableTodoRow[],
+): Promise<void> {
+  if (!durableTodosEnabled()) return;
+  assertSqliteReconcileBarrierClear("durable-todos.saveBranchTodosGuarded");
+  migrateLegacyJsonIfNeeded(workspace);
+  const trimmed = normalizeRows(rows);
+  const dbPath = durableTodoStorePath(workspace);
+  const rel = path.relative(path.resolve(workspace), path.resolve(dbPath));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] saveBranchTodosGuarded refused: database outside workspace");
+  }
+  mkdirSync(path.dirname(dbPath), { recursive: true });
+  const statements = [
+    {
+      sql: `CREATE TABLE IF NOT EXISTS ${DURABLE_TODOS} (branch TEXT NOT NULL, todo_id TEXT NOT NULL, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0, dropped INTEGER NOT NULL DEFAULT 0, drop_reason TEXT, PRIMARY KEY (branch, todo_id))`,
+      params: [] as unknown[],
+    },
+    { sql: `DELETE FROM ${DURABLE_TODOS} WHERE branch = ?`, params: [branch] },
+    ...trimmed.map((r) => ({
+      sql: `INSERT INTO ${DURABLE_TODOS} (branch, todo_id, text, done, dropped, drop_reason) VALUES (?, ?, ?, ?, ?, ?)`,
+      params: [branch, r.id, r.text, r.done ? 1 : 0, r.dropped ? 1 : 0, r.dropReason ?? null] as unknown[],
+    })),
+  ];
+  const result = await kernel.executeEffect({
+    effectId: `durable-todos-sql-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "sqlite.exec",
+      spec: {
+        path: rel,
+        statements,
+        expectedPreimageDigest: existsSync(dbPath)
+          ? createHash("sha256").update(readFileSync(dbPath)).digest("hex")
+          : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] durable todos kernel write not settled (${result.verdict})`);
+  }
+  chmodSqliteFiles(dbPath);
+  await persistLastDurableBranchGuarded(kernel, workspace, branch);
+}
 export function saveBranchTodos(workspace: string, branch: string, rows: DurableTodoRow[]): void {
   if (!durableTodosEnabled()) return;
+  // Ruling 1392: trusted registered kernel lands via serialized sqlite.exec chain.
+  const route = trustedDurableRoute(workspace);
+  if (route !== undefined) {
+    const k = route.kernel;
+    const ws = route.workspace;
+    const br = branch;
+    const rw = rows;
+    durableWriteChain = durableWriteChain.then(async () => {
+      try {
+        await saveBranchTodosGuarded(k, ws, br, rw);
+      } catch {
+        /* best effort: durable todos are opt-in advisory persistence */
+      }
+    });
+    return;
+  }
   // Ruling 1186: under EffectHost-on skip ambient Bun durable-todo mutate (OwnerLog route OPEN).
   if (effectHostKernelMode(process.env) !== "off") return;
   saveBranchTodosSqlite(workspace, branch, rows);

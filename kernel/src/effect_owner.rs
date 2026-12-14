@@ -1481,6 +1481,7 @@ pub fn is_mutating(params: &Value) -> bool {
             | "mcp.invoke"
             | "home.write"
             | "git.commit"
+            | "sqlite.exec"
     )
 }
 

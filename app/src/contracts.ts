@@ -141,7 +141,7 @@ export type EventType = (typeof EventTypes)[keyof typeof EventTypes] | string;
 
 /* ------------------------------- Guard ------------------------------- */
 
-export type GuardKind = "fs.read" | "fs.write" | "shell.exec" | "net.fetch" | "spawn" | "mcp.invoke";
+export type GuardKind = "fs.read" | "fs.write" | "shell.exec" | "net.fetch" | "spawn" | "mcp.invoke" | "sqlite.exec";
 export interface GuardAction {
   kind: GuardKind;
   target: string; // path for fs.*, command for shell.exec, url for net.fetch, <serverId>:<toolName> for mcp.invoke
@@ -1616,6 +1616,10 @@ export interface KernelRequestMap {
       renameCount?: number;
       /** Reduced `fs.batch` delete op count (**631**). */
       deleteCount?: number;
+      /** Kernel `sqlite.exec` DB absolute path after execution (**1392**). */
+      sqlitePath?: string;
+      /** Total rows changed by a `sqlite.exec` transaction (**1392**). */
+      sqliteChangedRows?: number;
       editPath?: string;
       deletePath?: string;
       renameToPath?: string;
