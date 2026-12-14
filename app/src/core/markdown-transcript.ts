@@ -528,6 +528,154 @@ export async function syncMarkdownTranscriptGuarded(
   }
 }
 /**
+ * Kernel route registration (ruling 1388): set by createRuntime when a
+ * KernelClient exists. Per-event appends serialize through one chain.
+ */
+let transcriptRoute: { kernel: KernelClient; workspace: string } | undefined;
+let transcriptWriteChain: Promise<void> = Promise.resolve();
+
+export function setTranscriptRoute(kernel: KernelClient, workspace: string): void {
+  transcriptRoute = { kernel, workspace };
+}
+
+export function clearTranscriptRouteForTests(): void {
+  transcriptRoute = undefined;
+}
+
+/** Drain pending routed transcript appends (tests / shutdown). */
+export function flushTranscriptWrites(): Promise<void> {
+  return transcriptWriteChain;
+}
+
+function trustedTranscriptRoute(workspace: string): { kernel: KernelClient; workspace: string } | undefined {
+  return transcriptRoute !== undefined &&
+    transcriptRoute.kernel.mode === "trusted" &&
+    effectHostKernelMode(process.env) !== "off" &&
+    path.resolve(transcriptRoute.workspace) === path.resolve(workspace)
+    ? transcriptRoute
+    : undefined;
+}
+
+/**
+ * Kernel-routed per-event append (ruling 1388, closes 1188 append OPEN):
+ * same cursor/fail-closed logic as `appendMarkdownTranscriptEvent`,
+ * serialized under the transcript lockfile via kernel `fs.write` CAS.
+ */
+export async function appendMarkdownTranscriptEventGuarded(
+  kernel: KernelClient,
+  opts: {
+    workspace: string;
+    sessionId: string;
+    message: ChatMsg;
+    meta?: Omit<MarkdownTranscriptMeta, "sessionId">;
+    env?: Record<string, string | undefined>;
+  },
+): Promise<SyncMarkdownTranscriptResult> {
+  const file = markdownTranscriptPath(opts.workspace, opts.sessionId);
+  const env = opts.env ?? process.env;
+  if (!markdownTranscriptEnabled(env)) {
+    return { attempted: false, written: false, path: file, appended: 0, created: false };
+  }
+  try {
+    ensureWorkspaceStateDir(opts.workspace);
+    const dir = path.dirname(file);
+    ensurePrivateDir(dir);
+    return await withFileLock(`${file}.lock`, async () => {
+      const key = markdownTranscriptCursorKey(opts.workspace, opts.sessionId);
+      const exists = existsSync(file);
+      const current = exists ? readFileSync(file, "utf8") : "";
+      const from = cursors.get(key) ?? (exists ? countMarkdownMessageSections(current) : 0);
+      if (!exists && from > 0) {
+        return {
+          attempted: true,
+          written: false,
+          path: file,
+          appended: 0,
+          created: false,
+          error: "transcript file is missing after its cursor advanced; refusing to append with an inconsistent cursor",
+        } satisfies SyncMarkdownTranscriptResult;
+      }
+      const rel = path.relative(path.resolve(opts.workspace), path.resolve(file));
+      if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+        throw new Error("[effect-host-kernel] appendMarkdownTranscriptEventGuarded refused: target outside workspace");
+      }
+      const writeBody = async (body: string): Promise<void> => {
+        const result = await kernel.executeEffect({
+          effectId: `transcript-append-${randomBytes(8).toString("hex")}`,
+          sandboxRoot: opts.workspace,
+          dispatch: {
+            kind: "fs.write",
+            spec: {
+              path: rel,
+              text: body,
+              expectedPreimageDigest: exists ? sha256Hex(current) : null,
+            },
+          },
+        });
+        if (result.verdict !== "settled") {
+          throw new Error(`[effect-host-kernel] transcript append kernel write not settled (verdict ${result.verdict})`);
+        }
+      };
+      const block = formatMarkdownMessage(opts.message);
+      if (!exists) {
+        const header = formatMarkdownTranscriptHeader({
+          sessionId: opts.sessionId,
+          title: opts.meta?.title,
+          model: opts.meta?.model,
+          startedAt: opts.meta?.startedAt,
+        });
+        await writeBody(header + block);
+        cursors.set(key, from + 1);
+        return { attempted: true, written: true, path: file, appended: 1, created: true } satisfies SyncMarkdownTranscriptResult;
+      }
+      await writeBody(current + block);
+      cursors.set(key, from + 1);
+      return { attempted: true, written: true, path: file, appended: 1, created: false } satisfies SyncMarkdownTranscriptResult;
+    });
+  } catch (err) {
+    return {
+      attempted: true,
+      written: false,
+      path: file,
+      appended: 0,
+      created: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+/**
+ * Routed per-event append (ruling 1388): when a trusted route is
+ * registered for this workspace, returns the chained guarded append;
+ * otherwise undefined (caller falls back to the sync append path).
+ */
+export function appendMarkdownTranscriptEventRouted(opts: {
+  workspace: string;
+  sessionId: string;
+  message: ChatMsg;
+  meta?: Omit<MarkdownTranscriptMeta, "sessionId">;
+  env?: Record<string, string | undefined>;
+}): Promise<SyncMarkdownTranscriptResult> | undefined {
+  const route = trustedTranscriptRoute(opts.workspace);
+  if (route === undefined) return undefined;
+  const task = transcriptWriteChain.then(async () => {
+    try {
+      return await appendMarkdownTranscriptEventGuarded(route.kernel, opts);
+    } catch (err) {
+      return {
+        attempted: true,
+        written: false,
+        path: markdownTranscriptPath(opts.workspace, opts.sessionId),
+        appended: 0,
+        created: false,
+        error: err instanceof Error ? err.message : String(err),
+      } satisfies SyncMarkdownTranscriptResult;
+    }
+  });
+  transcriptWriteChain = task.then(() => undefined);
+  return task;
+}
+/**
  * Append exactly ONE chat message (`## role` section) as its conversation
  * event happens. Shares the cursor with `syncMarkdownTranscript`, so the
  * per-turn full-history mirror sees these sections as already written and does

@@ -114,6 +114,7 @@ import { setSymbolGraphRoute } from "../tools/symbol-graph";
 import { setCochangeCacheRoute } from "../tools/repo-map-cochanges";
 import { setPathsKernelRoute } from "./paths";
 import { setDurableTodosRoute } from "./durable-todos";
+import { setTranscriptRoute } from "./markdown-transcript";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
 import {
@@ -177,6 +178,7 @@ import { clearSessionPiiVault } from "./pii-vault";
 import { runOwnerWorkerForTurn } from "./owner-worker-spawn";
 import {
   appendMarkdownTranscriptEvent,
+  appendMarkdownTranscriptEventRouted,
   markdownTranscriptCursor,
   markdownTranscriptEnabled,
   markdownTranscriptStreamEnabled,
@@ -729,6 +731,20 @@ class HzRuntimeImpl implements HzRuntime {
     const history = this.store.history(this.session.id);
     const meta = { title: this.session.title, model: this.currentModel };
     for (let i = from; i < history.length; i += 1) {
+      // Ruling 1388: trusted registered kernel appends via serialized chain.
+      const pending = appendMarkdownTranscriptEventRouted({
+        workspace: this.workspace,
+        sessionId: this.session.id,
+        message: history[i]!,
+        meta,
+      });
+      if (pending !== undefined) {
+        void pending.then((r) => {
+          if (r.error) this.note(`markdown transcript: ${r.error}`);
+          else if (r.created) this.note(this.transcriptNotice(r.path));
+        });
+        continue;
+      }
       const r = appendMarkdownTranscriptEvent({
         workspace: this.workspace,
         sessionId: this.session.id,
@@ -2475,6 +2491,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setPathsKernelRoute(kernel, workspace);
   // Ruling 1386: durable branch-track persists via kernel OwnerLog when trusted.
   setDurableTodosRoute(kernel, workspace);
+  // Ruling 1388: per-event transcript appends land via kernel OwnerLog when trusted.
+  setTranscriptRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
   // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
   // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier
