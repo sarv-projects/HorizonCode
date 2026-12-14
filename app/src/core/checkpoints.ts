@@ -66,11 +66,13 @@
  *     (`onAppendFailure` notice).
  */
 
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { sha256Hex } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
-import { withFileLockSync } from "./file-lock";
-import { chmodSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { withFileLock, withFileLockSync } from "./file-lock";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import { appendJsonlSync } from "./jsonl-append";
 import * as path from "node:path";
 import { reloadFromDisk, type JournalEntry, type JournalLoad } from "../tools/change-journal";
@@ -320,6 +322,77 @@ function appendRecordToDisk(workspace: string, file: string, record: unknown): v
   });
 }
 
+/** Kernel-routed checkpoint append (ruling 1361): lock-held CAS fs.write. */
+async function appendCheckpointGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  record: unknown,
+): Promise<void> {
+  ensureStateDir(path.dirname(file));
+  await withFileLock(`${file}.lock`, async () => {
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const body = current + JSON.stringify(record) + "\n";
+    const rel = path.relative(workspace, file);
+    const result = await kernel.executeEffect({
+      effectId: `checkpoint-append-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: rel,
+          text: body,
+          expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (result.verdict !== "settled") {
+      throw new Error(
+        `[effect-host-kernel] checkpoint kernel append not settled (verdict ${result.verdict})`,
+      );
+    }
+  });
+}
+
+/** Shared validation + record construction for sync and kernel routes. */
+function buildCheckpointRecord(
+  sessionId: string,
+  messageIndex: number,
+  changes: readonly string[],
+  opts: RecordCheckpointOptions,
+): CheckpointRecord {
+  const session = requireNonEmpty(sessionId, "sessionId");
+  if (typeof messageIndex !== "number" || !Number.isInteger(messageIndex) || messageIndex < 0) {
+    throw new Error("recordCheckpoint: messageIndex must be a non-negative integer");
+  }
+  if (!Array.isArray(changes)) {
+    throw new Error("recordCheckpoint: changes must be an array of journal entry ids");
+  }
+  const ids: string[] = [];
+  for (const entryId of changes) {
+    if (typeof entryId !== "string" || entryId === "") {
+      throw new Error("recordCheckpoint: changes entries must be non-empty journal entry ids");
+    }
+    if (!ids.includes(entryId)) ids.push(entryId);
+  }
+  if (opts.label !== undefined && typeof opts.label !== "string") {
+    throw new Error("recordCheckpoint: label must be a string");
+  }
+  if (opts.now !== undefined && (typeof opts.now !== "number" || !Number.isFinite(opts.now))) {
+    throw new Error("recordCheckpoint: now must be a finite epoch-millisecond number");
+  }
+  if (opts.id !== undefined && (typeof opts.id !== "string" || opts.id === "")) {
+    throw new Error("recordCheckpoint: id must be a non-empty string");
+  }
+  return {
+    id: opts.id !== undefined ? opts.id : randomUUID(),
+    at: opts.now !== undefined ? Math.floor(opts.now) : Date.now(),
+    sessionId: session,
+    messageIndex,
+    label: opts.label ?? "",
+    changes: ids,
+  };
+}
 /** The persisted shape and key order of one checkpoint record. */
 function persistedRecord(record: CheckpointRecord): Record<string, unknown> {
   return {
@@ -431,38 +504,7 @@ export function recordCheckpoint(
   changes: readonly string[],
   opts: RecordCheckpointOptions = {},
 ): CheckpointRecord {
-  const session = requireNonEmpty(sessionId, "sessionId");
-  if (typeof messageIndex !== "number" || !Number.isInteger(messageIndex) || messageIndex < 0) {
-    throw new Error("recordCheckpoint: messageIndex must be a non-negative integer");
-  }
-  if (!Array.isArray(changes)) {
-    throw new Error("recordCheckpoint: changes must be an array of journal entry ids");
-  }
-  const ids: string[] = [];
-  for (const entryId of changes) {
-    if (typeof entryId !== "string" || entryId === "") {
-      throw new Error("recordCheckpoint: changes entries must be non-empty journal entry ids");
-    }
-    if (!ids.includes(entryId)) ids.push(entryId);
-  }
-  if (opts.label !== undefined && typeof opts.label !== "string") {
-    throw new Error("recordCheckpoint: label must be a string");
-  }
-  if (opts.now !== undefined && (typeof opts.now !== "number" || !Number.isFinite(opts.now))) {
-    throw new Error("recordCheckpoint: now must be a finite epoch-millisecond number");
-  }
-  if (opts.id !== undefined && (typeof opts.id !== "string" || opts.id === "")) {
-    throw new Error("recordCheckpoint: id must be a non-empty string");
-  }
-
-  const record: CheckpointRecord = {
-    id: opts.id !== undefined ? opts.id : randomUUID(),
-    at: opts.now !== undefined ? Math.floor(opts.now) : Date.now(),
-    sessionId: session,
-    messageIndex,
-    label: opts.label ?? "",
-    changes: ids,
-  };
+  const record = buildCheckpointRecord(sessionId, messageIndex, changes, opts);
 
   const state = stateFor(workspace);
   const line = persistedRecord(record);
@@ -484,6 +526,35 @@ export function recordCheckpoint(
   return record;
 }
 
+/**
+ * Kernel-routed checkpoint (ruling 1361): admit, then land the append
+ * via kernel fs.write. Admit-refused → undefined + onAppendFailure
+ * (no disk write, same contract as guarded). Append failure keeps the
+ * record pending in memory and returns it (sync best-effort parity).
+ */
+export async function recordCheckpointKernelRoute(
+  kernel: KernelClient,
+  workspace: string,
+  sessionId: string,
+  messageIndex: number,
+  changes: readonly string[],
+  opts: RecordCheckpointOptions = {},
+): Promise<CheckpointRecord | undefined> {
+  const refused = await admitCheckpointWrite(workspace);
+  if (refused !== undefined) {
+    opts.onAppendFailure?.(refused);
+    return undefined;
+  }
+  const record = buildCheckpointRecord(sessionId, messageIndex, changes, opts);
+  const state = stateFor(workspace);
+  try {
+    await appendCheckpointGuarded(kernel, workspace, state.file, persistedRecord(record));
+  } catch (err) {
+    state.pending.push(record);
+    opts.onAppendFailure?.(`checkpoint not persisted to disk (${msg(err)}); kept for this process only`);
+  }
+  return record;
+}
 /** Product path: admit then `recordCheckpoint` (deny → undefined, no disk write). */
 export async function recordCheckpointGuarded(
   workspace: string,
@@ -491,7 +562,11 @@ export async function recordCheckpointGuarded(
   messageIndex: number,
   changes: readonly string[],
   opts: RecordCheckpointOptions = {},
+  kernel?: KernelClient,
 ): Promise<CheckpointRecord | undefined> {
+  if (kernel !== undefined && kernel.mode === "trusted") {
+    return recordCheckpointKernelRoute(kernel, workspace, sessionId, messageIndex, changes, opts);
+  }
   const refused = await admitCheckpointWrite(workspace);
   if (refused !== undefined) {
     opts.onAppendFailure?.(refused);

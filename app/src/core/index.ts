@@ -1795,6 +1795,7 @@ class HzRuntimeImpl implements HzRuntime {
           label,
           onAppendFailure: (message) => this.note(message),
         },
+        this.kernel,
       );
       if (recorded === undefined) return;
       try {
