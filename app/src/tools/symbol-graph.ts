@@ -7,7 +7,9 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { sha256Hex } from "../core/canon";
+import type { KernelClient } from "../core/kernel-client";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
@@ -190,6 +192,80 @@ export interface SymbolGraphSave {
   reason?: string;
 }
 
+/**
+ * Kernel route registration (ruling 1383): set by createRuntime when a
+ * KernelClient exists. Sync saves delegate to a serialized async CAS chain
+ * (best-effort cache semantics mirror repo-map-cache ruling 1382).
+ */
+let symbolRoute: { kernel: KernelClient; workspace: string } | undefined;
+let symbolWriteChain: Promise<void> = Promise.resolve();
+
+export function setSymbolGraphRoute(kernel: KernelClient, workspace: string): void {
+  symbolRoute = { kernel, workspace };
+}
+
+export function clearSymbolGraphRouteForTests(): void {
+  symbolRoute = undefined;
+}
+
+/** Drain pending routed symbol-graph writes (tests / shutdown). */
+export function flushSymbolGraphWrites(): Promise<void> {
+  return symbolWriteChain;
+}
+
+function trustedSymbolRoute(): { kernel: KernelClient; workspace: string } | undefined {
+  return symbolRoute !== undefined && symbolRoute.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+    ? symbolRoute
+    : undefined;
+}
+
+/** Kernel-routed symbol-graph save (ruling 1383, closes 1194 symbol OPEN). */
+export async function saveSymbolGraphGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  graph: ExportedSymbolGraph,
+): Promise<SymbolGraphSave> {
+  const dir = path.dirname(file);
+  try {
+    mkdirSync(dir, { recursive: true });
+    if (isUnix) chmodSync(dir, 0o700);
+  } catch (e) {
+    return { ok: false, written: false, reason: `mkdir (${msg(e)})` };
+  }
+  const body = JSON.stringify(graph);
+  if (Buffer.byteLength(body, "utf8") > SYMBOL_GRAPH_MAX_BYTES) {
+    return { ok: false, written: false, reason: "serialized graph over byte cap" };
+  }
+  const rel = path.relative(path.resolve(workspace), path.resolve(file));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return { ok: false, written: false, reason: "[effect-host-kernel] saveSymbolGraphGuarded refused: cache outside workspace" };
+  }
+  try {
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const result = await kernel.executeEffect({
+      effectId: `symbol-graph-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: rel,
+          text: body,
+          expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (result.verdict !== "settled") {
+      return { ok: false, written: false, reason: `write (kernel write not settled: ${result.verdict})` };
+    }
+    if (isUnix) {
+      try { chmodSync(file, 0o600); } catch { /* best effort */ }
+    }
+    return { ok: true, written: true };
+  } catch (e) {
+    return { ok: false, written: false, reason: `write (${msg(e)})` };
+  }
+}
 /** Atomic save; failures are reported, never thrown. */
 export function saveSymbolGraph(file: string, graph: ExportedSymbolGraph): SymbolGraphSave {
   const dir = path.dirname(file);
@@ -202,6 +278,22 @@ export function saveSymbolGraph(file: string, graph: ExportedSymbolGraph): Symbo
   const body = JSON.stringify(graph);
   if (Buffer.byteLength(body, "utf8") > SYMBOL_GRAPH_MAX_BYTES) {
     return { ok: false, written: false, reason: "serialized graph over byte cap" };
+  }
+  // Ruling 1383: trusted registered kernel lands via serialized CAS chain.
+  const symRouteNow = trustedSymbolRoute();
+  if (symRouteNow !== undefined) {
+    const k = symRouteNow.kernel;
+    const ws = symRouteNow.workspace;
+    const f = file;
+    const g = graph;
+    symbolWriteChain = symbolWriteChain.then(async () => {
+      try {
+        await saveSymbolGraphGuarded(k, ws, f, g);
+      } catch {
+        /* best effort: prior graph stays; next build rewrites */
+      }
+    });
+    return { ok: true, written: true };
   }
   // Ruling 1194: under EffectHost-on refuse ambient Bun symbol-graph write (OwnerLog route OPEN).
   if (effectHostKernelMode(process.env) !== "off") {

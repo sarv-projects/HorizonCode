@@ -23,6 +23,7 @@
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -37,6 +38,7 @@ import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { spawnOwned } from "../core/owned-spawn";
 import { workspaceHooksTrusted } from "../core/trust";
 import { repoMapCacheDir } from "./repo-map-cache";
+import type { KernelClient } from "../core/kernel-client";
 
 /** The one flag that enables co-change weighting. */
 export const COCHANGE_FLAG = "HZ_REPO_COCHANGE";
@@ -185,7 +187,92 @@ function loadCochangeCache(file: string, key: string): Map<string, number> | und
 
 const isUnix = process.platform !== "win32";
 
-function saveCochangeCache(file: string, key: string, bonuses: ReadonlyMap<string, number>): void {
+/**
+ * Kernel route registration (ruling 1383): set by createRuntime when a
+ * KernelClient exists. Sync saves delegate to a serialized async CAS chain
+ * (best-effort cache semantics mirror repo-map-cache ruling 1382).
+ */
+let cochangeRoute: { kernel: KernelClient; workspace: string } | undefined;
+let cochangeWriteChain: Promise<void> = Promise.resolve();
+
+export function setCochangeCacheRoute(kernel: KernelClient, workspace: string): void {
+  cochangeRoute = { kernel, workspace };
+}
+
+export function clearCochangeCacheRouteForTests(): void {
+  cochangeRoute = undefined;
+}
+
+/** Drain pending routed cochange writes (tests / shutdown). */
+export function flushCochangeCacheWrites(): Promise<void> {
+  return cochangeWriteChain;
+}
+
+function trustedCochangeRoute(): { kernel: KernelClient; workspace: string } | undefined {
+  return cochangeRoute !== undefined && cochangeRoute.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+    ? cochangeRoute
+    : undefined;
+}
+
+/** Kernel-routed cochange cache save (ruling 1383, closes 1194 cochange OPEN). */
+export async function saveCochangeCacheGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  key: string,
+  bonuses: ReadonlyMap<string, number>,
+): Promise<void> {
+  const body = canonicalJson({
+    version: CACHE_VERSION,
+    key,
+    bonuses: Object.fromEntries([...bonuses.entries()].sort(([a], [b]) => (a < b ? -1 : 1))),
+  });
+  if (Buffer.byteLength(body, "utf8") > MAX_CACHE_BYTES) return;
+  const rel = path.relative(path.resolve(workspace), path.resolve(file));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return;
+  const dir = path.dirname(file);
+  mkdirSync(dir, { recursive: true });
+  if (isUnix) {
+    try { chmodSync(dir, statSync(dir).mode & 0o700); } catch { /* best effort */ }
+  }
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const result = await kernel.executeEffect({
+    effectId: `cochange-cache-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: body,
+        expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] cochange cache kernel write not settled (${result.verdict})`);
+  }
+  if (isUnix) {
+    try { chmodSync(file, 0o600); } catch { /* best effort */ }
+  }
+}
+export function saveCochangeCache(file: string, key: string, bonuses: ReadonlyMap<string, number>): void {
+  // Ruling 1383: trusted registered kernel lands via serialized CAS chain.
+  const cochRouteNow = trustedCochangeRoute();
+  if (cochRouteNow !== undefined) {
+    const k = cochRouteNow.kernel;
+    const ws = cochRouteNow.workspace;
+    const f = file;
+    const ky = key;
+    const b = bonuses;
+    cochangeWriteChain = cochangeWriteChain.then(async () => {
+      try {
+        await saveCochangeCacheGuarded(k, ws, f, ky, b);
+      } catch {
+        /* best effort: prior cache stays */
+      }
+    });
+    return;
+  }
   // Ruling 1194: under EffectHost-on skip ambient Bun cochange cache write (OwnerLog route OPEN).
   if (effectHostKernelMode(process.env) !== "off") return;
   const body = canonicalJson({
