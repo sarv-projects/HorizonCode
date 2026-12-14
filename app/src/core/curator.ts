@@ -64,10 +64,12 @@
  * its bytes. The sanitizer removes only format controls — never whitespace.
  */
 
-import { chmodSync, mkdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import type { KernelClient } from "./kernel-client";
 import { appendJsonlSync } from "./jsonl-append";
 import * as path from "node:path";
-import { canonicalJson, digestOf } from "./canon";
+import { canonicalJson, digestOf, sha256Hex } from "./canon";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { sanitizeForDistill } from "./distill-sanitize";
 import {
@@ -82,6 +84,7 @@ import {
   pin as pinArchivedProposal,
   resolvePin as resolveArchivedProposalPin,
   saveCuratorArchive,
+  saveCuratorArchiveViaKernel,
   serializeArchive,
   snapshotForProposals,
   type ArchiveAppendDelta,
@@ -621,6 +624,16 @@ export function curate(proposals: readonly unknown[], store: ProposalStore): Cur
       "[effect-host-kernel] curate refused: ambient Bun write blocked under EffectHost",
     );
   }
+  const plan = planCurate(proposals, store);
+  const archivePath = saveCuratorArchive(store.stateDir, plan.archiveAfter, { snapshot: plan.snapshot, refusals: plan.archiveRefusals });
+  finishCurateResult(plan, archivePath);
+  appendProposalLinesSync(plan);
+  notifyAppendedProposals(plan.result);
+  return plan.result;
+}
+
+/** Shared curate planning for sync + kernel routes (ruling 1390). */
+function planCurate(proposals: readonly unknown[], store: ProposalStore): CuratePlan {
   if (
     store === null ||
     typeof store !== "object" ||
@@ -689,25 +702,42 @@ export function curate(proposals: readonly unknown[], store: ProposalStore): Cur
     reason: entry.reason,
     detail: entry.detail,
   }));
-  const archivePath = saveCuratorArchive(store.stateDir, archiveAfter, { snapshot, refusals: archiveRefusals });
-  result.archive = {
-    snapshot,
-    archivedCount: archiveAfter.seq - archiveBefore.seq,
-    totalArchived: archiveAfter.seq,
-    archivePath,
-    view: archiveReadView(archiveAfter),
-  };
+  return { result, lines, archiveAfter, archiveBefore, snapshot, archiveRefusals, file };
+}
 
-  if (lines.length > 0) {
-    mkdirSync(path.dirname(file), { recursive: true });
-    // The directory is owner-only too (docs/03 D12).
-    setOwnerOnly(path.dirname(file), 0o700);
-    // One append of whole lines: a crash cannot interleave two curators' rows
-    // beyond what O_APPEND already prevents, and prior bytes are never rewritten.
-    // fsync by default (docs/33 §6.5).
-    appendJsonlSync(file, lines.map((line) => `${line}\n`).join(""));
-    setOwnerOnly(file, 0o600);
-  }
+interface CuratePlan {
+  result: CurateResult;
+  lines: string[];
+  archiveAfter: CuratorArchive;
+  archiveBefore: CuratorArchive;
+  snapshot: PreRunSnapshot;
+  archiveRefusals: ArchiveRefusal[];
+  file: string;
+}
+
+function finishCurateResult(plan: CuratePlan, archivePath: string): void {
+  plan.result.archive = {
+    snapshot: plan.snapshot,
+    archivedCount: plan.archiveAfter.seq - plan.archiveBefore.seq,
+    totalArchived: plan.archiveAfter.seq,
+    archivePath,
+    view: archiveReadView(plan.archiveAfter),
+  };
+}
+
+function appendProposalLinesSync(plan: CuratePlan): void {
+  if (plan.lines.length === 0) return;
+  mkdirSync(path.dirname(plan.file), { recursive: true });
+  // The directory is owner-only too (docs/03 D12).
+  setOwnerOnly(path.dirname(plan.file), 0o700);
+  // One append of whole lines: a crash cannot interleave two curators' rows
+  // beyond what O_APPEND already prevents, and prior bytes are never rewritten.
+  // fsync by default (docs/33 §6.5).
+  appendJsonlSync(plan.file, plan.lines.map((line) => `${line}\n`).join(""));
+  setOwnerOnly(plan.file, 0o600);
+}
+
+function notifyAppendedProposals(result: CurateResult): void {
   // RC-18: notify learn listeners for each newly appended proposal (450).
   for (const row of result.appended) {
     notifyLearnProposalCreated({
@@ -717,7 +747,53 @@ export function curate(proposals: readonly unknown[], store: ProposalStore): Cur
       status: "proposed",
     });
   }
-  return result;
+}
+
+/**
+ * Kernel-routed curate (ruling 1390, closes 1201 curate OPEN): same
+ * planning; archive via `saveCuratorArchiveViaKernel`, proposals append
+ * via CAS `fs.write`. Fail-closed ordering preserved (archive first).
+ */
+export async function curateViaKernel(
+  kernel: KernelClient,
+  workspace: string,
+  proposals: readonly unknown[],
+  store: ProposalStore,
+): Promise<CurateResult> {
+  const plan = planCurate(proposals, store);
+  const archivePath = await saveCuratorArchiveViaKernel(kernel, workspace, store.stateDir, plan.archiveAfter, {
+    snapshot: plan.snapshot,
+    refusals: plan.archiveRefusals,
+  });
+  finishCurateResult(plan, archivePath);
+  if (plan.lines.length > 0) {
+    const rel = path.relative(path.resolve(workspace), path.resolve(plan.file));
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new CuratorError("effect-host", "[effect-host-kernel] curateGuarded refused: proposals store outside workspace cannot kernel-write");
+    }
+    mkdirSync(path.dirname(plan.file), { recursive: true });
+    setOwnerOnly(path.dirname(plan.file), 0o700);
+    const chunk = plan.lines.map((line) => `${line}\n`).join("");
+    const current = existsSync(plan.file) ? readFileSync(plan.file, "utf8") : "";
+    const writeResult = await kernel.executeEffect({
+      effectId: `curate-proposals-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: rel,
+          text: current + chunk,
+          expectedPreimageDigest: existsSync(plan.file) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (writeResult.verdict !== "settled") {
+      throw new CuratorError("effect-host", `[effect-host-kernel] curate proposals kernel write not settled (${writeResult.verdict})`);
+    }
+    setOwnerOnly(plan.file, 0o600);
+  }
+  notifyAppendedProposals(plan.result);
+  return plan.result;
 }
 
 /* --------------------------- archive-as-maximum --------------------------- */

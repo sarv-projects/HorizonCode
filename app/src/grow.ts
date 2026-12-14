@@ -109,6 +109,7 @@ import { effectHostUiCliMutationRefusal } from "./core/effect-host-posture";
 import {
   claimedPathsIn,
   curate,
+  curateViaKernel,
   loadProposals,
   proposalsFilePath,
   type StoredProposalRow,
@@ -720,6 +721,7 @@ async function runFromPostmortems(io: GrowCliIo, workspace: string, stateDir: st
   // Under-admission (ruling 561): Guard fs.write on the curator store + archive
   // before curate mutates disk — deny/ask refuse with exit 4 and no append.
   const kernel = new KernelClient({ workspace });
+  let result: Awaited<ReturnType<typeof curateViaKernel>>;
   try {
     await kernel.start();
     for (const target of [proposalsFilePath(stateDir), curatorArchivePath(stateDir)]) {
@@ -729,19 +731,16 @@ async function runFromPostmortems(io: GrowCliIo, workspace: string, stateDir: st
         return 4;
       }
     }
-  } finally {
-    await kernel.close().catch(() => undefined);
-  }
-
-  let result: ReturnType<typeof curate>;
-  try {
-    result = curate(
-      built.proposals.map((entry) => entry.proposal),
-      { stateDir, transcriptIds: [] },
-    );
+    // Ruling 1390: curate lands via OwnerLog when trusted (admit-gated above).
+    result =
+      kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+        ? await curateViaKernel(kernel, workspace, built.proposals.map((entry) => entry.proposal), { stateDir, transcriptIds: [] })
+        : curate(built.proposals.map((entry) => entry.proposal), { stateDir, transcriptIds: [] });
   } catch (err) {
     printCuratorRefusal(io, err);
     return 2;
+  } finally {
+    await kernel.close().catch(() => undefined);
   }
 
   io.out(`grow --from-postmortems: ${load.postmortems.length} post-mortem(s) · store ${result.storePath}`);
