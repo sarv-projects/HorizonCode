@@ -226,6 +226,7 @@ import { hooksLoadOptions } from "./trust";
 import {
   postmortemsDir,
   recordPostmortem,
+  recordPostmortemGuarded,
   type FailureClass,
   type TranscriptEvent,
 } from "./postmortem";
@@ -6622,7 +6623,7 @@ export async function runTurn(
             toolCounts[toolName] = (toolCounts[toolName] ?? 0) + 1;
           }
         }
-        await recordPostmortem({
+        const postmortemInput = {
           stateDir,
           sessionId: deps.sessionId,
           terminal: exit.terminal,
@@ -6630,7 +6631,13 @@ export async function runTurn(
           transcript: events,
           toolCalls: toolCounts,
           failureClass: classifyFailure(exit),
-        });
+        };
+        // Ruling 1371: post-mortem lands via kernel OwnerLog when trusted (guard-admitted above).
+        if (deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off") {
+          await recordPostmortemGuarded(deps.kernel, deps.workspace, postmortemInput);
+        } else {
+          await recordPostmortem(postmortemInput);
+        }
       }
     } catch (err) {
       emit(deps.callbacks, { type: "notice", message: `could not record a post-mortem: ${errorMessage(err)}` });

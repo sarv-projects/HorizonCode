@@ -38,7 +38,9 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import type { RunExit, TerminalState } from "../contracts";
 import { digestOf, sha256Hex } from "./canon";
@@ -315,43 +317,11 @@ export async function recordPostmortem(input: RecordPostmortemInput): Promise<Po
       "[effect-host-kernel] recordPostmortem refused: ambient Bun write blocked under EffectHost",
     );
   }
-  const stateDir = requireNonEmpty(input?.stateDir, "stateDir");
-  const sessionId = requireNonEmpty(input?.sessionId, "sessionId");
-  if (!isTerminal(input?.terminal)) {
-    throw new Error(`recordPostmortem: terminal must be an RC-7 value (${TERMINALS.join(", ")})`);
-  }
-  if (!isFailureClass(input?.failureClass)) {
-    throw new Error(`recordPostmortem: failureClass must be one of (${FAILURE_CLASSES.join(", ")})`);
-  }
-  const transcript = normalizeTranscript(input.transcript);
-  const toolCalls = normalizeToolCalls(input.toolCalls);
-  // PostmortemDetail is a closed set of non-empty string literals (see its
-  // definition above), so `typeof === "string"` already excludes undefined and
-  // every admissible value is non-empty — the former `!== ""` guard was dead.
-  const detail = typeof input.detail === "string" ? input.detail : null;
-  const now =
-    typeof input.now === "number" && Number.isSafeInteger(Math.floor(input.now)) ? Math.floor(input.now) : Date.now();
+  const { stateDir, now, base } = buildPostmortemBase(input);
 
   await mkdir(postmortemsDir(stateDir), { recursive: true });
   // Docs/03 D12: the records live owner-only — dir 0700, files 0600.
   await setOwnerOnly(postmortemsDir(stateDir), 0o700);
-
-  const base = {
-    sessionId,
-    ts: new Date(now).toISOString(),
-    terminal: input.terminal,
-    detail,
-    failureClass: input.failureClass,
-    task: transcript.task,
-    transcript: {
-      firstSeq: transcript.firstSeq,
-      lastSeq: transcript.lastSeq,
-      count: transcript.count,
-      textDigest: sha256Hex(transcript.text),
-    },
-    toolCalls,
-    failureDigest: failureSignatureDigest({ terminal: input.terminal, detail, failureClass: input.failureClass }),
-  } satisfies Omit<PostmortemRecord, "id">;
 
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const id = `${now}-${randomShortId()}`;
@@ -371,6 +341,89 @@ export async function recordPostmortem(input: RecordPostmortemInput): Promise<Po
   throw new Error("recordPostmortem: could not allocate a unique id after 4 attempts");
 }
 
+/** Shared validation + record-base construction for sync + kernel routes (ruling 1371). */
+function buildPostmortemBase(input: RecordPostmortemInput): {
+  stateDir: string;
+  now: number;
+  base: Omit<PostmortemRecord, "id">;
+} {
+  const stateDir = requireNonEmpty(input?.stateDir, "stateDir");
+  const sessionId = requireNonEmpty(input?.sessionId, "sessionId");
+  if (!isTerminal(input?.terminal)) {
+    throw new Error(`recordPostmortem: terminal must be an RC-7 value (${TERMINALS.join(", ")})`);
+  }
+  if (!isFailureClass(input?.failureClass)) {
+    throw new Error(`recordPostmortem: failureClass must be one of (${FAILURE_CLASSES.join(", ")})`);
+  }
+  const transcript = normalizeTranscript(input.transcript);
+  const toolCalls = normalizeToolCalls(input.toolCalls);
+  // PostmortemDetail is a closed set of non-empty string literals (see its
+  // definition above), so `typeof === "string"` already excludes undefined and
+  // every admissible value is non-empty — the former `!== ""` guard was dead.
+  const detail = typeof input.detail === "string" ? input.detail : null;
+  const now =
+    typeof input.now === "number" && Number.isSafeInteger(Math.floor(input.now)) ? Math.floor(input.now) : Date.now();
+  const base = {
+    sessionId,
+    ts: new Date(now).toISOString(),
+    terminal: input.terminal,
+    detail,
+    failureClass: input.failureClass,
+    task: transcript.task,
+    transcript: {
+      firstSeq: transcript.firstSeq,
+      lastSeq: transcript.lastSeq,
+      count: transcript.count,
+      textDigest: sha256Hex(transcript.text),
+    },
+    toolCalls,
+    failureDigest: failureSignatureDigest({ terminal: input.terminal, detail, failureClass: input.failureClass }),
+  } satisfies Omit<PostmortemRecord, "id">;
+  return { stateDir, now, base };
+}
+
+/**
+ * Kernel-routed post-mortem persist (ruling 1371, closes 1202 OPEN):
+ * create-exclusive semantics preserved via CAS-null `fs.write`; the caller
+ * owns guard admission (loop checkGuard precedes this).
+ */
+export async function recordPostmortemGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  input: RecordPostmortemInput,
+): Promise<PostmortemRecord> {
+  const { stateDir, now, base } = buildPostmortemBase(input);
+  const dir = postmortemsDir(stateDir);
+  await mkdir(dir, { recursive: true });
+  // Docs/03 D12: the records live owner-only — dir 0700, files 0600.
+  await setOwnerOnly(dir, 0o700);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const id = `${now}-${randomShortId()}`;
+    const record: PostmortemRecord = { id, ...base };
+    const file = postmortemPath(stateDir, id);
+    const rel = path.relative(path.resolve(workspace), path.resolve(file));
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error("[effect-host-kernel] recordPostmortemGuarded refused: target outside workspace cannot kernel-write");
+    }
+    const result = await kernel.executeEffect({
+      effectId: `postmortem-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: { path: rel, text: `${JSON.stringify(record, null, 2)}\n`, expectedPreimageDigest: null },
+      },
+    });
+    if (result.verdict === "settled") {
+      await setOwnerOnly(file, 0o600);
+      return record;
+    }
+    if (!existsSync(file)) {
+      throw new Error(`[effect-host-kernel] recordPostmortem kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+    }
+    // File appeared between attempts: id collision — retry fresh shortid (mirrors wx EEXIST).
+  }
+  throw new Error("recordPostmortem: could not allocate a unique id after 4 attempts");
+}
 const HEX64 = /^[0-9a-f]{64}$/;
 
 function isNullishOrInteger(value: unknown): boolean {
