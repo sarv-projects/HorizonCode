@@ -32,7 +32,7 @@
  *    a successful reconnect re-registers them. There is no tool-call replay.
  */
 
-import { existsSync, mkdirSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { ApprovalRequest, GuardAction, GuardDecision } from "../../contracts";
@@ -1090,12 +1090,35 @@ export class McpManager {
     const stampDir = prepareMcpListChangedStampDir(hooks.workspace);
     if (stampDir === undefined) return;
     try {
+      const scanStamps = (): void => {
+        let names: string[] = [];
+        try {
+          names = readdirSync(stampDir);
+        } catch {
+          return;
+        }
+        for (const name of names) {
+          if (name.endsWith(".gen")) void this.onListChangedStampEvent(name);
+        }
+      };
       this.listChangedPushWatcher = watch(stampDir, (event, filename) => {
-        if (filename === null || filename === undefined) return;
+        if (filename === null || filename === undefined) {
+          // Ruling 1358: win32 rename events may carry no filename.
+          scanStamps();
+          return;
+        }
         const name = typeof filename === "string" ? filename : String(filename);
-        if (!name.endsWith(".gen")) return;
+        if (!name.endsWith(".gen")) {
+          // Kernel stamps land via tmp+rename; the rename may surface
+          // only as the tmp name on some platforms.
+          scanStamps();
+          return;
+        }
         void this.onListChangedStampEvent(name);
       });
+      // Ruling 1358: a stamp written before the watcher armed (slow
+      // spawn vs fixture push) would otherwise never fire an event.
+      scanStamps();
       if (
         typeof this.listChangedPushWatcher === "object" &&
         this.listChangedPushWatcher !== null &&

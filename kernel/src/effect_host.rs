@@ -5369,6 +5369,69 @@ fn mcp_read_rpc_response(
     }
 }
 
+/// Spawn the stdout reader thread for a persistent session (ruling
+/// 1358). Thread ends on EOF/read error; channel disconnect then
+/// surfaces as the closed-stdout error at read sites.
+fn mcp_spawn_line_reader(
+    reader: BufReader<std::process::ChildStdout>,
+) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut reader = reader;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line.clone()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
+}
+
+fn mcp_read_json_line_rx(
+    rx: &std::sync::mpsc::Receiver<String>,
+    deadline: Instant,
+) -> Result<Value, String> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(
+                "HZ_PRECONDITION_FAILED: mcp.invoke timed out waiting for JSON-RPC response"
+                    .to_string(),
+            );
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(line) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                return serde_json::from_str(trimmed).map_err(|e| {
+                    format!("HZ_PRECONDITION_FAILED: mcp.invoke response is not JSON: {e}")
+                });
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: mcp.invoke timed out waiting for JSON-RPC response"
+                        .to_string(),
+                );
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(
+                    "HZ_PRECONDITION_FAILED: mcp.invoke child closed stdout before response"
+                        .to_string(),
+                );
+            }
+        }
+    }
+}
+
 fn mcp_session_next_frame(
     session: &mut McpPersistentSession,
     deadline: Instant,
@@ -5376,7 +5439,7 @@ fn mcp_session_next_frame(
     if let Some(frame) = session.pending_frames.pop_front() {
         return Ok(frame);
     }
-    mcp_read_json_line(&mut session.reader, deadline)
+    mcp_read_json_line_rx(&session.lines_rx, deadline)
 }
 
 /// Persist-session RPC reader: pending frames from drainOnly (**1074**) first,
@@ -5440,109 +5503,49 @@ fn mcp_session_drain_notifications(
         session.pending_frames.push_back(frame);
     }
 
-    #[cfg(unix)]
-    {
-        use std::io::ErrorKind;
-        use std::os::unix::io::AsRawFd;
-
-        let fd = session.reader.get_ref().as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags < 0 {
-            return Err(format!(
-                "HZ_PRECONDITION_FAILED: mcp.invoke drain fcntl F_GETFL failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } != 0 {
-            return Err(format!(
-                "HZ_PRECONDITION_FAILED: mcp.invoke drain set O_NONBLOCK failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        let deadline = Instant::now() + budget;
-        let drain_result = (|| -> Result<(bool, Option<&'static str>), String> {
-            let mut lc = list_changed;
-            let mut k = kind;
-            while Instant::now() < deadline {
-                let rem = deadline.saturating_duration_since(Instant::now());
-                let wait_ms = rem.as_millis().min(i32::MAX as u128) as i32;
-                let mut pfd = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                let pr = unsafe { libc::poll(&mut pfd, 1, wait_ms) };
-                if pr < 0 {
-                    let err = std::io::Error::last_os_error();
-                    if err.kind() == ErrorKind::Interrupted {
-                        continue;
-                    }
-                    return Err(format!(
-                        "HZ_PRECONDITION_FAILED: mcp.invoke drain poll failed: {err}"
-                    ));
+    // Ruling 1358: unified channel drain. The reader thread owns stdout;
+    // recv_timeout gives poll-equivalent budget semantics on every
+    // platform (win32 anonymous pipes have no poll; sync read_line blocked).
+    let deadline = Instant::now() + budget;
+    while Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match session.lines_rx.recv_timeout(remaining) {
+            Ok(line) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
                 }
-                if pr == 0 {
-                    break;
-                }
-                loop {
-                    let mut line = String::new();
-                    match session.reader.read_line(&mut line) {
-                        Ok(0) => return Ok((lc, k)),
-                        Ok(_) => {
-                            let trimmed = line.trim();
-                            if trimmed.is_empty() {
-                                continue;
+                let frame: Value = serde_json::from_str(trimmed).map_err(|e| {
+                    format!(
+                        "HZ_PRECONDITION_FAILED: mcp.invoke drain response is not JSON: {e}"
+                    )
+                })?;
+                if frame.get("id").is_none() {
+                    if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                        if method.starts_with("notifications/") {
+                            if let Some(kk) = mcp_list_changed_kind(&frame) {
+                                list_changed = true;
+                                kind = Some(kk);
                             }
-                            let frame: Value = serde_json::from_str(trimmed).map_err(|e| {
-                                format!(
-                                    "HZ_PRECONDITION_FAILED: mcp.invoke drain response is not JSON: {e}"
-                                )
-                            })?;
-                            if frame.get("id").is_none() {
-                                if let Some(method) = frame.get("method").and_then(Value::as_str) {
-                                    if method.starts_with("notifications/") {
-                                        if let Some(kk) = mcp_list_changed_kind(&frame) {
-                                            lc = true;
-                                            k = Some(kk);
-                                        }
-                                        continue;
-                                    }
-                                }
-                                return Err(
-                                    "HZ_PRECONDITION_FAILED: mcp.invoke drain unexpected JSON-RPC frame without id"
-                                        .into(),
-                                );
-                            }
-                            session.pending_frames.push_back(frame);
-                            return Ok((lc, k));
-                        }
-                        Err(e)
-                            if e.kind() == ErrorKind::WouldBlock
-                                || e.kind() == ErrorKind::TimedOut =>
-                        {
-                            break;
-                        }
-                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                        Err(e) => {
-                            return Err(format!(
-                                "HZ_PRECONDITION_FAILED: mcp.invoke drain stdout read failed: {e}"
-                            ));
+                            continue;
                         }
                     }
+                    return Err(
+                        "HZ_PRECONDITION_FAILED: mcp.invoke drain unexpected JSON-RPC frame without id"
+                            .into(),
+                    );
                 }
+                session.pending_frames.push_back(frame);
+                return Ok((list_changed, kind));
             }
-            Ok((lc, k))
-        })();
-        let _ = unsafe { libc::fcntl(fd, libc::F_SETFL, flags) };
-        return drain_result;
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Ok((list_changed, kind));
+            }
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = budget;
-        Ok((list_changed, kind))
-    }
+    Ok((list_changed, kind))
 }
-
 fn mcp_kill_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -5556,7 +5559,10 @@ fn mcp_kill_child(child: &mut Child) {
 struct McpPersistentSession {
     child: Child,
     stdin: std::process::ChildStdin,
-    reader: BufReader<std::process::ChildStdout>,
+    /// Line channel fed by a dedicated reader thread owning stdout
+    /// (ruling 1358: unified timeout-capable drain on all platforms;
+    /// win32 named-pipe poll does not exist and sync reads block).
+    lines_rx: std::sync::mpsc::Receiver<String>,
     next_id: u64,
     argv_key: String,
     /// Id-bearing frames stashed by drainOnly so the next RPC still sees them.
@@ -6094,10 +6100,11 @@ fn mcp_stdio_tools_call(
         // Bun mkdir). Create it at session birth so Bun fs.watch can
         // arm at register time; first stamp write alone was too late.
         let _ = fs::create_dir_all(&stamp_dir);
+        let lines_rx = mcp_spawn_line_reader(reader);
         let session = McpPersistentSession {
             child,
             stdin,
-            reader,
+            lines_rx,
             next_id: 3,
             argv_key: mcp_argv_session_key(argv, cwd),
             pending_frames: VecDeque::new(),
