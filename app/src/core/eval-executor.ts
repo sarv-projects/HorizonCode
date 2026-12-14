@@ -46,7 +46,9 @@
  * success, and a run that was stopped is not a success).
  */
 
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { sha256Hex } from "./canon";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import type { Provider, RunBudget, RuntimeEvent, TerminalState, Usage } from "../contracts";
@@ -146,6 +148,48 @@ export function evalExecutorPublication(observations: readonly EvalObservation[]
 
 const DEFAULT_EVAL_BUDGET: RunBudget = { maxSteps: 12, maxTokens: 0, maxWallMs: 0 };
 
+/**
+ * Kernel-routed scratch seed (ruling 1391, closes 1196 seed OPEN for the
+ * scripted-executor path): same escape validation; each file lands via
+ * kernel `fs.write` CAS (overwrite semantics). Runtime-executor path stays
+ * sync-refusing (its kernel is internal to createRuntime).
+ */
+export async function seedWorkspaceGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  files: Readonly<Record<string, string>> | undefined,
+): Promise<void> {
+  if (files === undefined) return;
+  const planned: Array<{ rel: string; target: string; content: string }> = [];
+  for (const [rel, content] of Object.entries(files)) {
+    const target = path.resolve(workspace, rel);
+    // Never let a seed escape the scratch workspace.
+    if (target !== workspace && !target.startsWith(workspace + path.sep)) {
+      throw new Error(`eval seed escapes the scratch workspace: ${rel}`);
+    }
+    planned.push({ rel, target, content });
+  }
+  for (const { target, content } of planned) {
+    const relToWs = path.relative(path.resolve(workspace), target);
+    mkdirSync(path.dirname(target), { recursive: true });
+    const current = existsSync(target) ? readFileSync(target, "utf8") : "";
+    const result = await kernel.executeEffect({
+      effectId: `eval-seed-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: relToWs,
+          text: content,
+          expectedPreimageDigest: existsSync(target) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (result.verdict !== "settled") {
+      throw new Error(`[effect-host-kernel] eval seed kernel write not settled (${result.verdict}); refusing to continue`);
+    }
+  }
+}
 function seedWorkspace(workspace: string, files: Readonly<Record<string, string>> | undefined): void {
   if (files === undefined) return;
   // Ruling 1196: under EffectHost-on refuse ambient Bun eval seed writes (OwnerLog route OPEN).
@@ -298,12 +342,17 @@ export function makeScriptedExecutor(
 
   const executor: EvalExecutor = async (caseObj: PostmortemEvalCase): Promise<EvalExecutorResult> => {
     const workspace = mkdtempSync(path.join(opts.rootDir ?? tmpdir(), "hz-eval-ws-"));
-    seedWorkspace(workspace, opts.files);
     const started = Date.now();
     const kernel = new KernelClient({ workspace });
     const store = new SessionStore(workspace);
     try {
       await kernel.start();
+      // Ruling 1391: seed via OwnerLog when trusted (kernel bound to scratch ws).
+      if (kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off") {
+        await seedWorkspaceGuarded(kernel, workspace, opts.files);
+      } else {
+        seedWorkspace(workspace, opts.files);
+      }
       const session = store.createSession("eval");
       const captured = captureProviderUsage();
       const deps: LoopDeps = {
