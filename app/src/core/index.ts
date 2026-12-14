@@ -175,6 +175,7 @@ import {
   markdownTranscriptPath,
   resumeMessagesFromMarkdownTranscript,
   syncMarkdownTranscript,
+  syncMarkdownTranscriptGuarded,
 } from "./markdown-transcript";
 import { readSessionGoal, sessionGoalPath, writeSessionGoal, type SessionGoalStatus } from "./session-goal";
 import {
@@ -2145,12 +2146,20 @@ class HzRuntimeImpl implements HzRuntime {
       // event. Best-effort — never fails the turn (parser/resume: ruling 476).
       // Under-admission (ruling 575): only sync when Guard already allowed.
       if (this.transcriptWriteAdmit === "allow") {
-        const md = syncMarkdownTranscript({
-          workspace: this.workspace,
-          sessionId: this.session.id,
-          history: this.store.history(this.session.id),
-          meta: { title: this.session.title, model: this.currentModel },
-        });
+        const md =
+          this.kernel.mode === "trusted"
+            ? await syncMarkdownTranscriptGuarded(this.kernel, {
+                workspace: this.workspace,
+                sessionId: this.session.id,
+                history: this.store.history(this.session.id),
+                meta: { title: this.session.title, model: this.currentModel },
+              })
+            : syncMarkdownTranscript({
+                workspace: this.workspace,
+                sessionId: this.session.id,
+                history: this.store.history(this.session.id),
+                meta: { title: this.session.title, model: this.currentModel },
+              });
         if (md.error) {
           emit(cb, { type: "notice", message: `markdown transcript: ${md.error}` });
         } else if (md.written && md.created) {
@@ -2641,12 +2650,21 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
       for (const msg of restored.messages) store.appendMessage(session.id, msg);
       // Under-admission (ruling 575): Guard before rewriting the state transcript.
       if (await impl.ensureTranscriptWriteAdmitted()) {
-        syncMarkdownTranscript({
-          workspace,
-          sessionId: session.id,
-          history: store.history(session.id),
-          meta: { title: session.title, model },
-        });
+        if (kernel.mode === "trusted") {
+          await syncMarkdownTranscriptGuarded(kernel, {
+            workspace,
+            sessionId: session.id,
+            history: store.history(session.id),
+            meta: { title: session.title, model },
+          });
+        } else {
+          syncMarkdownTranscript({
+            workspace,
+            sessionId: session.id,
+            history: store.history(session.id),
+            meta: { title: session.title, model },
+          });
+        }
       } else if (impl.transcriptWriteRefuseReason !== "") {
         impl.note(`markdown transcript refused: ${impl.transcriptWriteRefuseReason}`);
       }

@@ -13,7 +13,11 @@
  * HZ `## role` sections).
  */
 
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { sha256Hex } from "./canon";
+import { withFileLock } from "./file-lock";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import type { ChatMsg, ToolCall } from "../contracts";
 import { maskSecrets } from "./compaction";
@@ -426,6 +430,103 @@ export function syncMarkdownTranscript(opts: {
   }
 }
 
+/**
+ * Kernel-routed transcript sync (ruling 1362): same cursor/body logic as
+ * `syncMarkdownTranscript`, but the write lands via kernel `fs.write`
+ * OwnerLog effect with preimage CAS under the transcript lockfile.
+ * Per-event streaming append stays sync-skip under EffectHost-on (1362 residual).
+ */
+export async function syncMarkdownTranscriptGuarded(
+  kernel: KernelClient,
+  opts: {
+    workspace: string;
+    sessionId: string;
+    history: readonly ChatMsg[];
+    meta?: Omit<MarkdownTranscriptMeta, "sessionId">;
+    env?: Record<string, string | undefined>;
+  },
+): Promise<SyncMarkdownTranscriptResult> {
+  const file = markdownTranscriptPath(opts.workspace, opts.sessionId);
+  const env = opts.env ?? process.env;
+  if (!markdownTranscriptEnabled(env)) {
+    return { attempted: false, written: false, path: file, appended: 0, created: false };
+  }
+  try {
+    ensureWorkspaceStateDir(opts.workspace);
+    const dir = path.dirname(file);
+    ensurePrivateDir(dir);
+    return await withFileLock(`${file}.lock`, async () => {
+      const key = markdownTranscriptCursorKey(opts.workspace, opts.sessionId);
+      const exists = existsSync(file);
+      const current = exists ? readFileSync(file, "utf8") : "";
+      let from = cursors.get(key);
+      if (from === undefined) {
+        from = exists ? countMarkdownMessageSections(current) : 0;
+      }
+      if (from > opts.history.length) from = opts.history.length;
+      const writeBody = async (body: string): Promise<void> => {
+        const rel = path.relative(opts.workspace, file);
+        const result = await kernel.executeEffect({
+          effectId: `transcript-sync-${randomBytes(8).toString("hex")}`,
+          sandboxRoot: opts.workspace,
+          dispatch: {
+            kind: "fs.write",
+            spec: {
+              path: rel,
+              text: body,
+              expectedPreimageDigest: exists ? sha256Hex(current) : null,
+            },
+          },
+        });
+        if (result.verdict !== "settled") {
+          throw new Error(
+            `[effect-host-kernel] transcript kernel write not settled (verdict ${result.verdict})`,
+          );
+        }
+      };
+      if (!exists) {
+        const header = formatMarkdownTranscriptHeader({
+          sessionId: opts.sessionId,
+          title: opts.meta?.title,
+          model: opts.meta?.model,
+          startedAt: opts.meta?.startedAt,
+        });
+        await writeBody(header + formatMarkdownMessages(opts.history));
+        cursors.set(key, opts.history.length);
+        return {
+          attempted: true,
+          written: true,
+          path: file,
+          appended: opts.history.length,
+          created: true,
+        } satisfies SyncMarkdownTranscriptResult;
+      }
+      const slice = opts.history.slice(from);
+      if (slice.length === 0) {
+        cursors.set(key, opts.history.length);
+        return { attempted: true, written: false, path: file, appended: 0, created: false } satisfies SyncMarkdownTranscriptResult;
+      }
+      await writeBody(current + formatMarkdownMessages(slice));
+      cursors.set(key, opts.history.length);
+      return {
+        attempted: true,
+        written: true,
+        path: file,
+        appended: slice.length,
+        created: false,
+      } satisfies SyncMarkdownTranscriptResult;
+    });
+  } catch (err) {
+    return {
+      attempted: true,
+      written: false,
+      path: file,
+      appended: 0,
+      created: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
 /**
  * Append exactly ONE chat message (`## role` section) as its conversation
  * event happens. Shares the cursor with `syncMarkdownTranscript`, so the
