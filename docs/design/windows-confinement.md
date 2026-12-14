@@ -114,9 +114,10 @@ refusal (`main.rs:17`); this design does not change that.
   host. Codex mints domain-shaped `S-1-5-21-a-b-c-d` capability SIDs;
   `S-1-15-3-…` AppContainer SIDs still refuse in the restrict array
   (full AppContainer token territory). `--probe` now reports
-  `capabilitySidCapable:true`. Remaining Phase-1 work: kernel-side
-  per-workspace SID mint+persist and passing `--capability-sid`, then
-  the Phase-1b DACL deny ACEs keyed by that SID.
+  `capabilitySidCapable:true`. Kernel-side mint+persist shipped in
+  ruling 1340 (`HZ_WIN_CAPABILITY_SID=1` opt-in; persisted beside
+  shell-session stamps). Remaining Phase-1 work: the Phase-1b DACL
+  deny ACEs keyed by that SID, then flipping the opt-in default.
 
 ### Phase 2 — AppContainer evaluation spike
 

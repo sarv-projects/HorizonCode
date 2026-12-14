@@ -354,6 +354,77 @@ struct HardenedProcessOutput {
     exit_code: i32,
 }
 
+/// Windows capability-SID opt-in (ruling **1340**, design Phase 1): when
+/// `HZ_WIN_CAPABILITY_SID=1`, kernel-routed shell.exec passes a persisted
+/// per-workspace domain-shaped capability SID to hz-sandbox-exec, whose
+/// token carries it via the Codex restrict-array shape (ruling 1338).
+/// Default off until Phase-1b DACL ACEs keyed by the SID land.
+#[cfg(windows)]
+fn win_capability_sid_enabled() -> bool {
+    std::env::var("HZ_WIN_CAPABILITY_SID")
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn win_capability_sid_shape_valid(sid: &str) -> bool {
+    sid.strip_prefix("S-1-5-21-")
+        .map(|rest| {
+            let parts: Vec<&str> = rest.split('-').collect();
+            parts.len() == 4
+                && parts.iter().all(|part| {
+                    !part.is_empty()
+                        && part.bytes().all(|b| b.is_ascii_digit())
+                        && part.parse::<u32>().is_ok()
+                })
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn win_capability_sid_for_root(sandbox_root: &Path) -> Result<String, String> {
+    let state_dir = shell_session_stamp_dir(sandbox_root)
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "HZ_PRECONDITION_FAILED: cannot resolve kernel state dir for capability SID".to_string())?;
+    let path = state_dir.join("win-capability.sid");
+    if let Ok(existing) = std::fs::read_to_string(&path) {
+        let trimmed = existing.trim().to_string();
+        if win_capability_sid_shape_valid(&trimmed) {
+            return Ok(trimmed);
+        }
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: persisted capability SID malformed at {} (refusing to re-mint over it)",
+            path.display()
+        ));
+    }
+    let bytes = uuid::Uuid::new_v4().into_bytes();
+    let component = |index: usize| {
+        u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
+    };
+    let sid = format!(
+        "S-1-5-21-{}-{}-{}-{}",
+        component(0), component(1), component(2), component(3)
+    );
+    std::fs::create_dir_all(&state_dir).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: cannot create capability SID dir {}: {e}", state_dir.display())
+    })?;
+    std::fs::write(&path, format!("{sid}\n")).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: cannot persist capability SID {}: {e}", path.display())
+    })?;
+    Ok(sid)
+}
+
+#[cfg(windows)]
+fn win_capability_args(sandbox_root: &Path, enabled: bool) -> Result<Vec<String>, String> {
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    Ok(vec![
+        "--capability-sid".to_string(),
+        win_capability_sid_for_root(sandbox_root)?,
+    ])
+}
 /// Spawn plan for kernel-routed `shell.exec` (ruling **660**/**675**): wrap argv
 /// through `hz-sandbox-exec` when the helper resolves; otherwise run bare argv
 /// and report honestly unless require-wrap refuses (never shell-net `enforced`).
@@ -407,7 +478,12 @@ fn shell_exec_spawn(
     }
     let binary = crate::sandbox::resolve_sandbox_exec_binary().unwrap();
     let exec_display = binary.display().to_string();
-    let mut args = Vec::with_capacity(argv.len() + 1);
+    #[cfg(windows)]
+    let cap_args = win_capability_args(sandbox_root, win_capability_sid_enabled())?;
+    #[cfg(not(windows))]
+    let cap_args: Vec<String> = Vec::new();
+    let mut args = Vec::with_capacity(argv.len() + 1 + cap_args.len());
+    args.extend(cap_args);
     args.push("--".to_string());
     args.extend(argv.iter().cloned());
     let spec = SpawnSpec {
@@ -8907,6 +8983,55 @@ pub fn reconcile_params(params: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn win_capability_sid_mints_persists_and_stabilizes() {
+        let root = std::env::temp_dir().join(format!(
+            "hz-win-cap-sid-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let first = win_capability_sid_for_root(&root).unwrap();
+        let parts: Vec<&str> = first.strip_prefix("S-1-5-21-").unwrap().split('-').collect();
+        assert_eq!(parts.len(), 4, "{first}");
+        for part in &parts {
+            part.parse::<u32>().unwrap();
+        }
+        let second = win_capability_sid_for_root(&root).unwrap();
+        assert_eq!(first, second);
+        let args = win_capability_args(&root, true).unwrap();
+        assert_eq!(args, vec!["--capability-sid".to_string(), first.clone()]);
+        assert!(win_capability_args(&root, false).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_capability_sid_reaches_sandbox_exec_spawn_args() {
+        let root = std::env::temp_dir().join(format!(
+            "hz-win-cap-spawn-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let prior = std::env::var("HZ_WIN_CAPABILITY_SID").ok();
+        std::env::set_var("HZ_WIN_CAPABILITY_SID", "1");
+        let argv = vec!["cmd.exe".to_string(), "/c".to_string(), "echo".to_string()];
+        let spawned = shell_exec_spawn(&argv, &root, &root, None);
+        match prior {
+            Some(v) => std::env::set_var("HZ_WIN_CAPABILITY_SID", v),
+            None => std::env::remove_var("HZ_WIN_CAPABILITY_SID"),
+        }
+        let (spec, wrapped, _, _) = spawned.unwrap();
+        assert!(wrapped, "sandbox-exec helper must resolve in this test env");
+        assert_eq!(spec.args[0], "--capability-sid");
+        assert!(win_capability_sid_shape_valid(&spec.args[1]), "{}", spec.args[1]);
+        assert_eq!(spec.args[2], "--");
+        assert_eq!(spec.args[3], "cmd.exe");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn settled_when_full_lifecycle() {
