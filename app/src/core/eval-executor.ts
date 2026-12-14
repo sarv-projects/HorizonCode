@@ -280,7 +280,22 @@ export function makeRuntimeExecutor(opts: LoopEvalExecutorOptions = {}): LoopEva
 
   const executor: EvalExecutor = async (caseObj: PostmortemEvalCase): Promise<EvalExecutorResult> => {
     const workspace = mkdtempSync(path.join(opts.rootDir ?? tmpdir(), "hz-eval-ws-"));
-    seedWorkspace(workspace, opts.files);
+    // Ruling 1395: seed via a self-constructed scratch-bound kernel when trusted.
+    if (effectHostKernelMode(process.env) !== "off") {
+      const seedKernel = new KernelClient({ workspace });
+      try {
+        await seedKernel.start();
+        if (seedKernel.mode === "trusted") {
+          await seedWorkspaceGuarded(seedKernel, workspace, opts.files);
+        } else {
+          seedWorkspace(workspace, opts.files);
+        }
+      } finally {
+        await seedKernel.close().catch(() => undefined);
+      }
+    } else {
+      seedWorkspace(workspace, opts.files);
+    }
     const started = Date.now();
     let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
     try {

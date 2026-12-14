@@ -781,7 +781,11 @@ export class KernelClient {
         () =>
           new Promise<void>((done) => {
             try {
-              if (socket) {
+              // Ruling 1395: close() ends stdin/socket — queued writes after
+              // close must no-op instead of emitting write-after-end errors.
+              if (this.closed) {
+                done();
+              } else if (socket) {
                 socket.write(payload, "utf8", () => done());
               } else if (child) {
                 child.stdin.write(payload, "utf8", () => done());
