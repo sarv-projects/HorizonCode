@@ -7609,6 +7609,9 @@ fn pty_daemon_rpc(state_dir: &Path, method: &str, params: Value) -> Result<Value
             .try_clone()
             .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon clone failed: {e}"))?,
     );
+    // NOTE (1332): a reader-thread + channel timeout was tried here and
+    // deadlocked against sync named-pipe writes on this host; direct reads
+    // are the known-good path. Bounded reads remain a residual.
     writeln!(
         stream,
         "{}",
