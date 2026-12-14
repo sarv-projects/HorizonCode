@@ -825,9 +825,54 @@ export async function admitUserConfigWrite(home: string = homedir()): Promise<st
     .replace(/^preds fs\.write requires approval/, "user-config fs.write requires approval");
 }
 
+/**
+ * Kernel route registration (ruling 1398): set by createRuntime when a
+ * KernelClient exists. Sync theme/notify persists delegate to a serialized
+ * async home.write chain (best-effort, mirrors ruling 1394).
+ */
+let userConfigRoute: { kernel: import("./kernel-client").KernelClient; opts: import("./home-write-route").HomeWriteRouteOpts } | undefined;
+let userConfigWriteChain: Promise<void> = Promise.resolve();
+
+export function setUserConfigRoute(
+  kernel: import("./kernel-client").KernelClient,
+  opts: import("./home-write-route").HomeWriteRouteOpts = {},
+): void {
+  userConfigRoute = { kernel, opts };
+}
+
+export function clearUserConfigRouteForTests(): void {
+  userConfigRoute = undefined;
+}
+
+/** Drain pending routed user-config writes (tests / shutdown). */
+export function flushUserConfigWrites(): Promise<void> {
+  return userConfigWriteChain;
+}
+
+function trustedUserConfigRoute(): { kernel: import("./kernel-client").KernelClient; opts: import("./home-write-route").HomeWriteRouteOpts } | undefined {
+  return userConfigRoute !== undefined && userConfigRoute.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+    ? userConfigRoute
+    : undefined;
+}
 /** Merge `theme` into the user config file (user config only). */
 export async function persistThemeMode(mode: HzConfig["theme"], home: string = homedir()): Promise<string | undefined> {
   if (mode === undefined) return undefined;
+  // Ruling 1398: trusted registered kernel lands via serialized home.write chain.
+  const themeRoute = trustedUserConfigRoute();
+  if (themeRoute !== undefined) {
+    const k = themeRoute.kernel;
+    const routeOpts = themeRoute.opts;
+    const m = mode;
+    const h = home;
+    userConfigWriteChain = userConfigWriteChain.then(async () => {
+      try {
+        await persistThemeModeViaKernel(k, m, h, routeOpts);
+      } catch {
+        /* best effort */
+      }
+    });
+    return undefined;
+  }
   // Ruling 1173: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
   if (effectHostKernelMode(process.env) !== "off") {
     return "[effect-host-kernel] persistThemeMode refused: ambient Bun write blocked under EffectHost";
@@ -856,6 +901,22 @@ export async function persistThemeMode(mode: HzConfig["theme"], home: string = h
 
 /** Merge `notify` into the user config file (user config only). */
 export async function persistNotifyConfig(notify: NotifyConfig, home: string = homedir()): Promise<string | undefined> {
+  // Ruling 1398: trusted registered kernel lands via serialized home.write chain.
+  const notifyRoute = trustedUserConfigRoute();
+  if (notifyRoute !== undefined) {
+    const k = notifyRoute.kernel;
+    const routeOpts = notifyRoute.opts;
+    const n = notify;
+    const h = home;
+    userConfigWriteChain = userConfigWriteChain.then(async () => {
+      try {
+        await persistNotifyConfigViaKernel(k, n, h, routeOpts);
+      } catch {
+        /* best effort */
+      }
+    });
+    return undefined;
+  }
   // Ruling 1173: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
   if (effectHostKernelMode(process.env) !== "off") {
     return "[effect-host-kernel] persistNotifyConfig refused: ambient Bun write blocked under EffectHost";

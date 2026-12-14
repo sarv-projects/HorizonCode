@@ -106,19 +106,20 @@ import {
   formatCacheablePrefixMeasure,
   measureCacheablePrefix,
 } from "./providers/anthropic-cache-measure";
-import { setRequestDumpRoute } from "./providers/request-dump";
-import { setSpawnLedgerRoute } from "./owned-spawn";
-import { setShellBackgroundRoute } from "./shell-auto-background";
-import { setRepoMapCacheRoute } from "../tools/repo-map-cache";
-import { setSymbolGraphRoute } from "../tools/symbol-graph";
-import { setCochangeCacheRoute } from "../tools/repo-map-cochanges";
-import { setPathsKernelRoute } from "./paths";
-import { setDurableTodosRoute } from "./durable-todos";
-import { setSavedAllowsRoute } from "./saved-allows-sql";
-import { setModelPrefsRoute } from "../tui/model-preferences";
-import { setSessionPrefsRoute } from "../tui/session-preferences";
-import { setMemoryIndexRoute } from "./memory/manifest";
-import { setTranscriptRoute } from "./markdown-transcript";
+import { clearRequestDumpRouteForTests, setRequestDumpRoute } from "./providers/request-dump";
+import { clearSpawnLedgerRouteForTests, setSpawnLedgerRoute } from "./owned-spawn";
+import { clearShellBackgroundRouteForTests, setShellBackgroundRoute } from "./shell-auto-background";
+import { clearRepoMapCacheRouteForTests, flushRepoMapCacheWrites, setRepoMapCacheRoute } from "../tools/repo-map-cache";
+import { clearSymbolGraphRouteForTests, flushSymbolGraphWrites, setSymbolGraphRoute } from "../tools/symbol-graph";
+import { clearCochangeCacheRouteForTests, flushCochangeCacheWrites, setCochangeCacheRoute } from "../tools/repo-map-cochanges";
+import { clearPathsKernelRouteForTests, flushPathsKernelWrites, setPathsKernelRoute } from "./paths";
+import { clearDurableTodosRouteForTests, flushDurableTodosWrites, setDurableTodosRoute } from "./durable-todos";
+import { clearSavedAllowsRouteForTests, flushSavedAllowsWrites, setSavedAllowsRoute } from "./saved-allows-sql";
+import { clearModelPrefsRouteForTests, flushModelPreferenceWrites, setModelPrefsRoute } from "../tui/model-preferences";
+import { clearSessionPrefsRouteForTests, flushSessionPreferenceWrites, setSessionPrefsRoute } from "../tui/session-preferences";
+import { clearMemoryIndexRouteForTests, setMemoryIndexRoute } from "./memory/manifest";
+import { clearUserConfigRouteForTests, flushUserConfigWrites, setUserConfigRoute } from "./config";
+import { clearTranscriptRouteForTests, flushTranscriptWrites, setTranscriptRoute } from "./markdown-transcript";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
 import {
@@ -2430,6 +2431,33 @@ class HzRuntimeImpl implements HzRuntime {
     // exit hook is the safety net when close() never runs.
     this.sessionOwner.release();
     clearSessionPiiVault(this.session.id);
+    // Ruling 1398: drain + clear registered kernel routes before kernel dies.
+    await Promise.allSettled([
+      flushRepoMapCacheWrites(),
+      flushSymbolGraphWrites(),
+      flushCochangeCacheWrites(),
+      flushPathsKernelWrites(),
+      flushDurableTodosWrites(),
+      flushSavedAllowsWrites(),
+      flushTranscriptWrites(),
+      flushUserConfigWrites(),
+      flushModelPreferenceWrites(),
+      flushSessionPreferenceWrites(),
+    ]);
+    clearRequestDumpRouteForTests();
+    clearSpawnLedgerRouteForTests();
+    clearShellBackgroundRouteForTests();
+    clearRepoMapCacheRouteForTests();
+    clearSymbolGraphRouteForTests();
+    clearCochangeCacheRouteForTests();
+    clearPathsKernelRouteForTests();
+    clearDurableTodosRouteForTests();
+    clearSavedAllowsRouteForTests();
+    clearTranscriptRouteForTests();
+    clearMemoryIndexRouteForTests();
+    clearModelPrefsRouteForTests();
+    clearSessionPrefsRouteForTests();
+    clearUserConfigRouteForTests();
     await this.kernel.close();
     this.store.close();
   }
@@ -2507,6 +2535,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setSessionPrefsRoute(kernel, workspace, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
   // Ruling 1396: MEMORY.md index appends land via kernel OwnerLog when trusted.
   setMemoryIndexRoute(kernel, workspace);
+  // Ruling 1398: theme/notify persists land via kernel OwnerLog when trusted.
+  setUserConfigRoute(kernel, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
   // Ruling 1388: per-event transcript appends land via kernel OwnerLog when trusted.
   setTranscriptRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
