@@ -10,7 +10,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import * as path from "node:path";
-import { canonicalJson } from "./canon";
+import { randomBytes } from "node:crypto";
+import { canonicalJson, sha256Hex } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import { DURABLE_TODOS, handoffDbPath, resolveHandoffBranch, withHandoffDb } from "./memory/handoff";
 import { assertSqliteReconcileBarrierClear } from "./session";
 
@@ -94,7 +96,85 @@ export function readLastDurableBranch(workspace: string): string | undefined {
   }
 }
 
+/**
+ * Kernel route registration (ruling 1386): set by createRuntime when a
+ * KernelClient exists. Sync branch-track persists delegate to a serialized
+ * async CAS chain (best-effort, mirrors ruling 1382). SQLite todo store
+ * remains ambient-refused pending a kernel sqlite effect (named residual).
+ */
+let durableRoute: { kernel: KernelClient; workspace: string } | undefined;
+let durableWriteChain: Promise<void> = Promise.resolve();
+
+export function setDurableTodosRoute(kernel: KernelClient, workspace: string): void {
+  durableRoute = { kernel, workspace };
+}
+
+export function clearDurableTodosRouteForTests(): void {
+  durableRoute = undefined;
+}
+
+/** Drain pending routed branch-track writes (tests / shutdown). */
+export function flushDurableTodosWrites(): Promise<void> {
+  return durableWriteChain;
+}
+
+function trustedDurableRoute(workspace: string): { kernel: KernelClient; workspace: string } | undefined {
+  return durableRoute !== undefined &&
+    durableRoute.kernel.mode === "trusted" &&
+    effectHostKernelMode(process.env) !== "off" &&
+    path.resolve(durableRoute.workspace) === path.resolve(workspace)
+    ? durableRoute
+    : undefined;
+}
+
+/** Kernel-routed branch-track persist (ruling 1386, closes 1186 branch-track OPEN). */
+export async function persistLastDurableBranchGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  branch: string,
+): Promise<void> {
+  const b = branch.trim();
+  if (b === "") return;
+  const fp = branchTrackPath(workspace);
+  const rel = path.relative(path.resolve(workspace), path.resolve(fp));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] persistLastDurableBranchGuarded refused: target outside workspace");
+  }
+  const dir = stateRoot(workspace);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const text = canonicalJson({ version: 1, lastBranch: b } satisfies DurableBranchTrackFile) + "\n";
+  const result = await kernel.executeEffect({
+    effectId: `durable-branch-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text,
+        expectedPreimageDigest: existsSync(fp) ? sha256Hex(readFileSync(fp, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] durable branch-track kernel write not settled (${result.verdict})`);
+  }
+}
 function persistLastDurableBranch(workspace: string, branch: string): void {
+  // Ruling 1386: trusted registered kernel lands via serialized CAS chain.
+  const route = trustedDurableRoute(workspace);
+  if (route !== undefined) {
+    const k = route.kernel;
+    const ws = route.workspace;
+    const br = branch;
+    durableWriteChain = durableWriteChain.then(async () => {
+      try {
+        await persistLastDurableBranchGuarded(k, ws, br);
+      } catch {
+        /* best effort: branch track is advisory */
+      }
+    });
+    return;
+  }
   // Ruling 1186: under EffectHost-on skip ambient Bun branch-track write (OwnerLog route OPEN).
   if (effectHostKernelMode(process.env) !== "off") return;
   const b = branch.trim();
@@ -250,7 +330,56 @@ function saveBranchTodosSqlite(workspace: string, branch: string, rows: DurableT
 }
 
 /** Test-only: write legacy JSON (not used at runtime when durable store is on). */
+/** Kernel-routed legacy JSON write (ruling 1386): test-seam parity with sync. */
+export async function saveBranchTodosLegacyJsonGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  branch: string,
+  rows: DurableTodoRow[],
+): Promise<void> {
+  const dir = stateRoot(workspace);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const fp = legacyJsonPath(workspace);
+  const rel = path.relative(path.resolve(workspace), path.resolve(fp));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] saveBranchTodosLegacyJsonGuarded refused: target outside workspace");
+  }
+  const data: DurableTodoFile = parseLegacyFile(workspace);
+  data.branches[branch] = normalizeRows(rows);
+  const text = canonicalJson(data) + "\n";
+  const result = await kernel.executeEffect({
+    effectId: `durable-legacy-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text,
+        expectedPreimageDigest: existsSync(fp) ? sha256Hex(readFileSync(fp, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] durable legacy kernel write not settled (${result.verdict})`);
+  }
+}
 export function saveBranchTodosLegacyJson(workspace: string, branch: string, rows: DurableTodoRow[]): void {
+  // Ruling 1386: trusted registered kernel lands via serialized CAS chain.
+  const legacyRoute = trustedDurableRoute(workspace);
+  if (legacyRoute !== undefined) {
+    const k = legacyRoute.kernel;
+    const ws = legacyRoute.workspace;
+    const br = branch;
+    const rw = rows;
+    durableWriteChain = durableWriteChain.then(async () => {
+      try {
+        await saveBranchTodosLegacyJsonGuarded(k, ws, br, rw);
+      } catch {
+        /* best effort (test-only writer) */
+      }
+    });
+    return;
+  }
   // Ruling 1186: under EffectHost-on skip ambient Bun legacy durable-todo write.
   if (effectHostKernelMode(process.env) !== "off") return;
   withEffectR170BunMutationFenceSync(workspace, () => {
