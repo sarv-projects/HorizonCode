@@ -10,8 +10,11 @@
 import {
   buildVerificationArtifact,
   writeVerificationArtifact,
+  writeVerificationArtifactGuarded,
   type VerificationReceiptLink,
 } from "./verification-artifact";
+import type { KernelClient } from "./kernel-client";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { readVerifiedReceiptSnapshotSync } from "./receipt-chain-verify";
 import type { SessionVerifyReport } from "./session-verify-cli";
 
@@ -55,11 +58,16 @@ async function persistAutoArtifact(
     receiptChain?: VerificationReceiptLink[];
   },
   fileNamePrefix: string,
+  kernel?: KernelClient,
 ): Promise<VerificationArtifactAutoEmitResult> {
   const artifact = buildVerificationArtifact(input);
   const fileName = `${fileNamePrefix}-${artifact.artifactDigest.slice(0, 16)}.json`;
   try {
-    const path = await writeVerificationArtifact(workspace, artifact, { fileName });
+    // Ruling 1374: kernel-routed persist when a trusted kernel is supplied.
+    const path =
+      kernel !== undefined && kernel.mode === "trusted" && effectHostKernelMode() !== "off"
+        ? await writeVerificationArtifactGuarded(kernel, workspace, artifact, { fileName })
+        : await writeVerificationArtifact(workspace, artifact, { fileName });
     return { emitted: true, path, artifactDigest: artifact.artifactDigest };
   } catch (err) {
     return {
@@ -77,6 +85,8 @@ export async function tryAutoEmitVerificationArtifactTurn(opts: {
   changedPaths: readonly string[];
   verifiedCommand?: string;
   env?: Record<string, string | undefined>;
+  /** Ruling 1374: when trusted, persist via kernel OwnerLog. */
+  kernel?: KernelClient;
 }): Promise<VerificationArtifactAutoEmitResult | undefined> {
   const env = opts.env ?? process.env;
   if (!verificationArtifactAutoEmitEnabled(env)) return undefined;
@@ -107,6 +117,7 @@ export async function tryAutoEmitVerificationArtifactTurn(opts: {
       receiptChain,
     },
     "artifact-turn",
+    opts.kernel,
   );
 }
 
@@ -114,6 +125,7 @@ export async function tryAutoEmitVerificationArtifactSessionVerify(
   workspace: string,
   report: SessionVerifyReport,
   env: Record<string, string | undefined> = process.env,
+  kernel?: KernelClient,
 ): Promise<VerificationArtifactAutoEmitResult | undefined> {
   if (!verificationArtifactAutoEmitEnabled(env)) return undefined;
   if (!report.ok) {
@@ -143,6 +155,7 @@ export async function tryAutoEmitVerificationArtifactSessionVerify(
       receiptChain,
     },
     "artifact-session-verify",
+    kernel,
   );
 }
 
@@ -167,6 +180,8 @@ export async function maybeAutoEmitVerificationArtifactAfterTurn(opts: {
   verifiedCommand?: string;
   onNotice: (message: string) => void;
   env?: Record<string, string | undefined>;
+  /** Ruling 1374: forwarded to the turn auto-emit persist. */
+  kernel?: KernelClient;
 }): Promise<void> {
   try {
     const result = await tryAutoEmitVerificationArtifactTurn(opts);

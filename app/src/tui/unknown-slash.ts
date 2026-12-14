@@ -9,7 +9,9 @@ import {
   defaultUnknownEvidencePath,
   unknownExportPublication,
   writeUnknownEvidenceBundle,
+  writeUnknownEvidenceBundleGuarded,
 } from "../core/unknown-evidence";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { findReceiptForUnknownTarget } from "../core/unknown-receipt-lookup";
 import type { EffectRecord } from "../core/effect-host";
 import { KernelClient } from "../core/kernel";
@@ -276,14 +278,33 @@ export async function runUnknownCommand(runtime: Runtime, renderer: Renderer, ar
     const target = defaultUnknownEvidencePath(workspace, runtime.sessionId);
     const action: GuardAction = { kind: "fs.write", target };
     const kernel = new KernelClient({ workspace });
-    let decision;
     try {
-      await kernel.start();
-      decision = await kernel.checkGuard(action, scopeFor(action, workspace));
-    } catch (err) {
-      renderer.notice(
-        `export refused: the guard could not decide (${err instanceof Error ? err.message : String(err)})`,
-      );
+      let decision;
+      try {
+        await kernel.start();
+        decision = await kernel.checkGuard(action, scopeFor(action, workspace));
+      } catch (err) {
+        renderer.notice(
+          `export refused: the guard could not decide (${err instanceof Error ? err.message : String(err)})`,
+        );
+        return;
+      }
+      if (!guardEffectivelyAllows(decision)) {
+        const why =
+          decision.decision === "ask"
+            ? "unattended export never self-approves; allow the path in policy"
+            : `denied by policy: ${decision.reason !== undefined && decision.reason !== "" ? decision.reason : "no reason given"}`;
+        renderer.notice(`export refused: ${why}`);
+        return;
+      }
+      // Ruling 1374: bundle lands via kernel OwnerLog when trusted (guard-admitted above).
+      const out =
+        kernel.mode === "trusted" && effectHostKernelMode() !== "off"
+          ? await writeUnknownEvidenceBundleGuarded(kernel, workspace, bundle, target)
+          : writeUnknownEvidenceBundle(workspace, bundle, target);
+      renderer.notice(`wrote evidence bundle (${rows.length} effect(s)): ${out}`);
+      // H-7 (ruling 574): force-evaluate contracts; human notice unchanged.
+      void unknownExportPublication({ effectCount: rows.length });
       return;
     } finally {
       try {
@@ -292,19 +313,6 @@ export async function runUnknownCommand(runtime: Runtime, renderer: Renderer, ar
         /* ignore */
       }
     }
-    if (!guardEffectivelyAllows(decision)) {
-      const why =
-        decision.decision === "ask"
-          ? "unattended export never self-approves; allow the path in policy"
-          : `denied by policy: ${decision.reason !== undefined && decision.reason !== "" ? decision.reason : "no reason given"}`;
-      renderer.notice(`export refused: ${why}`);
-      return;
-    }
-    const out = writeUnknownEvidenceBundle(workspace, bundle, target);
-    renderer.notice(`wrote evidence bundle (${rows.length} effect(s)): ${out}`);
-    // H-7 (ruling 574): force-evaluate contracts; human notice unchanged.
-    void unknownExportPublication({ effectCount: rows.length });
-    return;
   }
 
   // inspect

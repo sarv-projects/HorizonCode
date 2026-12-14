@@ -9,6 +9,8 @@
 
 import { SessionStore } from "./session";
 import { metricContract } from "./metrics";
+import { KernelClient } from "./kernel";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import {
   formatEffectReconcileProbeSummary,
   probeEffectReconcile,
@@ -302,7 +304,17 @@ export async function sessionVerifyAutoEmitLine(
     verificationArtifactAutoEmitEnabled,
   } = await import("./verification-artifact-auto");
   if (!verificationArtifactAutoEmitEnabled()) return undefined;
-  const result = await tryAutoEmitVerificationArtifactSessionVerify(report.workspace, report);
-  if (result === undefined) return undefined;
-  return `  ${formatVerificationArtifactAutoEmitNotice(result)}`;
+  // Ruling 1374: self-constructed kernel under EffectHost-on (unknown-slash precedent).
+  let kernel: KernelClient | undefined;
+  if (effectHostKernelMode(process.env) !== "off") {
+    kernel = new KernelClient({ workspace: report.workspace });
+  }
+  try {
+    if (kernel !== undefined) await kernel.start();
+    const result = await tryAutoEmitVerificationArtifactSessionVerify(report.workspace, report, process.env, kernel);
+    if (result === undefined) return undefined;
+    return `  ${formatVerificationArtifactAutoEmitNotice(result)}`;
+  } finally {
+    await kernel?.close().catch(() => undefined);
+  }
 }

@@ -6652,6 +6652,7 @@ export async function runTurn(
     verifiedCommand: evidence.verifiedCommand(),
     onNotice: (message) => emit(deps.callbacks, { type: "notice", message }),
     env: process.env,
+    kernel: deps.kernel,
   });
   try {
     await logEvent(

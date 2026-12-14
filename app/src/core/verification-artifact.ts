@@ -10,10 +10,11 @@
  * ruling **708**); default-off.
  */
 
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { canonicalJson } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 
@@ -155,15 +156,25 @@ export function buildVerificationArtifact(
 }
 
 /** Persist artifact JSON after Guard admit; returns absolute path. */
+/** Shared target resolution for sync + kernel routes (ruling 1374). */
+function verificationArtifactTarget(
+  workspace: string,
+  artifact: VerificationArtifactV1,
+  opts: { dir?: string; fileName?: string } = {},
+): { dir: string; out: string } {
+  const dir = resolveVerificationArtifactDir(workspace, opts.dir);
+  const fileName = opts.fileName ?? `artifact-${artifact.artifactDigest.slice(0, 16)}.json`;
+  const out = path.join(dir, safeVerificationBaseName(fileName));
+  assertUnderDir(dir, out);
+  return { dir, out };
+}
+
 export async function writeVerificationArtifact(
   workspace: string,
   artifact: VerificationArtifactV1,
   opts: { dir?: string; fileName?: string } = {},
 ): Promise<string> {
-  const dir = resolveVerificationArtifactDir(workspace, opts.dir);
-  const fileName = opts.fileName ?? `artifact-${artifact.artifactDigest.slice(0, 16)}.json`;
-  const out = path.join(dir, safeVerificationBaseName(fileName));
-  assertUnderDir(dir, out);
+  const { dir, out } = verificationArtifactTarget(workspace, artifact, opts);
   // Ruling 1187: under EffectHost-on refuse ambient Bun verification write (OwnerLog route OPEN).
   if (effectHostKernelMode(process.env) !== "off") {
     throw new Error(
@@ -180,6 +191,42 @@ export async function writeVerificationArtifact(
   return out;
 }
 
+/**
+ * Kernel-routed artifact persist (ruling 1374, closes 1187 verification
+ * OPEN): same target resolution + admission; JSON lands via kernel
+ * `fs.write` CAS (overwrite of same-digest name preserved).
+ */
+export async function writeVerificationArtifactGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  artifact: VerificationArtifactV1,
+  opts: { dir?: string; fileName?: string } = {},
+): Promise<string> {
+  const { dir, out } = verificationArtifactTarget(workspace, artifact, opts);
+  const refused = await admitVerificationFsWrite(out, workspace);
+  if (refused !== undefined) throw new Error(refused);
+  const rel = path.relative(path.resolve(workspace), path.resolve(out));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] writeVerificationArtifactGuarded refused: target outside workspace cannot kernel-write");
+  }
+  mkdirSync(dir, { recursive: true });
+  const result = await kernel.executeEffect({
+    effectId: `verification-artifact-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: `${JSON.stringify(artifact, null, 2)}\n`,
+        expectedPreimageDigest: existsSync(out) ? sha256Hex(readFileSync(out, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] writeVerificationArtifact kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+  }
+  return out;
+}
 /** Hash a screenshot file's bytes for the artifact entry (caller supplies bytes). */
 export function screenshotEntry(filePath: string, bytes: Uint8Array | Buffer, note?: string): VerificationScreenshot {
   const sha256 = createHash("sha256").update(bytes).digest("hex");

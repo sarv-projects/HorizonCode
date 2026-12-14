@@ -742,7 +742,7 @@ export async function runH2hCommand(args: string[]): Promise<number> {
 
 /** `hzcode verify-artifact` — build a Verification Artifact (ruling 643). */
 export async function runVerifyArtifactCommand(args: string[]): Promise<number> {
-  const { buildVerificationArtifact, screenshotEntry, writeVerificationArtifact } = await import("./core/verification-artifact");
+  const { buildVerificationArtifact, screenshotEntry, writeVerificationArtifact, writeVerificationArtifactGuarded } = await import("./core/verification-artifact");
   let goal = "";
   let plan = "";
   let diff = "";
@@ -812,8 +812,17 @@ export async function runVerifyArtifactCommand(args: string[]): Promise<number> 
     testOutput: testOut || undefined,
     browserScreenshots: screenshots,
   });
+  // Ruling 1374: under EffectHost-on the artifact lands via the OwnerLog kernel route.
+  let verifyKernel: KernelClient | undefined;
+  if (effectHostKernelMode(process.env) !== "off") {
+    verifyKernel = new KernelClient({ workspace });
+  }
   try {
-    const out = await writeVerificationArtifact(workspace, artifact);
+    if (verifyKernel !== undefined) await verifyKernel.start();
+    const out =
+      verifyKernel !== undefined && verifyKernel.mode === "trusted"
+        ? await writeVerificationArtifactGuarded(verifyKernel, workspace, artifact)
+        : await writeVerificationArtifact(workspace, artifact);
     process.stdout.write(`verification artifact ${artifact.artifactDigest.slice(0, 16)}… → ${out}\n`);
     return 0;
   } catch (err) {
@@ -821,6 +830,8 @@ export async function runVerifyArtifactCommand(args: string[]): Promise<number> 
       `hzcode verify-artifact: ${err instanceof Error ? err.message : String(err)}\n`,
     );
     return 1;
+  } finally {
+    await verifyKernel?.close().catch(() => undefined);
   }
 }
 
