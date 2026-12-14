@@ -1403,6 +1403,50 @@ fn owner_executed_unknown_observe_settle_fs_batch_after_crash_before_settle() {
     assert_eq!(settled["blocked"], false);
 }
 
+/// shell.exec observe-settle recovery (ruling **1336**): crash after a
+/// reduced cp lands but before OwnerLog settle; recovery proves the
+/// postimage and settles without re-executing.
+#[test]
+#[cfg(unix)]
+fn owner_executed_unknown_observe_settle_shell_exec_cp_after_crash_before_settle() {
+    let state = TempDir::new("owner-recover-shell-cp");
+    let sandbox = TempDir::new("owner-recover-shell-cp-workspace");
+    fs::write(sandbox.path().join("src.txt"), b"payload").unwrap();
+    fs::write(
+        state.path().join("policy.json"),
+        r#"[{"kind":"shell.exec","scope":"*","decision":"allow"},{"kind":"fs.write","scope":"*","decision":"allow"}]"#,
+    )
+    .unwrap();
+    let dispatch = json!({
+        "kind": "shell.exec",
+        "spec": { "argv": ["cp", "src.txt", "dst.txt"] }
+    });
+    let mut crashed = Kernel::start_with_env(
+        state.path(),
+        &[("HZ_EFFECT_OWNER_FAULT_BEFORE_OWNER_SETTLE", "1")],
+    );
+    crashed.send_line(&json!({
+        "id": 1051, "method": "effect.execute",
+        "params": { "effectId": "cp-not-settled", "sandboxRoot": sandbox.path(), "dispatch": dispatch }
+    }).to_string());
+    let status = crashed.child.wait().expect("wait for injected crash");
+    assert_eq!(status.code(), Some(88));
+    assert_eq!(fs::read(sandbox.path().join("dst.txt")).unwrap(), b"payload");
+
+    let mut owner = Kernel::start(state.path());
+    assert_eq!(owner.ok("effect.owner.status", json!({}))["blocked"], true);
+    let settled = owner.ok("effect.owner.recover", json!({
+        "effectId": "cp-not-settled",
+        "mode": "executed_unknown_observe_settle",
+        "attestation": "independent_postimage_proves_success",
+        "sandboxRoot": sandbox.path(),
+        "dispatch": dispatch
+    }));
+    assert_eq!(settled["settled"], true, "{settled}");
+    assert_eq!(settled["observedRecovery"], true);
+    assert_eq!(settled["blocked"], false);
+}
+
 #[test]
 fn owner_preimage_pin_refuses_stale_edit_before_prepare_and_preserves_admission() {
     let state = TempDir::new("owner-preimage-pin");
