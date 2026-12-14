@@ -113,6 +113,15 @@ export const ENV_KEYS = [
   "HZ_SANDBOX_REQUIRE",
   "HZ_SANDBOX_CHILD_NET",
   "HZ_SANDBOX_NETNS",
+  // PTY daemon toggles: a daemon test leaking HZ_PTY_DAEMON=1 routes the
+  // next file's shell_session.start through the daemon proxy, whose
+  // stamps differ (sigwinchSent:false) — ruling 1347.
+  "HZ_PTY_DAEMON",
+  "HZ_PTY_DAEMON_BIN",
+  "HZ_PTY_DAEMON_STATE_DIR",
+  "HZ_PTY_DAEMON_GRACE_SECS",
+  "HZ_NO_PTY",
+  "HZ_PTY_BACKEND",
 ] as const;
 
 export type EnvSnapshot = Array<readonly [string, string | undefined]>;

@@ -8150,6 +8150,32 @@ fn apply_pty_winsize(master_fd: std::os::fd::RawFd, cols: u16, rows: u16) -> Res
     Ok(())
 }
 
+/// SIGWINCH the child's process group, tolerating the start race:
+/// the child calls `setsid()` in pre_exec, but the parent can reach
+/// `kill(-pid)` before that completes (ESRCH) — under load (parallel
+/// test hosts) that window can exceed 250ms, hence 200 x 10ms with
+/// immediate exit on first success. Other errors stop retrying.
+#[cfg(unix)]
+fn sigwinch_process_group(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    for attempt in 0..200 {
+        let rc = unsafe { libc::kill(-pid, libc::SIGWINCH) };
+        if rc == 0 {
+            return true;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::ESRCH) {
+            return false;
+        }
+        if attempt + 1 < 200 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    false
+}
+
 #[cfg(unix)]
 fn spawn_shell_session_native_pty(
     command: &str,
@@ -8194,11 +8220,7 @@ fn spawn_shell_session_native_pty(
     // Ruling **1128**: SIGWINCH the new process group after start winsize
     // (same notify path as resize **1124**).
     let pid = spawned.id() as i32;
-    let sigwinch_sent = if pid > 0 {
-        unsafe { libc::kill(-pid, libc::SIGWINCH) == 0 }
-    } else {
-        false
-    };
+    let sigwinch_sent = sigwinch_process_group(pid);
     let master_read = unsafe { fs::File::from_raw_fd(libc::dup(master_fd)) };
     let master_write = unsafe { fs::File::from_raw_fd(master_fd) };
     drain_to_log(master_read, log_path.to_path_buf());
