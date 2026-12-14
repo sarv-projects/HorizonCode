@@ -7,7 +7,10 @@
 
 import net from "node:net";
 import http from "node:http";
-import { mkdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { sha256Hex } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { nowIso, type EgressPolicyDoc, type EgressOriginRule } from "../contracts";
 import {
@@ -389,6 +392,10 @@ export interface StartBoundedEgressConnectProxyOptions {
   auditFile?: string;
   /** Test sink for audit rows. */
   onRecord?: (row: BoundedEgressAuditRow) => void;
+  /** Ruling 1379: when trusted, audit rows land via kernel OwnerLog CAS appends. */
+  kernel?: KernelClient;
+  /** Workspace root for kernel audit writes (defaults to the audit file's directory). */
+  workspace?: string;
   /** Emit the advisory banner to stderr on start (default true). */
   notice?: boolean;
   /**
@@ -440,6 +447,40 @@ function boundedPolicy(opts: StartBoundedEgressConnectProxyOptions) {
  * `HZ_EGRESS_PROXY_BIND` opts in — a proxy that silently listens would be a
  * false claim of egress control.
  */
+/**
+ * Kernel-routed audit append (ruling 1379, closes 1206 OPEN): one CAS
+ * `fs.write` append of the NDJSON line. Best-effort at the proxy layer —
+ * callers swallow failures exactly like the sync append path.
+ */
+export async function appendEgressAuditGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  line: string,
+): Promise<void> {
+  const resolved = path.resolve(file);
+  const rel = path.relative(path.resolve(workspace), resolved);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] appendEgressAuditGuarded refused: target outside workspace cannot kernel-write");
+  }
+  mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  const current = existsSync(resolved) ? readFileSync(resolved, "utf8") : "";
+  const result = await kernel.executeEffect({
+    effectId: `egress-audit-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: current + line,
+        expectedPreimageDigest: existsSync(resolved) ? sha256Hex(current) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] egress audit kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+  }
+}
 export function startBoundedEgressConnectProxy(
   opts: StartBoundedEgressConnectProxyOptions = {},
 ): Promise<BoundedEgressConnectProxy> {
@@ -460,6 +501,12 @@ export function startBoundedEgressConnectProxy(
   const liveClients = new Set<net.Socket>();
   const liveUpstreams = new Set<net.Socket>();
 
+  const auditKernel =
+    opts.kernel !== undefined && opts.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+      ? opts.kernel
+      : undefined;
+  const auditWorkspace = opts.workspace ?? path.dirname(path.resolve(auditFile ?? "."));
+  let auditChain: Promise<void> = Promise.resolve();
   const audit = (row: BoundedEgressAuditRow): void => {
     if (row.event === "connect.request") {
       records.push({
@@ -470,8 +517,24 @@ export function startBoundedEgressConnectProxy(
     }
     opts.onRecord?.(row);
     if (auditFile === undefined) return;
+    // Ruling 1379: trusted kernel lands the row via serialized CAS appends
+    // (chain drained by stop()); best-effort like the sync path below.
+    if (auditKernel !== undefined) {
+      const line = `${JSON.stringify(row)}\n`;
+      const k = auditKernel;
+      const ws = auditWorkspace;
+      const f = auditFile;
+      auditChain = auditChain.then(async () => {
+        try {
+          await appendEgressAuditGuarded(k, ws, f, line);
+        } catch {
+          /* best-effort audit: never fabricates a decision */
+        }
+      });
+      return;
+    }
     // Ruling 1206: under EffectHost-on skip ambient Bun egress audit append
-    // (in-memory records + onRecord still fire; OwnerLog audit route OPEN).
+    // (in-memory records + onRecord still fire).
     if (effectHostKernelMode(process.env) !== "off") return;
     try {
       mkdirSync(path.dirname(auditFile), { recursive: true, mode: 0o700 });
@@ -632,14 +695,16 @@ export function startBoundedEgressConnectProxy(
         records,
         ...(auditFile !== undefined ? { auditFile } : {}),
         activeConnections: () => active,
-        stop: () =>
-          new Promise<void>((stopResolve, stopReject) => {
+        stop: async () => {
+          await auditChain;
+          await new Promise<void>((stopResolve, stopReject) => {
             if (stopping) { stopResolve(); return; }
             stopping = true;
             for (const socket of liveClients) { try { socket.destroy(); } catch { /* gone */ } }
             for (const socket of liveUpstreams) { try { socket.destroy(); } catch { /* gone */ } }
             server.close((err) => (err ? stopReject(err) : stopResolve()));
-          }),
+          });
+        },
       });
     });
   });
