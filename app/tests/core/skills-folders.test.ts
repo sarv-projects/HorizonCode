@@ -35,7 +35,7 @@ test("folder skill loads SKILL.md and lists resources", async () => {
   const dir = path.join(ws, ".claude", "skills", "deploy");
   put(path.join(dir, "SKILL.md"), "---\ndescription: Ship it\n---\nRun the steps.");
   put(path.join(dir, "scripts", "go.sh"), "echo");
-  const skill = getSkill(ws, "deploy", await skillOpts())!;
+  const skill = getSkill(ws, "deploy", await skillOpts(true))!;
   expect(skill.description).toBe("Ship it");
   expect(skill.resources).toEqual(["scripts/go.sh"]);
   expect(activeSkillSection(skill)).toContain("- scripts/go.sh");
@@ -43,7 +43,9 @@ test("folder skill loads SKILL.md and lists resources", async () => {
 
 test("precedence: project hz > project .claude", async () => {
   put(path.join(ws, ".claude", "skills", "a", "SKILL.md"), "project claude");
-  expect(getSkill(ws, "a", await skillOpts())!.body).toBe("project claude");
+  // Untrusted workspace: project skills are ignored (trust gate).
+  expect(getSkill(ws, "a", await skillOpts())).toBeUndefined();
+  expect(getSkill(ws, "a", await skillOpts(true))!.body).toBe("project claude");
   put(path.join(ws, ".hz", "state", "skills", "a", "SKILL.md"), "project hz");
   expect(getSkill(ws, "a", await skillOpts(true))!.body).toBe("project hz");
   expect(listSkills(ws, await skillOpts(true)).filter((s) => s.name === "a")).toHaveLength(1);

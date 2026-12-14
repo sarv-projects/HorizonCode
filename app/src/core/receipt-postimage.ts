@@ -576,20 +576,36 @@ export function computeReceiptPostimage(
     const parsed = parseReducedShellFsMutate(args, workspace);
     if (parsed) {
       const filePath = parsed.targetPath;
+      // Multi-target extras (ruling 997 kernel parity): the receipt is
+      // stable only when every extra target also conforms — an absent
+      // rm extra or a missing mkdir extra must not ride a stable primary.
+      const extras = parsed.extraTargetPaths ?? [];
+      const extrasStable = (): boolean =>
+        extras.every((extraPath) => {
+          if (parsed.shape === "rm" || parsed.shape === "rmdir") {
+            return !existsSync(extraPath) && !existsSync(extraPath);
+          }
+          if (parsed.shape === "mkdir" || parsed.shape === "mkdir_p") {
+            return directoryEntryStable(extraPath);
+          }
+          const d1 = observe(extraPath);
+          if (d1 === undefined) return false;
+          return assessPostimageObservation(d1, observe(extraPath)).observationStable;
+        });
       if (parsed.shape === "mkdir_p") {
         const rows = mkdirPDirectoryRows(workspace, filePath);
         if (!rows) return undefined;
         return {
           path: filePath,
           digest: DIRECTORY_POSTIMAGE_DIGEST,
-          observationStable: rows.every((row) => directoryEntryStable(row.path)),
+          observationStable: rows.every((row) => directoryEntryStable(row.path)) && extrasStable(),
           rows,
         };
       }
       if (parsed.shape === "rm" || parsed.shape === "rmdir") {
         const absent1 = !existsSync(filePath);
         const absent2 = !existsSync(filePath);
-        if (absent1 && absent2) {
+        if (absent1 && absent2 && extrasStable()) {
           return {
             path: filePath,
             digest: ABSENT_POSTIMAGE_DIGEST,
@@ -609,7 +625,7 @@ export function computeReceiptPostimage(
       return {
         path: filePath,
         digest,
-        observationStable: stability.observationStable,
+        observationStable: stability.observationStable && extrasStable(),
         ...(stability.confirmDigest !== undefined ? { confirmDigest: stability.confirmDigest } : {}),
       };
     }

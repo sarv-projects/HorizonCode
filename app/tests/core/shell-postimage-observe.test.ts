@@ -35,7 +35,12 @@ describe("shell postimage observe & replay (Ruling 886)", () => {
         shape: "rm",
         targetPath: path.resolve(ws, "note.txt"),
       });
-      expect(parseReducedShellFsMutate({ command: "rm a.txt b.txt" }, ws)).toBeUndefined();
+      // Multi-target rm parses with extras (kernel parity, ruling 997).
+      expect(parseReducedShellFsMutate({ command: "rm a.txt b.txt" }, ws)).toEqual({
+        shape: "rm",
+        targetPath: path.resolve(ws, "a.txt"),
+        extraTargetPaths: [path.resolve(ws, "b.txt")],
+      });
       expect(parseReducedShellFsMutate({ command: "./rm note.txt" }, ws)).toBeUndefined();
 
       expect(parseReducedShellFsMutate({ command: "mkdir sub" }, ws)).toEqual({
