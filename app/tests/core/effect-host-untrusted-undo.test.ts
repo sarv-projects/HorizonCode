@@ -51,6 +51,9 @@ test("EffectHost refuses undo when the Rust kernel is not trusted", async () => 
       writeFileSync(target, after, "utf8");
       const store = new SessionStore(workspace);
       const sessionId = store.createSession("untrusted-undo").id;
+      // Seed the journal with EffectHost off (ambient append refused
+      // under EffectHost-on, ruling 1193; same pattern as ruling 1346).
+      setEnv({ HZ_EFFECT_HOST_KERNEL: "off" });
       await recordChangeGuarded(sessionId, {
         at: Date.now(),
         path: target,
@@ -60,6 +63,7 @@ test("EffectHost refuses undo when the Rust kernel is not trusted", async () => 
         afterSha256: sha256Hex(after),
         tool: "write",
       });
+      setEnv({ HZ_EFFECT_HOST_KERNEL: mode });
       const kernel = new KernelClient({
         workspace,
         stateDir: path.join(workspace, ".hzcode", "kernel"),

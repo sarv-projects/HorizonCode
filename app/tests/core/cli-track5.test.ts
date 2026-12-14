@@ -55,9 +55,9 @@ describe("Track 5: CLI, Packaging, Windows Launchers, CI & Repo Hygiene", () => 
     const cmd = readFileSync(path.join(REPO_ROOT, "bin/hzcode.cmd"), "utf8");
     const ps1 = readFileSync(path.join(REPO_ROOT, "bin/hzcode.ps1"), "utf8");
     expect(cmd).toContain("--no-env-file");
-    expect(cmd).toContain("app\\src\\main.ts");
+    expect(cmd).toContain("app\\src\\cli.ts");
     expect(ps1).toContain("--no-env-file");
-    expect(ps1).toContain("app\\src\\main.ts");
+    expect(ps1).toContain("app\\src\\cli.ts");
   });
 
   test("parseArgs supports --provider <name> and validates missing value", () => {

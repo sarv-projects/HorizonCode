@@ -37,7 +37,7 @@ const listChangedPromptsAsyncFixture = path.resolve(
   "../fixtures/mcp-list-changed-prompts-async-server.ts",
 );
 /** Fresh cargo debug build required for list_changed drain (998 and 1074) before pin refresh. */
-const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel");
+const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel" + (process.platform === "win32" ? ".exe" : ""));
 const hasDebugKernel = existsSync(debugKernelPath);
 const dirs: string[] = [];
 

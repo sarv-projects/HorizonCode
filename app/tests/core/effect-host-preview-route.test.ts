@@ -12,7 +12,7 @@ import { previewTool, registerKernelPreview, stopAllPreviews } from "../../src/t
 import type { ToolContext } from "../../src/contracts";
 import { hasRustKernel, restoreEnv, setEnv, snapshotEnv } from "./helpers";
 
-const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel");
+const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel" + (process.platform === "win32" ? ".exe" : ""));
 const hasDebugKernel = existsSync(debugKernelPath);
 const dirs: string[] = [];
 

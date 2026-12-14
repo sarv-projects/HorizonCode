@@ -24,7 +24,7 @@ import {
 import type { ToolContext } from "../../src/contracts";
 import { hasRustKernel, restoreEnv, setEnv, snapshotEnv } from "./helpers";
 
-const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel");
+const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel" + (process.platform === "win32" ? ".exe" : ""));
 const hasDebugKernel = existsSync(debugKernelPath);
 const daemonBinName = process.platform === "win32" ? "hz-pty-daemon.exe" : "hz-pty-daemon";
 const debugDaemonPath = path.resolve(import.meta.dir, `../../../kernel/target/debug/${daemonBinName}`);

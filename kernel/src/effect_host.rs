@@ -5670,6 +5670,7 @@ fn mcp_ensure_list_changed_wake(server_id: &str, stamp_dir: PathBuf) {
     if !mcp_list_changed_wake_enabled() {
         return;
     }
+    let _ = fs::create_dir_all(&stamp_dir);
     let mut map = match MCP_LIST_CHANGED_WAKE.lock() {
         Ok(g) => g,
         Err(e) => e.into_inner(),
@@ -6067,6 +6068,10 @@ fn mcp_stdio_tools_call(
         let stamp_dir = sandbox_root
             .map(mcp_list_changed_stamp_dir)
             .unwrap_or_else(|| cwd.join(".hzcode").join("kernel").join("mcp-list-changed"));
+        // Ruling 1349: kernel owns stamp-dir creation (1211 no ambient
+        // Bun mkdir). Create it at session birth so Bun fs.watch can
+        // arm at register time; first stamp write alone was too late.
+        let _ = fs::create_dir_all(&stamp_dir);
         let session = McpPersistentSession {
             child,
             stdin,

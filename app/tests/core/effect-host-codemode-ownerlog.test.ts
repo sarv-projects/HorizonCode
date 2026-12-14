@@ -12,7 +12,7 @@ import { KernelClient } from "../../src/core/kernel";
 import { codemodeTool } from "../../src/tools/codemode";
 import { hasRustKernel, restoreEnv, setEnv, snapshotEnv } from "./helpers";
 
-const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel");
+const debugKernelPath = path.resolve(import.meta.dir, "../../../kernel/target/debug/hz-kernel" + (process.platform === "win32" ? ".exe" : ""));
 const debugSandboxPath = path.resolve(
   import.meta.dir,
   "../../../kernel/target/debug/hz-sandbox-exec",
