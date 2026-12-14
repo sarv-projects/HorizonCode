@@ -112,6 +112,7 @@ import { setShellBackgroundRoute } from "./shell-auto-background";
 import { setRepoMapCacheRoute } from "../tools/repo-map-cache";
 import { setSymbolGraphRoute } from "../tools/symbol-graph";
 import { setCochangeCacheRoute } from "../tools/repo-map-cochanges";
+import { setPathsKernelRoute } from "./paths";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
 import {
@@ -2469,6 +2470,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   // Ruling 1383: symbol-graph + cochange caches land via kernel OwnerLog when trusted.
   setSymbolGraphRoute(kernel, workspace);
   setCochangeCacheRoute(kernel, workspace);
+  // Ruling 1385: harness gitignore + legacy migrate land via kernel OwnerLog when trusted.
+  setPathsKernelRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
   // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
   // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier

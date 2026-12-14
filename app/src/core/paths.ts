@@ -42,7 +42,10 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
+import { sha256Hex } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import {
   withEffectR170BunMutationFenceSync,
@@ -276,6 +279,116 @@ export function ensureWorkspaceStateDir(workspace: string): string {
 }
 
 /**
+ * Kernel route registration (ruling 1385): set by createRuntime when a
+ * KernelClient exists. Sync path initializers delegate to a serialized
+ * async CAS chain (best-effort persists, mirrors ruling 1382).
+ */
+let pathsRoute: { kernel: KernelClient; workspace: string } | undefined;
+let pathsWriteChain: Promise<void> = Promise.resolve();
+
+export function setPathsKernelRoute(kernel: KernelClient, workspace: string): void {
+  pathsRoute = { kernel, workspace };
+}
+
+export function clearPathsKernelRouteForTests(): void {
+  pathsRoute = undefined;
+}
+
+/** Drain pending routed path persists (tests / shutdown). */
+export function flushPathsKernelWrites(): Promise<void> {
+  return pathsWriteChain;
+}
+
+function trustedPathsRoute(): { kernel: KernelClient; workspace: string } | undefined {
+  return pathsRoute !== undefined && pathsRoute.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+    ? pathsRoute
+    : undefined;
+}
+
+function trustedPathsRouteForWorkspace(workspace: string): { kernel: KernelClient; workspace: string } | undefined {
+  const route = trustedPathsRoute();
+  return route !== undefined && path.resolve(route.workspace) === path.resolve(workspace) ? route : undefined;
+}
+
+function trustedPathsRouteForPath(target: string): { kernel: KernelClient; workspace: string } | undefined {
+  const route = trustedPathsRoute();
+  if (route === undefined) return undefined;
+  const rel = path.relative(path.resolve(route.workspace), path.resolve(target));
+  return rel === "" || rel.startsWith("..") || path.isAbsolute(rel) ? undefined : route;
+}
+
+/** Kernel-routed harness `.gitignore` persist (ruling 1385, closes 1204 gitignore OPEN). */
+export async function ensureHarnessGitignoreGuarded(kernel: KernelClient, workspace: string): Promise<string> {
+  const resolved = path.resolve(workspace);
+  const dir = path.join(resolved, CANONICAL_WORKSPACE_DIR);
+  const file = path.join(dir, ".gitignore");
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: STATE_DIR_MODE });
+  let current: string | undefined;
+  try {
+    current = readFileSync(file, "utf8");
+  } catch {
+    /* absent or unreadable: (re)write below */
+  }
+  if (current === "*\n") {
+    chmodPrivateFile(file);
+    return file;
+  }
+  const rel = path.relative(resolved, file);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] ensureHarnessGitignoreGuarded refused: target outside workspace");
+  }
+  const result = await kernel.executeEffect({
+    effectId: `harness-gitignore-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: "*\n",
+        expectedPreimageDigest: existsSync(file) ? sha256Hex(readFileSync(file, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] harness gitignore kernel write not settled (${result.verdict})`);
+  }
+  chmodPrivateFile(file);
+  return file;
+}
+
+/**
+ * Kernel-routed legacy→canonical copy (ruling 1385, closes 1204 migrate
+ * OPEN): bytes-only copies (DB + `-wal`/`-shm` sidecars) via CAS-null writes.
+ */
+export async function migrateLegacyFileGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  legacy: string,
+  target: string,
+): Promise<void> {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const src = `${legacy}${suffix}`;
+    const dst = `${target}${suffix}`;
+    if (!existsSync(src) || existsSync(dst)) continue;
+    const rel = path.relative(path.resolve(workspace), path.resolve(dst));
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+    ensurePrivateDir(path.dirname(dst));
+    const bytes = readFileSync(src);
+    const result = await kernel.executeEffect({
+      effectId: `legacy-migrate-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: { path: rel, bytes: [...bytes], expectedPreimageDigest: null },
+      },
+    });
+    if (result.verdict !== "settled") {
+      throw new Error(`[effect-host-kernel] legacy migrate kernel write not settled (${result.verdict})`);
+    }
+    chmodPrivateFile(dst);
+  }
+}
+/**
  * The harness self-ignore: `<workspace>/.hz/.gitignore` containing `*`, so the
  * whole config/state tree stays out of the user's repository. Idempotent and
  * written 0600. Deliberately NOT called from index.ts (the integrator wires
@@ -285,6 +398,20 @@ export function ensureHarnessGitignore(workspace: string): string {
   const resolved = path.resolve(workspace);
   const dir = path.join(resolved, CANONICAL_WORKSPACE_DIR);
   const file = path.join(dir, ".gitignore");
+  // Ruling 1385: trusted registered kernel lands via serialized CAS chain.
+  const gitignoreRoute = trustedPathsRouteForWorkspace(workspace);
+  if (gitignoreRoute !== undefined) {
+    const k = gitignoreRoute.kernel;
+    const ws = gitignoreRoute.workspace;
+    pathsWriteChain = pathsWriteChain.then(async () => {
+      try {
+        await ensureHarnessGitignoreGuarded(k, ws);
+      } catch {
+        /* best effort: a read-only config dir must not take the runtime down */
+      }
+    });
+    return file;
+  }
   // Ruling 1204: under EffectHost-on skip ambient Bun harness .gitignore persist.
   if (effectHostKernelMode(process.env) !== "off") return file;
   try {
@@ -330,6 +457,22 @@ export function existingWorkspaceStateFile(workspace: string, name: string): str
 
 function migrateLegacyFile(legacy: string, target: string): void {
   if (existsSync(target) || !existsSync(legacy)) return;
+  // Ruling 1385: trusted registered kernel copies via serialized CAS chain.
+  const migrateRoute = trustedPathsRouteForPath(target);
+  if (migrateRoute !== undefined) {
+    const k = migrateRoute.kernel;
+    const ws = migrateRoute.workspace;
+    const lg = legacy;
+    const tg = target;
+    pathsWriteChain = pathsWriteChain.then(async () => {
+      try {
+        await migrateLegacyFileGuarded(k, ws, lg, tg);
+      } catch {
+        /* best effort: an unreadable legacy file leaves the caller on a fresh state file */
+      }
+    });
+    return;
+  }
   // Ruling 1204: under EffectHost-on skip ambient Bun legacy→canonical state copy.
   if (effectHostKernelMode(process.env) !== "off") return;
   try {
