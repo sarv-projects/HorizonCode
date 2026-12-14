@@ -12,7 +12,10 @@
  * - Escapes JSDoc terminators so untrusted MCP descriptions cannot inject code.
  */
 
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { sha256Hex } from "../core/canon";
+import type { KernelClient } from "../core/kernel-client";
 import * as path from "node:path";
 import type { ToolSpec } from "../contracts";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
@@ -292,11 +295,29 @@ export function materializeMcpServerTree(
       "[effect-host-kernel] materializeMcpServerTree refused: ambient Bun write blocked under EffectHost",
     );
   }
+  const plan = planMcpTree(serversDir, mcpSpecs);
   // P0-3/1038: fence the whole materialize when rootDir sits under workspace state (EffectHost off only).
   return withEffectR170BunMutationFenceSyncForStateFile(serversDir, () => {
-    mkdirSync(serversDir, { recursive: true });
+    for (const file of plan.files) {
+      mkdirSync(path.dirname(file.absPath), { recursive: true });
+      writeFileSync(file.absPath, file.text, "utf8");
+    }
+    return {
+      serversDir,
+      fileCount: plan.manifest.length,
+      manifest: plan.manifest,
+    };
+  });
+}
+
+/** Shared tree planning for sync + kernel routes (ruling 1397). */
+function planMcpTree(
+  serversDir: string,
+  mcpSpecs: readonly ToolSpec[],
+): { manifest: string[]; files: Array<{ absPath: string; text: string }> } {
 
     const manifest: string[] = [];
+    const files: Array<{ absPath: string; text: string }> = [];
     const serverIndex: Record<string, string[]> = {};
     const usedPaths = new Set<string>();
 
@@ -318,14 +339,13 @@ export function materializeMcpServerTree(
       const serverDir = path.join(serversDir, safeServer);
       assertInside(serversDir, serverDir);
       assertNotSymlink(serverDir);
-      mkdirSync(serverDir, { recursive: true });
 
       const filePath = path.join(serverDir, `${safeTool}.ts`);
       assertInside(serversDir, filePath);
       assertNotSymlink(filePath);
 
       const fnName = toSafeIdentifier(safeTool, "invoke");
-      writeFileSync(filePath, renderToolModule(spec, fnName), "utf8");
+      files.push({ absPath: filePath, text: renderToolModule(spec, fnName) });
 
       const relPath = `servers/${safeServer}/${safeTool}.ts`;
       manifest.push(relPath);
@@ -342,12 +362,52 @@ export function materializeMcpServerTree(
       `export const MCP_TOOL_MANIFEST: readonly string[] = ${JSON.stringify(manifest, null, 2)};`,
       "",
     ].join("\n");
-    writeFileSync(indexPath, indexContent, "utf8");
+    files.push({ absPath: indexPath, text: indexContent });
+    return { manifest, files };
+}
 
-    return {
-      serversDir,
-      fileCount: manifest.length,
-      manifest,
-    };
-  });
+/**
+ * Kernel-routed materialize (ruling 1397, closes 1196 materialize OPEN):
+ * same planning; every file lands via kernel `fs.write` CAS. The caller
+ * supplies a workspace-local rootDir (tmpdir roots stay sync-only).
+ */
+export async function materializeMcpServerTreeGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  rootDir: string,
+  mcpSpecs: readonly ToolSpec[],
+): Promise<MaterializedMcpTree> {
+  const resolvedRoot = path.resolve(rootDir);
+  const serversDir = path.join(resolvedRoot, "servers");
+  assertNotSymlink(resolvedRoot);
+  assertNotSymlink(serversDir);
+  const plan = planMcpTree(serversDir, mcpSpecs);
+  for (const file of plan.files) {
+    const rel = path.relative(path.resolve(workspace), file.absPath);
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error("[effect-host-kernel] materializeMcpServerTreeGuarded refused: target outside workspace");
+    }
+    mkdirSync(path.dirname(file.absPath), { recursive: true });
+    const current = existsSync(file.absPath) ? readFileSync(file.absPath, "utf8") : "";
+    const result = await kernel.executeEffect({
+      effectId: `mcp-materialize-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: rel,
+          text: file.text,
+          expectedPreimageDigest: existsSync(file.absPath) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (result.verdict !== "settled") {
+      throw new Error(`[effect-host-kernel] materialize kernel write not settled (${result.verdict})`);
+    }
+  }
+  return {
+    serversDir,
+    fileCount: plan.manifest.length,
+    manifest: plan.manifest,
+  };
 }

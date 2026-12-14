@@ -91,7 +91,8 @@ import {
   type SandboxEnforcementPosture,
 } from "../core/sandbox-spawn";
 import { codemodeKvPath, CodemodeSessionKv } from "./codemode-kv";
-import { materializeMcpServerTree } from "./codemode-mcp-fs";
+import { materializeMcpServerTree, materializeMcpServerTreeGuarded } from "./codemode-mcp-fs";
+import { workspaceStateDir } from "../core/paths";
 import { scrubEnv } from "./helpers";
 import { astSearchTool } from "./ast-search";
 import { editTool } from "./edit";
@@ -689,7 +690,21 @@ export const codemodeTool: Tool = {
     let mcpTempRoot: string | undefined;
     let mcpServersDir: string | undefined;
     const activeMcpSpecs = mcpToolSpecs();
-    if (activeMcpSpecs.length > 0 && ambientMkdirOk) {
+    // Ruling 1397: trusted kernel materializes under the workspace state tree.
+    const matKernel = kernelClientFromCtx(ctx);
+    if (activeMcpSpecs.length > 0 && matKernel !== undefined && matKernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off") {
+      try {
+        mcpTempRoot = path.join(workspaceStateDir(ctx.workspace), "codemode-mcp", `run-${randomBytes(8).toString("hex")}`);
+        mkdirSync(mcpTempRoot, { recursive: true, mode: 0o700 });
+        const materialized = await materializeMcpServerTreeGuarded(matKernel, ctx.workspace, mcpTempRoot, activeMcpSpecs);
+        mcpServersDir = materialized.serversDir;
+        setTreeReadOnly(mcpServersDir);
+      } catch {
+        cleanupReadOnlyTree(mcpTempRoot);
+        mcpTempRoot = undefined;
+        mcpServersDir = undefined;
+      }
+    } else if (activeMcpSpecs.length > 0 && ambientMkdirOk) {
       try {
         mcpTempRoot = path.join(os.tmpdir(), `hz-codemode-mcp-${randomBytes(8).toString("hex")}`);
         mkdirSync(mcpTempRoot, { recursive: true, mode: 0o700 });
