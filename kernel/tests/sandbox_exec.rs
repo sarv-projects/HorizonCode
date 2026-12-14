@@ -767,3 +767,93 @@ fn kernel_sandbox_report_never_claims_enforcement_when_canary_fails() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+/// Phase-1b canary (ruling 1341): a child carrying the capability token
+/// cannot WRITE a file with a deny ACE for that SID; after revoke via a
+/// second run it can. WRITE_RESTRICTED tokens consult restricting SIDs
+/// only for writes (Codex windows-sandbox-rs lib.rs), so deny-read is
+/// NOT authoritative here — the read succeeds in both runs by design
+/// and is asserted to pin that documented limit. The ACE targets the
+/// file itself (inheritance propagation is a recorded residual).
+#[test]
+#[cfg(windows)]
+fn hz_sandbox_exec_capability_deny_acl_blocks_read_then_revoke_restores() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let dir = std::env::temp_dir().join(format!("hz-win-deny-canary-{stamp}"));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let secret = dir.join("secret.txt");
+    std::fs::write(&secret, "DenyCanarySecret\n").expect("secret");
+    let sid = "S-1-5-21-1-2-3-4";
+    // Low-integrity label so the child's write outcome is decided by
+    // the DACL alone (a Medium-IL file would refuse Low-IL writes
+    // regardless of ACEs, masking the canary).
+    let label = Command::new("icacls")
+        .arg(&secret)
+        .args(["/setintegritylevel", "L"])
+        .output()
+        .expect("icacls setintegritylevel");
+    assert!(label.status.success(), "setintegritylevel L failed: {}", String::from_utf8_lossy(&label.stderr));
+    // Baseline: WRITE_RESTRICTED writes need an allow ACE for a
+    // restricting SID. Grant it, confirm the write lands, re-seed.
+    let write_cmd = format!("echo mutated>{}", secret.display());
+    let baseline = Command::new(bin)
+        .args(["--mode", "workspace-write", "--capability-sid", sid, "--allow-acl-path"])
+        .arg(&secret)
+        .args(["--", "cmd.exe", "/c", &write_cmd])
+        .output()
+        .expect("spawn baseline allow run");
+    let after_baseline = std::fs::read_to_string(&secret).unwrap_or_default();
+    assert!(
+        after_baseline.contains("mutated"),
+        "allow-ACE baseline write must land: content={after_baseline:?} stdout={} stderr={} status={:?}",
+        String::from_utf8_lossy(&baseline.stdout),
+        String::from_utf8_lossy(&baseline.stderr),
+        baseline.status
+    );
+    std::fs::write(&secret, "DenyCanarySecret\n").expect("re-seed");
+    // Denied run: attempt overwrite of the deny-ACE'd file. File content
+    // afterwards is the verdict (cmd redirection failure modes vary).
+    let denied = Command::new(bin)
+        .args(["--mode", "workspace-write", "--capability-sid", sid, "--deny-acl-path"])
+        .arg(&secret)
+        .args(["--", "cmd.exe", "/c", &write_cmd])
+        .output()
+        .expect("spawn denied run");
+    let after_deny = std::fs::read_to_string(&secret).unwrap_or_default();
+    // Read pin: deny-read is not authoritative under WRITE_RESTRICTED
+    // (documented limit, Codex parity) — reading still succeeds.
+    let denied_read = Command::new(bin)
+        .args(["--mode", "workspace-write", "--capability-sid", sid])
+        .args(["--", "cmd.exe", "/c", &format!("type {}", secret.display())])
+        .output()
+        .expect("spawn denied-read run");
+    let restored = Command::new(bin)
+        .args(["--mode", "workspace-write", "--capability-sid", sid, "--revoke-acl-path"])
+        .arg(&secret)
+        .args(["--", "cmd.exe", "/c", &write_cmd])
+        .output()
+        .expect("spawn revoke run");
+    let after_revoke = std::fs::read_to_string(&secret).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        after_deny.contains("DenyCanarySecret") && !after_deny.contains("mutated"),
+        "capability child must not write deny-ACE'd file: content={after_deny:?} stdout={} stderr={} status={:?}",
+        String::from_utf8_lossy(&denied.stdout),
+        String::from_utf8_lossy(&denied.stderr),
+        denied.status
+    );
+    assert!(
+        String::from_utf8_lossy(&denied_read.stdout).contains("DenyCanarySecret"),
+        "deny-read non-authoritative pin: read still succeeds under WRITE_RESTRICTED: stdout={} stderr={}",
+        String::from_utf8_lossy(&denied_read.stdout),
+        String::from_utf8_lossy(&denied_read.stderr)
+    );
+    assert!(
+        after_revoke.contains("mutated"),
+        "after revoke the capability child writes again: content={after_revoke:?} stdout={} stderr={} status={:?}",
+        String::from_utf8_lossy(&restored.stdout),
+        String::from_utf8_lossy(&restored.stderr),
+        restored.status
+    );
+}

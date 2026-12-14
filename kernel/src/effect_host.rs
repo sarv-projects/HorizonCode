@@ -420,10 +420,50 @@ fn win_capability_args(sandbox_root: &Path, enabled: bool) -> Result<Vec<String>
     if !enabled {
         return Ok(Vec::new());
     }
-    Ok(vec![
+    let mut args = vec![
         "--capability-sid".to_string(),
         win_capability_sid_for_root(sandbox_root)?,
-    ])
+    ];
+    // Phase-1b (ruling 1341): WRITE_RESTRICTED writes need an allow ACE
+    // for a restricting SID on the workspace root; deny ACEs (write-
+    // authoritative only) cover sensitive files when present.
+    args.push("--allow-acl-path".to_string());
+    args.push(sandbox_root.to_string_lossy().into_owned());
+    for path in win_deny_acl_paths() {
+        args.push("--deny-acl-path".to_string());
+        args.push(path);
+    }
+    Ok(args)
+}
+
+#[cfg(windows)]
+fn win_deny_acl_paths() -> Vec<String> {
+    win_deny_acl_paths_from(
+        std::env::var("HZ_WIN_DENY_ACL_PATHS").ok().as_deref(),
+        std::env::var_os("USERPROFILE").map(PathBuf::from).as_deref(),
+    )
+}
+
+#[cfg(windows)]
+fn win_deny_acl_paths_from(list: Option<&str>, profile: Option<&Path>) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    if let Some(raw) = list {
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+                paths.push(trimmed.to_string());
+            }
+        }
+    }
+    if let Some(profile) = profile {
+        for name in ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"] {
+            let candidate = profile.join(".ssh").join(name);
+            if candidate.is_file() {
+                paths.push(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    paths
 }
 /// Spawn plan for kernel-routed `shell.exec` (ruling **660**/**675**): wrap argv
 /// through `hz-sandbox-exec` when the helper resolves; otherwise run bare argv
@@ -9002,7 +9042,21 @@ mod tests {
         let second = win_capability_sid_for_root(&root).unwrap();
         assert_eq!(first, second);
         let args = win_capability_args(&root, true).unwrap();
-        assert_eq!(args, vec!["--capability-sid".to_string(), first.clone()]);
+        assert_eq!(args[0], "--capability-sid");
+        assert_eq!(args[1], first);
+        assert_eq!(args[2], "--allow-acl-path");
+        assert_eq!(args[3], root.to_string_lossy().into_owned());
+        // Deny-path selection: env list + profile ssh keys, existing only.
+        let secret = root.join("secret.txt");
+        std::fs::write(&secret, b"x").unwrap();
+        let ssh_dir = root.join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        std::fs::write(ssh_dir.join("id_rsa"), b"k").unwrap();
+        let picked = win_deny_acl_paths_from(
+            Some(&format!("{};{};C:\\nope\\missing.txt", secret.display(), "  ")),
+            Some(&root),
+        );
+        assert_eq!(picked, vec![secret.to_string_lossy().into_owned(), ssh_dir.join("id_rsa").to_string_lossy().into_owned()]);
         assert!(win_capability_args(&root, false).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -9028,8 +9082,9 @@ mod tests {
         assert!(wrapped, "sandbox-exec helper must resolve in this test env");
         assert_eq!(spec.args[0], "--capability-sid");
         assert!(win_capability_sid_shape_valid(&spec.args[1]), "{}", spec.args[1]);
-        assert_eq!(spec.args[2], "--");
-        assert_eq!(spec.args[3], "cmd.exe");
+        let sep = spec.args.iter().position(|a| a == "--").expect("-- separator");
+        assert!(spec.args[2..sep].contains(&"--allow-acl-path".to_string()));
+        assert_eq!(spec.args[sep + 1], "cmd.exe");
         let _ = std::fs::remove_dir_all(&root);
     }
 

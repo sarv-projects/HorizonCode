@@ -276,6 +276,314 @@ struct TokenPrivileges {
     privileges: [LuidAndAttributes; 1],
 }
 
+const SE_FILE_OBJECT: u32 = 1;
+const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+const GRANT_ACCESS_MODE: u32 = 1;
+const DENY_ACCESS_MODE: u32 = 3;
+const CONTAINER_INHERIT_ACE: u32 = 0x0000_0002;
+const OBJECT_INHERIT_ACE: u32 = 0x0000_0001;
+const INHERIT_ONLY_ACE_FLAG: u8 = 0x08;
+const ACCESS_DENIED_ACE_TYPE: u8 = 1;
+const GENERIC_READ_MASK: DWORD = 0x8000_0000;
+const GENERIC_WRITE_MASK: DWORD = 0x4000_0000;
+const FILE_GENERIC_READ_MASK: DWORD = 0x0012_0089;
+const FILE_GENERIC_WRITE_MASK: DWORD = 0x0012_0116;
+const FILE_WRITE_DATA_MASK: DWORD = 0x0000_0001;
+const FILE_APPEND_DATA_MASK: DWORD = 0x0000_0002;
+const FILE_WRITE_EA_MASK: DWORD = 0x0000_0010;
+const FILE_WRITE_ATTRIBUTES_MASK: DWORD = 0x0000_0080;
+const DELETE_MASK: DWORD = 0x0001_0000;
+const FILE_DELETE_CHILD_MASK: DWORD = 0x0000_0040;
+/// Read+write deny mask for a capability SID (Codex DenyAceKind masks,
+/// combined): FILE_GENERIC_READ|GENERIC_READ | write set.
+const DENY_ACE_MASK: DWORD = FILE_GENERIC_READ_MASK
+    | GENERIC_READ_MASK
+    | FILE_GENERIC_WRITE_MASK
+    | FILE_WRITE_DATA_MASK
+    | FILE_APPEND_DATA_MASK
+    | FILE_WRITE_EA_MASK
+    | FILE_WRITE_ATTRIBUTES_MASK
+    | GENERIC_WRITE_MASK
+    | DELETE_MASK
+    | FILE_DELETE_CHILD_MASK;
+
+#[repr(C)]
+struct TrusteeW {
+    multiple_trustee: *mut c_void,
+    multiple_trustee_operation: u32,
+    trustee_form: u32,
+    trustee_type: u32,
+    name: *mut u16,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct ExplicitAccessW {
+    access_permissions: DWORD,
+    access_mode: DWORD,
+    inheritance: DWORD,
+    trustee: TrusteeW,
+}
+
+impl Default for TrusteeW {
+    fn default() -> Self {
+        Self {
+            multiple_trustee: std::ptr::null_mut(),
+            multiple_trustee_operation: 0,
+            trustee_form: 0, // TRUSTEE_IS_SID
+            trustee_type: 0, // TRUSTEE_IS_UNKNOWN
+            name: std::ptr::null_mut(),
+        }
+    }
+}
+
+#[repr(C)]
+struct Acl {
+    revision: u8,
+    sbz1: u8,
+    size: u16,
+    ace_count: u16,
+    sbz2: u16,
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn GetNamedSecurityInfoW(
+        object_name: *const u16,
+        object_type: u32,
+        security_info: u32,
+        owner: *mut c_void,
+        group: *mut c_void,
+        dacl: *mut *mut Acl,
+        sacl: *mut *mut c_void,
+        security_descriptor: *mut *mut c_void,
+    ) -> DWORD;
+    fn SetNamedSecurityInfoW(
+        object_name: *mut u16,
+        object_type: u32,
+        security_info: u32,
+        owner: *mut c_void,
+        group: *mut c_void,
+        dacl: *mut Acl,
+        sacl: *mut c_void,
+    ) -> DWORD;
+    fn SetEntriesInAclW(
+        entry_count: DWORD,
+        entries: *const ExplicitAccessW,
+        old_acl: *mut Acl,
+        new_acl: *mut *mut Acl,
+    ) -> DWORD;
+    fn GetAce(acl: *const Acl, index: DWORD, ace: *mut *mut c_void) -> DWORD;
+    fn EqualSid(sid1: PSID, sid2: PSID) -> BOOL;
+}
+
+/// Fetch the DACL for `path`; caller frees the descriptor with LocalFree
+/// (the DACL pointer is owned by it). Returns (descriptor, dacl).
+fn fetch_named_dacl(path: &std::path::Path) -> Result<(*mut c_void, *mut Acl), String> {
+    let wide = to_wide_nul(&path.to_string_lossy());
+    let mut sd: *mut c_void = std::ptr::null_mut();
+    let mut dacl: *mut Acl = std::ptr::null_mut();
+    let code = unsafe {
+        GetNamedSecurityInfoW(
+            wide.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        )
+    };
+    if code != 0 {
+        if !sd.is_null() {
+            unsafe { LocalFree(sd) };
+        }
+        return Err(format!("GetNamedSecurityInfoW failed for {}: {}", path.display(), code));
+    }
+    Ok((sd, dacl))
+}
+
+fn convert_sid_text(sid_text: &str) -> Result<PSID, String> {
+    validate_capability_sid(sid_text)?;
+    let wide = to_wide_nul(sid_text);
+    let mut raw: PSID = std::ptr::null_mut();
+    let parsed = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut raw) };
+    if parsed == 0 || raw.is_null() {
+        return Err(format!("ConvertStringSidToSidW failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok(raw)
+}
+
+/// Apply (idempotent SET-style replace via DENY_ACCESS mode) a deny ACE
+/// for `sid_text` on `path`, inheriting to children (ruling 1341,
+/// Phase 1b; Codex acl.rs add_deny_ace shape). Fails closed.
+fn apply_deny_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), String> {
+    let psid = convert_sid_text(sid_text)?;
+    let result = apply_explicit_ace(path, psid, DENY_ACCESS_MODE, DENY_ACE_MASK);
+    unsafe { LocalFree(psid) };
+    result
+}
+
+/// Grant write-capable ACE for `sid_text` on `path` (Codex
+/// ensure_allow_write_aces shape). Required under WRITE_RESTRICTED:
+/// writes pass only when the object grants a restricting SID.
+fn apply_allow_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), String> {
+    let psid = convert_sid_text(sid_text)?;
+    const ALLOW_MASK: DWORD = FILE_GENERIC_READ_MASK
+        | FILE_GENERIC_WRITE_MASK
+        | 0x0012_00A0 // FILE_GENERIC_EXECUTE
+        | DELETE_MASK
+        | GENERIC_READ_MASK
+        | GENERIC_WRITE_MASK
+        | 0x2000_0000; // GENERIC_EXECUTE
+    let result = apply_explicit_ace(path, psid, GRANT_ACCESS_MODE, ALLOW_MASK);
+    unsafe { LocalFree(psid) };
+    result
+}
+/// Revoke ACEs for `sid_text` on `path` by rebuilding the DACL without
+/// them. SetEntriesInAcl REVOKE_ACCESS matching proved unreliable on
+/// this host (merge succeeds, nothing removed — ruling 1341 probe);
+/// copying surviving ACEs verbatim is deterministic.
+fn revoke_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), String> {
+    let psid = convert_sid_text(sid_text)?;
+    let result = revoke_ace_for_raw_sid(path, psid);
+    unsafe { LocalFree(psid) };
+    result
+}
+
+fn revoke_ace_for_raw_sid(path: &std::path::Path, psid: PSID) -> Result<(), String> {
+    let (sd, dacl) = fetch_named_dacl(path)?;
+    if dacl.is_null() {
+        if !sd.is_null() { unsafe { LocalFree(sd) }; }
+        return Ok(()); // null DACL: nothing to revoke (Codex shape)
+    }
+    let count = unsafe { (*dacl).ace_count } as DWORD;
+    // Rebuild manually: 8-byte ACL header + verbatim surviving ACEs.
+    // (CreateAcl has no import lib in this link set.)
+    let mut bytes: Vec<u8> = vec![0u8; 8];
+    let mut kept: u16 = 0;
+    for index in 0..count {
+        let mut ace: *mut c_void = std::ptr::null_mut();
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() { continue; }
+        let base = ace as *const u8;
+        let ace_type = unsafe { *base };
+        let ace_size = unsafe { std::ptr::read_unaligned(base.add(2).cast::<u16>()) } as usize;
+        // Revoke removes DENY ACEs only; allow ACEs for the SID persist
+        // (workspace grants are lifecycle-managed separately).
+        let ours = ace_type == ACCESS_DENIED_ACE_TYPE
+            && unsafe { EqualSid(base.add(8).cast_mut().cast(), psid) } != 0;
+        if ours { continue; }
+        bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(base, ace_size) });
+        kept += 1;
+    }
+    bytes[0] = 2; // ACL_REVISION
+    let total = bytes.len() as u16;
+    bytes[2..4].copy_from_slice(&total.to_le_bytes());
+    bytes[4..6].copy_from_slice(&kept.to_le_bytes());
+    let mut result = Ok(());
+    {
+        let wide = to_wide_nul(&path.to_string_lossy());
+        let code = unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_ptr() as *mut u16,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                bytes.as_ptr().cast_mut().cast(),
+                std::ptr::null_mut(),
+            )
+        };
+        if code != 0 {
+            result = Err(format!("SetNamedSecurityInfoW(revoke) failed for {}: {}", path.display(), code));
+        }
+    }
+    if !sd.is_null() { unsafe { LocalFree(sd) }; }
+    result
+}
+
+fn apply_explicit_ace(path: &std::path::Path, psid: PSID, mode: DWORD, mask: DWORD) -> Result<(), String> {
+    apply_explicit_ace_inherit(path, psid, mode, mask, CONTAINER_INHERIT_ACE | OBJECT_INHERIT_ACE)
+}
+
+fn apply_explicit_ace_inherit(path: &std::path::Path, psid: PSID, mode: DWORD, mask: DWORD, inheritance: DWORD) -> Result<(), String> {
+    let (sd, dacl) = fetch_named_dacl(path)?;
+    if dacl.is_null() {
+        unsafe { LocalFree(sd) };
+        return Err(format!("null DACL on {}: cannot apply ACE safely", path.display()));
+    }
+    let mut trustee = TrusteeW::default();
+    trustee.name = psid.cast::<u16>();
+    let explicit = ExplicitAccessW {
+        access_permissions: mask,
+        access_mode: mode,
+        inheritance,
+        trustee,
+    };
+    let mut new_dacl: *mut Acl = std::ptr::null_mut();
+    let code = unsafe { SetEntriesInAclW(1, &explicit, dacl, &mut new_dacl) };
+    if code != 0 {
+        if !sd.is_null() { unsafe { LocalFree(sd) }; }
+        return Err(format!("SetEntriesInAclW failed for {}: {}", path.display(), code));
+    }
+    let mut result = Ok(());
+    {
+        let wide = to_wide_nul(&path.to_string_lossy());
+        let code2 = unsafe {
+            SetNamedSecurityInfoW(
+                wide.as_ptr() as *mut u16,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                new_dacl,
+                std::ptr::null_mut(),
+            )
+        };
+        if code2 != 0 {
+            result = Err(format!("SetNamedSecurityInfoW failed for {}: {}", path.display(), code2));
+        }
+    }
+    if !new_dacl.is_null() { unsafe { LocalFree(new_dacl.cast()) }; }
+    if !sd.is_null() { unsafe { LocalFree(sd) }; }
+    result
+}
+
+/// True when an effective (non-inherit-only) DENY ACE for `sid_text`
+/// with any DENY_ACE_MASK bit is present on `path`.
+fn dacl_has_deny_for_sid(path: &std::path::Path, sid_text: &str) -> Result<bool, String> {
+    let psid = convert_sid_text(sid_text)?;
+    let result = dacl_has_deny_for_raw_sid(path, psid);
+    unsafe { LocalFree(psid) };
+    result
+}
+
+fn dacl_has_deny_for_raw_sid(path: &std::path::Path, psid: PSID) -> Result<bool, String> {
+    let (sd, dacl) = fetch_named_dacl(path)?;
+    if dacl.is_null() {
+        if !sd.is_null() { unsafe { LocalFree(sd) }; }
+        return Ok(false);
+    }
+    let count = unsafe { (*dacl).ace_count } as DWORD;
+    let mut found = false;
+    for index in 0..count {
+        let mut ace: *mut c_void = std::ptr::null_mut();
+        let ok = unsafe { GetAce(dacl, index, &mut ace) };
+        if ok == 0 || ace.is_null() { continue; }
+        let base = ace as *const u8;
+        let ace_type = unsafe { *base };
+        let ace_flags = unsafe { *base.add(1) };
+        if ace_type != ACCESS_DENIED_ACE_TYPE || (ace_flags & INHERIT_ONLY_ACE_FLAG) != 0 { continue; }
+        let mask = unsafe { std::ptr::read_unaligned(base.add(4).cast::<DWORD>()) };
+        if mask & DENY_ACE_MASK == 0 { continue; }
+        let sid_ptr: PSID = unsafe { base.add(8).cast_mut().cast() };
+        if unsafe { EqualSid(sid_ptr, psid) } != 0 { found = true; break; }
+    }
+    if !sd.is_null() { unsafe { LocalFree(sd) }; }
+    Ok(found)
+}
+
 #[link(name = "advapi32")]
 extern "system" {
     fn LookupPrivilegeValueW(
@@ -747,6 +1055,24 @@ fn validate_mode(raw: &str) -> Result<&'static str, String> {
     }
 }
 
+/// Phase-1b probe (ruling 1341): deny-ACE apply -> observable -> revoke
+/// roundtrip on a throwaway temp file. Never touches user files.
+fn probe_deny_acl_roundtrip() -> bool {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file = std::env::temp_dir().join(format!("hz-deny-probe-{}-{}.txt", std::process::id(), nanos));
+    if std::fs::write(&file, b"probe").is_err() {
+        return false;
+    }
+    let sid = "S-1-5-21-1-2-3-4";
+    let applied = apply_deny_ace_for_sid(&file, sid).is_ok() && dacl_has_deny_for_sid(&file, sid).unwrap_or(false);
+    let revoked = revoke_ace_for_sid(&file, sid).is_ok() && !dacl_has_deny_for_sid(&file, sid).unwrap_or(true);
+    let _ = std::fs::remove_file(&file);
+    applied && revoked
+}
+
 /// Probe whether Win32 Restricted Token + Low Integrity SID (`S-1-16-4096`) can be constructed.
 fn probe_restricted_low_integrity_token() -> (bool, bool) {
     let mut proc_token: HANDLE = std::ptr::null_mut();
@@ -826,14 +1152,19 @@ pub fn entry() {
         if capability_sid_capable {
             enforced.push("capability-token-probe");
         }
+        let deny_acl_capable = capability_sid_capable && probe_deny_acl_roundtrip();
+        if deny_acl_capable {
+            enforced.push("deny-acl-probe");
+        }
         let enforced_json: Vec<String> = enforced.iter().map(|s| format!("\"{}\"", s)).collect();
         println!(
-            "{{\"ok\":{},\"platform\":\"windows\",\"mode\":\"job-object+restricted-token\",\"enforced\":[{}],\"unforced\":[\"appcontainer-dacl\",\"network-namespace\"],\"restrictedTokenCapable\":{},\"lowIntegrityCapable\":{},\"capabilitySidCapable\":{},\"note\":\"Win32 Job Object enforced; Restricted Token + Low Integrity SID applied via CreateProcessAsUserW; capability SID via restrict array [cap, logon, everyone] + WRITE_RESTRICTED (Phase 1a, ruling 1338); AppContainer DACL & network namespace remain open\"}}",
+            "{{\"ok\":{},\"platform\":\"windows\",\"mode\":\"job-object+restricted-token\",\"enforced\":[{}],\"unforced\":[\"appcontainer-dacl\",\"network-namespace\"],\"restrictedTokenCapable\":{},\"lowIntegrityCapable\":{},\"capabilitySidCapable\":{},\"denyAclCapable\":{},\"note\":\"Win32 Job Object enforced; Restricted Token + Low Integrity SID applied via CreateProcessAsUserW; capability SID via restrict array [cap, logon, everyone] + WRITE_RESTRICTED (Phase 1a, ruling 1338); AppContainer DACL & network namespace remain open\"}}",
             job_ok,
             enforced_json.join(","),
             token_ok,
             low_il_ok,
-            capability_sid_capable
+            capability_sid_capable,
+            deny_acl_capable
         );
         std::process::exit(if job_ok { 0 } else { 1 });
     }
@@ -842,6 +1173,9 @@ pub fn entry() {
     let mut cwd_override: Option<String> = None;
     let mut mode_arg: Option<String> = None;
     let mut capability_sid_arg: Option<String> = None;
+    let mut deny_acl_paths: Vec<String> = Vec::new();
+    let mut allow_acl_paths: Vec<String> = Vec::new();
+    let mut revoke_acl_paths: Vec<String> = Vec::new();
     let mut proxy_port: Option<u16> = std::env::var("HZ_SANDBOX_PROXY_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok());
@@ -861,6 +1195,27 @@ pub fn entry() {
                     std::process::exit(2);
                 }
                 capability_sid_arg = Some(args[i + 1].clone());
+                i += 2;
+            } else if args[i] == "--deny-acl-path" {
+                if i + 1 >= end {
+                    eprintln!("hz-sandbox-exec (windows): --deny-acl-path requires a value");
+                    std::process::exit(2);
+                }
+                deny_acl_paths.push(args[i + 1].clone());
+                i += 2;
+            } else if args[i] == "--allow-acl-path" {
+                if i + 1 >= end {
+                    eprintln!("hz-sandbox-exec (windows): --allow-acl-path requires a value");
+                    std::process::exit(2);
+                }
+                allow_acl_paths.push(args[i + 1].clone());
+                i += 2;
+            } else if args[i] == "--revoke-acl-path" {
+                if i + 1 >= end {
+                    eprintln!("hz-sandbox-exec (windows): --revoke-acl-path requires a value");
+                    std::process::exit(2);
+                }
+                revoke_acl_paths.push(args[i + 1].clone());
                 i += 2;
             } else if args[i] == "--mode" {
                 if i + 1 >= end {
@@ -896,6 +1251,34 @@ pub fn entry() {
             std::process::exit(2);
         }
     };
+
+    // Phase-1b DACL ops (ruling 1341): explicit flags require the
+    // capability SID they key off; revokes run before denies so a path
+    // listed in both ends denied. Fail closed before any spawn.
+    if (!deny_acl_paths.is_empty() || !allow_acl_paths.is_empty() || !revoke_acl_paths.is_empty()) && capability_sid_arg.is_none() {
+        eprintln!("hz-sandbox-exec (windows): --deny-acl-path/--allow-acl-path/--revoke-acl-path require --capability-sid");
+        std::process::exit(2);
+    }
+    if let Some(sid_text) = capability_sid_arg.as_deref() {
+        for path in &revoke_acl_paths {
+            if let Err(e) = revoke_ace_for_sid(std::path::Path::new(path), sid_text) {
+                eprintln!("hz-sandbox-exec (windows): revoke ACL failed: {e}");
+                std::process::exit(2);
+            }
+        }
+        for path in &allow_acl_paths {
+            if let Err(e) = apply_allow_ace_for_sid(std::path::Path::new(path), sid_text) {
+                eprintln!("hz-sandbox-exec (windows): apply allow ACL failed: {e}");
+                std::process::exit(2);
+            }
+        }
+        for path in &deny_acl_paths {
+            if let Err(e) = apply_deny_ace_for_sid(std::path::Path::new(path), sid_text) {
+                eprintln!("hz-sandbox-exec (windows): apply deny ACL failed: {e}");
+                std::process::exit(2);
+            }
+        }
+    }
 
     let job = match create_confined_job() {
         Ok(j) => j,
@@ -1057,6 +1440,34 @@ mod tests {
         // (CreateAppContainerToken), not CreateRestrictedToken. The
         // domain-shaped SID above is the working capability carrier.
         assert!(create_restricted_low_integrity_token(Some("S-1-15-3-1-2-3-4")).is_err());
+    }
+
+    #[test]
+    fn win_deny_acl_apply_and_revoke_roundtrip() {
+        // Ruling 1341 (Phase 1b): deny ACE for the capability SID must be
+        // observable in the DACL after apply and gone after revoke. The
+        // temp target is ours; revoke runs even on assertion unwind paths
+        // below via explicit ordering (apply -> check -> revoke -> check).
+        let dir = std::env::temp_dir().join(format!(
+            "hz-deny-acl-test-{}-{}",
+            std::process::id(),
+            uuid_tag()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sentinel.txt"), b"secret").unwrap();
+        let sid = "S-1-5-21-1-2-3-4";
+        assert!(!dacl_has_deny_for_sid(&dir, sid).unwrap());
+        apply_deny_ace_for_sid(&dir, sid).unwrap();
+        let applied = dacl_has_deny_for_sid(&dir, sid).unwrap();
+        revoke_ace_for_sid(&dir, sid).unwrap();
+        let revoked = !dacl_has_deny_for_sid(&dir, sid).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(applied, "deny ACE must be present after apply");
+        assert!(revoked, "deny ACE must be gone after revoke");
+    }
+
+    fn uuid_tag() -> String {
+        format!("{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
     }
 
     #[test]

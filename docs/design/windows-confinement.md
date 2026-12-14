@@ -118,6 +118,20 @@ refusal (`main.rs:17`); this design does not change that.
   ruling 1340 (`HZ_WIN_CAPABILITY_SID=1` opt-in; persisted beside
   shell-session stamps). Remaining Phase-1 work: the Phase-1b DACL
   deny ACEs keyed by that SID, then flipping the opt-in default.
+- **Probe finding #6 (ruling 1341): Phase-1b DACL shipped, with an
+  upstream-confirmed limit.** `hz-sandbox-exec` applies deny/allow
+  ACEs for the capability SID (`--deny-acl-path` / `--allow-acl-path`,
+  repeatable) and revokes deny ACEs (`--revoke-acl-path`, DACL
+  rebuild). `--probe` reports `denyAclCapable:true`. **Limit:**
+  `WRITE_RESTRICTED` tokens consult restricting SIDs only for writes
+  (Codex `lib.rs`: "cannot make capability-SID deny-read ACLs
+  authoritative" in this backend), so deny ACEs are authoritative
+  for writes, not reads — read protection needs the elevated/AppContainer
+  backend (Phase 2/3 territory). Inheritance propagation to
+  pre-existing children is likewise not done; ACEs target the named
+  object (kernel passes the workspace root for allow and existing
+  sensitive files for deny). Canary: allow-ACE write lands,
+  deny-ACE write blocked, revoke restores (`sandbox_exec.rs`).
 
 ### Phase 2 — AppContainer evaluation spike
 
