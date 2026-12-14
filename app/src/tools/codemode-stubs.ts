@@ -248,7 +248,7 @@ export function renderCodemodeCompactStubs(specs: readonly ToolSpec[]): string {
   });
   return [
     "Typed stubs (ruling 641; HZ_CODEMODE_TYPED_STUBS=0 disables):",
-    "tools.call(name,args); tools.kv.get/set; each call returns Promise<{ok,output,error?}>.",
+    "tools.call(name,args); tools.kv.get/set; calls return Promise<{ok,output,error?}>.",
     ...lines,
   ].join(" ");
 }

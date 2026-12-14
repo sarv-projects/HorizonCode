@@ -199,7 +199,7 @@
   },
   {
     "concurrencyClass": "exclusive",
-    "description": "Run a JavaScript program in an isolated Bun subprocess to chain tool calls, filter large outputs, and compute. Use `await tools.call(name, args)` to call tools; `await tools.kv.set/get` for state; console.log is collected; `return` a value to get it back. Typed stubs (ruling 641; HZ_CODEMODE_TYPED_STUBS=0 disables): tools.call(name,args); tools.kv.get/set; each call returns Promise<{ok,output,error?}>. read({path?,paths?,offset?,limit?,anchors?,summary?})→{ok,output,error} write({path,content,force?})→{ok,output,error} edit({path,old?,new,all?,start_anchor?,end_anchor?})→{ok,output,error} grep({pattern,path?,glob?})→{ok,output,error} glob({pattern,path?})→{ok,output,error} shell({command,cwd?,timeoutMs?})→{ok,output,error,exitCode} todo({action,text?,reason?,ops?})→{ok,output,error} repo_map({path?,maxTokens?,focus?,includeTests?,fileCursor?,symbolCursor?,symbolGraph?,symbolGraphQuery?,fallbackLadder?})→{ok,output,error} ast_search({pat,path?,glob?,lang?})→{ok,output,error} lsp({op,path})→{ok,output,error}",
+    "description": "Run a JavaScript program in an isolated Bun subprocess to chain tool calls, filter large outputs, and compute. Use `await tools.call(name, args)` to call tools; `await tools.kv.set/get` for state; console.log is collected; `return` a value to get it back. Typed stubs (ruling 641; HZ_CODEMODE_TYPED_STUBS=0 disables): tools.call(name,args); tools.kv.get/set; calls return Promise<{ok,output,error?}>. read({path?,paths?,offset?,limit?,anchors?,summary?})→{ok,output,error} write({path,content,force?})→{ok,output,error} edit({path,old?,new,all?,start_anchor?,end_anchor?})→{ok,output,error} grep({pattern,path?,glob?})→{ok,output,error} glob({pattern,path?})→{ok,output,error} shell({command,cwd?,timeoutMs?,stdin?})→{ok,output,error,exitCode} todo({action,text?,reason?,ops?})→{ok,output,error} repo_map({path?,maxTokens?,focus?,includeTests?,fileCursor?,symbolCursor?,symbolGraph?,symbolGraphQuery?,fallbackLadder?})→{ok,output,error} ast_search({pat,path?,glob?,lang?})→{ok,output,error} lsp({op,path})→{ok,output,error}",
     "exposure": "direct",
     "name": "code_mode",
     "parameters": {
@@ -1004,6 +1004,10 @@
           "description": "Working directory, relative to the workspace (default: workspace).",
           "type": "string"
         },
+        "stdin": {
+          "description": "Optional UTF-8 stdin for kernel-routed simple argv (e.g. tee); max 64 KiB. Ignored when the command is not kernel-routed.",
+          "type": "string"
+        },
         "timeoutMs": {
           "description": "Timeout in milliseconds (default 120000, max 600000).",
           "type": "number"
@@ -1016,7 +1020,7 @@
     }
   },
   {
-    "concurrencyClass": "shared",
+    "concurrencyClass": "exclusive",
     "description": "Poll, read output from, or kill a long-running command the shell tool auto-backgrounded. Use poll for running/exited status, output for the latest captured lines, kill to SIGTERM then SIGKILL.",
     "exposure": "direct",
     "name": "shell_bg",
@@ -1049,11 +1053,15 @@
   },
   {
     "concurrencyClass": "exclusive",
-    "description": "Drive an interactive terminal session: start a command in a persistent PTY-backed session (mode:start), feed it stdin (mode:write), or terminate it (mode:close). Unlike the one-shot shell tool, this is the explicit opt-in for interactive programs. Every start, and every input line written later, is authorized as its own shell.exec effect.",
+    "description": "Drive an interactive terminal session: start a command in a persistent PTY-backed session (mode:start), feed it stdin (mode:write), resize a native OwnerLog PTY (mode:resize), or terminate it (mode:close). Unlike the one-shot shell tool, this is the explicit opt-in for interactive programs. Every start, and every input line written later, is authorized as its own shell.exec effect.",
     "exposure": "direct",
     "name": "shell_session",
     "parameters": {
       "properties": {
+        "cols": {
+          "description": "PTY columns (mode:start / mode:resize; default 80; TIOCSWINSZ on native posix_openpt OwnerLog).",
+          "type": "number"
+        },
         "command": {
           "description": "The command line to run (mode:start).",
           "type": "string"
@@ -1071,16 +1079,21 @@
           "type": "string"
         },
         "mode": {
-          "description": "start a new session, write stdin to a running one, or close it.",
+          "description": "start a new session, write stdin, resize native PTY, or close it.",
           "enum": [
             "start",
             "write",
+            "resize",
             "close"
           ],
           "type": "string"
         },
+        "rows": {
+          "description": "PTY rows (mode:start / mode:resize; default 24; TIOCSWINSZ on native posix_openpt OwnerLog).",
+          "type": "number"
+        },
         "sessionId": {
-          "description": "The session id returned by a start (mode:write / mode:close).",
+          "description": "The session id returned by a start (mode:write / mode:resize / mode:close).",
           "type": "string"
         },
         "timeoutMs": {
