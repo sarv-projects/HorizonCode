@@ -11,7 +11,9 @@
  * that requires external dataset + API keys + competitor installs.
  */
 
+import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
@@ -257,5 +259,36 @@ export async function writeH2HReport(workspace: string, report: H2HReport): Prom
     mkdirSync(path.dirname(out), { recursive: true });
     writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   });
+  return out;
+}
+/**
+ * Kernel-routed H2H report write (ruling 1372, closes 1183 H2H OPEN):
+ * same path resolution + admission; the report lands via kernel `fs.write`.
+ */
+export async function writeH2HReportGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  report: H2HReport,
+): Promise<string> {
+  const fileName = `h2h-${report.live ? "live" : "dry"}-${Date.now()}.json`;
+  const out = resolveHzVerificationPath(workspace, ["bench", "h2h"], fileName);
+  const refused = await admitVerificationFsWrite(out, workspace);
+  if (refused !== undefined) throw new Error(refused);
+  const rel = path.relative(path.resolve(workspace), path.resolve(out));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] writeH2HReportGuarded refused: target outside workspace cannot kernel-write");
+  }
+  mkdirSync(path.dirname(out), { recursive: true });
+  const result = await kernel.executeEffect({
+    effectId: `h2h-report-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: { path: rel, text: `${JSON.stringify(report, null, 2)}\n`, expectedPreimageDigest: null },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] writeH2HReport kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+  }
   return out;
 }

@@ -676,7 +676,7 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
 
 /** `hzcode h2h` — reproducible head-to-head bench scaffold (ruling 644). */
 export async function runH2hCommand(args: string[]): Promise<number> {
-  const { defaultH2HTasks, h2hLiveEnabled, h2hPublication, runHeadToHeadBench, writeH2HReport } = await import("./core/head-to-head-bench");
+  const { defaultH2HTasks, h2hLiveEnabled, h2hPublication, runHeadToHeadBench, writeH2HReport, writeH2HReportGuarded } = await import("./core/head-to-head-bench");
   let live = h2hLiveEnabled(process.env);
   let tasks = 25;
   let workspace = process.cwd();
@@ -715,8 +715,17 @@ export async function runH2hCommand(args: string[]): Promise<number> {
     }
   }
   const report = runHeadToHeadBench({ tasks: defaultH2HTasks(tasks), live });
+  // Ruling 1372: under EffectHost-on the report lands via the OwnerLog kernel route.
+  let h2hKernel: KernelClient | undefined;
+  if (effectHostKernelMode(process.env) !== "off") {
+    h2hKernel = new KernelClient({ workspace });
+  }
   try {
-    const out = await writeH2HReport(workspace, report);
+    if (h2hKernel !== undefined) await h2hKernel.start();
+    const out =
+      h2hKernel !== undefined && h2hKernel.mode === "trusted"
+        ? await writeH2HReportGuarded(h2hKernel, workspace, report)
+        : await writeH2HReport(workspace, report);
     process.stdout.write(`${report.summary}\n`);
     // H-7: publish the h2h counts under the metric contract; the human
     // summary above stays byte-identical (rulings 505→620 precedent).
@@ -726,6 +735,8 @@ export async function runH2hCommand(args: string[]): Promise<number> {
   } catch (err) {
     process.stderr.write(`hzcode h2h: ${err instanceof Error ? err.message : String(err)}\n`);
     return 1;
+  } finally {
+    await h2hKernel?.close().catch(() => undefined);
   }
 }
 

@@ -15,7 +15,9 @@
  * persisted to an append-only decision log that never overwrites a kept result.
  */
 
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex } from "../contracts";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
@@ -678,6 +680,23 @@ export function appendRatchetDecision(logPath: string, record: RatchetDecisionRe
       "[effect-host-kernel] appendRatchetDecision refused: ambient Bun write blocked under EffectHost",
     );
   }
+  const plan = planRatchetAppend(logPath, record);
+  if (plan.line === undefined) {
+    return plan.result;
+  }
+  // P0-3/1048: Bun R170 fence when ratchet decision log is under workspace state (EffectHost off only).
+  withEffectR170BunMutationFenceSyncForStateFile(logPath, () => {
+    mkdirSync(path.dirname(logPath), { recursive: true });
+    appendFileSync(logPath, plan.line, "utf8");
+  });
+  return { path: logPath, appended: true };
+}
+
+/** Shared append planning (validation + single-assignment) for sync + kernel routes (ruling 1372). */
+function planRatchetAppend(
+  logPath: string,
+  record: RatchetDecisionRecord,
+): { result: AppendRatchetDecisionResult; line: string | undefined } {
   // Re-validate before touching disk (callers may hand us a hand-built record).
   parseRatchetDecisionRecord(JSON.stringify(record), logPath);
   const log = loadRatchetDecisions(logPath);
@@ -685,7 +704,7 @@ export function appendRatchetDecision(logPath: string, record: RatchetDecisionRe
   if (prior !== undefined) {
     // Identical replay is an idempotent no-op (even for a kept result).
     if (prior.recordHash === record.recordHash) {
-      return { path: logPath, appended: false, note: "identical decision already recorded" };
+      return { result: { path: logPath, appended: false, note: "identical decision already recorded" }, line: undefined };
     }
     // Any DIFFERENT decision for a kept key is refused: never overwrite a keep.
     if (prior.verdict === "keep") {
@@ -695,14 +714,49 @@ export function appendRatchetDecision(logPath: string, record: RatchetDecisionRe
       );
     }
   }
-  // P0-3/1048: Bun R170 fence when ratchet decision log is under workspace state (EffectHost off only).
-  withEffectR170BunMutationFenceSyncForStateFile(logPath, () => {
-    mkdirSync(path.dirname(logPath), { recursive: true });
-    appendFileSync(logPath, `${canonicalJson(record)}\n`, "utf8");
-  });
-  return { path: logPath, appended: true };
+  return { result: { path: logPath, appended: true }, line: `${canonicalJson(record)}\n` };
 }
 
+/**
+ * Kernel-routed ratchet append (ruling 1372, closes 1183 ratchet OPEN):
+ * same validation/single-assignment planning; the line lands via kernel
+ * `fs.write` CAS append. Sync gate callers (eval-ratchet) stay sync-refusing
+ * under EffectHost-on until an async gate entry threads a kernel.
+ */
+export async function appendRatchetDecisionGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  logPath: string,
+  record: RatchetDecisionRecord,
+): Promise<AppendRatchetDecisionResult> {
+  const plan = planRatchetAppend(logPath, record);
+  if (plan.line === undefined) {
+    return plan.result;
+  }
+  const resolved = path.resolve(logPath);
+  const rel = path.relative(path.resolve(workspace), resolved);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] appendRatchetDecisionGuarded refused: target outside workspace cannot kernel-write");
+  }
+  mkdirSync(path.dirname(resolved), { recursive: true });
+  const current = existsSync(resolved) ? readFileSync(resolved, "utf8") : "";
+  const result = await kernel.executeEffect({
+    effectId: `ratchet-append-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: current + plan.line,
+        expectedPreimageDigest: existsSync(resolved) ? sha256Hex(current) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] appendRatchetDecision kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+  }
+  return { path: logPath, appended: true };
+}
 /** Verify every persisted decision was made on the given frozen split. */
 export function assertRatchetDecisionsOnSplit(logPath: string, split: EvalFrozenSplitV1): void {
   const expected = frozenSplitHash(split.trainIds, split.heldOutIds);
