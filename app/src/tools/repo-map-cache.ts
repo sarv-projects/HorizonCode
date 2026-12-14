@@ -42,11 +42,13 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { workspaceStateDir } from "../core/paths";
+import { sha256Hex } from "../core/canon";
+import type { KernelClient } from "../core/kernel-client";
 
 /** Bumped whenever the persisted shape changes; an older tag means a rebuild. */
 export const REPO_MAP_INDEX_VERSION = 1;
@@ -286,6 +288,86 @@ function serializeCapped(entries: ReadonlyMap<string, RepoMapFileEntry>): { body
  * bytes are left untouched (the modes are still tightened). Never throws: a
  * failure is reported and the map call goes on.
  */
+/**
+ * Kernel route registration (ruling 1382): set by createRuntime when a
+ * KernelClient exists. The sync save delegates to a serialized async CAS
+ * chain (cache writes are best-effort; a failed landing leaves the prior
+ * index in place and the next walk rewrites it).
+ */
+let cacheRoute: { kernel: KernelClient; workspace: string } | undefined;
+let cacheWriteChain: Promise<void> = Promise.resolve();
+
+export function setRepoMapCacheRoute(kernel: KernelClient, workspace: string): void {
+  cacheRoute = { kernel, workspace };
+}
+
+export function clearRepoMapCacheRouteForTests(): void {
+  cacheRoute = undefined;
+}
+
+/** Drain pending routed cache writes (tests / shutdown). */
+export function flushRepoMapCacheWrites(): Promise<void> {
+  return cacheWriteChain;
+}
+
+function trustedCacheRoute(): { kernel: KernelClient; workspace: string } | undefined {
+  return cacheRoute !== undefined && cacheRoute.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+    ? cacheRoute
+    : undefined;
+}
+
+/**
+ * Kernel-routed index save (ruling 1382, closes 1194 repo-map OPEN):
+ * serialized body lands via CAS `fs.write`; never throws (typed result).
+ */
+export async function saveRepoMapIndexGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  entries: ReadonlyMap<string, RepoMapFileEntry>,
+  opts: { raw?: string } = {},
+): Promise<RepoMapIndexSave> {
+  const { body, kept, pruned } = serializeCapped(entries);
+  const dir = path.dirname(file);
+  if (opts.raw !== undefined && opts.raw === body) {
+    try {
+      ensureCacheDir(dir);
+      setOwnerOnly(file, 0o600);
+    } catch {
+      /* best effort */
+    }
+    stats.unchanged++;
+    return { ok: true, written: false, kept, pruned };
+  }
+  const rel = path.relative(path.resolve(workspace), path.resolve(file));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    stats.failed++;
+    return { ok: false, written: false, kept, pruned, reason: "[effect-host-kernel] saveRepoMapIndexGuarded refused: cache outside workspace" };
+  }
+  try {
+    ensureCacheDir(dir);
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const result = await kernel.executeEffect({
+      effectId: `repo-map-cache-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: rel,
+          text: body,
+          expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (result.verdict !== "settled") throw new Error(`kernel write not settled (${result.verdict})`);
+    setOwnerOnly(file, 0o600);
+    stats.written++;
+    return { ok: true, written: true, kept, pruned };
+  } catch (e) {
+    stats.failed++;
+    return { ok: false, written: false, kept, pruned, reason: msg(e) };
+  }
+}
 export function saveRepoMapIndex(
   file: string,
   entries: ReadonlyMap<string, RepoMapFileEntry>,
@@ -304,6 +386,23 @@ export function saveRepoMapIndex(
     }
     stats.unchanged++;
     return { ok: true, written: false, kept, pruned };
+  }
+  // Ruling 1382: trusted registered kernel lands via serialized CAS chain.
+  const route = trustedCacheRoute();
+  if (route !== undefined) {
+    const k = route.kernel;
+    const ws = route.workspace;
+    const f = file;
+    const rawOpt = opts.raw;
+    cacheWriteChain = cacheWriteChain.then(async () => {
+      try {
+        await saveRepoMapIndexGuarded(k, ws, f, entries, { raw: rawOpt });
+      } catch {
+        /* best effort: prior index stays; next walk rewrites */
+      }
+    });
+    stats.written++;
+    return { ok: true, written: true, kept, pruned };
   }
   // Ruling 1194: under EffectHost-on refuse ambient Bun repo-map cache write (OwnerLog route OPEN).
   if (effectHostKernelMode(process.env) !== "off") {
