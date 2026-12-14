@@ -37,6 +37,8 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
+import { sha256Hex } from "../canon";
+import type { KernelClient } from "../kernel-client";
 import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { pidAlive } from "../file-lock";
 import { sessionDbPath, workspaceStateDir } from "../paths";
@@ -124,6 +126,37 @@ export function writeAutoDreamState(workspace: string, state: AutoDreamState): v
   });
 }
 
+/**
+ * Kernel-routed state persist (ruling 1373, closes 1192 OPEN): the JSON
+ * lands via kernel `fs.write` CAS instead of tmp+rename.
+ */
+export async function writeAutoDreamStateGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  state: AutoDreamState,
+): Promise<void> {
+  const file = autoDreamStatePath(workspace);
+  const rel = path.relative(path.resolve(workspace), path.resolve(file));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] writeAutoDreamStateGuarded refused: target outside workspace cannot kernel-write");
+  }
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const result = await kernel.executeEffect({
+    effectId: `auto-dream-state-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: `${JSON.stringify(state, null, 2)}\n`,
+        expectedPreimageDigest: existsSync(file) ? sha256Hex(readFileSync(file, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] writeAutoDreamState kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+  }
+}
 /** Count sessions updated after `sinceMs` in the workspace session DB (read-only). */
 export function countSessionsSince(workspace: string, sinceMs: number): number {
   const dbPath = sessionDbPath(workspace);
@@ -1022,29 +1055,37 @@ export interface AutoDreamRunResult {
  * Execute the full 4-phase Auto-Dream consolidation under an exclusive lockfile.
  * Respects `HZ_AUTO_DREAM=0`, dual-gate thresholds, and `HZ_R170_SQLITE_BARRIER=1`.
  */
-export function runAutoDream(
+/**
+ * Phases core shared by sync + kernel routes (ruling 1373). The state
+ * persist happens in the caller AFTER this returns (lock already released):
+ * the guarded CAS write is single-shot, so the release-then-write window
+ * can only re-run idempotent phases, never corrupt the state file.
+ */
+function runAutoDreamPhases(
   workspace: string,
   opts: AutoDreamRunOptions = {},
-): AutoDreamRunResult {
+): { result: AutoDreamRunResult; state?: AutoDreamState } {
   const nowMs = opts.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const env = opts.env ?? process.env;
   const gate = shouldRunAutoDream(workspace, { ...opts, nowMs, env });
 
   if (!opts.ignoreEnv && gate.reason === "disabled") {
-    return { ran: false, skippedReason: "disabled", gate };
+    return { result: { ran: false, skippedReason: "disabled", gate } };
   }
   if (!opts.force && !gate.shouldRun) {
-    return { ran: false, skippedReason: gate.reason, gate };
+    return { result: { ran: false, skippedReason: gate.reason, gate } };
   }
 
   const lock = acquireAutoDreamLock(workspace, { nowMs, ...opts.lockOptions });
   if (!("release" in lock)) {
     return {
-      ran: false,
-      skippedReason: lock.reason,
-      gate,
-      lockHolderPid: lock.holderPid,
+      result: {
+        ran: false,
+        skippedReason: lock.reason,
+        gate,
+        lockHolderPid: lock.holderPid,
+      },
     };
   }
 
@@ -1077,28 +1118,54 @@ export function runAutoDream(
       topics: orient.topics,
     });
 
-    writeAutoDreamState(workspace, {
-      lastDreamAtMs: nowMs,
-      lastDreamAtIso: nowIso,
-      sessionsConsolidated: gate.sessionsSinceLastDream,
-    });
-
     return {
-      ran: true,
-      gate,
-      reclaimedStaleLock: lock.reclaimedStale,
-      orientFactCount: orient.facts.length,
-      gatheredSignalCount: signals.length,
-      deltas,
-      applied,
-      startupMap,
+      result: {
+        ran: true,
+        gate,
+        reclaimedStaleLock: lock.reclaimedStale,
+        orientFactCount: orient.facts.length,
+        gatheredSignalCount: signals.length,
+        deltas,
+        applied,
+        startupMap,
+      },
+      state: {
+        lastDreamAtMs: nowMs,
+        lastDreamAtIso: nowIso,
+        sessionsConsolidated: gate.sessionsSinceLastDream,
+      },
     };
   } finally {
     lock.release();
   }
 }
 
+export function runAutoDream(
+  workspace: string,
+  opts: AutoDreamRunOptions = {},
+): AutoDreamRunResult {
+  const { result, state } = runAutoDreamPhases(workspace, opts);
+  if (state !== undefined) writeAutoDreamState(workspace, state);
+  return result;
+}
+
+/**
+ * Kernel-routed run (ruling 1373, closes 1192 state OPEN): identical
+ * phases; the state persist lands via kernel `fs.write` CAS.
+ */
+export async function runAutoDreamGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  opts: AutoDreamRunOptions = {},
+): Promise<AutoDreamRunResult> {
+  const { result, state } = runAutoDreamPhases(workspace, opts);
+  if (state !== undefined) await writeAutoDreamStateGuarded(kernel, workspace, state);
+  return result;
+}
+
 export interface AutoDreamScheduleOptions extends AutoDreamRunOptions {
+  /** Ruling 1373: when trusted, the dream run persists state via kernel OwnerLog. */
+  kernel?: KernelClient;
   /** Idle delay before running in the background (default 1500ms). */
   delayMs?: number;
   onComplete?: (result: AutoDreamRunResult) => void;
@@ -1124,12 +1191,19 @@ export function maybeScheduleAutoDream(
   }
   const delayMs = Math.max(0, opts.delayMs ?? DEFAULT_IDLE_DELAY_MS);
   const timer = setTimeout(() => {
-    try {
-      const result = runAutoDream(workspace, opts);
-      opts.onComplete?.(result);
-    } catch (err) {
-      opts.onError?.(err);
-    }
+    void (async () => {
+      try {
+        const result =
+          opts.kernel !== undefined &&
+          opts.kernel.mode === "trusted" &&
+          effectHostKernelMode(opts.env ?? process.env) !== "off"
+            ? await runAutoDreamGuarded(opts.kernel, workspace, opts)
+            : runAutoDream(workspace, opts);
+        opts.onComplete?.(result);
+      } catch (err) {
+        opts.onError?.(err);
+      }
+    })();
   }, delayMs);
   if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") {
     timer.unref();

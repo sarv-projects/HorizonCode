@@ -181,18 +181,20 @@ export type MemoryIndexAppendResult = "appended" | "duplicate" | "skipped";
  * Opt-in (`HZ_MEMORY_SYNC_MEMORY_MD=1`): append a one-line bullet to MEMORY.md
  * after `memory_remember` (project bank). Does not replace FTS; index stays capped.
  */
-export function appendRememberedFactToMemoryIndex(workspace: string, fact: string): MemoryIndexAppendResult {
-  if (process.env.HZ_MEMORY_SYNC_MEMORY_MD !== "1") return "skipped";
-  // Ruling 1192: under EffectHost-on skip ambient Bun MEMORY.md append (OwnerLog route OPEN).
-  if (effectHostKernelMode(process.env) !== "off") return "skipped";
+/** Shared index-append planning for sync + kernel routes (ruling 1373). */
+function planMemoryIndexAppend(
+  workspace: string,
+  fact: string,
+): { kind: "skipped" } | { kind: "duplicate" } | { kind: "appended"; file: string; text: string } {
+  if (process.env.HZ_MEMORY_SYNC_MEMORY_MD !== "1") return { kind: "skipped" };
   const text = fact.trim().replace(/\s+/g, " ");
-  if (text === "") return "skipped";
+  if (text === "") return { kind: "skipped" };
   const bullet = `- ${text.slice(0, MEMORY_INDEX_BULLET_MAX)}`;
   const file = path.join(stateRoot(workspace), MEMORY_FILE);
   const dir = path.dirname(file);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
   const prev = safeReadFile(file) ?? "";
-  if (prev.includes(bullet)) return "duplicate";
+  if (prev.includes(bullet)) return { kind: "duplicate" };
   let body = prev;
   if (body !== "" && !body.endsWith("\n")) body += "\n";
   if (!body.includes(MEMORY_INDEX_AUTO_SECTION)) {
@@ -200,14 +202,25 @@ export function appendRememberedFactToMemoryIndex(workspace: string, fact: strin
   }
   body += `${bullet}\n`;
   const truncated = truncateEntrypointContent(body);
-  const tmp = `${file}.tmp.${process.pid}`;
+  return { kind: "appended", file, text: truncated.content };
+}
+
+export function appendRememberedFactToMemoryIndex(workspace: string, fact: string): MemoryIndexAppendResult {
+  // Ruling 1192: under EffectHost-on skip ambient Bun MEMORY.md append. Kernel route OPEN:
+  // the kernel guard ask-protects MEMORY.md (memory-manifest-protected), so landing
+  // needs lease plumbing through the tool context (named residual, ruling 1373).
+  if (effectHostKernelMode(process.env) !== "off") return "skipped";
+  const plan = planMemoryIndexAppend(workspace, fact);
+  if (plan.kind !== "appended") return plan.kind;
+  const tmp = `${plan.file}.tmp.${process.pid}`;
   // P0-3/1039: Bun R170 fence around MEMORY.md index append (EffectHost off only).
   withEffectR170BunMutationFenceSync(workspace, () => {
-    writeFileSync(tmp, truncated.content, { mode: 0o600 });
-    renameSync(tmp, file);
+    writeFileSync(tmp, plan.text, { mode: 0o600 });
+    renameSync(tmp, plan.file);
   });
   return "appended";
 }
+
 
 /** Load `.hz/MEMORY.md` when present (not via symlinks), with dual-cap truncation. */
 export function loadMemoryManifest(workspace: string): string | undefined {

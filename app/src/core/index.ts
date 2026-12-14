@@ -2772,7 +2772,7 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
       maxPings: parseAnthropicCacheKeepaliveMaxPings(),
     }),
   );
-  impl.beginAutoDreamIdleHook(maybeScheduleAutoDream(workspace, { env: process.env }));
+  impl.beginAutoDreamIdleHook(maybeScheduleAutoDream(workspace, { env: process.env, kernel }));
   // Parked-Ask bridge (ruling **1296**): only when the kernel park is armed.
   if (egressParkAskEnabled(process.env)) impl.beginEgressParkBridge();
   // Automation scheduler (ruling **1298**): opt-in via HZ_AUTOMATION=1; jobs
