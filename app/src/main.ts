@@ -797,11 +797,18 @@ export async function runVerifyArtifactCommand(args: string[]): Promise<number> 
     process.stderr.write("hzcode verify-artifact: --goal is required\n");
     return 2;
   }
+  // Rulings 1374/1384: under EffectHost-on screenshot + artifact land via OwnerLog.
+  let verifyKernel: KernelClient | undefined;
+  if (effectHostKernelMode(process.env) !== "off") {
+    verifyKernel = new KernelClient({ workspace });
+    await verifyKernel.start();
+  }
   const screenshots = [];
   if (browserUrl !== undefined) {
-    const shot = await (await import("./core/browser-cdp")).captureBrowserScreenshot({ workspace, navigateUrl: browserUrl });
+    const shot = await (await import("./core/browser-cdp")).captureBrowserScreenshot({ workspace, navigateUrl: browserUrl, kernel: verifyKernel });
     if (shot.ok === false) {
       process.stderr.write(`hzcode verify-artifact: browser capture failed: ${shot.error}\n`);
+      await verifyKernel?.close().catch(() => undefined);
       return 1;
     }
     screenshots.push(screenshotEntry(shot.path, fs.readFileSync(shot.path), `url=${shot.url}`));
@@ -813,13 +820,7 @@ export async function runVerifyArtifactCommand(args: string[]): Promise<number> 
     testOutput: testOut || undefined,
     browserScreenshots: screenshots,
   });
-  // Ruling 1374: under EffectHost-on the artifact lands via the OwnerLog kernel route.
-  let verifyKernel: KernelClient | undefined;
-  if (effectHostKernelMode(process.env) !== "off") {
-    verifyKernel = new KernelClient({ workspace });
-  }
   try {
-    if (verifyKernel !== undefined) await verifyKernel.start();
     const out =
       verifyKernel !== undefined && verifyKernel.mode === "trusted"
         ? await writeVerificationArtifactGuarded(verifyKernel, workspace, artifact)

@@ -9,8 +9,9 @@
  * when none is listening (fail closed with a typed error).
  */
 
-import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
@@ -90,8 +91,42 @@ export type CaptureScreenshotOpts = {
   /** Inject WebSocket for tests. */
   openWebSocket?: (url: string) => WsLike;
   timeoutMs?: number;
+  /** Ruling 1384: when trusted, PNG bytes land via kernel OwnerLog. */
+  kernel?: KernelClient;
 };
 
+/**
+ * Kernel-routed screenshot persist (ruling 1384, closes 1195 CDP OPEN):
+ * PNG bytes land via kernel `fs.write` bytes payload CAS.
+ */
+export async function writeScreenshotBytesGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  outPath: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  const rel = path.relative(path.resolve(workspace), path.resolve(outPath));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] writeScreenshotBytesGuarded refused: target outside workspace");
+  }
+  mkdirSync(path.dirname(path.resolve(outPath)), { recursive: true });
+  const current = existsSync(outPath) ? readFileSync(outPath) : null;
+  const result = await kernel.executeEffect({
+    effectId: `cdp-screenshot-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        bytes: [...bytes],
+        expectedPreimageDigest: current !== null ? createHash("sha256").update(current).digest("hex") : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] screenshot kernel write not settled (${result.verdict})`);
+  }
+}
 /**
  * Capture a PNG via CDP Page.captureScreenshot. Requires a live Chromium
  * remote-debugging endpoint (or injected WebSocket).
@@ -202,6 +237,18 @@ export async function captureBrowserScreenshot(
         const refused = await admitVerificationFsWrite(outPath, opts.workspace);
         if (refused !== undefined) {
           finish({ ok: false, error: refused });
+          return;
+        }
+        // Ruling 1384: trusted kernel lands the PNG bytes via OwnerLog.
+        if (opts.kernel !== undefined && opts.kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off") {
+          try {
+            await writeScreenshotBytesGuarded(opts.kernel, opts.workspace, outPath, bytes);
+          } catch (err) {
+            finish({ ok: false, error: err instanceof Error ? err.message : String(err) });
+            return;
+          }
+          const sha256 = createHash("sha256").update(bytes).digest("hex");
+          finish({ ok: true, path: outPath, sha256, bytes: bytes.length, url: opts.navigateUrl ?? target.url });
           return;
         }
         // Ruling 1195: under EffectHost-on refuse ambient Bun CDP screenshot write (OwnerLog route OPEN).
