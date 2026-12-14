@@ -326,7 +326,7 @@ import { guardActionsForShellCommand, shellCompoundRefusal } from "./shell-split
 import { invisibleUnicodeError } from "../tools/helpers";
 import { searchRequestUrl } from "../tools/web-search";
 import { deterministicClassifier, guardianLine, guardianModeFromEnv, proposedFromGuardAction, reviewAction } from "./guardian";
-import { blobSpillEnabled, putBlobForWorkspace } from "./blobs";
+import { blobSpillEnabled, putBlobForWorkspace, putBlobGuarded } from "./blobs";
 import { realpathish, spillDir as workspaceSpillDir, workspaceStateDir } from "./paths";
 import type { SessionStore } from "./session";
 import { drainFormattedWithRows, formatInterjection, formatSystemInterruptSteer, type InterjectionBuffer } from "./interjection";
@@ -4729,7 +4729,12 @@ async function runToolCall(
       emit(deps.callbacks, { type: "notice", message: `spill refused: ${why}` });
     } else if (blobSpillEnabled()) {
       try {
-        putBlobForWorkspace(deps.workspace, plan.spill.contents);
+        // Ruling 1363: trusted kernel lands the blob via OwnerLog.
+        if (deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off") {
+          await putBlobGuarded(deps.kernel, deps.workspace, plan.spill.contents);
+        } else {
+          putBlobForWorkspace(deps.workspace, plan.spill.contents);
+        }
       } catch (err) {
         emit(deps.callbacks, {
           type: "notice",

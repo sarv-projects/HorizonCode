@@ -21,7 +21,9 @@ import {
   writeSync,
 } from "node:fs";
 import * as path from "node:path";
+import { sha256Hex } from "./canon";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
+import type { KernelClient } from "./kernel-client";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { blobsDir } from "./paths";
 
@@ -122,6 +124,45 @@ export function getBlob(root: string, hash: string): GetBlobResult {
   return { ok: true, body };
 }
 
+/**
+ * Kernel-routed blob put (ruling 1363, closes 1189 blob OPEN): dedup
+ * read stays local; the write lands via kernel `fs.write` OwnerLog
+ * effect (text bodies via spec.text, binary via spec.bytes).
+ */
+export async function putBlobGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  body: Buffer | string,
+): Promise<PutBlobResult> {
+  const buf = typeof body === "string" ? Buffer.from(body, "utf8") : body;
+  const hash = sha256Of(buf);
+  const root = blobsDir(workspace);
+  const target = blobBodyPath(root, hash);
+  if (target === undefined) throw new Error(`invalid blob hash: ${hash}`);
+  let expectedPreimageDigest: string | null = null;
+  if (existsSync(target)) {
+    const onDisk = readFileSync(target);
+    if (sha256Of(onDisk) === hash) return { hash, path: target, created: false };
+    // Corrupt same-hash file: CAS-overwrite it (S-57 rewrite).
+    expectedPreimageDigest = sha256Hex(onDisk.toString("utf8"));
+  }
+  const rel = path.relative(path.resolve(workspace), target);
+  const spec =
+    typeof body === "string"
+      ? { path: rel, text: body, expectedPreimageDigest }
+      : { path: rel, bytes: [...buf], expectedPreimageDigest };
+  const result = await kernel.executeEffect({
+    effectId: `blob-put-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: { kind: "fs.write", spec },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(
+      `[effect-host-kernel] blob kernel write not settled (verdict ${result.verdict}); refusing to continue`,
+    );
+  }
+  return { hash, path: target, created: true };
+}
 export function putBlobForWorkspace(workspace: string, body: Buffer | string): PutBlobResult {
   return putBlob(blobsDir(workspace), body);
 }
