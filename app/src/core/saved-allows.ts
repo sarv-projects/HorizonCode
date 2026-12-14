@@ -20,10 +20,14 @@ import type { KernelClient } from "./kernel";
 import { recordSessionGrantExpiry } from "./session-grant-clock";
 import { openCodeActionForGuardKind } from "./permission-vocabulary";
 import {
+  enqueueSavedAllowsWrite,
+  flushSavedAllowsWrites,
   importJsonIntoSqlIfEmpty,
   loadSavedAllowsSql,
+  trustedSavedAllowsRoute,
   upsertSavedAllowsSql,
 } from "./saved-allows-sql";
+import { randomBytes } from "node:crypto";
 import { shellSavedGrantTargets } from "./shell-split";
 export {
   ARITY,
@@ -78,7 +82,50 @@ function loadSavedAllowsJsonFile(workspace: string): SavedAllowRow[] {
   }
 }
 
+/** Kernel-routed JSON mirror write (ruling 1393): CAS overwrite of the export mirror. */
+export async function writeSavedAllowsJsonGuarded(
+  kernel: import("./kernel-client").KernelClient,
+  workspace: string,
+  allows: SavedAllowRow[],
+): Promise<void> {
+  const dest = savedAllowsPath(workspace);
+  const ordered = [...allows].sort((a, b) => a.savedAt.localeCompare(b.savedAt)).slice(-SAVED_ALLOWS_MAX);
+  if (ordered.length === 0) return;
+  const rel = path.relative(path.resolve(workspace), path.resolve(dest));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] writeSavedAllowsJsonGuarded refused: mirror outside workspace");
+  }
+  const dir = stateRoot(workspace);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  const body = canonicalJson({ version: 1, allows: ordered } satisfies SavedAllowsFile);
+  const result = await kernel.executeEffect({
+    effectId: `saved-allows-mirror-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: body,
+        expectedPreimageDigest: existsSync(dest) ? sha256Hex(readFileSync(dest, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] saved-allows mirror kernel write not settled (${result.verdict})`);
+  }
+}
 function writeSavedAllowsJson(workspace: string, allows: SavedAllowRow[]): void {
+  // Ruling 1393: trusted registered kernel lands the mirror via shared chain.
+  const route = trustedSavedAllowsRoute(workspace);
+  if (route !== undefined) {
+    const k = route.kernel;
+    const ws = route.workspace;
+    const rowsCopy = allows;
+    enqueueSavedAllowsWrite(async () => {
+      await writeSavedAllowsJsonGuarded(k, ws, rowsCopy);
+    });
+    return;
+  }
   // Ruling 1189: under EffectHost-on skip ambient Bun saved-allows.json mirror (OwnerLog route OPEN).
   if (effectHostKernelMode(process.env) !== "off") return;
   const dest = savedAllowsPath(workspace);
@@ -249,6 +296,10 @@ export async function appendSavedAllow(
   const action = openCodeActionForGuardKind(kind);
   const newRows: SavedAllowRow[] = targets.map((t) => ({ kind, target: t, action, savedAt: now }));
   upsertSavedAllowsSql(workspace, newRows, SAVED_ALLOWS_MAX);
+  // Ruling 1393: routed SQL landing is async — drain before mirroring its rows.
+  if (trustedSavedAllowsRoute(workspace) !== undefined) {
+    await flushSavedAllowsWrites();
+  }
   syncJsonMirror(workspace, loadSavedAllows(workspace));
   return undefined;
 }

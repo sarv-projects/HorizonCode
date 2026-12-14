@@ -114,6 +114,7 @@ import { setSymbolGraphRoute } from "../tools/symbol-graph";
 import { setCochangeCacheRoute } from "../tools/repo-map-cochanges";
 import { setPathsKernelRoute } from "./paths";
 import { setDurableTodosRoute } from "./durable-todos";
+import { setSavedAllowsRoute } from "./saved-allows-sql";
 import { setTranscriptRoute } from "./markdown-transcript";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
@@ -2491,6 +2492,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setPathsKernelRoute(kernel, workspace);
   // Ruling 1386: durable branch-track persists via kernel OwnerLog when trusted.
   setDurableTodosRoute(kernel, workspace);
+  // Ruling 1393: saved-allows SQL + mirror land via kernel OwnerLog when trusted.
+  setSavedAllowsRoute(kernel, workspace);
   // Ruling 1388: per-event transcript appends land via kernel OwnerLog when trusted.
   setTranscriptRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
