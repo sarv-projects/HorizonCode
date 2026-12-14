@@ -826,7 +826,15 @@ fn validate_capability_sid(sid: &str) -> Result<(), String> {
 /// SID (`S-1-16-4096`) for `CreateProcessAsUserW`. When `capability_sid` is
 /// present it is added as a token capability via the restrict array
 /// (Phase 1a plumbing; DACL enforcement is Phase 1b). Fails closed.
-fn create_restricted_low_integrity_token(capability_sid: Option<&str>) -> Result<HandleGuard, String> {
+/// Bun children keep Medium integrity (ruling 1353): bun opens script
+/// files with write intent and fails EPERM at Low IL on Medium files.
+fn program_is_bun(program: &str) -> bool {
+    let base = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    let stem = base.strip_suffix(".exe").unwrap_or(base);
+    stem.eq_ignore_ascii_case("bun")
+}
+
+fn create_restricted_low_integrity_token(capability_sid: Option<&str>, skip_low_integrity: bool) -> Result<HandleGuard, String> {
     let mut proc_token: HANDLE = std::ptr::null_mut();
     let access = TOKEN_DUPLICATE
         | TOKEN_QUERY
@@ -910,46 +918,52 @@ fn create_restricted_low_integrity_token(capability_sid: Option<&str>) -> Result
     }
     let restricted_guard = HandleGuard(restricted);
 
-    // S-1-16-4096 = SECURITY_MANDATORY_LOW_RID
-    let low_sid_w = to_wide_nul("S-1-16-4096");
-    let mut low_sid: PSID = std::ptr::null_mut();
-    let parsed = unsafe { ConvertStringSidToSidW(low_sid_w.as_ptr(), &mut low_sid) };
-    if parsed == 0 || low_sid.is_null() {
-        return Err(format!(
-            "ConvertStringSidToSidW(S-1-16-4096) failed: {}",
-            std::io::Error::last_os_error()
-        ));
+    // Ruling 1353: Bun script launches open files with write intent and
+    // fail EPERM at Low integrity on Medium-IL files (probed: Low label
+    // reads fine; node/cmd unaffected). For bun children keep the
+    // inherited Medium label — the restricted token still applies.
+    if !skip_low_integrity {
+        // S-1-16-4096 = SECURITY_MANDATORY_LOW_RID
+        let low_sid_w = to_wide_nul("S-1-16-4096");
+        let mut low_sid: PSID = std::ptr::null_mut();
+        let parsed = unsafe { ConvertStringSidToSidW(low_sid_w.as_ptr(), &mut low_sid) };
+        if parsed == 0 || low_sid.is_null() {
+            return Err(format!(
+                "ConvertStringSidToSidW(S-1-16-4096) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let tml = TokenMandatoryLabel {
+            label: SidAndAttributes {
+                sid: low_sid,
+                attributes: SE_GROUP_INTEGRITY,
+            },
+        };
+        let sid_len = unsafe { GetLengthSid(low_sid) };
+        let set_ok = unsafe {
+            SetTokenInformation(
+                restricted_guard.0,
+                TOKEN_INTEGRITY_LEVEL,
+                &tml as *const _ as *const c_void,
+                (std::mem::size_of::<TokenMandatoryLabel>() as DWORD) + sid_len,
+            )
+        };
+        unsafe {
+            LocalFree(low_sid);
+        }
+        if set_ok == 0 {
+            return Err(format!(
+                "SetTokenInformation(TokenIntegrityLevel=Low) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
     }
-    let tml = TokenMandatoryLabel {
-        label: SidAndAttributes {
-            sid: low_sid,
-            attributes: SE_GROUP_INTEGRITY,
-        },
-    };
-    let sid_len = unsafe { GetLengthSid(low_sid) };
-    let set_ok = unsafe {
-        SetTokenInformation(
-            restricted_guard.0,
-            TOKEN_INTEGRITY_LEVEL,
-            &tml as *const _ as *const c_void,
-            (std::mem::size_of::<TokenMandatoryLabel>() as DWORD) + sid_len,
-        )
-    };
-    unsafe {
-        LocalFree(low_sid);
-    }
-    if set_ok == 0 {
-        return Err(format!(
-            "SetTokenInformation(TokenIntegrityLevel=Low) failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    // Capability tokens (ruling 1338): DISABLE_MAX_PRIVILEGE leaves
-    // SeChangeNotifyPrivilege disabled; Codex re-enables it so the child
-    // can traverse directories. Fail closed if it cannot be enabled.
-    if capability_sid.is_some() {
-        enable_se_change_notify(restricted_guard.0)?;
-    }
+    // DISABLE_MAX_PRIVILEGE leaves SeChangeNotifyPrivilege disabled;
+    // Codex re-enables it so the child can traverse directories.
+    // Ruling 1353: do so for every restricted token — without it, Bun
+    // script launches under the token fail EPERM on file opens that
+    // need traverse checks (win32 MCP fixtures). Fail closed.
+    enable_se_change_notify(restricted_guard.0)?;
     Ok(restricted_guard)
 }
 
@@ -1141,7 +1155,7 @@ pub fn entry() {
         let job_ok = create_confined_job().is_ok();
         let (token_ok, low_il_ok) = probe_restricted_low_integrity_token();
         let capability_sid_capable =
-            create_restricted_low_integrity_token(Some("S-1-5-21-1-2-3-4")).is_ok();
+            create_restricted_low_integrity_token(Some("S-1-5-21-1-2-3-4"), false).is_ok();
         let mut enforced = vec!["process-tree-kill", "active-process-cap", "ui-isolation"];
         if token_ok {
             enforced.push("restricted-token-probe");
@@ -1331,7 +1345,8 @@ pub fn entry() {
             )
         }
     } else {
-        let restricted_token = match create_restricted_low_integrity_token(capability_sid_arg.as_deref()) {
+        let skip_low_il = program_is_bun(&cmd_args[0]);
+        let restricted_token = match create_restricted_low_integrity_token(capability_sid_arg.as_deref(), skip_low_il) {
             Ok(t) => t,
             Err(e) => {
                 eprintln!(
@@ -1434,12 +1449,12 @@ mod tests {
         // flags DISABLE_MAX_PRIVILEGE|LUA_TOKEN|WRITE_RESTRICTED, and
         // S-1-5-21 domain-shaped capability SIDs. Mirroring that shape
         // must succeed here.
-        assert!(create_restricted_low_integrity_token(Some("S-1-5-21-1-2-3-4")).is_ok());
+        assert!(create_restricted_low_integrity_token(Some("S-1-5-21-1-2-3-4"), false).is_ok());
         // AppContainer-shaped SIDs still refuse in the restrict array on
         // this host: they belong to a full AppContainer token
         // (CreateAppContainerToken), not CreateRestrictedToken. The
         // domain-shaped SID above is the working capability carrier.
-        assert!(create_restricted_low_integrity_token(Some("S-1-15-3-1-2-3-4")).is_err());
+        assert!(create_restricted_low_integrity_token(Some("S-1-15-3-1-2-3-4"), false).is_err());
     }
 
     #[test]
@@ -1472,6 +1487,6 @@ mod tests {
 
     #[test]
     fn restricted_token_rejects_bad_capability_sid() {
-        assert!(create_restricted_low_integrity_token(Some("S-1-5-32-544")).is_err());
+        assert!(create_restricted_low_integrity_token(Some("S-1-5-32-544"), false).is_err());
     }
 }

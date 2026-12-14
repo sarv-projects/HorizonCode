@@ -123,6 +123,9 @@ export const ENV_KEYS = [
   "HZ_PTY_DAEMON_GRACE_SECS",
   "HZ_NO_PTY",
   "HZ_PTY_BACKEND",
+  "HZ_MCP_LIST_CHANGED_POLL_MS",
+  "HZ_MCP_LIST_CHANGED_PUSH_WAKE",
+  "HZ_MCP_LIST_CHANGED_WAKE",
 ] as const;
 
 export type EnvSnapshot = Array<readonly [string, string | undefined]>;

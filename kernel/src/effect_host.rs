@@ -5918,6 +5918,28 @@ fn mcp_stdio_tools_call(
     }
     cmd.current_dir(cwd);
     cmd.env_clear();
+    // Ruling 1353: win32 runtimes (bun) fail fast without system env
+    // (SystemRoot/USERPROFILE/APPDATA...). Preserve the platform-
+    // essential allowlist from the parent; PATH/HOME/LANG defaults and
+    // config env below still win where they overlap.
+    for key in [
+        "SystemRoot",
+        "windir",
+        "ComSpec",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+        "NUMBER_OF_PROCESSORS",
+        "PROCESSOR_ARCHITECTURE",
+        "PROCESSOR_IDENTIFIER",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            cmd.env(key, value);
+        }
+    }
     cmd.env("PATH", shell_exec_path());
     cmd.env("HOME", cwd.to_string_lossy().as_ref());
     cmd.env("LANG", "C.UTF-8");

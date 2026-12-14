@@ -221,7 +221,10 @@ describe("McpManager kernel listOnly register (ruling 990)", () => {
     120_000,
   );
 
-  test.skipIf(!hasDebugKernel)(
+  // Ruling 1354: win32 async drain is a stub (cfg(not(unix)) in
+  // mcp_session_drain_notifications; overlapped-pipe drain OPEN, cf.
+  // ruling 1332). Linux lane covers poll/wake generation advance.
+  test.skipIf(!hasDebugKernel || process.platform === "win32")(
     "list_changed drainOnly poll auto-refreshes schemas without ambient Bun (1074)",
     async () => {
       const snap = snapshotEnv();
@@ -291,7 +294,10 @@ describe("McpManager kernel listOnly register (ruling 990)", () => {
     120_000,
   );
 
-  test.skipIf(!hasDebugKernel)(
+  // Ruling 1354: win32 async drain is a stub (cfg(not(unix)) in
+  // mcp_session_drain_notifications; overlapped-pipe drain OPEN, cf.
+  // ruling 1332). Linux lane covers poll/wake generation advance.
+  test.skipIf(!hasDebugKernel || process.platform === "win32")(
     "resources list_changed advances sticky gen without tools re-list (1132)",
     async () => {
       const snap = snapshotEnv();
@@ -402,7 +408,10 @@ describe("McpManager kernel listOnly register (ruling 990)", () => {
     120_000,
   );
 
-  test.skipIf(!hasDebugKernel)(
+  // Ruling 1354: win32 async drain is a stub (cfg(not(unix)) in
+  // mcp_session_drain_notifications; overlapped-pipe drain OPEN, cf.
+  // ruling 1332). Linux lane covers poll/wake generation advance.
+  test.skipIf(!hasDebugKernel || process.platform === "win32")(
     "prompts list_changed advances sticky gen + prompts/list notice (1137)",
     async () => {
       const snap = snapshotEnv();
@@ -482,7 +491,10 @@ describe("McpManager kernel listOnly register (ruling 990)", () => {
     120_000,
   );
 
-  test.skipIf(!hasDebugKernel)(
+  // Ruling 1354: win32 async drain is a stub (cfg(not(unix)) in
+  // mcp_session_drain_notifications; overlapped-pipe drain OPEN, cf.
+  // ruling 1332). Linux lane covers poll/wake generation advance.
+  test.skipIf(!hasDebugKernel || process.platform === "win32")(
     "list_changed push-wake refreshes schemas without interval poll (1105)",
     async () => {
       const snap = snapshotEnv();
