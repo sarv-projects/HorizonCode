@@ -15,9 +15,10 @@
  * deterministic (status-based) resume.
  */
 
-import { appendFileSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex, type TerminalState, type Usage } from "../contracts";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
@@ -259,15 +260,7 @@ export async function upsertBatchJobRow(
   }
   const refused = await admitBatchJobWrite(file, workspace);
   if (refused !== undefined) throw new Error(refused);
-  const load = loadBatchJob(file);
-  const now = new Date().toISOString();
-  let found = false;
-  const next = load.rows.map((row) => {
-    if (row.id !== id) return row;
-    found = true;
-    return { ...row, ...patch, id: row.id, task: row.task, updatedAt: now };
-  });
-  if (!found) throw new Error(`batch job: unknown id ${id}`);
+  const next = applyBatchRowPatch(loadBatchJob(file).rows, id, patch);
   const text = `${next.map((row) => JSON.stringify(row)).join("\n")}\n`;
   // P0-3/1044: Bun R170 fence when batch job JSONL is under workspace state (EffectHost off only).
   withEffectR170BunMutationFenceSyncForStateFile(file, () => {
@@ -279,6 +272,100 @@ export async function upsertBatchJobRow(
   });
 }
 
+/** Shared row-patch mapping for sync + kernel routes (ruling 1369). */
+function applyBatchRowPatch(rows: readonly BatchJobRow[], id: string, patch: Partial<BatchJobRow>): BatchJobRow[] {
+  const now = new Date().toISOString();
+  let found = false;
+  const next = rows.map((row) => {
+    if (row.id !== id) return row;
+    found = true;
+    return { ...row, ...patch, id: row.id, task: row.task, updatedAt: now };
+  });
+  if (!found) throw new Error(`batch job: unknown id ${id}`);
+  return next;
+}
+
+function batchRowsText(rows: readonly BatchJobRow[]): string {
+  return `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
+}
+
+function batchAppendChunk(rows: readonly BatchJobRow[]): string {
+  return rows.map((row) => JSON.stringify({ ...row, status: "pending" as const })).join("\n");
+}
+
+/** Kernel `fs.write` CAS landing for batch texts (ruling 1369). */
+async function writeBatchTextGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  text: string,
+  label: string,
+): Promise<void> {
+  const resolved = path.resolve(file);
+  const rel = path.relative(path.resolve(workspace), resolved);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`[effect-host-kernel] ${label} refused: target outside workspace cannot kernel-write`);
+  }
+  mkdirSync(path.dirname(resolved), { recursive: true });
+  const result = await kernel.executeEffect({
+    effectId: `${label}-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text,
+        expectedPreimageDigest: existsSync(resolved) ? sha256Hex(readFileSync(resolved, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] ${label} kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+  }
+}
+
+/** Kernel-routed row upsert (ruling 1369, closes 1184 OPEN): admit-gated, CAS rewrite. */
+export async function upsertBatchJobRowGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  id: string,
+  patch: Partial<BatchJobRow>,
+): Promise<void> {
+  const refused = await admitBatchJobWrite(file, workspace);
+  if (refused !== undefined) throw new Error(refused);
+  const next = applyBatchRowPatch(loadBatchJob(file).rows, id, patch);
+  await writeBatchTextGuarded(kernel, workspace, file, batchRowsText(next), "batch-job-upsert");
+}
+
+/** Kernel-routed row append (ruling 1369, closes 1184 OPEN): CAS append. */
+export async function appendBatchJobRowsGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  rows: BatchJobRow[],
+): Promise<void> {
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  await writeBatchTextGuarded(kernel, workspace, file, `${current}${batchAppendChunk(rows)}\n`, "batch-job-append");
+}
+
+/** Shared runner-config validation for sync + kernel routes (ruling 1369). */
+function validateBatchRunnerConfig(config: BatchRunnerConfigV1): void {
+  const expected = batchSelectionHash(selectionFromRunnerConfig(config));
+  if (config.version !== 1) throw new Error("batch runner-config: version must be 1");
+  if (config.selectionHash !== expected) throw new Error("batch runner-config: selectionHash does not match selection fields");
+}
+
+/** Kernel-routed runner-config write (ruling 1369, closes 1196 OPEN). Caller owns admission. */
+export async function writeBatchRunnerConfigGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  config: BatchRunnerConfigV1,
+): Promise<void> {
+  validateBatchRunnerConfig(config);
+  await writeBatchTextGuarded(kernel, workspace, file, `${JSON.stringify(config, null, 2)}\n`, "batch-runner-config");
+}
 export interface BatchStatusHistogram {
   pending: number;
   running: number;
@@ -320,7 +407,7 @@ export function appendBatchJobRows(file: string, rows: BatchJobRow[]): void {
       "[effect-host-kernel] appendBatchJobRows refused: ambient Bun write blocked under EffectHost",
     );
   }
-  const chunk = rows.map((row) => JSON.stringify({ ...row, status: "pending" as const })).join("\n");
+  const chunk = batchAppendChunk(rows);
   withEffectR170BunMutationFenceSyncForStateFile(file, () => {
     appendFileSync(file, `${chunk}\n`, "utf8");
   });
@@ -418,11 +505,7 @@ export function writeBatchRunnerConfig(file: string, config: BatchRunnerConfigV1
       "[effect-host-kernel] writeBatchRunnerConfig refused: ambient Bun write blocked under EffectHost",
     );
   }
-  const expected = batchSelectionHash(selectionFromRunnerConfig(config));
-  if (config.version !== 1) throw new Error("batch runner-config: version must be 1");
-  if (config.selectionHash !== expected) {
-    throw new Error("batch runner-config: selectionHash does not match selection fields");
-  }
+  validateBatchRunnerConfig(config);
   const text = `${JSON.stringify(config, null, 2)}\n`;
   withEffectR170BunMutationFenceSyncForStateFile(file, () => {
     const dir = path.dirname(file);
@@ -611,6 +694,10 @@ export interface ExecuteBatchOptions {
    */
   concurrency?: number;
   onEvent?: (event: BatchExecutionEvent) => void;
+  /** Ruling 1369: when trusted, row transitions persist via kernel OwnerLog. */
+  kernel?: KernelClient;
+  /** Workspace root for kernel writes (defaults to the job file's directory). */
+  workspace?: string;
 }
 
 /** Upper bound on in-flight batch rows (fail-closed CLI validation). */
@@ -753,6 +840,15 @@ export async function executeBatchJob(opts: ExecuteBatchOptions): Promise<BatchE
    * both the sequential loop and the worker pool so per-row transition
    * persistence and terminal validation never diverge.
    */
+  /** Ruling 1369: kernel-routed persistence when a trusted kernel is supplied. */
+  const persistRow = async (id: string, patch: Partial<BatchJobRow>): Promise<void> => {
+    if (opts.kernel !== undefined && opts.kernel.mode === "trusted") {
+      await upsertBatchJobRowGuarded(opts.kernel, opts.workspace ?? path.dirname(path.resolve(opts.file)), opts.file, id, patch);
+      return;
+    }
+    await upsertBatchJobRow(opts.file, id, patch);
+  };
+
   const runOne = async (row: BatchJobRow): Promise<void> => {
     let reservation: { id: string } | undefined;
     if (opts.spend !== undefined) {
@@ -767,7 +863,7 @@ export async function executeBatchJob(opts: ExecuteBatchOptions): Promise<BatchE
         const terminal: TerminalState = isSpendLimit(err) ? "budget_exhausted" : "failed";
         const detail = safeBatchRowDetail(`spend rail refused the row before dispatch: ${err instanceof Error ? err.message : String(err)}`);
         const patch: Partial<BatchJobRow> = { status: "failed", terminal, ...(detail === undefined ? {} : { detail }) };
-        await upsertBatchJobRow(opts.file, row.id, patch);
+        await persistRow(row.id, patch);
         patchRow(row.id, patch);
         failed += 1;
         stopScheduling = true;
@@ -777,7 +873,7 @@ export async function executeBatchJob(opts: ExecuteBatchOptions): Promise<BatchE
       }
     }
 
-    await upsertBatchJobRow(opts.file, row.id, { status: "running", detail: "executing" });
+    await persistRow(row.id, { status: "running", detail: "executing" });
     patchRow(row.id, { status: "running", detail: "executing", terminal: undefined });
     emit({ kind: "row.started", rowId: row.id });
 
@@ -807,7 +903,7 @@ export async function executeBatchJob(opts: ExecuteBatchOptions): Promise<BatchE
       ...(execution.detail === undefined ? {} : { detail: execution.detail }),
       ...(execution.usage === undefined ? {} : { usage: execution.usage }),
     };
-    await upsertBatchJobRow(opts.file, row.id, patch);
+    await persistRow(row.id, patch);
     patchRow(row.id, patch);
     if (status === "done") done += 1;
     else failed += 1;

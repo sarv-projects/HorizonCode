@@ -13,8 +13,10 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
+import type { KernelClient } from "./kernel-client";
 import {
   appendBatchJobRows,
+  appendBatchJobRowsGuarded,
   executeBatchJob,
   loadBatchJob,
   selectBatchRows,
@@ -63,6 +65,10 @@ export interface ExecuteBenchmarkArmsOptions {
   onEvent?: (event: BatchExecutionEvent) => void;
   /** Typed metric definitions; defaults to the shipped omp adapters. */
   metricDefs?: readonly BenchmarkMetricDef[];
+  /** Ruling 1369: when trusted, merge + row transitions persist via kernel OwnerLog. */
+  kernel?: KernelClient;
+  /** Workspace root for kernel writes (defaults to the job file's directory). */
+  workspace?: string;
 }
 
 export interface BenchmarkArmsResult extends BatchExecutionSummary {
@@ -114,7 +120,7 @@ function validateArms(arms: readonly BenchmarkArmSpec[]): void {
  * Existing rows keep their status (resume); same-id/different-task is a refusal
  * so a changed benchmark cannot silently reuse another run's terminal.
  */
-function mergeArmRows(file: string, arms: readonly BenchmarkArmSpec[]): BatchJobRow[] {
+function computeArmMerge(file: string, arms: readonly BenchmarkArmSpec[]): { rows: BatchJobRow[]; fresh: BatchJobRow[] } {
   const existing = existsSync(file) ? loadBatchJob(file) : undefined;
   if (existing !== undefined && existing.corrupt.length > 0) {
     throw new Error(`benchmark execution: ${existing.corrupt.length} corrupt line(s) in ${file}`);
@@ -139,6 +145,11 @@ function mergeArmRows(file: string, arms: readonly BenchmarkArmSpec[]): BatchJob
     });
   }
 
+  return { rows: [...byId.values()], fresh };
+}
+
+function mergeArmRows(file: string, arms: readonly BenchmarkArmSpec[]): BatchJobRow[] {
+  const { rows, fresh } = computeArmMerge(file, arms);
   if (fresh.length > 0) {
     // Ruling 1198: refuse before ambient mkdir/empty-file create under EffectHost-on
     // (appendBatchJobRows already refuses — **1184** — but mkdir/writeFile ran first).
@@ -155,7 +166,21 @@ function mergeArmRows(file: string, arms: readonly BenchmarkArmSpec[]): BatchJob
       appendBatchJobRows(file, fresh);
     });
   }
-  return [...byId.values()];
+  return rows;
+}
+
+/** Kernel-routed merge (ruling 1369): fresh rows land via OwnerLog append. */
+async function mergeArmRowsGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  arms: readonly BenchmarkArmSpec[],
+): Promise<BatchJobRow[]> {
+  const { rows, fresh } = computeArmMerge(file, arms);
+  if (fresh.length > 0) {
+    await appendBatchJobRowsGuarded(kernel, workspace, file, fresh);
+  }
+  return rows;
 }
 
 /**
@@ -179,7 +204,10 @@ export async function executeBenchmarkArms(opts: ExecuteBenchmarkArmsOptions): P
   const { admitBatchJobWrite } = await import("./batch-runner");
   const refused = await admitBatchJobWrite(opts.file, path.dirname(path.resolve(opts.file)));
   if (refused !== undefined) throw new Error(refused);
-  const allRows = mergeArmRows(opts.file, opts.arms);
+  const allRows =
+    opts.kernel !== undefined && opts.kernel.mode === "trusted"
+      ? await mergeArmRowsGuarded(opts.kernel, opts.workspace ?? path.dirname(path.resolve(opts.file)), opts.file, opts.arms)
+      : mergeArmRows(opts.file, opts.arms);
   const selected = opts.arm !== undefined ? selectBatchRows(allRows, { arm: opts.arm }) : allRows;
 
   const summary = await executeBatchJob({
@@ -191,6 +219,8 @@ export async function executeBenchmarkArms(opts: ExecuteBenchmarkArmsOptions): P
     ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     ...(opts.concurrency !== undefined ? { concurrency: opts.concurrency } : {}),
     ...(opts.onEvent !== undefined ? { onEvent: opts.onEvent } : {}),
+    ...(opts.kernel !== undefined ? { kernel: opts.kernel } : {}),
+    ...(opts.workspace !== undefined ? { workspace: opts.workspace } : {}),
   });
 
   const load = loadBatchJob(opts.file);
