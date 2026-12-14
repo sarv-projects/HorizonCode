@@ -54,10 +54,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { withEffectR170BunMutationFenceSync } from "../core/effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
-import { withFileLockSync } from "../core/file-lock";
+import { sha256Hex } from "../core/canon";
+import { withFileLock, withFileLockSync } from "../core/file-lock";
+import type { KernelClient } from "../core/kernel-client";
 import { appendJsonlSync } from "../core/jsonl-append";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -597,6 +600,93 @@ export async function recordChangeGuarded(sessionId: string, entry: ChangeEntry)
 }
 
 /**
+ * Kernel-routed journal body write (ruling 1360): whole-body fs.write via
+ * kernel OwnerLog with preimage CAS. Caller holds the journal lockfile.
+ */
+async function writeJournalBodyGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  body: string,
+  expectedPreimageDigest: string | null,
+): Promise<void> {
+  const rel = path.relative(workspace, file);
+  const result = await kernel.executeEffect({
+    effectId: `journal-write-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: { path: rel, text: body, expectedPreimageDigest },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(
+      `[effect-host-kernel] change-journal kernel write not settled (verdict ${result.verdict}); refusing to continue`,
+    );
+  }
+}
+
+/** Kernel-routed append of one journal record (ruling 1360). */
+export async function appendRecordGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  file: string,
+  record: unknown,
+): Promise<void> {
+  ensureStateDir(path.dirname(file));
+  await withFileLock(`${file}.lock`, async () => {
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const body = current + JSON.stringify(record) + "\n";
+    await writeJournalBodyGuarded(kernel, workspace, file, body, existsSync(file) ? sha256Hex(current) : null);
+  });
+}
+
+/**
+ * Kernel-routed recordChange (ruling 1360): admit, mutate in-memory live
+ * set, land the append (or guarded compaction) via kernel fs.write.
+ * Returns true only when the entry is durable on disk; admit-refused or
+ * append-failed entries stay pending in memory (named residual).
+ */
+export async function recordChangeKernelRoute(
+  kernel: KernelClient,
+  sessionId: string,
+  entry: ChangeEntry,
+): Promise<boolean> {
+  const workspace = resolveWorkspace(sessionId, entry);
+  if (workspace === undefined) {
+    recordChange(sessionId, entry);
+    return false;
+  }
+  const oversized = typeof entry.before === "string" && Buffer.byteLength(entry.before, "utf8") > BEFORE_MAX_BYTES;
+  const full: JournalEntry = {
+    ...entry,
+    id: typeof entry.id === "string" && entry.id !== "" ? entry.id : randomUUID(),
+    sessionId: typeof entry.sessionId === "string" && entry.sessionId !== "" ? entry.sessionId : sessionId,
+    ...(oversized ? { before: null, nonRestorable: true } : {}),
+  };
+  const state = stateFor(workspace);
+  state.entries = capEntries([...state.entries, full]);
+  const refused = await admitChangeJournalWrite(workspace);
+  if (refused !== undefined) {
+    state.pending.push(full);
+    return false;
+  }
+  try {
+    const size = existsSync(state.file) ? statSync(state.file).size : 0;
+    if (size > JOURNAL_COMPACT_BYTES) {
+      const body = state.entries.map((e) => JSON.stringify(persistedRecord(e)) + "\n").join("");
+      await writeJournalBodyGuarded(kernel, workspace, state.file, body, sha256Hex(readFileSync(state.file, "utf8")));
+      state.pending = [];
+    } else {
+      await appendRecordGuarded(kernel, workspace, state.file, persistedRecord(full));
+    }
+    return true;
+  } catch {
+    state.pending.push(full);
+    return false;
+  }
+}
+/**
  * Remove one entry from `workspace`'s journal and append its consume tombstone
  * (so a reload cannot resurrect it). Returns false when the entry was not live
  * there. A tombstone append failure leaves the entry gone in memory only --
@@ -621,8 +711,8 @@ export function consumeEntry(workspace: string, entry: ChangeEntry): boolean {
   return true;
 }
 
-/** Product path: admit then `consumeEntry` (deny → memory-only removal, no tombstone). */
-export async function consumeEntryGuarded(workspace: string, entry: ChangeEntry): Promise<boolean> {
+/** Product path: admit then `consumeEntry` (deny → memory-only removal, no tombstone). With a trusted kernel the tombstone lands via kernel fs.write (ruling 1360). */
+export async function consumeEntryGuarded(workspace: string, entry: ChangeEntry, kernel?: KernelClient): Promise<boolean> {
   const refused = await admitChangeJournalWrite(workspace);
   if (refused !== undefined) {
     const state = stateFor(workspace);
@@ -633,6 +723,23 @@ export async function consumeEntryGuarded(workspace: string, entry: ChangeEntry)
     state.consumedIds.add(removed.id);
     const p = state.pending.findIndex((e) => sameEntry(e, entry));
     if (p !== -1) state.pending.splice(p, 1);
+    return true;
+  }
+  if (kernel !== undefined && kernel.mode === "trusted") {
+    const state = stateFor(workspace);
+    const i = state.entries.findIndex((e) => sameEntry(e, entry));
+    if (i === -1) return false;
+    const removed = state.entries[i] as JournalEntry;
+    state.entries.splice(i, 1);
+    state.consumedIds.add(removed.id);
+    const p = state.pending.findIndex((e) => sameEntry(e, entry));
+    if (p !== -1) state.pending.splice(p, 1);
+    try {
+      const tombstone: ConsumeTombstone = { consume: removed.id };
+      await appendRecordGuarded(kernel, workspace, state.file, tombstone);
+    } catch {
+      /* memory-only removal; consumedIds prevents in-process resurrection (1346) */
+    }
     return true;
   }
   return consumeEntry(workspace, entry);
@@ -687,9 +794,9 @@ export function consumeChange(sessionId: string, entry: ChangeEntry): boolean {
 }
 
 /** Product path: admit then `consumeChange` (ruling 609). */
-export async function consumeChangeGuarded(sessionId: string, entry: ChangeEntry): Promise<boolean> {
+export async function consumeChangeGuarded(sessionId: string, entry: ChangeEntry, kernel?: KernelClient): Promise<boolean> {
   const workspace = workspaceFor(sessionId) ?? workspaceFromEntry(entry);
-  if (workspace !== undefined) return consumeEntryGuarded(workspace, entry);
+  if (workspace !== undefined) return consumeEntryGuarded(workspace, entry, kernel);
   return consumeChange(sessionId, entry);
 }
 

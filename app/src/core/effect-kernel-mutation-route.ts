@@ -34,6 +34,7 @@ import {
   bindJournalWorkspace,
   consumeChangeGuarded,
   recordChangeGuarded,
+  recordChangeKernelRoute,
   reloadFromDisk,
   unpersistedEntries,
   type ChangeEntry,
@@ -403,6 +404,7 @@ async function afterSha256ForKernelMutation(
 }
 
 async function recordKernelFsJournal(
+  kernel: KernelClient,
   sessionId: string,
   workspace: string,
   resolved: string,
@@ -413,6 +415,22 @@ async function recordKernelFsJournal(
 ): Promise<boolean> {
   if (afterSha256 === undefined) return false;
   bindJournalWorkspace(sessionId, workspace);
+  // Ruling 1360: trusted kernel lands the journal append via OwnerLog.
+  if (kernel.mode === "trusted") {
+    try {
+      return await recordChangeKernelRoute(kernel, sessionId, {
+        path: resolved,
+        rel,
+        before: preimage.before,
+        ...(preimage.beforeUnreadable ? { beforeUnreadable: true } : {}),
+        afterSha256,
+        at: Date.now(),
+        tool,
+      });
+    } catch {
+      return false;
+    }
+  }
   try {
     await recordChangeGuarded(sessionId, {
       path: resolved,
@@ -482,7 +500,7 @@ export async function tryKernelWriteRoute(
     const journalSkipped = opts?.skipJournal === true;
     if (result.verdict === "settled" && !journalSkipped) {
       const afterSha256 = await afterSha256ForKernelMutation(resolved, result.contentDigest);
-      const recorded = await recordKernelFsJournal(
+      const recorded = await recordKernelFsJournal(kernel,
         sessionId,
         workspace,
         resolved,
@@ -546,7 +564,7 @@ export async function tryKernelEditRoute(
     let journalRecordFailed: boolean | undefined;
     if (result.verdict === "settled") {
       const afterSha256 = await afterSha256ForKernelMutation(resolved, result.contentDigest);
-      const recorded = await recordKernelFsJournal(
+      const recorded = await recordKernelFsJournal(kernel,
         sessionId,
         workspace,
         resolved,
@@ -691,7 +709,7 @@ export async function tryKernelRenameRoute(
     let journalRecordFailed: boolean | undefined;
     if (result.verdict === "settled") {
       const afterSha256 = await afterSha256ForKernelMutation(toResolved, result.contentDigest);
-      const destRecorded = await recordKernelFsJournal(
+      const destRecorded = await recordKernelFsJournal(kernel,
         sessionId,
         workspace,
         toResolved,
@@ -700,7 +718,7 @@ export async function tryKernelRenameRoute(
         destPre,
         afterSha256,
       );
-      const srcRecorded = await recordKernelFsJournal(
+      const srcRecorded = await recordKernelFsJournal(kernel,
         sessionId,
         workspace,
         fromResolved,
@@ -764,7 +782,7 @@ export async function tryKernelDeleteRoute(
     let journalRecordFailed: boolean | undefined;
     const journalSkipped = opts?.skipJournal === true;
     if (result.verdict === "settled" && !journalSkipped) {
-      const recorded = await recordKernelFsJournal(
+      const recorded = await recordKernelFsJournal(kernel,
         sessionId,
         workspace,
         resolved,
@@ -889,7 +907,7 @@ export async function tryKernelUndoRoute(
       return softFail(`${KERNEL_ROUTE_TAG} kernel undo route unavailable for ${rel}`);
     }
     if (outcome.result.ok) {
-      await consumeChangeGuarded(sessionId, entry);
+      await consumeChangeGuarded(sessionId, entry, kernel);
       const restored =
         entry.before === null
           ? `Removed ${rel} (kernel undo; existed only because of the last recorded ${entry.tool})`
@@ -1250,7 +1268,7 @@ async function tryKernelFsBatchWriteRoute(
             ? (result.contentDigests[i] as string)
             : result.contentDigest;
         const afterSha256 = await afterSha256ForKernelMutation(resolved, digest);
-        const recorded = await recordKernelFsJournal(
+        const recorded = await recordKernelFsJournal(kernel,
           sessionId,
           workspace,
           resolved,
@@ -1265,7 +1283,7 @@ async function tryKernelFsBatchWriteRoute(
         if (writes.some((w) => w.path === ren.from)) continue;
         const resolved = path.resolve(workspace, ren.to);
         const afterSha256 = await afterSha256ForKernelMutation(resolved, result.contentDigest);
-        const recorded = await recordKernelFsJournal(
+        const recorded = await recordKernelFsJournal(kernel,
           sessionId,
           workspace,
           resolved,
@@ -1278,7 +1296,7 @@ async function tryKernelFsBatchWriteRoute(
       }
       for (const del of deletes) {
         const resolved = path.resolve(workspace, del.path);
-        const recorded = await recordKernelFsJournal(
+        const recorded = await recordKernelFsJournal(kernel,
           sessionId,
           workspace,
           resolved,
