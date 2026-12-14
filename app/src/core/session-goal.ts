@@ -5,7 +5,10 @@
  * from docs/06; just enough for hz.goal.updated honesty.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { sha256Hex } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
@@ -44,6 +47,60 @@ export function readSessionGoal(workspace: string, sessionId: string): SessionGo
   }
 }
 
+/** Shared goal construction (trim/cap/prev/revision) for sync + kernel routes. */
+function buildNextGoal(
+  workspace: string,
+  sessionId: string,
+  statement: string,
+  status: SessionGoalStatus,
+): SessionGoal {
+  const trimmed = statement.replace(/\s+/g, " ").trim().slice(0, 500);
+  if (trimmed === "") throw new Error("goal statement is required");
+  const prev = readSessionGoal(workspace, sessionId);
+  return {
+    goalId: prev?.goalId ?? `goal_${sessionId.slice(0, 8)}`,
+    statement: trimmed,
+    status,
+    revision: (prev?.revision ?? 0) + 1,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Kernel-routed goal write (ruling 1367, closes 1185 OPEN): lands via
+ * kernel `fs.write` OwnerLog effect with preimage CAS. Caller owns the
+ * guard admission (index.ts checkGuard precedes this).
+ */
+export async function writeSessionGoalGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  sessionId: string,
+  statement: string,
+  status: SessionGoalStatus = "active",
+): Promise<SessionGoal> {
+  const next = buildNextGoal(workspace, sessionId, statement, status);
+  const file = goalPath(workspace, sessionId);
+  mkdirSync(goalsDir(workspace), { recursive: true });
+  const rel = path.relative(path.resolve(workspace), file);
+  const result = await kernel.executeEffect({
+    effectId: `goal-write-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: JSON.stringify(next) + "\n",
+        expectedPreimageDigest: existsSync(file) ? sha256Hex(readFileSync(file, "utf8")) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(
+      `[effect-host-kernel] session-goal kernel write not settled (verdict ${result.verdict}); refusing to continue`,
+    );
+  }
+  return next;
+}
 export function writeSessionGoal(
   workspace: string,
   sessionId: string,
@@ -56,16 +113,7 @@ export function writeSessionGoal(
       "[effect-host-kernel] writeSessionGoal refused: ambient Bun write blocked under EffectHost",
     );
   }
-  const trimmed = statement.replace(/\s+/g, " ").trim().slice(0, 500);
-  if (trimmed === "") throw new Error("goal statement is required");
-  const prev = readSessionGoal(workspace, sessionId);
-  const next: SessionGoal = {
-    goalId: prev?.goalId ?? `goal_${sessionId.slice(0, 8)}`,
-    statement: trimmed,
-    status,
-    revision: (prev?.revision ?? 0) + 1,
-    updatedAt: new Date().toISOString(),
-  };
+  const next = buildNextGoal(workspace, sessionId, statement, status);
   // P0-3/1040: Bun R170 fence around session goal persist (EffectHost off only).
   withEffectR170BunMutationFenceSync(workspace, () => {
     mkdirSync(goalsDir(workspace), { recursive: true });

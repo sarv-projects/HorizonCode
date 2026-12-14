@@ -177,7 +177,7 @@ import {
   syncMarkdownTranscript,
   syncMarkdownTranscriptGuarded,
 } from "./markdown-transcript";
-import { readSessionGoal, sessionGoalPath, writeSessionGoal, type SessionGoalStatus } from "./session-goal";
+import { readSessionGoal, sessionGoalPath, writeSessionGoal, writeSessionGoalGuarded, type SessionGoalStatus } from "./session-goal";
 import {
   activeSkillSection,
   BUILTIN_SKILLS,
@@ -563,7 +563,10 @@ class HzRuntimeImpl implements HzRuntime {
         decision.reason !== undefined && decision.reason !== "" ? decision.reason : "no reason given";
       throw new Error(`goal update refused: denied by policy: ${why}`);
     }
-    const goal = writeSessionGoal(this.workspace, this.session.id, statement, status);
+    const goal =
+      this.kernel.mode === "trusted"
+        ? await writeSessionGoalGuarded(this.kernel, this.workspace, this.session.id, statement, status)
+        : writeSessionGoal(this.workspace, this.session.id, statement, status);
     await this.append(streamFor(this.session.id), EventTypes.goalUpdated, {
       sessionId: this.session.id,
       goalId: goal.goalId,
