@@ -27,16 +27,19 @@
  * prompt, session or workspace file.
  */
 
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   statSync,
 } from "node:fs";
+import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
 import { canonicalJson, sha256Hex } from "./canon";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
-import { withFileLockSync } from "./file-lock";
+import { withFileLock, withFileLockSync } from "./file-lock";
 import { appendJsonlSync } from "./jsonl-append";
 
 /** The immutable content+time record taken before a run touches anything. */
@@ -677,6 +680,27 @@ export function appendArchiveArtifacts(stateDir: string, delta: ArchiveAppendDel
   const file = curatorArchivePath(dir);
   const lock = archiveLockPath(dir);
   return withFileLockSync(lock, () => {
+    const plan = planArchiveAppend(dir, file, delta);
+    if ("noop" in plan) return plan.noop;
+    try {
+      appendJsonlSync(file, plan.text);
+      if (isUnix) {
+        try {
+          chmodSync(file, 0o600);
+        } catch {
+          /* best effort */
+        }
+      }
+    } catch (err) {
+      throw new ArchiveStoreError("archive-write-failed", `cannot append archive artifacts to ${file} (${storeMessage(err)})`);
+    }
+    const after = loadArchiveLog(dir);
+    return { path: file, appendedLines: plan.count, archive: after.archive, refusals: after.refusals };
+  });
+}
+
+/** Shared append planning for sync + kernel routes (ruling 1381). */
+function planArchiveAppend(dir: string, file: string, delta: ArchiveAppendDelta): { noop: ArchiveAppendResult } | { text: string; count: number } {
     const before = loadArchiveLog(dir);
     const existingDigests = new Set(before.archive.proposals.map((row) => row.digest));
     const newRows = (delta.rows ?? []).filter(
@@ -739,7 +763,7 @@ export function appendArchiveArtifacts(stateDir: string, delta: ArchiveAppendDel
     }
     payloads.push(...newPins, ...newRefusals);
     if (payloads.length === 0) {
-      return { path: file, appendedLines: 0, archive: before.archive, refusals: before.refusals };
+      return { noop: { path: file, appendedLines: 0, archive: before.archive, refusals: before.refusals } };
     }
 
     const parts: string[] = [];
@@ -752,19 +776,85 @@ export function appendArchiveArtifacts(stateDir: string, delta: ArchiveAppendDel
       seq += 1;
       prev = id;
     }
+    return { text: parts.join(""), count: payloads.length };
+}
+
+/**
+ * Kernel-routed archive append (ruling 1381, closes 1201 archive OPEN):
+ * same planning + lock; lines land via kernel `fs.write` CAS append.
+ * curate() orchestration stays sync-refusing (named residual).
+ */
+export async function appendArchiveArtifactsGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  stateDir: string,
+  delta: ArchiveAppendDelta,
+): Promise<ArchiveAppendResult> {
+  const dir = requireStateDir(stateDir);
+  mkdirSync(dir, { recursive: true });
+  if (isUnix) {
     try {
-      appendJsonlSync(file, parts.join(""));
-      if (isUnix) {
-        try {
-          chmodSync(file, 0o600);
-        } catch {
-          /* best effort */
-        }
+      chmodSync(dir, statSync(dir).mode & 0o700);
+    } catch {
+      /* best effort */
+    }
+  }
+  const file = curatorArchivePath(dir);
+  const lock = archiveLockPath(dir);
+  return withFileLock(lock, async () => {
+    const plan = planArchiveAppend(dir, file, delta);
+    if ("noop" in plan) return plan.noop;
+    const rel = path.relative(path.resolve(workspace), path.resolve(file));
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new ArchiveStoreError(
+        "effect-host",
+        "[effect-host-kernel] appendArchiveArtifactsGuarded refused: archive outside workspace cannot kernel-write",
+      );
+    }
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const result = await kernel.executeEffect({
+      effectId: `curator-archive-${randomBytes(8).toString("hex")}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: rel,
+          text: current + plan.text,
+          expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (result.verdict !== "settled") {
+      throw new ArchiveStoreError(
+        "archive-write-failed",
+        `cannot append archive artifacts to ${file} (kernel write not settled: ${result.verdict})`,
+      );
+    }
+    if (isUnix) {
+      try {
+        chmodSync(file, 0o600);
+      } catch {
+        /* best effort */
       }
-    } catch (err) {
-      throw new ArchiveStoreError("archive-write-failed", `cannot append archive artifacts to ${file} (${storeMessage(err)})`);
     }
     const after = loadArchiveLog(dir);
-    return { path: file, appendedLines: payloads.length, archive: after.archive, refusals: after.refusals };
+    return { path: file, appendedLines: plan.count, archive: after.archive, refusals: after.refusals };
   });
+}
+
+/** Kernel-routed saveCuratorArchive (ruling 1381): appends via guarded route. */
+export async function saveCuratorArchiveViaKernel(
+  kernel: KernelClient,
+  workspace: string,
+  stateDir: string,
+  archive: CuratorArchive,
+  options: { refusals?: readonly ArchiveRefusal[]; snapshot?: PreRunSnapshot } = {},
+): Promise<string> {
+  await appendArchiveArtifactsGuarded(kernel, workspace, stateDir, {
+    rows: archive.proposals,
+    pins: archive.pins,
+    ...(options.snapshot !== undefined ? { snapshots: [options.snapshot] } : {}),
+    ...(options.refusals !== undefined ? { refusals: options.refusals } : {}),
+  });
+  return curatorArchivePath(stateDir);
 }
