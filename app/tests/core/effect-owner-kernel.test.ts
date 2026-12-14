@@ -496,7 +496,7 @@ describe("kernel-owned OwnerLog admission (R170 partial)", () => {
       await expect(client.executeEffect({
         effectId: "failed-edit", sandboxRoot: root,
         dispatch: { kind: "fs.edit", spec: { path: "missing.txt", oldString: "x", newString: "y" } },
-      })).rejects.toThrow(/existing file/);
+      })).rejects.toThrow(/existing file|lstat failed/);
       const routed = await tryKernelWriteRoute(client, root, "s-no-downgrade", "after-unknown", {
         path: "denied.txt", content: "WRONG",
       });

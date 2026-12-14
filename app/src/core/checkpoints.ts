@@ -497,7 +497,18 @@ export async function recordCheckpointGuarded(
     opts.onAppendFailure?.(refused);
     return undefined;
   }
-  return recordCheckpoint(workspace, sessionId, messageIndex, changes, opts);
+  try {
+    return recordCheckpoint(workspace, sessionId, messageIndex, changes, opts);
+  } catch (err) {
+    // Ruling 1351: under EffectHost-on the ambient append refuses
+    // (1190) — guarded path skips disk honestly instead of throwing
+    // (direct recordCheckpoint still surfaces it, ruling 1346).
+    if (err instanceof Error && err.message.includes("ambient Bun write blocked")) {
+      opts.onAppendFailure?.(err.message);
+      return undefined;
+    }
+    throw err;
+  }
 }
 
 /**

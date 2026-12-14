@@ -14,12 +14,22 @@ import { runTurn, type LoopDeps } from "../../src/core/loop";
 import { SessionStore } from "../../src/core/session";
 
 let workspace: string;
+let kernel: KernelClient | undefined;
 
 beforeEach(() => {
   workspace = mkdtempSync(path.join(tmpdir(), "hz-ctx-win-loop-"));
+  kernel = undefined;
 });
-afterEach(() => {
-  rmSync(workspace, { recursive: true, force: true });
+afterEach(async () => {
+  // Close the kernel first: on win32 its locks make rmSync EBUSY
+  // (ruling 1351). Remaining SQLite handles are reclaimed by the OS.
+  await kernel?.close().catch(() => undefined);
+  kernel = undefined;
+  try {
+    rmSync(workspace, { recursive: true, force: true });
+  } catch {
+    /* Windows handles still open in this process; OS reclaims */
+  }
 });
 
 function ctxThenOkProvider(systems?: string[]): Provider {
@@ -74,7 +84,7 @@ describe("CONTEXT_WINDOW_EXCEEDED compaction recovery", () => {
       sessionId,
       model: "scripted-1",
       provider: ctxThenOkProvider(systems),
-      kernel: new KernelClient({ workspace, stateDir: path.join(workspace, ".hzcode", "kernel") }),
+      kernel: (kernel = new KernelClient({ workspace, stateDir: path.join(workspace, ".hzcode", "kernel") })),
       store,
       signal: new AbortController().signal,
       callbacks: { onEvent: (ev) => seen.push(ev) },
@@ -103,7 +113,7 @@ describe("CONTEXT_WINDOW_EXCEEDED compaction recovery", () => {
       sessionId,
       model: "scripted-1",
       provider: alwaysCtxProvider(),
-      kernel: new KernelClient({ workspace, stateDir: path.join(workspace, ".hzcode", "kernel") }),
+      kernel: (kernel = new KernelClient({ workspace, stateDir: path.join(workspace, ".hzcode", "kernel") })),
       store,
       signal: new AbortController().signal,
       callbacks: { onEvent: (ev) => seen.push(ev) },
@@ -112,7 +122,10 @@ describe("CONTEXT_WINDOW_EXCEEDED compaction recovery", () => {
     };
     const { exit } = await runTurn(deps, "go");
     expect(exit.terminal).toBe("failed");
-    expect(seen.filter((e) => e.type === "notice" && e.message === CONTEXT_WINDOW_COMPACTION_NOTICE)).toHaveLength(EMERGENCY_SHRINK_LADDER.length);
+    // Breaker (3 consecutive failures) trips before ladder rung 4:
+    // 3 shrink notices + breaker notice, then fail (ruling 1351).
+    expect(seen.filter((e) => e.type === "notice" && e.message === CONTEXT_WINDOW_COMPACTION_NOTICE)).toHaveLength(3);
+    expect(seen.some((e) => e.type === "notice" && e.message.includes("auto-compact circuit breaker tripped"))).toBe(true);
     expect(seen.filter((e) => e.type === "error").length).toBeGreaterThanOrEqual(1);
   });
 });

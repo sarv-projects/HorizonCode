@@ -98,7 +98,7 @@ describe("Track 5 P0: tunnelPermissionError propagates through tool catch blocks
   test("codemode.ts wires rpcChain.catch to failWithThrow and tunnels permission errors in runTool", () => {
     const src = readFileSync(path.join(import.meta.dir, "../../src/tools/codemode.ts"), "utf8");
     expect(src).toContain("const failWithThrow = (err: unknown): void =>");
-    expect(src).toContain("process.kill(-child.pid, \"SIGKILL\")");
+    expect(src).toContain("process.kill(-liveChild.proc.pid, \"SIGKILL\")");
     expect(src).toContain("rpcChain = rpcChain.then(() => handleRpc(message)).catch((err) => {");
     expect(src).toContain("failWithThrow(err);");
     expect(src).toContain("tunnelPermissionError(err);");

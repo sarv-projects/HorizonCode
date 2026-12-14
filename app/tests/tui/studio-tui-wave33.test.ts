@@ -74,7 +74,7 @@ describe("Wave 33.2 — HorizonCode Cursor-Inspired Studio TUI + Markdown Render
     expect(connectFrame).toContain("✓");
     expect(connectFrame).toContain("$NVIDIA_API_KEY");
 
-    const opts = getModelModalOptions("", new Set(["nvidia/nemotron-3.5-super-vl-120b-a12b"]), ["gpt-4o"]);
+    const opts = getModelModalOptions("", new Set(["nvidia/nemotron-3.5-super-vl-120b-a12b"]), ["gpt-4o"], { env: { NVIDIA_API_KEY: "nvapi-test" } });
     expect(opts[0]?.id).toBe("nvidia/nemotron-3.5-super-vl-120b-a12b");
 
     const chat = makeBaseState();
