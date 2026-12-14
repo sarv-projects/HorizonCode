@@ -76,6 +76,16 @@ holding PTY fds, so it can outlive kernel restarts.
 | P1 | Daemon unix binary: `posix_openpt` create/write/read/resize/close over IPC; kernel `shell_session.*` proxy behind EXTENDED; session records + ring | Integration: kill kernel mid-session, restart, reattach, `resize` still applies |
 | P2 | `script` and piped fallbacks move into the daemon unchanged (backend field preserved, honesty stamps kept) | Backend parity tests from 1118/1119 re-run against daemon |
 | P3 | Windows ConPTY backend (`CreatePseudoConsole` + `ResizePseudoConsole`) in the daemon; `resize` un-refuses on win32 | win32 integration: resize changes child-reported winsize |
+
+**P3 outcome (ruling 1343):** canonical wezterm shape implemented
+(attribute-list pseudoconsole, `STARTF_USESTDHANDLES` +
+`INVALID_HANDLE_VALUE` std handles — the missing piece behind the
+1324 probe failure). Adoption is gated by a startup self-probe
+(marker echo roundtrip): on this host (Windows build 26300) conhost
+attaches children but delivers no pseudoconsole output (nine repro
+variants), so the daemon honestly stays on the piped backend there;
+healthy hosts get `conpty` + working resize automatically. The
+winsize-change gate above remains open for a probe-passing host.
 | P4 | TS `shell_session` tool surfaces daemon reattach (stamps gain `daemon`, `reattached: true`) | Tool-path tests 1142–1146 extended |
 
 Until P1 ships, `shell_session` keeps today's in-kernel behavior and

@@ -2,12 +2,16 @@
 //! investigation recorded).
 //!
 //! Same wire contract as the unix daemon (secret-first newline JSON), over
-//! a named pipe. ConPTY attach via `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`
-//! proved ineffective from this FFI shape in probes (children inherited
-//! the parent console; MSYS2/Git Bash children hung pre-output), so the
-//! win32 daemon runs the honest piped `bash -lc` backend only
-//! (`backend:"pipe"`, resize refuses — kernel 1210/1122 parity). ConPTY
-//! remains design P3 pending that investigation.
+//! a named pipe. Default backend is ConPTY (`backend:"conpty"`,
+//! resize via `ResizePseudoConsole`) where a startup self-probe
+//! (`cmd.exe /c echo` marker roundtrip, ruling 1343) proves the host's
+//! conhost delivers pseudoconsole output; otherwise — and on any
+//! spawn failure — the daemon falls back honestly to the piped
+//! `bash -lc` backend (`backend:"pipe"`, resize refuses — kernel
+//! 1210/1122 parity). The 1324 attach failure root cause was missing
+//! STARTF_USESTDHANDLES + INVALID_HANDLE_VALUE std handles (wezterm
+//! shape); this host (build 26300) additionally delivers no
+//! pseudoconsole output even then, hence the probe gate.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -22,7 +26,15 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Console::{ClosePseudoConsole, ResizePseudoConsole, COORD, HPCON};
+use windows_sys::Win32::System::Console::{
+    ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
+};
+use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Threading::{
+    CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
+    UpdateProcThreadAttribute, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTUPINFOEXW,
+};
 
 /// Raw HANDLE wrapper: process/pseudoconsole handles cross threads under
 /// the session mutex; the daemon is single-user same-process so the
@@ -326,20 +338,271 @@ fn spawn_piped(
     Ok((WinChild::Pipe(child), WinStdin::Pipe(stdin), "pipe".to_string(), pid, truncated))
 }
 
+/// Real ConPTY spawn (ruling 1343, design P3). The 1324 probe shape
+/// failed because child std handles were inherited/cmdline wiring was
+/// off; the canonical shape is: two pipes, CreatePseudoConsole on the
+/// parent ends, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE via an extended
+/// startup-info attribute list, bInheritHandles=FALSE, and the parent
+/// closing the child ends after spawn.
+/// Bash resolution for the ConPTY backend (ruling 1343): the WSL
+/// launcher (`System32\bash.exe`) produces no output under a
+/// pseudoconsole on this host class, while Git Bash works. Order:
+/// `HZ_PTY_DAEMON_BASH` override, well-known Git locations, then PATH
+/// entries skipping System32/WindowsApps stubs, then plain resolve.
+fn resolve_bash_conpty() -> PathBuf {
+    if let Ok(raw) = std::env::var("HZ_PTY_DAEMON_BASH") {
+        let candidate = PathBuf::from(raw.trim());
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    let mut well_known: Vec<PathBuf> = Vec::new();
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Ok(base) = std::env::var(var) {
+            well_known.push(PathBuf::from(&base).join("Git").join("usr").join("bin").join("bash.exe"));
+            well_known.push(PathBuf::from(&base).join("Git").join("bin").join("bash.exe"));
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        well_known.push(PathBuf::from(local).join("Programs").join("Git").join("usr").join("bin").join("bash.exe"));
+    }
+    for candidate in well_known {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["bash.exe", "bash"] {
+                let candidate = dir.join(name);
+                let lower = candidate.to_string_lossy().to_ascii_lowercase();
+                if candidate.is_file() && !lower.contains("system32") && !lower.contains("windowsapps") {
+                    return candidate;
+                }
+            }
+        }
+    }
+    resolve_bash()
+}
+
+fn spawn_conpty(
+    command: &str,
+    cwd: &Path,
+    log_path: &Path,
+    cols: u16,
+    rows: u16,
+) -> Result<(WinChild, WinStdin, String, u32, Arc<AtomicBool>), String> {
+    let bash = resolve_bash_conpty();
+    let quoted_command = command.replace('"', "\\\"");
+    let cmdline = wide(&format!("\"{}\" -lc \"{}\"", bash.display(), quoted_command));
+    spawn_conpty_cmdline(cmdline, cwd, log_path, cols, rows)
+}
+
+fn spawn_conpty_cmdline(
+    mut cmdline: Vec<u16>,
+    cwd: &Path,
+    log_path: &Path,
+    cols: u16,
+    rows: u16,
+) -> Result<(WinChild, WinStdin, String, u32, Arc<AtomicBool>), String> {
+    use std::os::windows::io::FromRawHandle;
+    let cwd_wide = wide(&cwd.to_string_lossy());
+    let mut input_read: HANDLE = std::ptr::null_mut();
+    let mut input_write: HANDLE = std::ptr::null_mut();
+    let mut output_read: HANDLE = std::ptr::null_mut();
+    let mut output_write: HANDLE = std::ptr::null_mut();
+    let fail = |stage: &str| -> String {
+        format!("conpty {stage} failed: {}", std::io::Error::last_os_error())
+    };
+    if unsafe {
+        CreatePipe(&mut input_read, &mut input_write, std::ptr::null(), 0)
+    } == 0
+    {
+        return Err(fail("input pipe"));
+    }
+    if unsafe {
+        CreatePipe(&mut output_read, &mut output_write, std::ptr::null(), 0)
+    } == 0
+    {
+        unsafe {
+            CloseHandle(input_read);
+            CloseHandle(input_write);
+        }
+        return Err(fail("output pipe"));
+    }
+    let mut hpc: HPCON = 0;
+    let size = COORD { X: cols as i16, Y: rows as i16 };
+    let hr = unsafe { CreatePseudoConsole(size, input_read, output_write, 0, &mut hpc) };
+    if hr < 0 || hpc == 0 {
+        unsafe {
+            CloseHandle(input_read);
+            CloseHandle(input_write);
+            CloseHandle(output_read);
+            CloseHandle(output_write);
+        }
+        return Err(format!("conpty CreatePseudoConsole failed hr={hr:#x}"));
+    }
+    // Attribute list (two-phase sizing per the Win32 contract).
+    let mut list_size: usize = 0;
+    unsafe {
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut list_size);
+    }
+    // PROC_THREAD_ATTRIBUTE_LIST needs pointer alignment; Vec<u8> does
+    // not guarantee it, so allocate words.
+    let mut list_words = vec![0usize; list_size.div_ceil(std::mem::size_of::<usize>())];
+    let list_ptr = list_words.as_mut_ptr().cast();
+    let init_ok = unsafe { InitializeProcThreadAttributeList(list_ptr, 1, 0, &mut list_size) };
+    if init_ok == 0 {
+        unsafe {
+            ClosePseudoConsole(hpc);
+            CloseHandle(input_read);
+            CloseHandle(input_write);
+            CloseHandle(output_read);
+            CloseHandle(output_write);
+        }
+        return Err(fail("InitializeProcThreadAttributeList"));
+    }
+    let upd_ok = unsafe {
+        UpdateProcThreadAttribute(
+            list_ptr,
+            0,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+            (&hpc as *const isize).cast(),
+            std::mem::size_of::<HPCON>(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if upd_ok == 0 {
+        unsafe {
+            DeleteProcThreadAttributeList(list_ptr);
+            ClosePseudoConsole(hpc);
+            CloseHandle(input_read);
+            CloseHandle(input_write);
+            CloseHandle(output_read);
+            CloseHandle(output_write);
+        }
+        return Err(fail("UpdateProcThreadAttribute(PSEUDOCONSOLE)"));
+    }
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+    // wezterm shape (via Codex utils/pty): explicit std handles set to
+    // INVALID_HANDLE_VALUE makes the kernel substitute the pseudoconsole
+    // handles. NULL handles + no flag instead inherit the parent's
+    // console — the exact 1324 probe symptom (ruling 1343).
+    startup.StartupInfo.dwFlags = windows_sys::Win32::System::Threading::STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = -1isize as HANDLE;
+    startup.StartupInfo.hStdOutput = -1isize as HANDLE;
+    startup.StartupInfo.hStdError = -1isize as HANDLE;
+    startup.lpAttributeList = list_ptr;
+    let mut proc_info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    let created = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            cmdline.as_mut_ptr(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0, // bInheritHandles FALSE — pseudoconsole is the channel
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            std::ptr::null(),
+            cwd_wide.as_ptr(),
+            &startup.StartupInfo,
+            &mut proc_info,
+        )
+    };
+    unsafe { DeleteProcThreadAttributeList(list_ptr) };
+    // Parent keeps only input_write + output_read.
+    unsafe {
+        CloseHandle(input_read);
+        CloseHandle(output_write);
+        CloseHandle(proc_info.hThread);
+    }
+    if created == 0 {
+        unsafe {
+            ClosePseudoConsole(hpc);
+            CloseHandle(input_write);
+            CloseHandle(output_read);
+        }
+        return Err(fail("CreateProcessW"));
+    }
+    let pid = proc_info.dwProcessId;
+    let stdin_file = unsafe { std::fs::File::from_raw_handle(input_write.cast()) };
+    let stdout_file = unsafe { std::fs::File::from_raw_handle(output_read.cast()) };
+    let truncated = Arc::new(AtomicBool::new(false));
+    drain_to_ring(stdout_file, log_path.to_path_buf(), truncated.clone());
+    Ok((
+        WinChild::ConPty { process: SendHandle(proc_info.hProcess), hpc },
+        WinStdin::ConPty(stdin_file),
+        "conpty".to_string(),
+        pid,
+        truncated,
+    ))
+}
+/// ConPTY self-probe (ruling 1343): spawn `cmd.exe /c echo <marker>`
+/// under a pseudoconsole and require the marker in the ring within
+/// 2s. Some hosts (build 26300 in the 1343 investigation: nine repro
+/// variants, canonical wezterm shape incl. STARTF_USESTDHANDLES +
+/// INVALID_HANDLE_VALUE std handles) attach the child yet deliver no
+/// output. The probe keeps those hosts on the honest piped backend
+/// instead of silently-empty sessions. Cached for process lifetime.
+fn conpty_probe_ok() -> bool {
+    static PROBE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PROBE.get_or_init(|| {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("hz-conpty-probe-{}-{nanos}", std::process::id()));
+        if std::fs::create_dir_all(&dir).is_err() {
+            return false;
+        }
+        let log_path = dir.join("probe.log");
+        let _ = std::fs::write(&log_path, []);
+        let marker = "HZCONPTYPROBEOK";
+        let cmdline = wide(&format!("cmd.exe /c echo {marker}"));
+        let spawned = spawn_conpty_cmdline(cmdline, &dir, &log_path, 80, 24);
+        let ok = match spawned {
+            Ok((mut child, _stdin, _backend, _pid, _trunc)) => {
+                let mut found = false;
+                for _ in 0..40 {
+                    let text = std::fs::read_to_string(&log_path).unwrap_or_default();
+                    if text.contains(marker) {
+                        found = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                child.terminate();
+                found
+            }
+            Err(e) => {
+                eprintln!("hz-pty-daemon (windows): conpty probe spawn failed: {e}");
+                false
+            }
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        ok
+    })
+}
+
 fn spawn_session_child(
     command: &str,
     cwd: &Path,
     log_path: &Path,
-    _force_pipe: bool,
-    _cols: u16,
-    _rows: u16,
+    force_pipe: bool,
+    cols: u16,
+    rows: u16,
 ) -> Result<(WinChild, WinStdin, String, u32, Arc<AtomicBool>), String> {
-    // Ruling **1324**: ConPTY attach via PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE
-    // proved ineffective from this FFI shape (children inherited the parent
-    // console instead of the pseudoconsole - verified by probe test), so
-    // the win32 daemon runs the honest piped backend only (kernel 1210
-    // parity). ConPTY remains design P3 pending that investigation.
-    spawn_piped(command, cwd, log_path)
+    if force_pipe || !conpty_probe_ok() {
+        return spawn_piped(command, cwd, log_path);
+    }
+    match spawn_conpty(command, cwd, log_path, cols, rows) {
+        Ok(spawned) => Ok(spawned),
+        Err(e) => {
+            eprintln!("hz-pty-daemon (windows): conpty spawn failed ({e}); falling back to piped backend");
+            spawn_piped(command, cwd, log_path)
+        }
+    }
 }
 
 /* ------------------------------ handlers ------------------------------ */
@@ -774,6 +1037,44 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         assert!(found, "piped cat echo never reached the ring");
+        handle_close(&state, &json!({ "sessionId": id })).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conpty_session_spawn_echo_and_resize_win32() {
+        // Ruling 1343 (design P3): default create attaches a real
+        // pseudoconsole where the host probe passes (output reaches
+        // the ring; resize succeeds). Where the probe fails (this
+        // host class), the honest piped backend must serve instead —
+        // output still reaches the ring either way.
+        let (state, dir) = test_state("conpty-real");
+        let created = handle_create(
+            &state,
+            &json!({ "command": "printf 'conpty-real-ok\\n'", "cwd": dir.to_string_lossy(), "cols": 100, "rows": 30 }),
+        )
+        .unwrap();
+        let id = created.get("sessionId").unwrap().as_str().unwrap().to_string();
+        let backend = created.get("backend").unwrap().as_str().unwrap().to_string();
+        let probed = conpty_probe_ok();
+        let expected = if probed { "conpty" } else { "pipe" };
+        assert_eq!(backend, expected, "backend must match the conpty self-probe");
+        let mut found = false;
+        for _ in 0..50 {
+            let read = handle_read(&state, &json!({ "sessionId": id, "afterOffset": 0 })).unwrap();
+            let text = String::from_utf8_lossy(&b64_decode_for_test(read.get("dataB64").unwrap().as_str().unwrap())).to_string();
+            if text.contains("conpty-real-ok") {
+                found = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(found, "child output never reached the ring (backend={backend})");
+        if probed {
+            let resized = handle_resize(&state, &json!({ "sessionId": id, "cols": 120, "rows": 40 })).unwrap();
+            assert_eq!(resized.get("cols").unwrap().as_u64(), Some(120));
+            assert_eq!(resized.get("sigwinchSent").unwrap().as_bool(), Some(false));
+        }
         handle_close(&state, &json!({ "sessionId": id })).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
