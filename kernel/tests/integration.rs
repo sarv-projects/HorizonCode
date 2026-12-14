@@ -5000,12 +5000,13 @@ fn git_commit_rename_as_create_plus_delete_pins() {
 
 /// PTY daemon proxy (ruling **1318**, design P1): with `HZ_PTY_DAEMON=1`
 /// shell_session runs in hz-pty-daemon and survives a kernel restart.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn pty_daemon_proxy_survives_kernel_restart() {
     // Ensure the daemon binary exists next to the kernel binary under test.
     let kernel_bin = std::path::Path::new(env!("CARGO_BIN_EXE_hz-kernel"));
-    let daemon_bin = kernel_bin.with_file_name("hz-pty-daemon");
+    let daemon_name = if cfg!(windows) { "hz-pty-daemon.exe" } else { "hz-pty-daemon" };
+    let daemon_bin = kernel_bin.with_file_name(daemon_name);
     if !daemon_bin.exists() {
         let status = std::process::Command::new("cargo")
             .args(["build", "--locked", "--bin", "hz-pty-daemon"])

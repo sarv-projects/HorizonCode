@@ -7370,7 +7370,6 @@ fn pty_daemon_state_dir(sandbox_root: Option<&Path>) -> Option<PathBuf> {
     sandbox_root.and_then(|root| shell_session_stamp_dir(root).parent().map(Path::to_path_buf))
 }
 
-#[cfg(unix)]
 fn pty_daemon_secret(state_dir: &Path) -> Result<String, String> {
     let path = state_dir.join("pty-daemon.secret");
     if let Ok(existing) = std::fs::read_to_string(&path) {
@@ -7382,6 +7381,7 @@ fn pty_daemon_secret(state_dir: &Path) -> Result<String, String> {
     let secret = uuid::Uuid::new_v4().simple().to_string();
     std::fs::write(&path, &secret)
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot persist pty-daemon secret: {e}"))?;
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
@@ -7440,10 +7440,102 @@ fn ensure_pty_daemon(state_dir: &Path) -> Result<PathBuf, String> {
     )
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn pty_daemon_pipe_name(state_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(state_dir.join("pty-daemon.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("pipe").and_then(Value::as_str).map(str::to_string)
+}
+
+#[cfg(windows)]
+fn pty_daemon_connect(pipe_name: &str) -> Result<std::fs::File, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    let wide: Vec<u16> = std::ffi::OsString::from(pipe_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    loop {
+        let handle = unsafe {
+            windows_sys::Win32::Storage::FileSystem::CreateFileW(
+                wide.as_ptr(),
+                0x8000_0000 | 0x4000_0000, // GENERIC_READ | GENERIC_WRITE
+                0,
+                std::ptr::null_mut(),
+                windows_sys::Win32::Storage::FileSystem::OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if !handle.is_null() {
+            return Ok(unsafe { std::fs::File::from_raw_handle(handle as _) });
+        }
+        // 231 = ERROR_PIPE_BUSY: server instance exists but busy; retry.
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(231) => {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            _ => {
+                return Err(format!(
+                    "connect failed: {}",
+                    std::io::Error::last_os_error()
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn ensure_pty_daemon(state_dir: &Path) -> Result<PathBuf, String> {
+    // Returns the state dir (pipe name is discovered from pty-daemon.json).
+    if let Some(pipe) = pty_daemon_pipe_name(state_dir) {
+        if let Ok(file) = pty_daemon_connect(&pipe) {
+            drop(file);
+            return Ok(state_dir.to_path_buf());
+        }
+    }
+    let secret = pty_daemon_secret(state_dir)?;
+    let bin = match std::env::var("HZ_PTY_DAEMON_BIN") {
+        Ok(v) if !v.trim().is_empty() => PathBuf::from(v.trim()),
+        _ => std::env::current_exe()
+            .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot locate current exe for pty-daemon: {e}"))?
+            .with_file_name("hz-pty-daemon.exe"),
+    };
+    if !bin.exists() {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon: daemon binary missing at {} (set HZ_PTY_DAEMON_BIN)",
+            bin.display()
+        ));
+    }
+    Command::new(&bin)
+        .arg("--state-dir")
+        .arg(state_dir)
+        .env("HZ_PTY_DAEMON_SECRET", &secret)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot spawn hz-pty-daemon: {e}"))?;
+    for _ in 0..30 {
+        if let Some(pipe) = pty_daemon_pipe_name(state_dir) {
+            if let Ok(file) = pty_daemon_connect(&pipe) {
+                drop(file);
+                return Ok(state_dir.to_path_buf());
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon: daemon pipe never came up"
+            .to_string(),
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
 fn ensure_pty_daemon(_state_dir: &Path) -> Result<PathBuf, String> {
     Err(
-        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon requires a unix daemon (P1; ConPTY is design P3)"
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon requires unix socket or win32 named pipe"
             .to_string(),
     )
 }
@@ -7502,10 +7594,59 @@ fn pty_daemon_rpc(
         .ok_or_else(|| "HZ_PRECONDITION_FAILED: pty-daemon reply missing result".to_string())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn pty_daemon_rpc(state_dir: &Path, method: &str, params: Value) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write as _};
+    ensure_pty_daemon(state_dir)?;
+    let secret = pty_daemon_secret(state_dir)?;
+    let pipe = pty_daemon_pipe_name(state_dir).ok_or_else(|| {
+        "HZ_PRECONDITION_FAILED: pty-daemon pipe name undiscoverable (pty-daemon.json)".to_string()
+    })?;
+    let mut stream = pty_daemon_connect(&pipe)
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon connect failed: {e}"))?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon clone failed: {e}"))?,
+    );
+    writeln!(
+        stream,
+        "{}",
+        json!({ "id": 1, "method": "hello", "params": { "secret": secret } })
+    )
+    .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello failed: {e}"))?;
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello read failed: {e}"))?;
+    let hello: Value = serde_json::from_str(line.trim())
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello bad reply: {e}"))?;
+    if hello.get("error").is_some() {
+        return Err("HZ_PRECONDITION_FAILED: pty-daemon hello unauthorized".to_string());
+    }
+    writeln!(stream, "{}", json!({ "id": 2, "method": method, "params": params }))
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} send failed: {e}"))?;
+    line.clear();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} read failed: {e}"))?;
+    let reply: Value = serde_json::from_str(line.trim())
+        .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} bad reply: {e}"))?;
+    if let Some(err) = reply.get("error").and_then(Value::as_str) {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute shell_session.{method} via pty-daemon: {err}"
+        ));
+    }
+    reply
+        .get("result")
+        .cloned()
+        .ok_or_else(|| "HZ_PRECONDITION_FAILED: pty-daemon reply missing result".to_string())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn pty_daemon_rpc(_state_dir: &Path, _method: &str, _params: Value) -> Result<Value, String> {
     Err(
-        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon requires a unix daemon (P1; ConPTY is design P3)"
+        "HZ_PRECONDITION_FAILED: effect.execute shell_session via pty-daemon requires unix socket or win32 named pipe"
             .to_string(),
     )
 }
