@@ -73,6 +73,16 @@ refusal (`main.rs:17`); this design does not change that.
   `capabilitySidCapable:false` honestly. The remaining route is
   `SetTokenInformation(TokenCapabilities)` (hashed SID array) or an
   AppContainer token — that is the real Phase-1 entry work, not yet done.
+- **Probe finding #2 (ruling 1328):** `CreateAppContainerProfile`
+  (userenv.dll) **works** on this host — registering a synthetic
+  capability SID returned `S_OK` and a registered SID, and
+  `DeleteAppContainerProfile` cleaned up. But `CreateRestrictedToken`
+  with that *registered* SID in the restrict array still returns 87.
+  Conclusion: registration is necessary-but-not-sufficient; capabilities
+  must be applied via `SetTokenInformation(TokenCapabilities)` with
+  correctly hashed `SID_AND_ATTRIBUTES_HASH` entries (hash algorithm is
+  the open research item), or via a full AppContainer token. Profile
+  registration itself is proven available for the Phase-2 spike.
 
 ### Phase 2 — AppContainer evaluation spike
 
