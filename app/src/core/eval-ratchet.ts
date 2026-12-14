@@ -18,8 +18,10 @@
 import { readFileSync } from "node:fs";
 import { canonicalJson, sha256Hex } from "./canon";
 import type { CasePassRow, EvalFrozenSplitV1 } from "./eval-approval";
+import type { KernelClient } from "./kernel-client";
 import {
   appendRatchetDecision,
+  appendRatchetDecisionGuarded,
   buildRatchetDecisionRecord,
   decideRatchetRound,
   parseEvalApproval,
@@ -148,7 +150,8 @@ interface DecideAndAppendInput {
  * pure split scoring, a hashed decision record, and an append-only log that is
  * idempotent on an identical record and refuses to overwrite a kept result.
  */
-function decideAndAppend(input: DecideAndAppendInput): RatchetGateReport {
+/** Shared pure decision+record construction for sync + kernel gates (ruling 1389). */
+function decideRatchet(input: DecideAndAppendInput): { decision: RatchetDecision; record: RatchetDecisionRecord } {
   const metrics = splitScoresFromResults(input.frozenSplit, input.baseline, input.candidate);
   const rule = input.keepOnTrainNotWorse !== undefined ? { keepOnTrainNotWorse: input.keepOnTrainNotWorse } : {};
   const decision = decideRatchetRound(metrics, rule);
@@ -163,7 +166,15 @@ function decideAndAppend(input: DecideAndAppendInput): RatchetGateReport {
     },
     input.decidedAt !== undefined ? { now: () => input.decidedAt! } : {},
   );
-  const append = appendRatchetDecision(input.decisionLog, record);
+  return { decision, record };
+}
+
+function ratchetGateReport(
+  input: DecideAndAppendInput,
+  decision: RatchetDecision,
+  record: RatchetDecisionRecord,
+  append: AppendRatchetDecisionResult,
+): RatchetGateReport {
   const population = `${input.baseline.length} baseline + ${input.candidate.length} candidate result row(s) on the frozen split (approval ${input.approvalHash})`;
   const published = [
     metricContract({ metric: "ratchet baseline held-out pass rate", anchor: GATE_ANCHOR, population, excludes: GATE_EXCLUDES, value: decision.baselineHeldOutRate.toFixed(4) }),
@@ -180,6 +191,23 @@ function decideAndAppend(input: DecideAndAppendInput): RatchetGateReport {
     append,
     published,
   };
+}
+
+function decideAndAppend(input: DecideAndAppendInput): RatchetGateReport {
+  const { decision, record } = decideRatchet(input);
+  const append = appendRatchetDecision(input.decisionLog, record);
+  return ratchetGateReport(input, decision, record, append);
+}
+
+/** Kernel-routed decide+append (ruling 1389, closes 1372 gate-wiring residual). */
+async function decideAndAppendGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  input: DecideAndAppendInput,
+): Promise<RatchetGateReport> {
+  const { decision, record } = decideRatchet(input);
+  const append = await appendRatchetDecisionGuarded(kernel, workspace, input.decisionLog, record);
+  return ratchetGateReport(input, decision, record, append);
 }
 
 /** Load an approval from disk and require the frozen split the gate needs. */
@@ -276,6 +304,51 @@ export function runAutoRatchet(input: AutoRatchetRunInput): RatchetGateReport {
   const decidedAt =
     input.spec.decidedAt ?? `auto:${sha256Hex(canonicalJson(candidate))}`;
   return decideAndAppend({
+    frozenSplit: approval.frozenSplit!,
+    approvalHash: approval.casesContentHash,
+    baseline,
+    candidate,
+    round: input.spec.round,
+    variantId: input.spec.variantId,
+    decisionLog: input.spec.decisionLog,
+    decidedAt,
+    ...(input.spec.keepOnTrainNotWorse !== undefined ? { keepOnTrainNotWorse: input.spec.keepOnTrainNotWorse } : {}),
+  });
+}
+/** Kernel-routed on-disk gate (ruling 1389): same loads/decide, OwnerLog append. */
+export async function runRatchetGateGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  spec: RatchetGateSpec,
+): Promise<RatchetGateReport> {
+  const approval = approvalForGate(spec.approval);
+  const baseline = loadVariantResults(spec.baseline);
+  const candidate = loadVariantResults(spec.candidate);
+  return decideAndAppendGuarded(kernel, workspace, {
+    frozenSplit: approval.frozenSplit!,
+    approvalHash: approval.casesContentHash,
+    baseline,
+    candidate,
+    round: spec.round,
+    variantId: spec.variantId,
+    decisionLog: spec.decisionLog,
+    ...(spec.decidedAt !== undefined ? { decidedAt: spec.decidedAt } : {}),
+    ...(spec.keepOnTrainNotWorse !== undefined ? { keepOnTrainNotWorse: spec.keepOnTrainNotWorse } : {}),
+  });
+}
+
+/** Kernel-routed automatic post-run feed (ruling 1389). */
+export async function runAutoRatchetGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  input: AutoRatchetRunInput,
+): Promise<RatchetGateReport> {
+  const candidate = loadRunResults(input.resultFile);
+  const approval = approvalForGate(input.spec.approval);
+  const baseline = loadVariantResults(input.spec.baseline);
+  const decidedAt =
+    input.spec.decidedAt ?? `auto:${sha256Hex(canonicalJson(candidate))}`;
+  return decideAndAppendGuarded(kernel, workspace, {
     frozenSplit: approval.frozenSplit!,
     approvalHash: approval.casesContentHash,
     baseline,

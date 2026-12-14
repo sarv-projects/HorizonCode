@@ -55,7 +55,7 @@ import {
   submitWithOfficialHarness,
   type OfficialHarnessExec,
 } from "./core/swebench-official-harness";
-import { parseRatchetGateSpec, runAutoRatchet, runRatchetGate } from "./core/eval-ratchet";
+import { parseRatchetGateSpec, runAutoRatchet, runAutoRatchetGuarded, runRatchetGate, runRatchetGateGuarded } from "./core/eval-ratchet";
 import { metricContract } from "./core/metrics";
 import { casesFromCorpusJsonl, runIndexedBench } from "./core/bench-runner";
 
@@ -295,7 +295,21 @@ export async function runEvalCli(
         io.err(`eval ratchet ${logRefused}`);
         return 1;
       }
-      const report = runRatchetGate(spec);
+      // Ruling 1389: trusted self-constructed kernel appends via OwnerLog.
+      const report = await (async () => {
+        if (effectHostKernelMode(process.env) !== "off") {
+          const gateKernel = new KernelClient({ workspace: process.cwd() });
+          try {
+            await gateKernel.start();
+            if (gateKernel.mode === "trusted") {
+              return await runRatchetGateGuarded(gateKernel, process.cwd(), spec);
+            }
+          } finally {
+            await gateKernel.close().catch(() => undefined);
+          }
+        }
+        return runRatchetGate(spec);
+      })();
       io.out(`ratchet: ${report.verdict} · variant=${report.variantId} · round=${report.round} · ${report.reason}`);
       for (const block of report.published) io.out(block);
       io.out(
@@ -563,7 +577,8 @@ export async function runEvalCli(
   if (
     effectHostKernelMode(process.env) !== "off" &&
     ((metricsOut !== undefined && metricsOut !== "") ||
-      (writeApprovalPath !== undefined && writeApprovalPath !== ""))
+      (writeApprovalPath !== undefined && writeApprovalPath !== "") ||
+      autoSpecPath !== undefined)
   ) {
     evalKernel = new KernelClient({ workspace: process.cwd() });
     await evalKernel.start();
@@ -701,7 +716,10 @@ export async function runEvalCli(
         io.err(`eval ratchet-auto ${logRefused}`);
         return 1;
       }
-      const report = runAutoRatchet({ spec, resultFile: metricsOut! });
+      const report =
+        evalKernel !== undefined && evalKernel.mode === "trusted"
+          ? await runAutoRatchetGuarded(evalKernel, process.cwd(), { spec, resultFile: metricsOut! })
+          : runAutoRatchet({ spec, resultFile: metricsOut! });
       io.out(`ratchet-auto: ${report.verdict} · variant=${report.variantId} · round=${report.round} · ${report.reason}`);
       io.out(
         `ratchet decision: ${report.append.appended ? "appended" : `no-op (${report.append.note})`} → ${spec.decisionLog}`,
