@@ -106,6 +106,7 @@ import {
   formatCacheablePrefixMeasure,
   measureCacheablePrefix,
 } from "./providers/anthropic-cache-measure";
+import { setRequestDumpRoute } from "./providers/request-dump";
 import type { EffectRecord } from "./effect-host";
 import { KernelClient } from "./kernel";
 import {
@@ -2449,6 +2450,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   const provider = makeProvider(config, { mockFlag: opts?.mock === true, kernel });
   const store = new SessionStore(workspace);
   const kernelMode = await kernel.start();
+  // Ruling 1368: provider request dumps land via kernel OwnerLog when trusted.
+  setRequestDumpRoute(kernel, workspace);
   // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
   // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
   // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier
