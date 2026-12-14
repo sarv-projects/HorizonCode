@@ -1488,7 +1488,12 @@ pub fn is_mutating(params: &Value) -> bool {
 /// rewrite the kernel's own OwnerLog, receipt chain, lockfile or policy.
 /// Resolve all file targets symlink-aware; check BOTH rename endpoints.
 /// Refuse unreadable walks before creating an owner prepare row.
-fn refuse_one_kernel_state_path(state_dir: &Path, root: &Path, raw: &str) -> Result<(), String> {
+fn refuse_one_kernel_state_path(
+    state_dir: &Path,
+    root: &Path,
+    raw: &str,
+    allow_compaction_ledger: bool,
+) -> Result<(), String> {
     let raw_path = Path::new(raw);
     let candidate = if raw_path.is_absolute() {
         raw_path.to_path_buf()
@@ -1500,6 +1505,25 @@ fn refuse_one_kernel_state_path(state_dir: &Path, root: &Path, raw: &str) -> Res
     let state_resolved = crate::guard::lexical_resolve(state_dir).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: kernel state directory cannot be resolved".to_string()
     })?;
+    // Ruling 1370: single fs.write may land the TS-owned compaction ledger /
+    // chain head at the state root; fs.batch/fs.rename/git.commit may not.
+    let ledger_leaf = resolved
+        .parent()
+        .is_some_and(|parent| parent == state_resolved.as_path())
+        && resolved
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| {
+                if cfg!(windows) {
+                    name.eq_ignore_ascii_case("compactions.jsonl")
+                        || name.eq_ignore_ascii_case("compactions.jsonl.head")
+                } else {
+                    name == "compactions.jsonl" || name == "compactions.jsonl.head"
+                }
+            });
+    if allow_compaction_ledger && ledger_leaf {
+        return Ok(());
+    }
     if resolved == state_resolved
         || resolved.starts_with(&state_resolved)
         || state_resolved.starts_with(&resolved)
@@ -1585,7 +1609,7 @@ fn refuse_kernel_state_target(state_dir: &Path, params: &Value, kind: &str) -> R
                         .ok_or_else(|| {
                             format!("HZ_PRECONDITION_FAILED: missing mutation target {field}")
                         })?;
-                    refuse_one_kernel_state_path(state_dir, root, raw)?;
+                    refuse_one_kernel_state_path(state_dir, root, raw, false)?;
                 }
                 continue;
             }
@@ -1596,13 +1620,13 @@ fn refuse_kernel_state_target(state_dir: &Path, params: &Value, kind: &str) -> R
                 .ok_or_else(|| {
                     "HZ_PRECONDITION_FAILED: missing mutation target path".to_string()
                 })?;
-            refuse_one_kernel_state_path(state_dir, root, raw)?;
+            refuse_one_kernel_state_path(state_dir, root, raw, false)?;
         }
         return Ok(());
     }
     if kind == "git.commit" {
         for (raw, _sha) in crate::effect_host::parse_git_commit_files(params)? {
-            refuse_one_kernel_state_path(state_dir, root, &raw)?;
+            refuse_one_kernel_state_path(state_dir, root, &raw, false)?;
         }
         return Ok(());
     }
@@ -1622,7 +1646,7 @@ fn refuse_kernel_state_target(state_dir: &Path, params: &Value, kind: &str) -> R
                 "HZ_PRECONDITION_FAILED: missing mutation target {field}"
             ));
         };
-        refuse_one_kernel_state_path(state_dir, root, raw)?;
+        refuse_one_kernel_state_path(state_dir, root, raw, kind == "fs.write")?;
     }
     Ok(())
 }

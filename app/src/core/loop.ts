@@ -165,7 +165,7 @@ import {
   emergencyHistoryLimit,
   isContextWindowExceededCode,
 } from "./compaction-context-window";
-import { appendCompactionRecord, type CompactionTrigger } from "./compaction-journal";
+import { appendCompactionRecord, appendCompactionRecordGuarded, type CompactionTrigger } from "./compaction-journal";
 import { freezeStablePrefix, ProviderHistorySync, resolveHistorySyncGate } from "./sync-messages";
 import {
   sessionKernelReconcileNotice,
@@ -5525,7 +5525,7 @@ export async function runTurn(
         const trigger: CompactionTrigger =
           pendingCompactionTrigger ?? (view.holdSwap ? "hold-swap" : "history-window");
         pendingCompactionTrigger = undefined;
-        appendCompactionRecord(deps.workspace, {
+        const compactionInput = {
           sessionId: deps.sessionId,
           trigger,
           tokensBefore: view.elidedTokens + tokensIn(view.history),
@@ -5534,7 +5534,13 @@ export async function runTurn(
           kept: view.kept,
           window: historyLimit,
           summaryDigest: sha256Hex(view.summary ?? ""),
-        });
+        };
+        // Ruling 1370: compaction ledger + head land via kernel OwnerLog when trusted.
+        if (deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off") {
+          await appendCompactionRecordGuarded(deps.kernel, deps.workspace, compactionInput);
+        } else {
+          appendCompactionRecord(deps.workspace, compactionInput);
+        }
       }
       const quirksPreview =
         deps.providerBaseUrl !== undefined

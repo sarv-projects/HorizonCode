@@ -445,7 +445,9 @@ impl Guard {
         // held lease.
         // NOTE: keyed to `fs.write` + `shell.exec`. Any future mutating kind
         // must be added HERE as well as to KNOWN_KINDS.
-        if action.kind == "fs.write" && resolves_inside(&self.state_dir, Path::new(&action.target))
+        if action.kind == "fs.write"
+            && resolves_inside(&self.state_dir, Path::new(&action.target))
+            && !compaction_ledger_exempt(&self.state_dir, Path::new(&action.target))
         {
             return Ok(GuardDecision {
                 decision: "deny".to_string(),
@@ -1617,6 +1619,27 @@ fn resolves_inside(root: &Path, target: &Path) -> bool {
     }
 }
 
+/// Ruling 1370: the TS-owned compaction ledger + chain head live directly in
+/// the kernel state dir (ruling 296) and land via kernel `fs.write` CAS from
+/// product code. Exempt exactly those two leaf names at the state root;
+/// policy, the event log, receipts and everything else stay denied.
+fn compaction_ledger_exempt(state_dir: &Path, target: &Path) -> bool {
+    let (Some(root), Some(resolved)) = (resolve_lexical(state_dir), resolve_lexical(target)) else {
+        return false;
+    };
+    if resolved.parent() != Some(root.as_path()) {
+        return false;
+    }
+    let Some(name) = resolved.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if cfg!(windows) {
+        name.eq_ignore_ascii_case("compactions.jsonl")
+            || name.eq_ignore_ascii_case("compactions.jsonl.head")
+    } else {
+        name == "compactions.jsonl" || name == "compactions.jsonl.head"
+    }
+}
 /// `true` when `target` resolves to `root` or a path under it. Unresolvable
 /// paths return `false` (sandbox reads fail closed; unlike `resolves_inside`).
 pub fn path_contained_in(root: &Path, target: &Path) -> bool {

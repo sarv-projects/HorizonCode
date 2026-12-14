@@ -14,6 +14,7 @@ import { appendJsonlSync } from "./jsonl-append";
 import { writeJsonlHeadSync } from "./jsonl-chain-head";
 import { anchorKeyFromEnv } from "./kernel";
 import { kernelStateDir } from "./paths";
+import type { KernelClient } from "./kernel-client";
 
 export const COMPACTIONS_LEDGER_FILE = "compactions.jsonl";
 
@@ -83,9 +84,8 @@ export function compactionsLedgerPath(workspace: string): string {
   return path.join(kernelStateDir(workspace), COMPACTIONS_LEDGER_FILE);
 }
 
-function readCompactionTailHash(file: string): { seq: number; prevHash: string | null } {
-  if (!existsSync(file)) return { seq: 0, prevHash: null };
-  const lines = readFileSync(file, "utf8").split("\n").filter((l) => l.trim() !== "");
+function compactionTailFromText(text: string): { seq: number; prevHash: string | null } {
+  const lines = text.split("\n").filter((l) => l.trim() !== "");
   if (lines.length === 0) return { seq: 0, prevHash: null };
   const lastLine = lines[lines.length - 1]!;
   try {
@@ -99,6 +99,11 @@ function readCompactionTailHash(file: string): { seq: number; prevHash: string |
   return { seq: lines.length, prevHash: null };
 }
 
+function readCompactionTailHash(file: string): { seq: number; prevHash: string | null } {
+  if (!existsSync(file)) return { seq: 0, prevHash: null };
+  return compactionTailFromText(readFileSync(file, "utf8"));
+}
+
 export interface AppendCompactionRecordInput {
   sessionId?: string;
   trigger: CompactionTrigger;
@@ -110,6 +115,80 @@ export interface AppendCompactionRecordInput {
   summaryDigest: string;
 }
 
+/** Shared record construction for sync + kernel routes (ruling 1370). */
+function buildCompactionRecord(
+  tail: { seq: number; prevHash: string | null },
+  input: AppendCompactionRecordInput,
+): CompactionRecordV1 {
+  const base: Omit<CompactionRecordV1, "hash"> = {
+    v: 1,
+    id: randomUUID(),
+    seq: tail.seq + 1,
+    ts: new Date().toISOString(),
+    ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+    trigger: input.trigger,
+    tokensBefore: input.tokensBefore,
+    tokensAfter: input.tokensAfter,
+    dropped: input.dropped,
+    kept: input.kept,
+    window: input.window,
+    summaryDigest: input.summaryDigest,
+    strategySet: input.trigger === "hold-swap" ? ["digest", "hold-swap"] : ["digest", "verbatim-tail"],
+    prevHash: tail.prevHash,
+  };
+  return { ...base, hash: hashCompactionRecord(base) };
+}
+
+/**
+ * Kernel-routed ledger append + chain head (ruling 1370, closes 1200 OPEN):
+ * both land via kernel `fs.write` CAS. Best-effort like the sync path —
+ * returns undefined on any refusal/failure, never throws.
+ */
+export async function appendCompactionRecordGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  input: AppendCompactionRecordInput,
+): Promise<CompactionRecordV1 | undefined> {
+  try {
+    const file = compactionsLedgerPath(workspace);
+    const rel = path.relative(path.resolve(workspace), path.resolve(file));
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+    mkdirSync(path.dirname(file), { recursive: true });
+    const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const record = buildCompactionRecord(compactionTailFromText(current), input);
+    const ledger = await kernel.executeEffect({
+      effectId: `compaction-ledger-${randomUUID()}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: rel,
+          text: `${current}${JSON.stringify(record)}\n`,
+          expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+        },
+      },
+    });
+    if (ledger.verdict !== "settled") return undefined;
+    const headFile = `${file}.head`;
+    const headCurrent = existsSync(headFile) ? readFileSync(headFile, "utf8") : "";
+    const head = await kernel.executeEffect({
+      effectId: `compaction-head-${randomUUID()}`,
+      sandboxRoot: workspace,
+      dispatch: {
+        kind: "fs.write",
+        spec: {
+          path: `${rel}.head`,
+          text: `${canonicalJson({ seq: record.seq, hash: compactionAnchorDigest(record) })}\n`,
+          expectedPreimageDigest: existsSync(headFile) ? sha256Hex(headCurrent) : null,
+        },
+      },
+    });
+    if (head.verdict !== "settled") return undefined;
+    return record;
+  } catch {
+    return undefined;
+  }
+}
 /** Append one CompactionRecordV1 and refresh `.head` (non-fatal on failure). */
 export function appendCompactionRecord(workspace: string, input: AppendCompactionRecordInput): CompactionRecordV1 | undefined {
   // Ruling 1200: under EffectHost-on skip ambient Bun compaction ledger append (best-effort; OwnerLog route OPEN).
@@ -117,25 +196,7 @@ export function appendCompactionRecord(workspace: string, input: AppendCompactio
   try {
     const file = compactionsLedgerPath(workspace);
     mkdirSync(path.dirname(file), { recursive: true });
-    const tail = readCompactionTailHash(file);
-    const seq = tail.seq + 1;
-    const base: Omit<CompactionRecordV1, "hash"> = {
-      v: 1,
-      id: randomUUID(),
-      seq,
-      ts: new Date().toISOString(),
-      ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-      trigger: input.trigger,
-      tokensBefore: input.tokensBefore,
-      tokensAfter: input.tokensAfter,
-      dropped: input.dropped,
-      kept: input.kept,
-      window: input.window,
-      summaryDigest: input.summaryDigest,
-      strategySet: input.trigger === "hold-swap" ? ["digest", "hold-swap"] : ["digest", "verbatim-tail"],
-      prevHash: tail.prevHash,
-    };
-    const record: CompactionRecordV1 = { ...base, hash: hashCompactionRecord(base) };
+    const record = buildCompactionRecord(readCompactionTailHash(file), input);
     appendJsonlSync(file, `${JSON.stringify(record)}\n`);
     writeJsonlHeadSync(file, record.seq, compactionAnchorDigest(record));
     return record;
