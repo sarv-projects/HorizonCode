@@ -6,7 +6,10 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { closeSync, constants as fsConstants, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { sha256Hex } from "../core/canon";
+import { withFileLock } from "../core/file-lock";
+import type { KernelClient } from "../core/kernel-client";
+import { closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSync } from "../core/effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
@@ -121,6 +124,43 @@ export class CodemodeSessionKv {
     this.data = next;
   }
 
+  /**
+   * Kernel-routed set (ruling 1364): whole-file CAS fs.write under the
+   * KV lockfile. Throws on refuse/not-settled; in-memory data advances
+   * only after the durable write lands.
+   */
+  async setGuarded(kernel: KernelClient, key: string, value: unknown): Promise<void> {
+    const k = String(key);
+    const next = nullProtoCopy(this.data);
+    next[k] = value;
+    const text = JSON.stringify(next);
+    if (text.length > MAX_KV_BYTES) {
+      throw new Error(`codemode kv exceeds ${MAX_KV_BYTES} bytes for this session`);
+    }
+    mkdirSync(path.dirname(this.file), { recursive: true });
+    await withFileLock(`${this.file}.lock`, async () => {
+      const current = existsSync(this.file) ? readFileSync(this.file, "utf8") : "";
+      const rel = path.relative(this.workspace, this.file);
+      const result = await kernel.executeEffect({
+        effectId: `codemode-kv-${randomBytes(8).toString("hex")}`,
+        sandboxRoot: this.workspace,
+        dispatch: {
+          kind: "fs.write",
+          spec: {
+            path: rel,
+            text,
+            expectedPreimageDigest: existsSync(this.file) ? sha256Hex(current) : null,
+          },
+        },
+      });
+      if (result.verdict !== "settled") {
+        throw new Error(
+          `[effect-host-kernel] codemode-kv kernel write not settled (verdict ${result.verdict}); refusing to continue`,
+        );
+      }
+    });
+    this.data = next;
+  }
   /** Current snapshot (tests). */
   snapshot(): Record<string, unknown> {
     return nullProtoCopy(this.data);

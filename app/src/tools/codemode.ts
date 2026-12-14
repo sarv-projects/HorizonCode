@@ -1126,7 +1126,12 @@ export const codemodeTool: Tool = {
         }
         if (message.rpc === "kv.set") {
           try {
-            sessionKv.set(key, message.value);
+            // Ruling 1364: trusted kernel lands KV via OwnerLog fs.write.
+            if (kernelClient !== undefined && kernelClient.mode === "trusted" && effectHostKernelMode() !== "off") {
+              await sessionKv.setGuarded(kernelClient, key, message.value);
+            } else {
+              sessionKv.set(key, message.value);
+            }
             reply(message.rpcId, { ok: true, output: "" });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
