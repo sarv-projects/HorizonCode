@@ -447,7 +447,7 @@ impl Guard {
         // must be added HERE as well as to KNOWN_KINDS.
         if action.kind == "fs.write"
             && resolves_inside(&self.state_dir, Path::new(&action.target))
-            && !compaction_ledger_exempt(&self.state_dir, Path::new(&action.target))
+            && !kernel_state_ledger_exempt(&self.state_dir, Path::new(&action.target))
         {
             return Ok(GuardDecision {
                 decision: "deny".to_string(),
@@ -1619,11 +1619,12 @@ fn resolves_inside(root: &Path, target: &Path) -> bool {
     }
 }
 
-/// Ruling 1370: the TS-owned compaction ledger + chain head live directly in
-/// the kernel state dir (ruling 296) and land via kernel `fs.write` CAS from
-/// product code. Exempt exactly those two leaf names at the state root;
-/// policy, the event log, receipts and everything else stay denied.
-fn compaction_ledger_exempt(state_dir: &Path, target: &Path) -> bool {
+/// Rulings 1370/1378: the TS-owned compaction ledger + chain head (296)
+/// and spawn ledger live directly in the kernel state dir and land via
+/// kernel `fs.write` CAS from product code. Exempt exactly those leaf names
+/// at the state root; policy, the event log, receipts and everything else
+/// stay denied.
+fn kernel_state_ledger_exempt(state_dir: &Path, target: &Path) -> bool {
     let (Some(root), Some(resolved)) = (resolve_lexical(state_dir), resolve_lexical(target)) else {
         return false;
     };
@@ -1636,8 +1637,9 @@ fn compaction_ledger_exempt(state_dir: &Path, target: &Path) -> bool {
     if cfg!(windows) {
         name.eq_ignore_ascii_case("compactions.jsonl")
             || name.eq_ignore_ascii_case("compactions.jsonl.head")
+            || name.eq_ignore_ascii_case("spawns.jsonl")
     } else {
-        name == "compactions.jsonl" || name == "compactions.jsonl.head"
+        name == "compactions.jsonl" || name == "compactions.jsonl.head" || name == "spawns.jsonl"
     }
 }
 /// `true` when `target` resolves to `root` or a path under it. Unresolvable

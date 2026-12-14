@@ -1505,8 +1505,9 @@ fn refuse_one_kernel_state_path(
     let state_resolved = crate::guard::lexical_resolve(state_dir).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: kernel state directory cannot be resolved".to_string()
     })?;
-    // Ruling 1370: single fs.write may land the TS-owned compaction ledger /
-    // chain head at the state root; fs.batch/fs.rename/git.commit may not.
+    // Rulings 1370/1378: single fs.write may land the TS-owned compaction
+    // ledger / chain head and spawn ledger at the state root;
+    // fs.batch/fs.rename/git.commit may not.
     let ledger_leaf = resolved
         .parent()
         .is_some_and(|parent| parent == state_resolved.as_path())
@@ -1517,8 +1518,11 @@ fn refuse_one_kernel_state_path(
                 if cfg!(windows) {
                     name.eq_ignore_ascii_case("compactions.jsonl")
                         || name.eq_ignore_ascii_case("compactions.jsonl.head")
+                        || name.eq_ignore_ascii_case("spawns.jsonl")
                 } else {
-                    name == "compactions.jsonl" || name == "compactions.jsonl.head"
+                    name == "compactions.jsonl"
+                        || name == "compactions.jsonl.head"
+                        || name == "spawns.jsonl"
                 }
             });
     if allow_compaction_ledger && ledger_leaf {

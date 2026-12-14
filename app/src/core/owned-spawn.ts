@@ -40,7 +40,10 @@
  * directory stays read-only instead of being silently made writable.
  */
 
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { sha256Hex } from "./canon";
+import type { KernelClient } from "./kernel-client";
 import { homedir } from "node:os";
 import { chmod, mkdir, readFile, rename, stat } from "node:fs/promises";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
@@ -390,9 +393,65 @@ async function ensureStateDir(stateDir: string): Promise<void> {
   }
 }
 
+/**
+ * Kernel route registration (ruling 1378): set by createRuntime when a
+ * KernelClient exists. Checked per-append (mode must be trusted then).
+ */
+let spawnLedgerRoute: { kernel: KernelClient; workspace: string } | undefined;
+
+export function setSpawnLedgerRoute(kernel: KernelClient, workspace: string): void {
+  spawnLedgerRoute = { kernel, workspace };
+}
+
+export function clearSpawnLedgerRouteForTests(): void {
+  spawnLedgerRoute = undefined;
+}
+
+/**
+ * Kernel-routed ledger append (ruling 1378, closes 1205 OPEN): one CAS
+ * `fs.write` append of the canonical row line. Throws on refusal — the
+ * spawnOwned fail-closed contract (unrecorded child is killed) is preserved.
+ * Targets outside the registered workspace skip honestly (pre-1378 behavior).
+ */
+export async function appendSpawnLedgerRowGuarded(
+  kernel: KernelClient,
+  workspace: string,
+  stateDir: string,
+  entry: SpawnLedgerEntry,
+): Promise<void> {
+  const file = spawnLedgerPath(stateDir);
+  const rel = path.relative(path.resolve(workspace), path.resolve(file));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return;
+  await ensureStateDir(stateDir);
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const result = await kernel.executeEffect({
+    effectId: `spawn-ledger-${randomBytes(8).toString("hex")}`,
+    sandboxRoot: workspace,
+    dispatch: {
+      kind: "fs.write",
+      spec: {
+        path: rel,
+        text: `${current}${JSON.stringify(entry)}\n`,
+        expectedPreimageDigest: existsSync(file) ? sha256Hex(current) : null,
+      },
+    },
+  });
+  if (result.verdict !== "settled") {
+    throw new Error(`[effect-host-kernel] spawn ledger kernel write not settled (verdict ${result.verdict}); refusing to continue`);
+  }
+  await setOwnerOnly(file, 0o600);
+}
 async function appendLedgerRow(stateDir: string, entry: SpawnLedgerEntry): Promise<void> {
-  // Ruling 1205: under EffectHost-on skip ambient Bun spawn-ledger append (best-effort;
-  // OwnerLog spawn ledger route OPEN).
+  // Ruling 1378: trusted registered kernel lands the row via OwnerLog.
+  if (
+    spawnLedgerRoute !== undefined &&
+    spawnLedgerRoute.kernel.mode === "trusted" &&
+    effectHostKernelMode(process.env) !== "off"
+  ) {
+    await appendSpawnLedgerRowGuarded(spawnLedgerRoute.kernel, spawnLedgerRoute.workspace, stateDir, entry);
+    return;
+  }
+  // Ruling 1205: under EffectHost-on skip ambient Bun spawn-ledger append (best-effort).
   if (effectHostKernelMode(process.env) !== "off") return;
   const file = spawnLedgerPath(stateDir);
   await ensureStateDir(stateDir);
