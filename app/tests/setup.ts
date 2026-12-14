@@ -34,6 +34,17 @@ if (process.env.HZ_KERNEL_PIN_SOURCE !== "gates") {
 }
 delete process.env.HZ_KERNEL_PIN;
 delete process.env.HZ_EFFECT_RECONCILE_BLOCK;
+// Runtime construction defaults these on by mutating process.env
+// (rulings 1083/1084/1088 + strict default): without cleanup the
+// crypto humanSig mint gate poisons every later file in this process
+// (ruling 1344 — chunked-suite core failures).
+delete process.env.HZ_HUMAN_CRYPTO_PRINCIPAL;
+delete process.env.HZ_HUMAN_PRINCIPAL_STRICT;
+delete process.env.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK;
+delete process.env.HZ_EFFECT_HOST_EDIT_REPAIR;
+delete process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED;
+delete process.env.HZ_MCP_LIST_CHANGED_POLL_MS;
+delete process.env.HZ_CODEMODE_EFFECT_HOST;
 delete process.env.HZ_EFFECT_R170_BUN;
 delete process.env.HZ_EFFECT_R170_BUN_TIMEOUT_MS;
 delete process.env.HZ_GUARD_G1_WIRE;
@@ -65,6 +76,13 @@ process.on("exit", () => {
 // file that opted into require/reconcile cannot poison the next file.
 afterEach(() => {
   process.env.HZ_EFFECT_HOST_KERNEL = "0";
+  delete process.env.HZ_HUMAN_CRYPTO_PRINCIPAL;
+  delete process.env.HZ_HUMAN_PRINCIPAL_STRICT;
+  delete process.env.HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK;
+  delete process.env.HZ_EFFECT_HOST_EDIT_REPAIR;
+  delete process.env.HZ_EFFECT_HOST_KERNEL_EXTENDED;
+  delete process.env.HZ_MCP_LIST_CHANGED_POLL_MS;
+  delete process.env.HZ_CODEMODE_EFFECT_HOST;
   delete process.env.HZ_EFFECT_RECONCILE_BLOCK;
 delete process.env.HZ_EFFECT_R170_BUN;
 delete process.env.HZ_EFFECT_R170_BUN_TIMEOUT_MS;
