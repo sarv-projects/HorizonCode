@@ -43,6 +43,8 @@ const TOKEN_ADJUST_SESSIONID: DWORD = 0x0100;
 
 const DISABLE_MAX_PRIVILEGE: DWORD = 0x1;
 const LUA_TOKEN: DWORD = 0x4;
+const WRITE_RESTRICTED: DWORD = 0x8;
+const TOKEN_ADJUST_PRIVILEGES: DWORD = 0x0020;
 const TOKEN_INTEGRITY_LEVEL: u32 = 25;
 const SE_GROUP_INTEGRITY: DWORD = 0x0000_0020;
 
@@ -238,6 +240,57 @@ extern "system" {
         token_information: *const c_void,
         token_information_length: DWORD,
     ) -> BOOL;
+    fn GetTokenInformation(
+        token_handle: HANDLE,
+        token_information_class: u32,
+        token_information: *mut c_void,
+        token_information_length: DWORD,
+        return_length: *mut DWORD,
+    ) -> BOOL;
+    fn CreateWellKnownSid(
+        sid_type: DWORD,
+        domain_sid: PSID,
+        sid: PSID,
+        sid_length: *mut DWORD,
+    ) -> BOOL;
+    fn CopySid(destination_sid_length: DWORD, destination: PSID, source: PSID) -> BOOL;
+    fn IsValidSid(sid: PSID) -> BOOL;
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Luid {
+    low_part: DWORD,
+    high_part: i32,
+}
+
+#[repr(C)]
+struct LuidAndAttributes {
+    luid: Luid,
+    attributes: DWORD,
+}
+
+#[repr(C)]
+struct TokenPrivileges {
+    privilege_count: DWORD,
+    privileges: [LuidAndAttributes; 1],
+}
+
+#[link(name = "advapi32")]
+extern "system" {
+    fn LookupPrivilegeValueW(
+        system_name: *const u16,
+        name: *const u16,
+        luid: *mut Luid,
+    ) -> BOOL;
+    fn AdjustTokenPrivileges(
+        token_handle: HANDLE,
+        disable_all_privileges: BOOL,
+        new_state: *const TokenPrivileges,
+        buffer_length: DWORD,
+        previous_state: *mut c_void,
+        return_length: *mut DWORD,
+    ) -> BOOL;
 }
 
 struct HandleGuard(HANDLE);
@@ -315,18 +368,141 @@ fn create_confined_job() -> Result<HandleGuard, String> {
     Ok(guard)
 }
 
-const SE_GROUP_ENABLED: DWORD = 0x0000_0004;
+const SE_GROUP_LOGON_ID: DWORD = 0xC000_0000;
+const TOKEN_GROUPS_CLASS: u32 = 2;
+const TOKEN_LINKED_TOKEN_CLASS: u32 = 19;
+const WIN_WORLD_SID: DWORD = 1;
+const SE_PRIVILEGE_ENABLED: DWORD = 0x0000_0002;
 
-/// Capability SID shape (ruling **1327**, Windows design Phase 1a):
-/// `S-1-15-3-<a>-<b>-<c>-<d>` with decimal u32 components. Validated before
-/// conversion so a malformed operator/kernel-supplied SID fails closed.
+/// Copy a SID into an owned byte buffer (Codex token_groups decode shape).
+fn copy_sid_bytes(sid: PSID) -> Option<Vec<u8>> {
+    if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
+        return None;
+    }
+    let len = unsafe { GetLengthSid(sid) } as usize;
+    if len == 0 || len > 68 {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    let ok = unsafe { CopySid(len as DWORD, buf.as_mut_ptr().cast(), sid) };
+    if ok == 0 { None } else { Some(buf) }
+}
+
+fn scan_token_groups_for_logon(token: HANDLE) -> Option<Vec<u8>> {
+    let mut needed: DWORD = 0;
+    unsafe { GetTokenInformation(token, TOKEN_GROUPS_CLASS, std::ptr::null_mut(), 0, &mut needed) };
+    if needed == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; needed as usize];
+    let ok = unsafe {
+        GetTokenInformation(token, TOKEN_GROUPS_CLASS, buffer.as_mut_ptr().cast(), needed, &mut needed)
+    };
+    if ok == 0 {
+        return None;
+    }
+    #[repr(C)]
+    struct TokenGroupsHeader {
+        group_count: DWORD,
+        groups: [SidAndAttributes; 0],
+    }
+    let offset = std::mem::offset_of!(TokenGroupsHeader, groups);
+    let stride = std::mem::size_of::<SidAndAttributes>();
+    if (needed as usize) < offset {
+        return None;
+    }
+    let count = u32::from_le_bytes(buffer[0..4].try_into().ok()?) as usize;
+    if count > (needed as usize - offset) / stride {
+        return None;
+    }
+    for index in 0..count {
+        let entry_offset = offset + index * stride;
+        let entry: SidAndAttributes = unsafe {
+            std::ptr::read_unaligned(buffer.as_ptr().add(entry_offset).cast())
+        };
+        if entry.attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID {
+            let sid_offset = (entry.sid as usize).wrapping_sub(buffer.as_ptr() as usize);
+            if sid_offset > buffer.len().saturating_sub(8) {
+                return None;
+            }
+            return copy_sid_bytes(entry.sid);
+        }
+    }
+    None
+}
+
+/// Logon-session SID bytes for `token` (Codex get_logon_sid_bytes shape:
+/// TokenGroups scan, then TokenLinkedToken fallback).
+fn get_logon_sid_bytes(token: HANDLE) -> Result<Vec<u8>, String> {
+    if let Some(v) = scan_token_groups_for_logon(token) {
+        return Ok(v);
+    }
+    let mut needed: DWORD = 0;
+    unsafe { GetTokenInformation(token, TOKEN_LINKED_TOKEN_CLASS, std::ptr::null_mut(), 0, &mut needed) };
+    if needed >= std::mem::size_of::<HANDLE>() as DWORD {
+        let mut buf = vec![0u8; needed as usize];
+        let ok = unsafe {
+            GetTokenInformation(token, TOKEN_LINKED_TOKEN_CLASS, buf.as_mut_ptr().cast(), needed, &mut needed)
+        };
+        if ok != 0 {
+            let linked: HANDLE = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast()) };
+            if !linked.is_null() {
+                let res = scan_token_groups_for_logon(linked);
+                unsafe { CloseHandle(linked) };
+                if let Some(v) = res {
+                    return Ok(v);
+                }
+            }
+        }
+    }
+    Err("logon SID not present on token".to_string())
+}
+
+fn world_sid_bytes() -> Result<Vec<u8>, String> {
+    let mut size: DWORD = 0;
+    unsafe { CreateWellKnownSid(WIN_WORLD_SID, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
+    if size == 0 {
+        return Err(format!("CreateWellKnownSid(World) size failed: {}", std::io::Error::last_os_error()));
+    }
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe { CreateWellKnownSid(WIN_WORLD_SID, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut size) };
+    if ok == 0 {
+        return Err(format!("CreateWellKnownSid(World) failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok(buf)
+}
+
+fn enable_se_change_notify(token: HANDLE) -> Result<(), String> {
+    let name = to_wide_nul("SeChangeNotifyPrivilege");
+    let mut luid = Luid::default();
+    let ok = unsafe { LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) };
+    if ok == 0 {
+        return Err(format!("LookupPrivilegeValueW(SeChangeNotifyPrivilege) failed: {}", std::io::Error::last_os_error()));
+    }
+    let tp = TokenPrivileges {
+        privilege_count: 1,
+        privileges: [LuidAndAttributes { luid, attributes: SE_PRIVILEGE_ENABLED }],
+    };
+    let ok2 = unsafe { AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut()) };
+    if ok2 == 0 {
+        return Err(format!("AdjustTokenPrivileges(SeChangeNotifyPrivilege) failed: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// Capability SID shapes (rulings **1327**/**1338**, Windows design
+/// Phase 1a): AppContainer `S-1-15-3-<a>-<b>-<c>-<d>` or Codex
+/// domain-shaped `S-1-5-21-<a>-<b>-<c>-<d>`, decimal u32 components.
+/// Validated before conversion so a malformed operator/kernel-supplied
+/// SID fails closed.
 fn validate_capability_sid(sid: &str) -> Result<(), String> {
     let rest = sid
         .strip_prefix("S-1-15-3-")
-        .ok_or_else(|| format!("capability SID must start with S-1-15-3-: {sid}"))?;
+        .or_else(|| sid.strip_prefix("S-1-5-21-"))
+        .ok_or_else(|| format!("capability SID must start with S-1-15-3- or S-1-5-21-: {sid}"))?;
     let parts: Vec<&str> = rest.split('-').collect();
     if parts.len() != 4 {
-        return Err(format!("capability SID must have 4 components after S-1-15-3-: {sid}"));
+        return Err(format!("capability SID must have 4 components after its prefix: {sid}"));
     }
     for part in parts {
         if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
@@ -348,7 +524,8 @@ fn create_restricted_low_integrity_token(capability_sid: Option<&str>) -> Result
         | TOKEN_QUERY
         | TOKEN_ASSIGN_PRIMARY
         | TOKEN_ADJUST_DEFAULT
-        | TOKEN_ADJUST_SESSIONID;
+        | TOKEN_ADJUST_SESSIONID
+        | TOKEN_ADJUST_PRIVILEGES;
     let opened = unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut proc_token) };
     if opened == 0 || proc_token.is_null() {
         return Err(format!(
@@ -358,36 +535,50 @@ fn create_restricted_low_integrity_token(capability_sid: Option<&str>) -> Result
     }
     let _proc_guard = HandleGuard(proc_token);
 
-    // Optional capability SID (Phase 1a): converted once, freed after the
-    // token call copies it. Capability SIDs passed in the restrict array
-    // become token capabilities (SE_GROUP_ENABLED).
+    // Optional capability SID (Phase 1a, ruling 1338): Codex
+    // windows-sandbox-rs create_token_with_caps_from shape. Restrict
+    // entries are [capability, logon, everyone] with attributes 0 and
+    // flags DISABLE_MAX_PRIVILEGE|LUA_TOKEN|WRITE_RESTRICTED. The bare
+    // single-entry/SE_GROUP_ENABLED shape probed in 1327 returned
+    // ERROR_INVALID_PARAMETER (87) on this host; this shape is the
+    // reference implementation's.
     let mut capability_sid_raw: PSID = std::ptr::null_mut();
-    let mut capability_attrib = SidAndAttributes {
-        sid: std::ptr::null_mut(),
-        attributes: SE_GROUP_ENABLED,
-    };
-    let (cap_count, cap_ptr): (DWORD, *const c_void) = match capability_sid {
-        Some(sid_text) => {
-            validate_capability_sid(sid_text)?;
-            let wide = to_wide_nul(sid_text);
-            let parsed = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut capability_sid_raw) };
-            if parsed == 0 || capability_sid_raw.is_null() {
-                return Err(format!(
-                    "ConvertStringSidToSidW(capability SID) failed: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            capability_attrib.sid = capability_sid_raw;
-            (1, &capability_attrib as *const SidAndAttributes as *const c_void)
+    #[allow(unused_assignments)]
+    let mut logon_bytes: Vec<u8> = Vec::new();
+    #[allow(unused_assignments)]
+    let mut everyone_bytes: Vec<u8> = Vec::new();
+    let mut entries: Vec<SidAndAttributes> = Vec::new();
+    let mut flags = DISABLE_MAX_PRIVILEGE | LUA_TOKEN;
+    if let Some(sid_text) = capability_sid {
+        validate_capability_sid(sid_text)?;
+        let wide = to_wide_nul(sid_text);
+        let parsed = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut capability_sid_raw) };
+        if parsed == 0 || capability_sid_raw.is_null() {
+            return Err(format!(
+                "ConvertStringSidToSidW(capability SID) failed: {}",
+                std::io::Error::last_os_error()
+            ));
         }
-        None => (0, std::ptr::null()),
+        logon_bytes = get_logon_sid_bytes(proc_token)?;
+        everyone_bytes = world_sid_bytes()?;
+        entries = vec![
+            SidAndAttributes { sid: capability_sid_raw, attributes: 0 },
+            SidAndAttributes { sid: logon_bytes.as_mut_ptr().cast(), attributes: 0 },
+            SidAndAttributes { sid: everyone_bytes.as_mut_ptr().cast(), attributes: 0 },
+        ];
+        flags |= WRITE_RESTRICTED;
+    }
+    let (cap_count, cap_ptr): (DWORD, *const c_void) = if entries.is_empty() {
+        (0, std::ptr::null())
+    } else {
+        (entries.len() as DWORD, entries.as_ptr().cast())
     };
 
     let mut restricted: HANDLE = std::ptr::null_mut();
     let created = unsafe {
         CreateRestrictedToken(
             proc_token,
-            DISABLE_MAX_PRIVILEGE | LUA_TOKEN,
+            flags,
             0,
             std::ptr::null(),
             0,
@@ -444,6 +635,12 @@ fn create_restricted_low_integrity_token(capability_sid: Option<&str>) -> Result
             "SetTokenInformation(TokenIntegrityLevel=Low) failed: {}",
             std::io::Error::last_os_error()
         ));
+    }
+    // Capability tokens (ruling 1338): DISABLE_MAX_PRIVILEGE leaves
+    // SeChangeNotifyPrivilege disabled; Codex re-enables it so the child
+    // can traverse directories. Fail closed if it cannot be enabled.
+    if capability_sid.is_some() {
+        enable_se_change_notify(restricted_guard.0)?;
     }
     Ok(restricted_guard)
 }
@@ -557,7 +754,8 @@ fn probe_restricted_low_integrity_token() -> (bool, bool) {
         | TOKEN_QUERY
         | TOKEN_ASSIGN_PRIMARY
         | TOKEN_ADJUST_DEFAULT
-        | TOKEN_ADJUST_SESSIONID;
+        | TOKEN_ADJUST_SESSIONID
+        | TOKEN_ADJUST_PRIVILEGES;
     let opened = unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut proc_token) };
     if opened == 0 || proc_token.is_null() {
         return (false, false);
@@ -617,7 +815,7 @@ pub fn entry() {
         let job_ok = create_confined_job().is_ok();
         let (token_ok, low_il_ok) = probe_restricted_low_integrity_token();
         let capability_sid_capable =
-            create_restricted_low_integrity_token(Some("S-1-15-3-1-2-3-4")).is_ok();
+            create_restricted_low_integrity_token(Some("S-1-5-21-1-2-3-4")).is_ok();
         let mut enforced = vec!["process-tree-kill", "active-process-cap", "ui-isolation"];
         if token_ok {
             enforced.push("restricted-token-probe");
@@ -630,7 +828,7 @@ pub fn entry() {
         }
         let enforced_json: Vec<String> = enforced.iter().map(|s| format!("\"{}\"", s)).collect();
         println!(
-            "{{\"ok\":{},\"platform\":\"windows\",\"mode\":\"job-object+restricted-token\",\"enforced\":[{}],\"unforced\":[\"appcontainer-dacl\",\"network-namespace\"],\"restrictedTokenCapable\":{},\"lowIntegrityCapable\":{},\"capabilitySidCapable\":{},\"note\":\"Win32 Job Object enforced; Restricted Token + Low Integrity SID applied via CreateProcessAsUserW; capability SID restrict-array refused on this host (Phase 1a probe); AppContainer DACL & network namespace remain open\"}}",
+            "{{\"ok\":{},\"platform\":\"windows\",\"mode\":\"job-object+restricted-token\",\"enforced\":[{}],\"unforced\":[\"appcontainer-dacl\",\"network-namespace\"],\"restrictedTokenCapable\":{},\"lowIntegrityCapable\":{},\"capabilitySidCapable\":{},\"note\":\"Win32 Job Object enforced; Restricted Token + Low Integrity SID applied via CreateProcessAsUserW; capability SID via restrict array [cap, logon, everyone] + WRITE_RESTRICTED (Phase 1a, ruling 1338); AppContainer DACL & network namespace remain open\"}}",
             job_ok,
             enforced_json.join(","),
             token_ok,
@@ -836,7 +1034,9 @@ mod tests {
         assert!(validate_capability_sid("S-1-15-3-1024-2048-4096-8192").is_ok());
         assert!(validate_capability_sid("S-1-15-3-1-2-3").is_err());
         assert!(validate_capability_sid("S-1-15-3-1-2-3-4-5").is_err());
+        assert!(validate_capability_sid("S-1-5-21-1-2-3-4").is_ok());
         assert!(validate_capability_sid("S-1-5-32-544").is_err());
+        assert!(validate_capability_sid("S-1-5-21-1-2-3").is_err());
         assert!(validate_capability_sid("s-1-15-3-1-2-3-4").is_err());
         assert!(validate_capability_sid("S-1-15-3-1-2-3-4294967296").is_err());
         assert!(validate_capability_sid("S-1-15-3--2-3-4").is_err());
@@ -844,11 +1044,18 @@ mod tests {
     }
 
     #[test]
-    fn capability_sid_restrict_array_refused_on_this_host() {
-        // Ruling 1327 probe finding: every flag/attribute combo returns
-        // ERROR_INVALID_PARAMETER (87) on this Windows build. If this ever
-        // passes, the SetTokenInformation(TokenCapabilities) route should
-        // replace the restrict-array attempt below in the probe field.
+    fn capability_sid_restrict_array_accepted_codex_shape() {
+        // Ruling 1338: the 1327 refusal came from the probe shape, not the
+        // host. Codex windows-sandbox-rs create_token_with_caps_from uses
+        // restrict entries [capability, logon, everyone] (attributes 0),
+        // flags DISABLE_MAX_PRIVILEGE|LUA_TOKEN|WRITE_RESTRICTED, and
+        // S-1-5-21 domain-shaped capability SIDs. Mirroring that shape
+        // must succeed here.
+        assert!(create_restricted_low_integrity_token(Some("S-1-5-21-1-2-3-4")).is_ok());
+        // AppContainer-shaped SIDs still refuse in the restrict array on
+        // this host: they belong to a full AppContainer token
+        // (CreateAppContainerToken), not CreateRestrictedToken. The
+        // domain-shaped SID above is the working capability carrier.
         assert!(create_restricted_low_integrity_token(Some("S-1-15-3-1-2-3-4")).is_err());
     }
 

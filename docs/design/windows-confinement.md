@@ -103,6 +103,20 @@ refusal (`main.rs:17`); this design does not change that.
   Next attempt should start from a known-good reference implementation
   (e.g. Chromium sandbox's capability code) rather than blind layout
   guessing.
+- **Probe finding #5 (ruling 1338): RESOLVED via Codex reference.**
+  `windows-sandbox-rs/src/token.rs` `create_token_with_caps_from` uses
+  restrict entries `[capability, logon, everyone]` (attributes 0),
+  flags `DISABLE_MAX_PRIVILEGE|LUA_TOKEN|WRITE_RESTRICTED`, logon SID
+  from the TokenGroups scan (TokenLinkedToken fallback), Everyone via
+  `CreateWellKnownSid(WinWorldSid)`, then re-enables
+  `SeChangeNotifyPrivilege`. Our 1327 probe shape (single entry,
+  `SE_GROUP_ENABLED`, no `WRITE_RESTRICTED`) was the defect, not the
+  host. Codex mints domain-shaped `S-1-5-21-a-b-c-d` capability SIDs;
+  `S-1-15-3-…` AppContainer SIDs still refuse in the restrict array
+  (full AppContainer token territory). `--probe` now reports
+  `capabilitySidCapable:true`. Remaining Phase-1 work: kernel-side
+  per-workspace SID mint+persist and passing `--capability-sid`, then
+  the Phase-1b DACL deny ACEs keyed by that SID.
 
 ### Phase 2 — AppContainer evaluation spike
 
