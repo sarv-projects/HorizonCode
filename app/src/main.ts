@@ -97,6 +97,7 @@ import {
   modelsListPublication,
   modelsRefreshPublication,
   writeCatalogCache,
+  writeCatalogCacheViaKernel,
 } from "./core/catalog/catalog";
 import { triggerBootCatalogRefresh } from "./core/catalog/catalog-poll";
 import { KernelClient } from "./core/kernel";
@@ -1627,12 +1628,21 @@ export async function runModelsCommand(args: string[]): Promise<number> {
         );
         return 1;
       }
-      const file = writeCatalogCache(fetched.catalog, {
-        fetchedAt: new Date().toISOString(),
-        source: sourceBase,
-        etag: fetched.etag,
-        digest: fetched.digest,
-      });
+      // Ruling 1377: cache lands via kernel OwnerLog home route when trusted.
+      const file =
+        kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
+          ? await writeCatalogCacheViaKernel(kernel, fetched.catalog, {
+              fetchedAt: new Date().toISOString(),
+              source: sourceBase,
+              etag: fetched.etag,
+              digest: fetched.digest,
+            })
+          : writeCatalogCache(fetched.catalog, {
+              fetchedAt: new Date().toISOString(),
+              source: sourceBase,
+              etag: fetched.etag,
+              digest: fetched.digest,
+            });
       const n = Object.keys(fetched.catalog.providers).length;
       const diffLine = prev !== undefined ? summarizeCatalogDiff(prev.catalog, fetched.catalog) : undefined;
       process.stdout.write(

@@ -433,6 +433,9 @@ class HzRuntimeImpl implements HzRuntime {
     this.beginModelsCatalogPoll(
       startModelsCatalogPoll({
         home,
+        kernel: this.kernel,
+        approve: (req) => (this.instanceApproval ?? getApprovalHandler())(req),
+        sessionId: this.session.id,
         onNotice: (message) => this.note(message),
         assertNetFetch: makeModelsCatalogPollNetGuard((url) =>
           this.kernel.checkGuard({ kind: "net.fetch", target: url }, undefined, this.leases, this.session.id),

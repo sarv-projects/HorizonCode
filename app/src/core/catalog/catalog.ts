@@ -51,6 +51,9 @@ import { canonicalJson, sha256Hex } from "../canon";
 import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { userConfigDir } from "../paths";
+import { randomBytes } from "node:crypto";
+import type { KernelClient } from "../kernel-client";
+import type { HomeWriteRouteOpts } from "../home-write-route";
 import curatedSnapshot from "./models-dev.curated.json";
 import { metricContract } from "../metrics";
 import {
@@ -960,6 +963,28 @@ export function invalidateCatalogMemoryCache(): void {
   snapshotFileCache.clear();
 }
 
+/** Shared meta payload planning for sync + kernel routes (ruling 1377). */
+function catalogMetaUpdatedAt(meta: { updatedAt?: number; fetchedAt: string }): number {
+  return typeof meta.updatedAt === "number" && Number.isFinite(meta.updatedAt)
+    ? meta.updatedAt
+    : Date.parse(meta.fetchedAt) || Date.now();
+}
+
+function catalogMetaWithUpdatedAt(meta: CatalogCacheMeta): CatalogCacheMeta {
+  return { ...meta, updatedAt: catalogMetaUpdatedAt(meta) };
+}
+
+function catalogFullMeta(
+  catalog: Catalog,
+  meta: Omit<CatalogCacheMeta, "providerCount" | "modelCount">,
+): CatalogCacheMeta {
+  return {
+    ...meta,
+    updatedAt: catalogMetaUpdatedAt(meta),
+    providerCount: Object.keys(catalog.providers).length,
+    modelCount: countCatalogModels(catalog),
+  };
+}
 /** Write only the lightweight cache metadata sidecar (used on 304 / unchanged SHA-256 digest). */
 export function writeCatalogCacheMeta(meta: CatalogCacheMeta, home: string = homedir()): string {
   // Ruling 1171: under EffectHost-on refuse ambient Bun home-path write (OwnerLog home route OPEN).
@@ -970,11 +995,7 @@ export function writeCatalogCacheMeta(meta: CatalogCacheMeta, home: string = hom
   }
   const resolvedHome = path.resolve(home);
   const file = catalogCacheMetaPath(resolvedHome);
-  const updatedAt =
-    typeof meta.updatedAt === "number" && Number.isFinite(meta.updatedAt)
-      ? meta.updatedAt
-      : Date.parse(meta.fetchedAt) || Date.now();
-  const payload: CatalogCacheMeta = { ...meta, updatedAt };
+  const payload = catalogMetaWithUpdatedAt(meta);
   const tmp = file + ".tmp";
   // P0-3/1043: Bun R170 fence keyed on home around catalog cache meta persist.
   withEffectR170BunMutationFenceSync(resolvedHome, () => {
@@ -1027,16 +1048,7 @@ export function writeCatalogCache(catalog: Catalog, meta: Omit<CatalogCacheMeta,
   }
   const resolvedHome = path.resolve(home);
   const file = catalogCachePath(resolvedHome);
-  const updatedAt =
-    typeof meta.updatedAt === "number" && Number.isFinite(meta.updatedAt)
-      ? meta.updatedAt
-      : Date.parse(meta.fetchedAt) || Date.now();
-  const fullMeta: CatalogCacheMeta = {
-    ...meta,
-    updatedAt,
-    providerCount: Object.keys(catalog.providers).length,
-    modelCount: countCatalogModels(catalog),
-  };
+  const fullMeta = catalogFullMeta(catalog, meta);
   const payload = {
     meta: fullMeta,
     catalog,
@@ -1063,6 +1075,64 @@ export function writeCatalogCache(catalog: Catalog, meta: Omit<CatalogCacheMeta,
   return file;
 }
 
+/** Kernel-routed text landing for catalog files (ruling 1377). */
+async function writeCatalogHomeText(
+  kernel: KernelClient,
+  home: string,
+  file: string,
+  text: string,
+  label: string,
+  opts: HomeWriteRouteOpts,
+): Promise<void> {
+  const rel = path.relative(userConfigDir(path.resolve(home)), file);
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`[effect-host-kernel] ${label}ViaKernel refused: cache file outside the routed user config dir`);
+  }
+  const { tryKernelHomeWriteRoute } = await import("../home-write-route");
+  const outcome = await tryKernelHomeWriteRoute(
+    kernel,
+    { relPath: rel, text, effectId: `${label}-${randomBytes(8).toString("hex")}` },
+    opts,
+  );
+  if (!outcome.ok) {
+    throw new Error(`[effect-host-kernel] ${label} kernel write refused: ${outcome.error ?? "home.write refused"}`);
+  }
+}
+
+/** Kernel-routed cache-meta sidecar write (ruling 1377, closes 1171 meta OPEN). */
+export async function writeCatalogCacheMetaViaKernel(
+  kernel: KernelClient,
+  meta: CatalogCacheMeta,
+  home: string = homedir(),
+  opts: HomeWriteRouteOpts = {},
+): Promise<string> {
+  const resolvedHome = path.resolve(home);
+  const file = catalogCacheMetaPath(resolvedHome);
+  const payload = catalogMetaWithUpdatedAt(meta);
+  await writeCatalogHomeText(kernel, resolvedHome, file, `${canonicalJson(payload)}\n`, "writeCatalogCacheMeta", opts);
+  return file;
+}
+
+/** Kernel-routed full cache write (ruling 1377, closes 1171 cache OPEN). */
+export async function writeCatalogCacheViaKernel(
+  kernel: KernelClient,
+  catalog: Catalog,
+  meta: Omit<CatalogCacheMeta, "providerCount" | "modelCount">,
+  home: string = homedir(),
+  opts: HomeWriteRouteOpts = {},
+): Promise<string> {
+  const resolvedHome = path.resolve(home);
+  const file = catalogCachePath(resolvedHome);
+  const fullMeta = catalogFullMeta(catalog, meta);
+  await writeCatalogHomeText(kernel, resolvedHome, file, `${canonicalJson({ meta: fullMeta, catalog })}\n`, "writeCatalogCache", opts);
+  try {
+    await writeCatalogCacheMetaViaKernel(kernel, fullMeta, resolvedHome, opts);
+  } catch {
+    /* best effort — mirrors sync meta best-effort */
+  }
+  catalogCacheRevision += 1;
+  return file;
+}
 export function readCatalogCache(home: string = homedir()): { catalog: Catalog; meta: CatalogCacheMeta } | undefined {
   const file = catalogCachePath(home);
   let raw: string;

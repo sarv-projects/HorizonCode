@@ -31,7 +31,13 @@ import {
   summarizeCatalogDiff,
   writeCatalogCache,
   writeCatalogCacheMeta,
+  writeCatalogCacheViaKernel,
+  writeCatalogCacheMetaViaKernel,
+  type CatalogCacheMeta,
 } from "./catalog";
+import type { KernelClient } from "../kernel-client";
+import type { HomeWriteRouteOpts } from "../home-write-route";
+import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 
 /** Default 5-minute TTL matching OpenCode's `Duration.minutes(5)`. */
 export const DEFAULT_CATALOG_REFRESH_TTL_MS = 5 * 60_000;
@@ -111,6 +117,11 @@ export type ModelsCatalogPollOpts = {
   assertNetFetch?: CatalogFetchGuard;
   /** Consulted before cache write (ruling 576). */
   assertCacheWrite?: (target: string) => Promise<void>;
+  /** Ruling 1377: when trusted, cache/meta persist via kernel OwnerLog home route. */
+  kernel?: KernelClient;
+  /** Approval callback forwarded to the home-write route (guard asks). */
+  approve?: HomeWriteRouteOpts["approve"];
+  sessionId?: string;
 };
 
 export interface RefreshModelsCatalogOpts extends ModelsCatalogPollOpts {
@@ -164,6 +175,16 @@ export async function refreshModelsCatalog(
   }
 
   const home = opts.home ?? homedir();
+  // Ruling 1377: kernel-routed cache persist when a trusted kernel is supplied.
+  const useKernel =
+    opts.kernel !== undefined && opts.kernel.mode === "trusted" && effectHostKernelMode(env) !== "off";
+  const writeMeta = async (meta: CatalogCacheMeta): Promise<void> => {
+    if (useKernel) {
+      await writeCatalogCacheMetaViaKernel(opts.kernel!, meta, home, { approve: opts.approve, sessionId: opts.sessionId });
+      return;
+    }
+    writeCatalogCacheMeta(meta, home);
+  };
   const force = opts.force === true;
   const ttlMs = opts.ttlMs ?? DEFAULT_CATALOG_REFRESH_TTL_MS;
   const nowMs = (opts.now ?? Date.now)();
@@ -200,10 +221,7 @@ export async function refreshModelsCatalog(
       if (storedMeta) {
         await opts.assertCacheWrite?.(catalogCachePath(home));
         try {
-          writeCatalogCacheMeta(
-            { ...storedMeta, updatedAt: nowMs, fetchedAt: nowIso, etag: res.etag ?? storedMeta.etag },
-            home,
-          );
+          await writeMeta({ ...storedMeta, updatedAt: nowMs, fetchedAt: nowIso, etag: res.etag ?? storedMeta.etag });
         } catch {
           /* best effort */
         }
@@ -224,16 +242,13 @@ export async function refreshModelsCatalog(
       // Same bytes under a new ETag: update metadata only, no cache rewrite or revision bump.
       await opts.assertCacheWrite?.(catalogCachePath(home));
       try {
-        writeCatalogCacheMeta(
-          {
-            ...storedMeta,
-            updatedAt: nowMs,
-            fetchedAt: nowIso,
-            etag: res.etag ?? storedMeta.etag,
-            digest: res.digest,
-          },
-          home,
-        );
+        await writeMeta({
+          ...storedMeta,
+          updatedAt: nowMs,
+          fetchedAt: nowIso,
+          etag: res.etag ?? storedMeta.etag,
+          digest: res.digest,
+        });
       } catch {
         /* best effort */
       }
@@ -252,17 +267,33 @@ export async function refreshModelsCatalog(
     const before = readCatalogCache(home)?.catalog;
     const cacheFile = catalogCachePath(home);
     if (opts.assertCacheWrite) await opts.assertCacheWrite(cacheFile);
-    writeCatalogCache(
-      res.catalog,
-      {
-        updatedAt: nowMs,
-        fetchedAt: nowIso,
-        source: force ? "refresh" : "poll",
-        etag: res.etag,
-        digest: res.digest,
-      },
-      home,
-    );
+    if (useKernel) {
+      await writeCatalogCacheViaKernel(
+        opts.kernel!,
+        res.catalog,
+        {
+          updatedAt: nowMs,
+          fetchedAt: nowIso,
+          source: force ? "refresh" : "poll",
+          etag: res.etag,
+          digest: res.digest,
+        },
+        home,
+        { approve: opts.approve, sessionId: opts.sessionId },
+      );
+    } else {
+      writeCatalogCache(
+        res.catalog,
+        {
+          updatedAt: nowMs,
+          fetchedAt: nowIso,
+          source: force ? "refresh" : "poll",
+          etag: res.etag,
+          digest: res.digest,
+        },
+        home,
+      );
+    }
     const providerCount = Object.keys(res.catalog.providers).length;
     const modelCount = countCatalogModels(res.catalog);
     const diff = before !== undefined ? summarizeCatalogDiff(before, res.catalog) : undefined;
