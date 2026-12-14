@@ -4650,6 +4650,9 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
 
     let mut content_digests = Vec::new();
     let mut result_digests = Vec::new();
+    // Aligned with content_digests (settled_file_evidence zips writePaths
+    // with contentDigests; the execute path emits both — observe must too).
+    let mut write_paths: Vec<Value> = Vec::new();
     for (index, op) in ops.iter().enumerate() {
         let kind = op
             .get("kind")
@@ -4703,6 +4706,18 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
                 .unwrap_or(Value::Null),
         );
         result_digests.push(observed.get("resultDigest").cloned().unwrap_or(Value::Null));
+        let path_field = match kind.as_str() {
+            "fs.edit" => "editPath",
+            "fs.delete" => "deletePath",
+            "fs.rename" => "renameToPath",
+            _ => "writePath",
+        };
+        write_paths.push(
+            observed
+                .get(path_field)
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
     }
     let root = Path::new(&sandbox_root);
     for (_lower, edit_params) in &last_sequential_edit {
@@ -4722,6 +4737,12 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
                 .unwrap_or(Value::Null),
         );
         result_digests.push(observed.get("resultDigest").cloned().unwrap_or(Value::Null));
+        write_paths.push(
+            observed
+                .get("editPath")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
     }
     for (_lower, (raw_path, payload)) in &last_sequential_write {
         let candidate = candidate_read_path(root, raw_path);
@@ -4768,6 +4789,7 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
                 return Err("HZ_PRECONDITION_FAILED: observe-settle fs.batch rename destination bytes do not match last write intent".into());
             }
             content_digests.push(json!(expected));
+            write_paths.push(json!(dest_resolved.to_string_lossy()));
             continue;
         }
         if last_kind.get(_lower).map(String::as_str) == Some("fs.delete") {
@@ -4775,6 +4797,7 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
                 return Err("HZ_PRECONDITION_FAILED: observe-settle fs.batch sequence final path not stably absent".into());
             }
             content_digests.push(json!(EMPTY_SHA256_HEX));
+            write_paths.push(json!(resolved.to_string_lossy()));
             continue;
         }
         let obs = crate::receipt_postimage::observe_file_postimage(&resolved);
@@ -4789,6 +4812,7 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
             return Err("HZ_PRECONDITION_FAILED: observe-settle fs.batch final bytes do not match last write intent".into());
         }
         content_digests.push(json!(expected));
+        write_paths.push(json!(resolved.to_string_lossy()));
     }
     Ok(json!({
         "verdict": "settled",
@@ -4796,6 +4820,7 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
         "phases": ["allow", "execute", "observe"],
         "postimageObservationStable": true,
         "batchOpCount": ops.len(),
+        "writePaths": write_paths,
         "contentDigests": content_digests,
         "resultDigests": result_digests,
         "resultDigestStable": true,

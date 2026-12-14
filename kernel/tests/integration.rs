@@ -1283,6 +1283,126 @@ fn owner_executed_unknown_observe_settle_fs_rename_after_crash_before_settle() {
     assert!(replay.contains("duplicate EffectHost effectId"), "{replay}");
 }
 
+/// git.commit observe-settle recovery (ruling **1335**): crash after the
+/// commit lands but before OwnerLog settle; recovery proves HEAD blob ==
+/// pinned content and settles without re-executing git.
+#[test]
+#[cfg(unix)]
+fn owner_executed_unknown_observe_settle_git_commit_after_crash_before_settle() {
+    let state = TempDir::new("owner-recover-git");
+    let sandbox = TempDir::new("owner-recover-git-workspace");
+    fs::write(sandbox.path().join("a.txt"), b"base\n").unwrap();
+    git_ok(sandbox.path(), &["init", "-q"]);
+    git_ok(sandbox.path(), &["config", "user.email", "t@example.test"]);
+    git_ok(sandbox.path(), &["config", "user.name", "Tester"]);
+    git_ok(sandbox.path(), &["add", "-A"]);
+    git_ok(sandbox.path(), &["commit", "-qm", "base"]);
+    fs::write(sandbox.path().join("a.txt"), b"agent\n").unwrap();
+    let a_sha = sha256_hex_of(&sandbox.path().join("a.txt"));
+    fs::write(
+        state.path().join("policy.json"),
+        r#"[{"kind":"fs.write","scope":"*","decision":"allow"}]"#,
+    )
+    .unwrap();
+
+    let dispatch = json!({
+        "kind": "git.commit",
+        "spec": {
+            "message": "agent change",
+            "files": [{ "path": "a.txt", "sha256": a_sha }]
+        }
+    });
+    let mut crashed = Kernel::start_with_env(
+        state.path(),
+        &[("HZ_EFFECT_OWNER_FAULT_BEFORE_OWNER_SETTLE", "1")],
+    );
+    crashed.send_line(&json!({
+        "id": 1031, "method": "effect.execute",
+        "params": { "effectId": "git-committed-not-settled", "sandboxRoot": sandbox.path(), "dispatch": dispatch }
+    }).to_string());
+    let status = crashed.child.wait().expect("wait for injected crash");
+    assert_eq!(status.code(), Some(88));
+    // Commit landed before the crash.
+    assert_eq!(git_ok(sandbox.path(), &["show", "HEAD:a.txt"]).trim(), "agent");
+
+    let mut owner = Kernel::start(state.path());
+    assert_eq!(owner.ok("effect.owner.status", json!({}))["blocked"], true);
+
+    let wrong = owner.err("effect.owner.recover", json!({
+        "effectId": "git-committed-not-settled",
+        "mode": "executed_unknown_observe_settle",
+        "attestation": "independent_postimage_proves_success",
+        "sandboxRoot": sandbox.path(),
+        "dispatch": {
+            "kind": "git.commit",
+            "spec": {
+                "message": "agent change",
+                "files": [{ "path": "a.txt", "sha256": "0".repeat(64) }]
+            }
+        }
+    }));
+    assert!(wrong.contains("HZ_PRECONDITION_FAILED"), "{wrong}");
+
+    let settled = owner.ok("effect.owner.recover", json!({
+        "effectId": "git-committed-not-settled",
+        "mode": "executed_unknown_observe_settle",
+        "attestation": "independent_postimage_proves_success",
+        "sandboxRoot": sandbox.path(),
+        "dispatch": dispatch
+    }));
+    assert_eq!(settled["settled"], true, "{settled}");
+    assert_eq!(settled["observedRecovery"], true);
+    assert_eq!(settled["blocked"], false);
+    // No second commit was created by recovery.
+    let log = git_ok(sandbox.path(), &["log", "--format=%s"]);
+    assert_eq!(log.matches("agent change").count(), 1, "{log}");
+}
+
+/// fs.batch observe-settle recovery (ruling **1335**): crash after batch
+/// writes land but before OwnerLog settle; recovery settles from postimages.
+#[test]
+#[cfg(unix)]
+fn owner_executed_unknown_observe_settle_fs_batch_after_crash_before_settle() {
+    let state = TempDir::new("owner-recover-batch");
+    let sandbox = TempDir::new("owner-recover-batch-workspace");
+    fs::write(sandbox.path().join("exist.txt"), b"old").unwrap();
+    let pin = sha256_bytes(b"old");
+    let dispatch = json!({
+        "kind": "fs.batch",
+        "spec": {
+            "ops": [
+                { "kind": "fs.write", "path": "new.txt", "text": "one", "expectedPreimageDigest": null },
+                { "kind": "fs.write", "path": "exist.txt", "text": "two", "expectedPreimageDigest": pin }
+            ]
+        }
+    });
+    let mut crashed = Kernel::start_with_env(
+        state.path(),
+        &[("HZ_EFFECT_OWNER_FAULT_BEFORE_OWNER_SETTLE", "1")],
+    );
+    crashed.send_line(&json!({
+        "id": 1041, "method": "effect.execute",
+        "params": { "effectId": "batch-not-settled", "sandboxRoot": sandbox.path(), "dispatch": dispatch }
+    }).to_string());
+    let status = crashed.child.wait().expect("wait for injected crash");
+    assert_eq!(status.code(), Some(88));
+    assert_eq!(fs::read(sandbox.path().join("new.txt")).unwrap(), b"one");
+    assert_eq!(fs::read(sandbox.path().join("exist.txt")).unwrap(), b"two");
+
+    let mut owner = Kernel::start(state.path());
+    assert_eq!(owner.ok("effect.owner.status", json!({}))["blocked"], true);
+    let settled = owner.ok("effect.owner.recover", json!({
+        "effectId": "batch-not-settled",
+        "mode": "executed_unknown_observe_settle",
+        "attestation": "independent_postimage_proves_success",
+        "sandboxRoot": sandbox.path(),
+        "dispatch": dispatch
+    }));
+    assert_eq!(settled["settled"], true, "{settled}");
+    assert_eq!(settled["observedRecovery"], true);
+    assert_eq!(settled["blocked"], false);
+}
+
 #[test]
 fn owner_preimage_pin_refuses_stale_edit_before_prepare_and_preserves_admission() {
     let state = TempDir::new("owner-preimage-pin");
