@@ -93,6 +93,16 @@ refusal (`main.rs:17`); this design does not change that.
   documented research blocker, not a code path: `--capability-sid`
   plumbing stays fail-closed and `--probe` keeps reporting
   `capabilitySidCapable:false` until a probe succeeds.
+- **Probe finding #4 (ruling 1330):** `GetTokenInformation(class 29)`
+  reports a required length of just 4 bytes for an empty capability set
+  (class 28 reports 44 with marshaled SID bytes — a different shape).
+  SET attempts with packed-20 (`count@0, entry@4`) and aligned-24
+  (`count@0, entry@8`) buffers still return `ERROR_BAD_LENGTH`.
+  Hypotheses exhausted for now: wrong class semantics on this build,
+  an additional header field, or hash validation surfacing as BAD_LENGTH.
+  Next attempt should start from a known-good reference implementation
+  (e.g. Chromium sandbox's capability code) rather than blind layout
+  guessing.
 
 ### Phase 2 — AppContainer evaluation spike
 
