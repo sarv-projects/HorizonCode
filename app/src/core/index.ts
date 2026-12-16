@@ -2592,10 +2592,13 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   if (noAmbientFromRequire.notice) startupNotices.push(noAmbientFromRequire.notice);
   const editRepairFromHost = applyEditRepairFromEffectHostOn(process.env);
   if (editRepairFromHost.notice) startupNotices.push(editRepairFromHost.notice);
-  const humanPrincipalFromHost = applyHumanPrincipalStrictFromEffectHostOn(process.env);
-  if (humanPrincipalFromHost.notice) startupNotices.push(humanPrincipalFromHost.notice);
-  const humanCryptoFromHost = applyHumanCryptoPrincipalFromEffectHostOn(process.env);
-  if (humanCryptoFromHost.notice) startupNotices.push(humanCryptoFromHost.notice);
+  const bypassPermissions = opts?.permissionMode === "bypass-permissions";
+  if (!bypassPermissions) {
+    const humanPrincipalFromHost = applyHumanPrincipalStrictFromEffectHostOn(process.env);
+    if (humanPrincipalFromHost.notice) startupNotices.push(humanPrincipalFromHost.notice);
+    const humanCryptoFromHost = applyHumanCryptoPrincipalFromEffectHostOn(process.env);
+    if (humanCryptoFromHost.notice) startupNotices.push(humanCryptoFromHost.notice);
+  }
   const extendedFromHost = applyExtendedKernelRoutesFromEffectHostOn(process.env);
   if (extendedFromHost.notice) startupNotices.push(extendedFromHost.notice);
   const mcpListChangedPollFromHost = applyMcpListChangedPollFromEffectHostOn(process.env);
