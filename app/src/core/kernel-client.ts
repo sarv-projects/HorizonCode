@@ -1944,7 +1944,11 @@ export class KernelClient {
   }
 
   /** Trusted transport when possible, local fallback otherwise. */
-  private async rpc<M extends KernelMethod>(method: M, params: KernelRequestMap[M]["params"]): Promise<KernelRequestMap[M]["result"]> {
+  private async rpc<M extends KernelMethod>(
+    method: M,
+    params: KernelRequestMap[M]["params"],
+    timeoutMs?: number,
+  ): Promise<KernelRequestMap[M]["result"]> {
     // The parent may issue client-observed receipts. The Rust OwnerLog issues
     // independently observed effect receipts internally; raw NDJSON callers
     // cannot forge either class on the product-bound transport.
@@ -1959,7 +1963,7 @@ export class KernelClient {
         const remoteParams = authMethod
           ? ({ ...params, approvalProof: this.#controlSecret } as KernelRequestMap[M]["params"])
           : params;
-        return await this.callRemote(method, remoteParams);
+        return await this.callRemote(method, remoteParams, timeoutMs ?? this.timeoutMs);
       } catch (err) {
         // A refusal is an answer, not a transport failure: surface it and leave
         // the mode alone. Everything else may fall back to the local kernel.
@@ -2253,7 +2257,17 @@ export class KernelClient {
         "HZ_PRECONDITION_FAILED: HZ_EFFECT_HOST_KERNEL=require needs a trusted Rust kernel; Bun mutation refused",
       );
     }
-    return this.rpc("effect.execute", params);
+    // Give effect.execute enough RPC headroom for real disk fsyncs on Windows
+    // and long-running shell.exec commands so the 5s default ping timeout never
+    // falsely drops the trusted kernel channel mid-effect.
+    const specTimeout = typeof params.dispatch?.spec?.timeoutMs === "number" && Number.isFinite(params.dispatch.spec.timeoutMs)
+      ? Math.max(0, params.dispatch.spec.timeoutMs)
+      : 0;
+    const effectTimeoutMs =
+      kind === "shell.exec"
+        ? Math.max(this.timeoutMs, specTimeout > 0 ? specTimeout + 15_000 : 120_000)
+        : Math.max(this.timeoutMs, 30_000);
+    return this.rpc("effect.execute", params, effectTimeoutMs);
   }
 
   /** EffectHost settle mirror (ruling **261**); TS verdict remains authoritative on failure. */
