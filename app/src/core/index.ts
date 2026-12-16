@@ -2565,35 +2565,35 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setUserConfigRoute(kernel, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
   // Ruling 1388: per-event transcript appends land via kernel OwnerLog when trusted.
   setTranscriptRoute(kernel, workspace);
-  // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
-  // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
-  // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier
-  // defaults on under require (**973**) before the barrier cache is wired.
-  const effectHostTrustedRequire = applyEffectHostKernelTrustedRequire(
-    process.env,
-    kernelMode === "trusted",
-  );
-  if (effectHostTrustedRequire.notice) startupNotices.push(effectHostTrustedRequire.notice);
-  const effectHostSandboxDefault = applyEffectHostKernelSandboxDefault(
-    process.env,
-    await kernelEnforcesProcessSandbox(kernel),
-  );
-  if (effectHostSandboxDefault.notice) startupNotices.push(effectHostSandboxDefault.notice);
-  const effectHostTrustedDefault = applyEffectHostKernelTrustedDefault(
-    process.env,
-    kernelMode === "trusted",
-  );
-  if (effectHostTrustedDefault.notice) startupNotices.push(effectHostTrustedDefault.notice);
-  const r170SqliteFromRequire = applyR170SqliteBarrierFromEffectHostRequire(process.env);
-  if (r170SqliteFromRequire.notice) startupNotices.push(r170SqliteFromRequire.notice);
-  const r172KeyedFromRequire = applyR172KeyedFromEffectHostRequire(process.env);
-  if (r172KeyedFromRequire.notice) startupNotices.push(r172KeyedFromRequire.notice);
-  const noAmbientFromRequire = applyNoAmbientFallbackFromEffectHostRequire(process.env);
-  if (noAmbientFromRequire.notice) startupNotices.push(noAmbientFromRequire.notice);
-  const editRepairFromHost = applyEditRepairFromEffectHostOn(process.env);
-  if (editRepairFromHost.notice) startupNotices.push(editRepairFromHost.notice);
   const bypassPermissions = opts?.permissionMode === "bypass-permissions";
   if (!bypassPermissions) {
+    // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
+    // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
+    // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier
+    // defaults on under require (**973**) before the barrier cache is wired.
+    const effectHostTrustedRequire = applyEffectHostKernelTrustedRequire(
+      process.env,
+      kernelMode === "trusted",
+    );
+    if (effectHostTrustedRequire.notice) startupNotices.push(effectHostTrustedRequire.notice);
+    const effectHostSandboxDefault = applyEffectHostKernelSandboxDefault(
+      process.env,
+      await kernelEnforcesProcessSandbox(kernel),
+    );
+    if (effectHostSandboxDefault.notice) startupNotices.push(effectHostSandboxDefault.notice);
+    const effectHostTrustedDefault = applyEffectHostKernelTrustedDefault(
+      process.env,
+      kernelMode === "trusted",
+    );
+    if (effectHostTrustedDefault.notice) startupNotices.push(effectHostTrustedDefault.notice);
+    const r170SqliteFromRequire = applyR170SqliteBarrierFromEffectHostRequire(process.env);
+    if (r170SqliteFromRequire.notice) startupNotices.push(r170SqliteFromRequire.notice);
+    const r172KeyedFromRequire = applyR172KeyedFromEffectHostRequire(process.env);
+    if (r172KeyedFromRequire.notice) startupNotices.push(r172KeyedFromRequire.notice);
+    const noAmbientFromRequire = applyNoAmbientFallbackFromEffectHostRequire(process.env);
+    if (noAmbientFromRequire.notice) startupNotices.push(noAmbientFromRequire.notice);
+    const editRepairFromHost = applyEditRepairFromEffectHostOn(process.env);
+    if (editRepairFromHost.notice) startupNotices.push(editRepairFromHost.notice);
     const humanPrincipalFromHost = applyHumanPrincipalStrictFromEffectHostOn(process.env);
     if (humanPrincipalFromHost.notice) startupNotices.push(humanPrincipalFromHost.notice);
     const humanCryptoFromHost = applyHumanCryptoPrincipalFromEffectHostOn(process.env);
