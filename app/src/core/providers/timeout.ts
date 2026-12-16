@@ -38,6 +38,10 @@ export const LONG_TOTAL_TIMEOUT_MS = 1_200_000;
 const LONG_REASONING_FAMILIES = [
   "gemini",
   "deepseek",
+  "minimax",
+  "kimi",
+  "qwen",
+  "glm",
   "o1",
   "o3",
   "o4",

@@ -166,7 +166,10 @@ async function* streamAnthropic(
   req: ProviderRequest,
   deadline: ProviderDeadline,
 ): AsyncIterable<ProviderEvent> {
-  const timeouts = resolveProviderTimeouts(settings.timeouts);
+  const timeouts = resolveProviderTimeouts({
+    ...settings.timeouts,
+    modelFamily: settings.timeouts?.modelFamily ?? req.model,
+  });
   const baseUrl = (settings.baseUrl && settings.baseUrl.trim() !== "" ? settings.baseUrl : "https://api.anthropic.com").replace(/\/+$/, "");
   const wire = systemPromptUpdateInHistory() ? wireSystemPromptInHistory(req) : req;
   // H-4: render through the config-selected formatter when one was supplied;
@@ -481,6 +484,10 @@ export function createAnthropicProvider(settings: AnthropicSettings): Provider {
   return {
     name: "anthropic",
     stream: (req: ProviderRequest): AsyncIterable<ProviderEvent> =>
-      withProviderDeadline(req.signal, settings.timeouts ?? {}, (deadline) => streamAnthropic(settings, req, deadline)),
+      withProviderDeadline(
+        req.signal,
+        { ...settings.timeouts, modelFamily: settings.timeouts?.modelFamily ?? req.model },
+        (deadline) => streamAnthropic(settings, req, deadline),
+      ),
   };
 }

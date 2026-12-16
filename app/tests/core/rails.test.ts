@@ -96,7 +96,7 @@ describe("budgets (NF-073)", () => {
       [{ type: "error", message: "rate limited", code: "RATE_LIMIT" }],
       DONE,
     ]);
-    const { deps, kernel, store } = depsFor(provider, events);
+    const { deps, kernel, store } = depsFor(provider, events, { maxTransientRetries: 0 });
     try {
       const result = await runTurn(deps, "fail with code");
       expect(result.exit.detail).toBe("provider_error");

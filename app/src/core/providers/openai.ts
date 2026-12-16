@@ -183,7 +183,11 @@ export function streamOpenAiCompatible(
   settings: OpenAiWireSettings,
   req: ProviderRequest,
 ): AsyncIterable<ProviderEvent> {
-  return withProviderDeadline(req.signal, settings.timeouts ?? {}, (deadline) =>
+  const timeoutOptions = {
+    ...settings.timeouts,
+    modelFamily: settings.timeouts?.modelFamily ?? req.model,
+  };
+  return withProviderDeadline(req.signal, timeoutOptions, (deadline) =>
     streamOpenAiCompatibleInner(settings, req, deadline),
   );
 }
@@ -194,7 +198,10 @@ async function* streamOpenAiCompatibleInner(
   deadline: ProviderDeadline,
 ): AsyncGenerator<ProviderEvent, void, unknown> {
   const name = settings.name;
-  const timeouts = resolveProviderTimeouts(settings.timeouts);
+  const timeouts = resolveProviderTimeouts({
+    ...settings.timeouts,
+    modelFamily: settings.timeouts?.modelFamily ?? req.model,
+  });
   const baseUrl = (settings.baseUrl && settings.baseUrl.trim() !== "" ? settings.baseUrl : DEFAULT_BASE_URL).replace(/\/+$/, "");
   const wire = systemPromptUpdateInHistory() ? wireSystemPromptInHistory(req) : req;
   // H-4: render through the config-selected formatter when one was supplied;

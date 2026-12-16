@@ -118,7 +118,13 @@ function pinnedHttpsFetch(
         headers: init.headers as Record<string, string> | undefined,
         // Bind the socket connection to the exact pre-validated IP address so
         // DNS cannot be re-resolved to a private IP between check and connect.
-        lookup: (_hostname, _opts, cb) => {
+        lookup: (_hostname, opts, cb) => {
+          if (typeof opts === "object" && opts !== null && (opts as { all?: boolean }).all === true) {
+            (cb as unknown as (err: null, addresses: Array<{ address: string; family: number }>) => void)(null, [
+              { address: pinned.address, family: pinned.family },
+            ]);
+            return;
+          }
           cb(null, pinned.address, pinned.family);
         },
         ...(parsed.protocol === "https:" ? { servername: parsed.hostname } : {}),

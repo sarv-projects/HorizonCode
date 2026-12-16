@@ -152,17 +152,17 @@ export function searchRequestUrl(query: string, env: NodeJS.ProcessEnv = process
 }
 
 function normalizeDdgHref(href: string): string {
-  const trimmed = href.trim();
-  if (trimmed.startsWith("//")) return `https:${trimmed}`;
+  const trimmed = href.trim().replace(/&amp;/g, "&");
+  const normalized = trimmed.startsWith("//") ? `https:${trimmed}` : trimmed;
   try {
-    const u = new URL(trimmed, DDG_HTML);
-    if (u.hostname === "duckduckgo.com" && u.pathname === "/l/") {
+    const u = new URL(normalized, DDG_HTML);
+    if ((u.hostname === "duckduckgo.com" || u.hostname.endsWith(".duckduckgo.com")) && u.pathname === "/l/") {
       const uddg = u.searchParams.get("uddg");
       if (uddg) return decodeURIComponent(uddg);
     }
     return u.href;
   } catch {
-    return trimmed;
+    return normalized;
   }
 }
 

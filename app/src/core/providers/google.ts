@@ -219,7 +219,10 @@ async function* streamGoogle(
   req: ProviderRequest,
   deadline: ProviderDeadline,
 ): AsyncIterable<ProviderEvent> {
-  const timeouts = resolveProviderTimeouts(settings.timeouts);
+  const timeouts = resolveProviderTimeouts({
+    ...settings.timeouts,
+    modelFamily: settings.timeouts?.modelFamily ?? req.model,
+  });
   const baseUrl = (settings.baseUrl && settings.baseUrl.trim() !== "" ? settings.baseUrl : DEFAULT_GOOGLE_BASE_URL).replace(/\/+$/, "");
   // H-4: render through the config-selected formatter when one was supplied.
   const contents: readonly unknown[] = settings.messageFormatter
@@ -418,6 +421,10 @@ export function createGoogleProvider(settings: GoogleSettings): Provider {
   return {
     name: "google",
     stream: (req: ProviderRequest): AsyncIterable<ProviderEvent> =>
-      withProviderDeadline(req.signal, settings.timeouts ?? {}, (deadline) => streamGoogle(settings, req, deadline)),
+      withProviderDeadline(
+        req.signal,
+        { ...settings.timeouts, modelFamily: settings.timeouts?.modelFamily ?? req.model },
+        (deadline) => streamGoogle(settings, req, deadline),
+      ),
   };
 }

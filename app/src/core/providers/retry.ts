@@ -97,10 +97,11 @@ function typedRetryEnabled(): boolean {
 }
 
 const DEFAULT_ATTEMPTS = 4;
+const RATE_LIMIT_DEFAULT_ATTEMPTS = 6;
 const DEFAULT_BASE_DELAY_MS = 500;
 const DEFAULT_MAX_DELAY_MS = 20_000;
 const RATE_LIMIT_BASE_DELAY_MS = 4_000;
-const RATE_LIMIT_MAX_DELAY_MS = 30_000;
+const RATE_LIMIT_MAX_DELAY_MS = 45_000;
 
 /** The default attempt count, exported so a notice can name it honestly. */
 export const DEFAULT_RETRY_ATTEMPTS = DEFAULT_ATTEMPTS;
@@ -336,7 +337,15 @@ export async function fetchWithRetry(
         if (expiredDuringBody) throw expiredDuringBody;
         const code = classifyProviderFailure(response.status, detail);
         if (headerOverride !== true) {
-          attempts = Math.min(attempts, effectiveRetryAttempts(policy, code));
+          if (
+            policy.attempts === undefined &&
+            response.status === 429 &&
+            (code === "RATE_LIMIT" || code === "OVERLOADED")
+          ) {
+            attempts = Math.max(attempts, RATE_LIMIT_DEFAULT_ATTEMPTS);
+          } else {
+            attempts = Math.min(attempts, effectiveRetryAttempts(policy, code));
+          }
         }
         if (!shouldRetryResponse(response.status, detail, response.headers) || attempt >= attempts) {
           return new Response(detail, { status: response.status, headers: response.headers });

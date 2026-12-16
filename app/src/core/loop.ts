@@ -160,6 +160,8 @@ import {
   microCompactColdPath,
 } from "./compaction-micro";
 import { PromptCacheForensics } from "./providers/cache-break-forensics";
+import { isRetryableFailureCode } from "./providers/failure-codes";
+import { delay as retryDelay } from "./providers/retry";
 import { llmCompactionEnabled, resolveLlmCompactionSummariser } from "./compaction-llm";
 import {
   CONTEXT_WINDOW_COMPACTION_NOTICE,
@@ -2199,6 +2201,41 @@ export interface LoopDeps {
   lastAssistantTsMs?: number;
   /** Optional idle-gap threshold in minutes for cold-path micro-compaction (overrides env/default). */
   microCompactGapThresholdMinutes?: number;
+  /**
+   * Max in-loop retries for retryable mid-stream / provider errors (`TRANSIENT`,
+   * `RATE_LIMIT`, `OVERLOADED`) before failing the turn. Defaults to
+   * `HZ_LOOP_TRANSIENT_RETRIES` or `4`. Set `0` to fail immediately.
+   */
+  maxTransientRetries?: number;
+  /** Optional backoff schedule (ms) for in-loop transient retries (used by tests/overrides). */
+  transientRetryDelaysMs?: readonly number[];
+}
+
+const DEFAULT_LOOP_TRANSIENT_RETRIES = 4;
+const DEFAULT_LOOP_TRANSIENT_DELAYS_MS: readonly number[] = [3_000, 8_000, 18_000, 35_000];
+
+function resolveLoopTransientRetries(explicit?: number): number {
+  if (typeof explicit === "number" && Number.isFinite(explicit) && explicit >= 0) {
+    return Math.floor(explicit);
+  }
+  const raw = process.env.HZ_LOOP_TRANSIENT_RETRIES;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) return Math.floor(parsed);
+  }
+  return DEFAULT_LOOP_TRANSIENT_RETRIES;
+}
+
+function loopTransientRetryDelayMs(
+  attempt: number,
+  explicitSchedule?: readonly number[],
+): number {
+  const schedule =
+    explicitSchedule && explicitSchedule.length > 0
+      ? explicitSchedule
+      : DEFAULT_LOOP_TRANSIENT_DELAYS_MS;
+  const idx = Math.min(Math.max(0, attempt - 1), schedule.length - 1);
+  return Math.max(0, Math.floor(schedule[idx] ?? 3_000));
 }
 
 /** Read the newest assistant message timestamp (ms) from SQLite for cold-path micro-compaction. */
@@ -5333,6 +5370,8 @@ export async function runTurn(
     let compactionAnnounced = false;
     let historyLimit = HISTORY_LIMIT;
     let contextWindowRecoveryAttempts = 0;
+    let consecutiveTransientRetries = 0;
+    const maxTransientRetries = resolveLoopTransientRetries(deps.maxTransientRetries);
     let emergencyHistoryCap: number | undefined;
     let pendingCompactionTrigger: CompactionTrigger | undefined;
     const compactionHold = compactionHoldEnabled() ? new CompactionHoldBuffer() : undefined;
@@ -5971,6 +6010,39 @@ export async function runTurn(
             }
           }
         }
+        if (
+          !deps.signal.aborted &&
+          turn.failureCode !== undefined &&
+          isRetryableFailureCode(turn.failureCode) &&
+          consecutiveTransientRetries < maxTransientRetries
+        ) {
+          consecutiveTransientRetries += 1;
+          const waitMs = loopTransientRetryDelayMs(
+            consecutiveTransientRetries,
+            deps.transientRetryDelaysMs,
+          );
+          const waitLabel =
+            waitMs >= 1000 ? `${(waitMs / 1000).toFixed(1)}s` : `${waitMs}ms`;
+          emit(deps.callbacks, {
+            type: "notice",
+            message: `transient LLM error (${turn.failureCode}: ${turn.error}); retrying step in ${waitLabel} (attempt ${consecutiveTransientRetries} of ${maxTransientRetries})`,
+          });
+          await logEvent(deps, faults, EventTypes.error, {
+            message: turn.error,
+            code: turn.failureCode,
+            retrying: true,
+            retryAttempt: consecutiveTransientRetries,
+            maxRetries: maxTransientRetries,
+            delayMs: waitMs,
+          });
+          await retryDelay(waitMs, deps.signal);
+          if (deps.signal.aborted) {
+            aborted = true;
+            exit = { terminal: "interrupted", detail: "aborted" };
+            break;
+          }
+          continue;
+        }
         if (turn.failureCode !== undefined) lastProviderFailureCode = turn.failureCode;
         emit(deps.callbacks, {
           type: "error",
@@ -5996,6 +6068,7 @@ export async function runTurn(
         }
         break;
       }
+      consecutiveTransientRetries = 0;
       if (deps.signal.aborted || turn.stopReason === "abort") {
         aborted = true;
         exit = { terminal: "interrupted", detail: "aborted" };
