@@ -24,14 +24,17 @@
  */
 
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
 import * as path from "node:path";
 import type { ChatContentPart, ChatMsg, SessionToolAccess, SessionToolSummary, ToolCall } from "../contracts";
 import { contentForStorage, contentFromStorage } from "./chat-content";
 import { newId, nowIso } from "../contracts";
+import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
-import { withFileLockSync } from "./file-lock";
-import { sessionDbPath } from "./paths";
+import { withFileLock, withFileLockSync } from "./file-lock";
+import type { KernelClient } from "./kernel-client";
+import { chmodSqliteFiles, sessionDbPath } from "./paths";
 import { migrateSessionDb } from "./session-migrate";
 import { parsePermissionMode, type PermissionMode } from "./permission-mode";
 import {
@@ -414,20 +417,106 @@ export function assertSqliteReconcileBarrierClear(
   }
 }
 
-/** The session store: create sessions, append messages, read history back. */
+const SESSION_SQL_LOCK_SUFFIX = ".session-sql.lock";
+const SESSION_SQL_CHUNK_SIZE = 128;
+
+type SessionSqliteStatement = { sql: string; params: unknown[] };
+
+let sessionStoreRoute: { kernel: KernelClient; workspace: string } | undefined;
+let sessionStoreWriteChain: Promise<void> = Promise.resolve();
+
+/** Register the trusted kernel OwnerLog route for SessionStore SQLite mutations. */
+export function setSessionStoreRoute(kernel: KernelClient, workspace: string): void {
+  sessionStoreRoute = { kernel, workspace };
+}
+
+/** Clear the registered SessionStore kernel route (tests / shutdown). */
+export function clearSessionStoreRouteForTests(): void {
+  sessionStoreRoute = undefined;
+}
+
+/** Drain pending kernel-routed SessionStore SQLite writes (tests / shutdown). */
+export function flushSessionStoreWrites(): Promise<void> {
+  return sessionStoreWriteChain;
+}
+
+/** Return the active trusted SessionStore kernel route for `workspace`, when available. */
+export function trustedSessionStoreRoute(
+  workspace: string,
+): { kernel: KernelClient; workspace: string } | undefined {
+  return sessionStoreRoute !== undefined &&
+    sessionStoreRoute.kernel.mode === "trusted" &&
+    effectHostKernelMode(process.env) !== "off" &&
+    path.resolve(sessionStoreRoute.workspace) === path.resolve(workspace)
+    ? sessionStoreRoute
+    : undefined;
+}
+
+/** Execute a batch of SQLite statements against the workspace session DB via kernel `sqlite.exec` OwnerLog. */
+export async function executeSessionStoreStatements(
+  kernel: KernelClient,
+  workspace: string,
+  statements: SessionSqliteStatement[],
+): Promise<void> {
+  if (statements.length === 0) return;
+  const dbPath = sessionDbPath(workspace);
+  const rel = path.relative(path.resolve(workspace), path.resolve(dbPath));
+  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("[effect-host-kernel] session-store sqlite refused: database outside workspace");
+  }
+  mkdirSync(path.dirname(dbPath), { recursive: true });
+  await withFileLock(`${dbPath}${SESSION_SQL_LOCK_SUFFIX}`, async () => {
+    for (let i = 0; i < statements.length; i += SESSION_SQL_CHUNK_SIZE) {
+      const chunk = statements.slice(i, i + SESSION_SQL_CHUNK_SIZE);
+      const current = existsSync(dbPath) ? readFileSync(dbPath) : null;
+      const result = await kernel.executeEffect({
+        effectId: `session-sql-${randomBytes(8).toString("hex")}`,
+        sandboxRoot: workspace,
+        dispatch: {
+          kind: "sqlite.exec",
+          spec: {
+            path: rel,
+            statements: chunk,
+            expectedPreimageDigest: current !== null ? createHash("sha256").update(current).digest("hex") : null,
+          },
+        },
+      });
+      if (result.verdict !== "settled") {
+        throw new Error(`[effect-host-kernel] session-store kernel write not settled (${result.verdict})`);
+      }
+    }
+    try {
+      chmodSqliteFiles(dbPath);
+    } catch {
+      /* best effort */
+    }
+  });
+}
+
 /**
- * Ruling **1228**: SessionStore SQLite mutators use the Bun R170 fence
- * (**1007**–**1010**) under EffectHost — that is **not** product OwnerLog.
- * Always false until a kernel OwnerLog SessionStore route exists.
+ * True when SessionStore SQLite mutations are actively routed through the
+ * trusted kernel `sqlite.exec` OwnerLog route (and EffectHost is enabled).
+ * False when unrouted or running on the ambient Bun R170 fence fallback.
  */
-export function sessionStoreMutationIsOwnerLog(): boolean {
-  return false;
+export function sessionStoreMutationIsOwnerLog(workspace?: string): boolean {
+  if (workspace !== undefined) {
+    return trustedSessionStoreRoute(workspace) !== undefined;
+  }
+  return (
+    sessionStoreRoute !== undefined &&
+    sessionStoreRoute.kernel.mode === "trusted" &&
+    effectHostKernelMode(process.env) !== "off"
+  );
 }
 
 export class SessionStore {
   readonly workspace: string;
   readonly dbPath: string;
   private reconcileBarrierCheck?: ReconcileBarrierCheckFn;
+  private pendingGen = 0;
+  private readonly pendingSessions = new Map<string, { info: SessionInfo; gen: number }>();
+  private readonly pendingDeleted = new Map<string, number>();
+  private readonly pendingMessages = new Map<string, { rows: RepairRow[]; gen: number }>();
   /**
    * The shared SQLite handle. Public so additive stores in this directory can
    * use the same database — the NF-071 admission FIFO (`admission.ts`) reads
@@ -551,8 +640,141 @@ export class SessionStore {
     return withEffectR170BunMutationFenceSync(this.workspace, fn);
   }
 
+  private nextPendingGen(): number {
+    this.pendingGen += 1;
+    return this.pendingGen;
+  }
+
+  private enqueueKernelSql(
+    route: { kernel: KernelClient; workspace: string },
+    statements: SessionSqliteStatement[],
+    sessionId: string,
+    gen: number,
+  ): void {
+    const k = route.kernel;
+    const ws = route.workspace;
+    sessionStoreWriteChain = sessionStoreWriteChain.then(async () => {
+      try {
+        await executeSessionStoreStatements(k, ws, statements);
+      } catch {
+        /* best effort on sync chain; guarded async methods propagate errors */
+      } finally {
+        if (this.pendingSessions.get(sessionId)?.gen === gen) {
+          this.pendingSessions.delete(sessionId);
+        }
+        if (this.pendingMessages.get(sessionId)?.gen === gen) {
+          this.pendingMessages.delete(sessionId);
+        }
+        if (this.pendingDeleted.get(sessionId) === gen) {
+          this.pendingDeleted.delete(sessionId);
+        }
+      }
+    });
+  }
+
+  private readMessageRows(sessionId: string): RepairRow[] {
+    if (this.pendingDeleted.has(sessionId)) return [];
+    const pending = this.pendingMessages.get(sessionId);
+    if (pending !== undefined) return [...pending.rows];
+    return this.db
+      .query("SELECT id, role, content, ts, meta FROM messages WHERE session_id = ? ORDER BY rowid ASC")
+      .all(sessionId) as RepairRow[];
+  }
+
+  /** Kernel-routed async session creation (propagates kernel policy refusals). */
+  async createSessionGuarded(
+    kernel: KernelClient,
+    title = "New chat",
+    opts: { permissionMode?: PermissionMode } = {},
+  ): Promise<SessionInfo> {
+    this.assertReconcileBarrierClear("createSessionGuarded");
+    const now = nowIso();
+    const session: SessionInfo = {
+      id: newId(),
+      title,
+      created: now,
+      updated: now,
+    };
+    if (opts.permissionMode !== undefined) session.permissionMode = opts.permissionMode;
+    await executeSessionStoreStatements(kernel, this.workspace, [
+      {
+        sql: "INSERT INTO sessions (id, title, created, updated, permission_mode) VALUES (?, ?, ?, ?, ?)",
+        params: [session.id, session.title, session.created, session.updated, opts.permissionMode ?? null],
+      },
+    ]);
+    this.refreshSearchIndex(session.id);
+    return session;
+  }
+
+  /** Kernel-routed async message append (propagates kernel policy refusals). */
+  async appendMessageGuarded(kernel: KernelClient, sessionId: string, msg: ChatMsg): Promise<string> {
+    this.assertReconcileBarrierClear("appendMessageGuarded");
+    const id = newId();
+    const ts = nowIso();
+    const stored = contentForStorage(msg.content);
+    await executeSessionStoreStatements(kernel, this.workspace, [
+      {
+        sql: "INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)",
+        params: [id, sessionId, msg.role, stored.storedText, ts, metaFor(msg)],
+      },
+      {
+        sql: "UPDATE sessions SET updated = ? WHERE id = ?",
+        params: [ts, sessionId],
+      },
+    ]);
+    if (msg.role === "user" || msg.role === "assistant") this.refreshSearchIndex(sessionId);
+    return id;
+  }
+
+  /** Kernel-routed async session delete (propagates kernel policy refusals). */
+  async deleteSessionGuarded(kernel: KernelClient, sessionId: string): Promise<boolean> {
+    this.assertReconcileBarrierClear("deleteSessionGuarded");
+    const existing = this.getSession(sessionId);
+    if (!existing) return false;
+    await executeSessionStoreStatements(kernel, this.workspace, [
+      { sql: "DELETE FROM messages WHERE session_id = ?", params: [sessionId] },
+      { sql: "DELETE FROM admissions WHERE session_id = ?", params: [sessionId] },
+      { sql: "DELETE FROM session_owners WHERE session_id = ?", params: [sessionId] },
+      { sql: "DELETE FROM sessions WHERE id = ?", params: [sessionId] },
+    ]);
+    try {
+      removeSessionSearch(this.workspace, sessionId);
+    } catch {
+      /* sidecar is a cache */
+    }
+    return true;
+  }
+
   createSession(title = "New chat", opts: { permissionMode?: PermissionMode } = {}): SessionInfo {
     this.assertReconcileBarrierClear("createSession");
+    const route = trustedSessionStoreRoute(this.workspace);
+    if (route !== undefined) {
+      const now = nowIso();
+      const session: SessionInfo = {
+        id: newId(),
+        title,
+        created: now,
+        updated: now,
+      };
+      if (opts.permissionMode !== undefined) session.permissionMode = opts.permissionMode;
+      const gen = this.nextPendingGen();
+      this.pendingDeleted.delete(session.id);
+      this.pendingSessions.set(session.id, { info: session, gen });
+      this.pendingMessages.set(session.id, { rows: [], gen });
+      this.enqueueKernelSql(
+        route,
+        [
+          {
+            sql: "INSERT INTO sessions (id, title, created, updated, permission_mode) VALUES (?, ?, ?, ?, ?)",
+            params: [session.id, session.title, session.created, session.updated, opts.permissionMode ?? null],
+          },
+        ],
+        session.id,
+        gen,
+      );
+      this.refreshSearchIndex(session.id);
+      return session;
+    }
     return this.withBunMutationFence(() => {
     const session: SessionInfo = {
       id: newId(),
@@ -571,6 +793,9 @@ export class SessionStore {
   }
 
   getSession(id: string): SessionInfo | null {
+    if (this.pendingDeleted.has(id)) return null;
+    const pending = this.pendingSessions.get(id);
+    if (pending !== undefined) return { ...pending.info };
     const row = this.db
       .query(`SELECT ${SESSION_COLS} FROM sessions WHERE id = ?`)
       .get(id) as SessionRow | null | undefined;
@@ -579,6 +804,9 @@ export class SessionStore {
 
   /** The most recently touched session in this workspace, if there is one. */
   latestSession(): SessionInfo | null {
+    if (this.pendingSessions.size > 0 || this.pendingDeleted.size > 0) {
+      return this.listSessions(1)[0] ?? null;
+    }
     const row = this.db
       .query(`SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT 1`)
       .get() as SessionRow | null | undefined;
@@ -586,10 +814,28 @@ export class SessionStore {
   }
 
   listSessions(limit = 20): SessionInfo[] {
-    const rows = this.db
+    const cap = Math.max(1, limit);
+    if (this.pendingSessions.size === 0 && this.pendingDeleted.size === 0) {
+      const rows = this.db
+        .query(`SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT ?`)
+        .all(cap) as SessionRow[];
+      return rows.map(rowToInfo);
+    }
+    const dbRows = this.db
       .query(`SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT ?`)
-      .all(Math.max(1, limit)) as SessionRow[];
-    return rows.map(rowToInfo);
+      .all(cap + this.pendingDeleted.size + this.pendingSessions.size) as SessionRow[];
+    const merged = new Map<string, SessionInfo>();
+    for (const row of dbRows) {
+      if (this.pendingDeleted.has(row.id)) continue;
+      merged.set(row.id, rowToInfo(row));
+    }
+    for (const [id, entry] of this.pendingSessions) {
+      if (this.pendingDeleted.has(id)) continue;
+      merged.set(id, { ...entry.info });
+    }
+    return [...merged.values()]
+      .sort((a, b) => (b.updated > a.updated ? 1 : b.updated < a.updated ? -1 : 0))
+      .slice(0, cap);
   }
 
   /**
@@ -608,9 +854,7 @@ export class SessionStore {
     this.assertReconcileBarrierClear("forkSession");
     const parent = this.getSession(parentId);
     if (!parent) throw new Error(`no session ${parentId} in this workspace`);
-    const rows = this.db
-      .query("SELECT id, role, content, ts, meta FROM messages WHERE session_id = ? ORDER BY rowid ASC")
-      .all(parentId) as Array<{ id: string; role: string; content: string | null; ts: string; meta: string | null }>;
+    const rows = this.readMessageRows(parentId);
     if (opts.at !== undefined && (!Number.isInteger(opts.at) || opts.at < 0)) {
       throw new Error("fork point must be a non-negative integer message index");
     }
@@ -637,15 +881,42 @@ export class SessionStore {
       forkedFrom: { sessionId: parentId, messageIndex: keep, parentSeq: opts.parentSeq ?? 0 },
     };
     if (childMode !== undefined) child.permissionMode = childMode;
+    const copiedRows: RepairRow[] = rows.slice(0, keep).map((row) => ({
+      id: newId(),
+      role: row.role,
+      content: row.content ?? "",
+      ts: row.ts,
+      meta: row.meta,
+    }));
+    const route = trustedSessionStoreRoute(this.workspace);
+    if (route !== undefined) {
+      const statements: SessionSqliteStatement[] = [
+        {
+          sql: "INSERT INTO sessions (id, title, created, updated, forked_from, fork_index, fork_seq, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          params: [child.id, child.title, child.created, child.updated, parentId, keep, opts.parentSeq ?? 0, childMode ?? null],
+        },
+        ...copiedRows.map((row) => ({
+          sql: "INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)",
+          params: [row.id, child.id, row.role, row.content ?? "", row.ts, row.meta],
+        })),
+      ];
+      const gen = this.nextPendingGen();
+      this.pendingDeleted.delete(child.id);
+      this.pendingSessions.set(child.id, { info: child, gen });
+      this.pendingMessages.set(child.id, { rows: copiedRows, gen });
+      this.enqueueKernelSql(route, statements, child.id, gen);
+      this.refreshSearchIndex(child.id);
+      return child;
+    }
     return this.withBunMutationFence(() => {
       this.db.transaction(() => {
         this.db.run(
           "INSERT INTO sessions (id, title, created, updated, forked_from, fork_index, fork_seq, permission_mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           [child.id, child.title, child.created, child.updated, parentId, keep, opts.parentSeq ?? 0, childMode ?? null],
         );
-        for (const row of rows.slice(0, keep)) {
+        for (const row of copiedRows) {
           this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
-            newId(),
+            row.id,
             child.id,
             row.role,
             row.content ?? "",
@@ -662,6 +933,25 @@ export class SessionStore {
   /** Retitle a session (the chat loop names it from the first user message). */
   touchSession(id: string, title?: string): void {
     this.assertReconcileBarrierClear("touchSession");
+    const route = trustedSessionStoreRoute(this.workspace);
+    if (route !== undefined) {
+      const updated = nowIso();
+      const existing = this.getSession(id);
+      const gen = this.nextPendingGen();
+      if (existing !== null) {
+        this.pendingSessions.set(id, {
+          info: { ...existing, updated, ...(title !== undefined ? { title } : {}) },
+          gen,
+        });
+      }
+      const stmt: SessionSqliteStatement =
+        title !== undefined
+          ? { sql: "UPDATE sessions SET updated = ?, title = ? WHERE id = ?", params: [updated, title, id] }
+          : { sql: "UPDATE sessions SET updated = ? WHERE id = ?", params: [updated, id] };
+      this.enqueueKernelSql(route, [stmt], id, gen);
+      this.refreshSearchIndex(id);
+      return;
+    }
     this.withBunMutationFence(() => {
       const updated = nowIso();
       if (title !== undefined) {
@@ -675,6 +965,38 @@ export class SessionStore {
 
   appendMessage(sessionId: string, msg: ChatMsg): string {
     this.assertReconcileBarrierClear("appendMessage");
+    const route = trustedSessionStoreRoute(this.workspace);
+    if (route !== undefined) {
+      const id = newId();
+      const ts = nowIso();
+      const stored = contentForStorage(msg.content);
+      const meta = metaFor(msg);
+      const currentRows = this.readMessageRows(sessionId);
+      currentRows.push({ id, role: msg.role, content: stored.storedText, ts, meta });
+      const gen = this.nextPendingGen();
+      this.pendingMessages.set(sessionId, { rows: currentRows, gen });
+      const existing = this.getSession(sessionId);
+      if (existing !== null) {
+        this.pendingSessions.set(sessionId, { info: { ...existing, updated: ts }, gen });
+      }
+      this.enqueueKernelSql(
+        route,
+        [
+          {
+            sql: "INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)",
+            params: [id, sessionId, msg.role, stored.storedText, ts, meta],
+          },
+          {
+            sql: "UPDATE sessions SET updated = ? WHERE id = ?",
+            params: [ts, sessionId],
+          },
+        ],
+        sessionId,
+        gen,
+      );
+      if (msg.role === "user" || msg.role === "assistant") this.refreshSearchIndex(sessionId);
+      return id;
+    }
     // P0-3/1009: serialize transcript append with cooperating Bun writers (EffectHost-on).
     // ALS reentrancy (**1004**) avoids self-deadlock when append nests under write/edit.
     return this.withBunMutationFence(() => {
@@ -698,10 +1020,8 @@ export class SessionStore {
 
   /** User-prompt body for the FTS sidecar (empty string when none). */
   userPromptText(sessionId: string): string {
-    const rows = this.db
-      .query("SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY rowid ASC")
-      .all(sessionId) as Array<{ content: string | null }>;
-    return rows
+    return this.readMessageRows(sessionId)
+      .filter((r) => r.role === "user")
       .map((r) => (r.content ?? "").trim())
       .filter((t) => t.length > 0)
       .join("\n");
@@ -712,12 +1032,8 @@ export class SessionStore {
    * sidecar. Each message is capped so huge pasted blobs do not bloat the index.
    */
   searchableText(sessionId: string, maxPerMessage = 4_000): string {
-    const rows = this.db
-      .query(
-        "SELECT role, content FROM messages WHERE session_id = ? AND role IN ('user', 'assistant') ORDER BY rowid ASC",
-      )
-      .all(sessionId) as Array<{ role: string; content: string | null }>;
-    return rows
+    return this.readMessageRows(sessionId)
+      .filter((r) => r.role === "user" || r.role === "assistant")
       .map((r) => {
         const text = (r.content ?? "").trim();
         if (text.length === 0) return "";
@@ -747,16 +1063,37 @@ export class SessionStore {
     this.assertReconcileBarrierClear("deleteSession");
     const existing = this.getSession(sessionId);
     if (!existing) return false;
-    const deleted = this.withBunMutationFence(() => {
-      const tx = this.db.transaction(() => {
-        this.db.run("DELETE FROM messages WHERE session_id = ?", [sessionId]);
-        this.db.run("DELETE FROM admissions WHERE session_id = ?", [sessionId]);
-        this.db.run("DELETE FROM session_owners WHERE session_id = ?", [sessionId]);
-        this.db.run("DELETE FROM sessions WHERE id = ?", [sessionId]);
+    const route = trustedSessionStoreRoute(this.workspace);
+    let deleted: boolean;
+    if (route !== undefined) {
+      const gen = this.nextPendingGen();
+      this.pendingSessions.delete(sessionId);
+      this.pendingMessages.delete(sessionId);
+      this.pendingDeleted.set(sessionId, gen);
+      this.enqueueKernelSql(
+        route,
+        [
+          { sql: "DELETE FROM messages WHERE session_id = ?", params: [sessionId] },
+          { sql: "DELETE FROM admissions WHERE session_id = ?", params: [sessionId] },
+          { sql: "DELETE FROM session_owners WHERE session_id = ?", params: [sessionId] },
+          { sql: "DELETE FROM sessions WHERE id = ?", params: [sessionId] },
+        ],
+        sessionId,
+        gen,
+      );
+      deleted = true;
+    } else {
+      deleted = this.withBunMutationFence(() => {
+        const tx = this.db.transaction(() => {
+          this.db.run("DELETE FROM messages WHERE session_id = ?", [sessionId]);
+          this.db.run("DELETE FROM admissions WHERE session_id = ?", [sessionId]);
+          this.db.run("DELETE FROM session_owners WHERE session_id = ?", [sessionId]);
+          this.db.run("DELETE FROM sessions WHERE id = ?", [sessionId]);
+        });
+        tx();
+        return true;
       });
-      tx();
-      return true;
-    });
+    }
     try {
       removeSessionSearch(this.workspace, sessionId);
     } catch {
@@ -767,10 +1104,8 @@ export class SessionStore {
 
   /** First line of the most recent user message (resume list preview; docs/12 F8). */
   lastUserPromptPreview(sessionId: string, max = 120): string {
-    const row = this.db
-      .query("SELECT content FROM messages WHERE session_id = ? AND role = 'user' ORDER BY rowid DESC LIMIT 1")
-      .get(sessionId) as { content: string | null } | null;
-    const raw = row?.content ?? "";
+    const userRows = this.readMessageRows(sessionId).filter((r) => r.role === "user");
+    const raw = userRows.length > 0 ? (userRows[userRows.length - 1]!.content ?? "") : "";
     const first =
       raw
         .split(/\r?\n/)
@@ -800,10 +1135,7 @@ export class SessionStore {
 
   /** Full transcript in insertion order; tool messages keep their call wiring. */
   history(sessionId: string): ChatMsg[] {
-    const rows = this.db
-      .query("SELECT role, content, meta FROM messages WHERE session_id = ? ORDER BY rowid ASC")
-      .all(sessionId) as MessageRow[];
-    return rows.map(rowToChatMsg);
+    return this.readMessageRows(sessionId).map(rowToChatMsg);
   }
 
   /**
@@ -830,9 +1162,7 @@ export class SessionStore {
    */
   repairDanglingToolCalls(sessionId: string): { repaired: number; calls: string[] } {
     this.assertReconcileBarrierClear("repairDanglingToolCalls");
-    const rows = this.db
-      .query("SELECT id, role, content, ts, meta FROM messages WHERE session_id = ? ORDER BY rowid ASC")
-      .all(sessionId) as RepairRow[];
+    const rows = this.readMessageRows(sessionId);
     if (rows.length === 0) return { repaired: 0, calls: [] };
 
     const ordered: RepairRow[] = [];
@@ -888,6 +1218,32 @@ export class SessionStore {
 
     if (inserted.length === 0) return { repaired: 0, calls: [] };
 
+    const route = trustedSessionStoreRoute(this.workspace);
+    if (route !== undefined) {
+      const updated = nowIso();
+      const gen = this.nextPendingGen();
+      this.pendingMessages.set(sessionId, { rows: ordered, gen });
+      const existing = this.getSession(sessionId);
+      if (existing !== null) {
+        this.pendingSessions.set(sessionId, { info: { ...existing, updated }, gen });
+      }
+      this.enqueueKernelSql(
+        route,
+        [
+          { sql: "DELETE FROM messages WHERE session_id = ?", params: [sessionId] },
+          ...ordered.map((row) => ({
+            sql: "INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)",
+            params: [row.id, sessionId, row.role, row.content ?? "", row.ts, row.meta],
+          })),
+          { sql: "UPDATE sessions SET updated = ? WHERE id = ?", params: [updated, sessionId] },
+        ],
+        sessionId,
+        gen,
+      );
+      this.refreshSearchIndex(sessionId);
+      return { repaired: inserted.length, calls: inserted };
+    }
+
     return this.withBunMutationFence(() => {
       const rewrite = this.db.transaction(() => {
         this.db.run("DELETE FROM messages WHERE session_id = ?", [sessionId]);
@@ -909,6 +1265,9 @@ export class SessionStore {
   }
 
   messageCount(sessionId: string): number {
+    if (this.pendingDeleted.has(sessionId)) return 0;
+    const pending = this.pendingMessages.get(sessionId);
+    if (pending !== undefined) return pending.rows.length;
     const row = this.db.query("SELECT COUNT(*) AS n FROM messages WHERE session_id = ?").get(sessionId) as
       | { n: number }
       | null
@@ -937,9 +1296,7 @@ export class SessionStore {
    */
   truncateMessages(sessionId: string, keepCount: number): { removed: number; keptCount: number; adjustedTo: number } {
     this.assertReconcileBarrierClear("truncateMessages");
-    const roleRows = this.db
-      .query("SELECT id, role, meta FROM messages WHERE session_id = ? ORDER BY rowid ASC")
-      .all(sessionId) as Array<{ id: string; role: string; meta: string | null }>;
+    const roleRows = this.readMessageRows(sessionId);
     const total = roleRows.length;
 
     const boundaryRows: BoundaryRow[] = roleRows.map((row) => ({
@@ -955,6 +1312,30 @@ export class SessionStore {
 
     // The ids to delete are everything from the boundary onward, by rowid.
     const doomed = roleRows.slice(adjustedTo).map((row) => row.id);
+    const route = trustedSessionStoreRoute(this.workspace);
+    if (route !== undefined) {
+      const updated = nowIso();
+      const gen = this.nextPendingGen();
+      this.pendingMessages.set(sessionId, { rows: roleRows.slice(0, adjustedTo), gen });
+      const existing = this.getSession(sessionId);
+      if (existing !== null) {
+        this.pendingSessions.set(sessionId, { info: { ...existing, updated }, gen });
+      }
+      this.enqueueKernelSql(
+        route,
+        [
+          ...doomed.map((id) => ({
+            sql: "DELETE FROM messages WHERE session_id = ? AND id = ?",
+            params: [sessionId, id],
+          })),
+          { sql: "UPDATE sessions SET updated = ? WHERE id = ?", params: [updated, sessionId] },
+        ],
+        sessionId,
+        gen,
+      );
+      this.refreshSearchIndex(sessionId);
+      return { removed, keptCount: adjustedTo, adjustedTo };
+    }
     return this.withBunMutationFence(() => {
       const truncate = this.db.transaction(() => {
         // Delete by id (stable across the loop) rather than by a rowid range, so

@@ -1,16 +1,43 @@
 ---
 title: Overview
-description: What HorizonCode (hzcode) is, its four surfaces, and when to use each mode.
+description: What HorizonCode (hzcode) is, its four surfaces, Rust EffectHost kernel, and where to start.
 ---
 
-**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, navigates, edits, executes, and verifies code directly inside your repository while routing sensitive host effects through a sandboxed Rust kernel guard.
+import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+
+**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, navigates, edits, executes, and verifies code directly inside your repository while routing sensitive host effects through a fail-closed Rust EffectHost kernel (`hz-kernel`).
+
+## Explore by topic
+
+<CardGrid>
+  <LinkCard
+    title="Quickstart & Install"
+    description="Build the Rust kernel, install dev types with Bun, connect a provider, or test offline with --mock."
+    href="/HorizonCode/getting-started/quickstart/"
+  />
+  <LinkCard
+    title="Rust Kernel & Receipts"
+    description="Fail-closed EffectHost spine, HZ_KERNEL_PIN=auto, SQLite OwnerLog, sandbox canary verification, and receipt reconciliation."
+    href="/HorizonCode/security/kernel-and-receipts/"
+  />
+  <LinkCard
+    title="Permission Modes"
+    description="Switch between default, plan, accept-edits, read-only, and bypass-permissions with one-key approval cards."
+    href="/HorizonCode/core-concepts/permission-modes/"
+  />
+  <LinkCard
+    title="Built-in Tools (44)"
+    description="PageRank repo_map, code_navigate, AST search/edit, LSP diagnostics, PTY shell_session, Code Mode, and DNS-pinned web_fetch."
+    href="/HorizonCode/reference/tools/"
+  />
+</CardGrid>
 
 ## Four surfaces, one runtime
 
 | Surface | Command | Best for |
 |---|---|---|
-| **Scrollback TUI** *(default)* | `hzcode` | Everyday coding—copyable, pipe-safe scrollback with streaming Markdown, folded read-only tool runs, and one-key approval cards |
-| **Fullscreen / Studio TUI** | `hzcode --fullscreen` or `hzcode --studio` | Alt-screen layout with persistent status/latch banners and modal pickers |
+| **Scrollback TUI** *(default)* | `hzcode` | Everyday coding — copyable, pipe-safe scrollback with streaming Markdown, folded read-only tool runs, and one-key approval cards |
+| **Fullscreen / Studio TUI** | `hzcode --fullscreen` | Alt-screen layout with persistent status/latch banners and modal pickers |
 | **Headless / CI scripting** | `hzcode -p "prompt"` | Single-turn automation, shell pipelines, and JSON/NDJSON streams (`--output-format json\|stream-json`) |
 | **Editor & RPC protocols** | `hzcode acp` or `hzcode serve` | Driving HorizonCode from Zed, JetBrains, VS Code, Neovim (ACP v2) or custom NDJSON JSON-RPC clients |
 
@@ -28,7 +55,6 @@ description: What HorizonCode (hzcode) is, its four surfaces, and when to use ea
 | Share a session replay with a teammate | `hzcode share [sessionId]` (offline HTML) or `hzcode web` (local viewer) |
 | Verify receipts and audit tool effects | `hzcode session verify <id>` or `hzcode receipt show <id>` |
 
-## Next steps
+## AI-native documentation
 
-- Follow the [Quickstart](/HorizonCode/getting-started/quickstart/) to launch your first session.
-- Read [Permission Modes](/HorizonCode/core-concepts/permission-modes/) and [Kernel Guard & Receipts](/HorizonCode/security/kernel-and-receipts/) to understand how safety boundaries work.
+Need to feed HorizonCode's full documentation into an agent or LLM? Fetch [`/llms.txt`](/HorizonCode/llms.txt) for the structured index or [`/llms-full.txt`](/HorizonCode/llms-full.txt) for the complete single-file bundle.

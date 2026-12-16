@@ -10,7 +10,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
     <title>HorizonCode — Terminal Coding Agent with a Fail-Closed Rust Kernel</title>
     <meta
       name="description"
-      content="Explore, edit, run, and verify code directly in your terminal — backed by a fail-closed Rust EffectHost kernel, permission modes, 25+ native tools, Code Mode, and auditable receipts."
+      content="Explore, edit, run, and verify code directly in your terminal — backed by a fail-closed Rust EffectHost kernel, permission modes, 44 native tools, Code Mode, and auditable receipts."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -481,7 +481,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
             <div class="arch-chips" id="arch-detail-chips">
               <span class="chip">bun run app/src/main.ts</span>
               <span class="chip">--print / -p</span>
-              <span class="chip">--mode plan</span>
+              <span class="chip">--permission-mode plan</span>
               <span class="chip">shell_session (PTY)</span>
             </div>
           </div>
@@ -566,7 +566,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         <div class="container">
           <div class="cta-banner">
             <h2>Ready to run HorizonCode in your repo?</h2>
-            <p>Launch the interactive TUI, test offline with <code>--mock</code>, or drop read-only <code>--mode plan</code> audits into CI in under two minutes.</p>
+            <p>Launch the interactive TUI, test offline with <code>--mock</code>, or drop read-only <code>--permission-mode plan</code> audits into CI in under two minutes.</p>
             <div class="hero-cta" style="margin-bottom:0;">
               <a href={`${base}/getting-started/quickstart/`} class="btn btn-primary">Start the Quickstart →</a>
               <a href={`${base}/reference/cli/`} class="btn btn-ghost">CLI &amp; Env Reference</a>
@@ -578,11 +578,14 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
 
     <footer>
       <div class="container footer-inner">
-        <div>◆ <strong>HorizonCode</strong> · Open-source terminal coding agent</div>
+        <div>◆ <strong>HorizonCode</strong> · Terminal coding agent with a fail-closed Rust kernel</div>
         <div class="footer-links">
+          <a href={`${base}/features/`}>Features</a>
+          <a href={`${base}/security/`}>Security</a>
+          <a href={`${base}/models/`}>Models</a>
+          <a href={`${base}/install/`}>Install</a>
+          <a href={`${base}/changelog/`}>Changelog</a>
           <a href={`${base}/getting-started/overview/`}>Docs</a>
-          <a href={`${base}/security/kernel-and-receipts/`}>Security</a>
-          <a href={`${base}/reference/cli/`}>CLI</a>
           <a href={`${base}/llms.txt`}>llms.txt</a>
           <a href="https://github.com/sarv-projects/HorizonCode" target="_blank" rel="noreferrer">GitHub</a>
         </div>
@@ -593,7 +596,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       const INSTALL_CMDS = {
         bun: 'bun run app/src/main.ts',
         mock: 'bun run app/src/main.ts --mock -p "Map this repo and summarize key entrypoints"',
-        headless: 'git diff origin/main...HEAD | bun run app/src/main.ts --mode plan -p "Review for security issues"'
+        headless: 'git diff origin/main...HEAD | bun run app/src/main.ts --permission-mode plan -p "Review for security issues"'
       };
       const installText = document.getElementById('install-cmd-text');
       const copyBtn = document.getElementById('copy-install-btn');
@@ -670,12 +673,12 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
           ]
         },
         ci: {
-          title: 'hzcode — headless CI (-p --mode plan) + Code Mode',
+          title: 'hzcode — headless CI (-p --permission-mode plan) + Code Mode',
           mode: 'PLAN',
           left: 'eh:require · read-only · code_mode:admitted · headless',
           right: 'exit 0 · 4.2s',
           lines: [
-            { html: '<span class="c-cyan">$</span> git diff origin/main...HEAD | bun run app/src/main.ts --mode plan -p "Audit diff"', delay: 120 },
+            { html: '<span class="c-cyan">$</span> git diff origin/main...HEAD | bun run app/src/main.ts --permission-mode plan -p "Audit diff"', delay: 120 },
             { html: '<span class="c-violet">▸ code_mode</span> <span class="c-muted">chaining git_diff + ast_search + grep in isolated Bun subprocess</span>', delay: 320 },
             { html: '<span class="c-dim">  ↳ scanned 14 changed files in 1 LLM turn (saved ~9 round-trips)</span>', delay: 280 },
             { html: '<span class="c-amber">! Finding 1</span> <span class="c-muted">app/src/core/config.ts:88 — unvalidated env fallback</span>', delay: 220 },
@@ -733,7 +736,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         surfaces: {
           title: '4 Surfaces — One Agent Core',
           desc: 'Run interactively in the terminal TUI, automate pipelines with headless -p and stdin pipes, connect editors via ACP, or control live interactive CLIs with PTY-backed shell_session.',
-          chips: ['bun run app/src/main.ts', '--print / -p', '--mode plan', 'shell_session (PTY)']
+          chips: ['bun run app/src/main.ts', '--print / -p', '--permission-mode plan', 'shell_session (PTY)']
         },
         loop: {
           title: 'Agent Loop, Subagents & Code Mode',

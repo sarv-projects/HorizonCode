@@ -115,6 +115,7 @@ import { clearCochangeCacheRouteForTests, flushCochangeCacheWrites, setCochangeC
 import { clearPathsKernelRouteForTests, flushPathsKernelWrites, setPathsKernelRoute } from "./paths";
 import { clearDurableTodosRouteForTests, flushDurableTodosWrites, setDurableTodosRoute } from "./durable-todos";
 import { clearSavedAllowsRouteForTests, flushSavedAllowsWrites, setSavedAllowsRoute } from "./saved-allows-sql";
+import { clearSessionStoreRouteForTests, flushSessionStoreWrites, setSessionStoreRoute } from "./session";
 import { clearModelPrefsRouteForTests, flushModelPreferenceWrites, setModelPrefsRoute } from "../tui/model-preferences";
 import { clearSessionPrefsRouteForTests, flushSessionPreferenceWrites, setSessionPrefsRoute } from "../tui/session-preferences";
 import { clearMemoryIndexRouteForTests, setMemoryIndexRoute } from "./memory/manifest";
@@ -2460,6 +2461,7 @@ class HzRuntimeImpl implements HzRuntime {
       flushPathsKernelWrites(),
       flushDurableTodosWrites(),
       flushSavedAllowsWrites(),
+      flushSessionStoreWrites(),
       flushTranscriptWrites(),
       flushUserConfigWrites(),
       flushModelPreferenceWrites(),
@@ -2474,6 +2476,7 @@ class HzRuntimeImpl implements HzRuntime {
     clearPathsKernelRouteForTests();
     clearDurableTodosRouteForTests();
     clearSavedAllowsRouteForTests();
+    clearSessionStoreRouteForTests();
     clearTranscriptRouteForTests();
     clearMemoryIndexRouteForTests();
     clearModelPrefsRouteForTests();
@@ -2551,6 +2554,8 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setDurableTodosRoute(kernel, workspace);
   // Ruling 1393: saved-allows SQL + mirror land via kernel OwnerLog when trusted.
   setSavedAllowsRoute(kernel, workspace);
+  // SessionStore SQLite mutations land via kernel sqlite.exec OwnerLog when trusted.
+  setSessionStoreRoute(kernel, workspace);
   // Ruling 1394: TUI model/session prefs land via kernel OwnerLog when trusted.
   setModelPrefsRoute(kernel, workspace, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
   setSessionPrefsRoute(kernel, workspace, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });

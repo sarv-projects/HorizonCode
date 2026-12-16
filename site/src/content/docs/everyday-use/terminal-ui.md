@@ -30,7 +30,7 @@ Type `/` in the prompt to run built-in commands:
 | Command | Description |
 | --- | --- |
 | `/help` | List all available slash commands and shortcuts. |
-| `/mode [name]` | Switch permission mode (`ask`, `accept-edits`, `plan`, `auto`). |
+| `/mode [name]` | Switch permission mode (`default`, `plan`, `accept-edits`, `read-only`, `bypass-permissions`). |
 | `/model` | Open the interactive model picker (filter, switch scope, favorite, or connect a provider). |
 | `/connect` | Configure API keys or provider credentials. |
 | `/compact` | Compact conversation history to free context window space. |
@@ -44,5 +44,5 @@ Type `/` in the prompt to run built-in commands:
 ## Interactive Pickers & Diagnostics
 
 - **Model Picker (`/model`)**: Use `↑`/`↓` to navigate, type to fuzzy-filter by model or provider, press `Tab` to toggle between **connected only** and **all providers**, `Ctrl+A` to jump straight to `/connect`, `Ctrl+F` to favorite a model, and `Esc` to cancel.
-- **Clean Transcript by Default**: Low-level kernel/runtime diagnostic notices are suppressed from normal chat output unless you enable verbose mode (`HZ_VERBOSE=1` or `--verbose`).
+- **Clean Transcript by Default**: Low-level kernel/runtime diagnostic notices are suppressed from normal chat output unless you enable verbose notices (`HZ_VERBOSE_NOTICES=1` or `HZ_DEBUG=1`).
 - **Markdown Transcripts**: Conversations are automatically mirrored to `.hz/state/transcripts/<session-id>.md` (set `HZ_MARKDOWN_TRANSCRIPT=0` to disable).

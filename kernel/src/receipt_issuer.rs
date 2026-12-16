@@ -28,9 +28,16 @@ pub fn load_or_create(state_dir: &Path, create: bool) -> Result<Option<Vec<u8>>,
         .map_err(|e| format!("cannot create {}: {}", state_dir.display(), e))?;
     permm::private_dir(state_dir)
         .map_err(|e| format!("cannot secure {}: {}", state_dir.display(), e))?;
-    permm::write_new(&path, hex.as_bytes())
-        .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
-    Ok(Some(raw.to_vec()))
+    match permm::write_new(&path, hex.as_bytes()) {
+        Ok(()) => Ok(Some(raw.to_vec())),
+        Err(err) if path.is_file() => {
+            // Concurrent process won the race to initialize `.receipt-issuer.key`.
+            read_key_file(&path).map_err(|read_err| {
+                format!("cannot write {}: {}; fallback read failed: {}", path.display(), err, read_err)
+            })
+        }
+        Err(err) => Err(format!("cannot write {}: {}", path.display(), err)),
+    }
 }
 
 fn read_key_file(path: &Path) -> Result<Option<Vec<u8>>, String> {

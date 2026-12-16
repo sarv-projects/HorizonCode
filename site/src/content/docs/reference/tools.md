@@ -39,13 +39,17 @@ HorizonCode equips the agent with structured, schema-validated tools grouped by 
 | `git_diff` | Read-only staged or unstaged diffs. |
 | `git_log` | Read-only commit history. |
 | `git_blame` | Read-only line-by-line authorship. |
+| `jj_status` / `jj_diff` / `jj_log` | Deferred read-only Jujutsu (`.jj`) workspace inspection tools (activated via `tool_search`). |
 
-## Planning, Delegation & Web
+## Planning, Sessions, Delegation & Web
 
 | Tool | Description |
 | --- | --- |
 | `todo` | Manage task checklists (`add`, `complete`, `drop`, `merge`; durable with `HZ_TODO_DURABLE=1`). |
 | `ask_user` | Pause and prompt the user for a decision only they can make. |
-| `code_mode` | Execute isolated JavaScript in Bun to chain tool calls and filter data. |
-| `web_fetch` | Fetch an HTTPS URL as text, HTML, or JSON. |
+| `agent` | Delegate scoped work to a child subagent profile (`never`, `explore`, `plan`, `code`, `review`). |
+| `session_search` / `session_read` | Full-text search and bounded lookback across workspace sessions and compacted turns. |
+| `ctx_inspect` | Inspect active context window usage, compaction state, and lookback availability. |
+| `code_mode` | Execute isolated JavaScript/TypeScript in Bun to chain tool calls and filter data. |
+| `web_fetch` | Fetch an HTTPS URL as text, HTML, or JSON with DNS-pinned SSRF protection (rejects private/loopback IPs and binds the validated IP + TLS SNI directly to the connection). |
 | `web_search` | Web search returning ranked titles, URLs, and snippets (fail-closed unless enabled). |

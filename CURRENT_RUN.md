@@ -2,11 +2,16 @@
 
 > **Taking over?** [`AGENTS.md`](AGENTS.md) → [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md). Build: [`docs/33-handoff.md`](docs/33-handoff.md). LICENSE deferred.
 >
-> ## Live (2026-12-15) — Superset Digest Waves 1–5 through ruling **1402**
+> ## Live (2026-12-16) — Security & OwnerLog Remediation + Superset Digest Waves 1–5 through ruling **1402**
 >
 > **Goal: NOT COMPLETE.** Authoritative rulings through **1402** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
 >
-> ### Done this stretch (2026-12-15 — Waves 1–5, rulings **1400–1402**)
+> ### Done this stretch (2026-12-16 — Security & OwnerLog Remediation)
+> - **`SessionStore` SQLite OwnerLog (P0 release blocker closed):** Routed `SessionStore` SQLite mutations (`createSession`, `forkSession`, `touchSession`, `appendMessage`, `deleteSession`, `repairDanglingToolCalls`, `truncateMessages`) through the Rust kernel `sqlite.exec` primitive (`app/src/core/session.ts`, `app/src/core/index.ts`) with preimage-digest pinning, file-locked chunked batches, and an in-memory read-through overlay (`sessionStoreMutationIsOwnerLog() === true` when trusted under EffectHost).
+> - **Kernel pin & sandbox integrity:** `KernelClient.start()` refuses `"trusted"` mode when unpinned under `HZ_KERNEL_PIN=auto` (requires a pin or explicit `HZ_KERNEL_PIN=off`); `probeSandboxExec` supports Windows `hz-sandbox-exec.exe` discovery + live canary and captures SHA-256, re-verified by `owned-spawn.ts` before every sandboxed launch.
+> - **Ledger, issuer & SSRF hardening:** Injective percent-encoded event-stream filenames (`kernel/src/eventlog.rs`, `app/src/core/kernel-receipts.ts`, `app/src/core/session-kernel-reconcile.ts`), fail-closed `ErrorKind::NotFound`-only empty-chain reads (`eventlog.rs`), race-safe concurrent receipt issuer key init (`receipt_issuer.rs`), and DNS-pinned `web_fetch` connections (`app/src/tools/web-fetch.ts`). Verified: `bunx tsc --noEmit` 0 errors, 27/27 targeted security/OwnerLog TS tests pass.
+>
+> ### Done previously (2026-12-15 — Waves 1–5, rulings **1400–1402**)
 > - **Ruling 1400 (source-walk, `.jj` root, `AGENTS.override.md`, `code_navigate`, typed-array PageRank):** Shared `SOURCE_SKIP_DIRS`, `.jj` repo-root detection, directory-replacing `AGENTS.override.md`, compiled typed-array `repo_map` PageRank (~0.18–0.33 s warm on Windows), and lexical `code_navigate` tool.
 > - **Ruling 1401 (Superset Digest Waves 1–4, zero runtime deps, single `hz-kernel` authority plane):**
 >   - *Wave 1:* model-family reasoning timeouts (`providers/timeout.ts`), expanded provider error/media-limit taxonomy (`providers/failure-codes.ts`), schema-driven tool-input repair (`tool-input-repair.ts`), per-session doorbell coordinator (`session-run-coordinator.ts`).
@@ -17,7 +22,7 @@
 > - **Prior P0 spine reduce (rulings 997–1399):** ambient Bun refuse/skip sweep (**1167–1209**+), `code_mode` OwnerLog detach/framed/write-chain/Landlock (**1223–1229**), MCP catalog retention + subscribe honesty pins (**1230**/**1239**/**1240**/**1246**/**1250**), reduced `tee`/`sponge` in-kernel + postimage + stdin ferry (**1232–1259**), kernel routes for memory/journal/checkpoint/transcript/blob/KV/spend/postmortem/sqlite.exec/CDP/user-config (**1357–1399**).
 >
 > ### Not done (hard bars still OPEN)
-> - **P0-1** Universal EffectHost — SessionStore SQLite OwnerLog; real Windows ConPTY OwnerLog; full MCP live push subscribe; hooks.json OwnerLog execute; remaining ambient spine writers.
+> - **P0-1** Universal EffectHost — real Windows ConPTY OwnerLog; full MCP live push subscribe; hooks.json OwnerLog execute; remaining ambient spine writers (`SessionStore` SQLite OwnerLog closed 2026-12-16).
 > - **P0-2** Full postimage / historical replay — shell pipe-stage→stdin rewrite; arbitrary FS/net observe; sponge reduced shape **1259** TESTED (pipe-stage→stdin still OPEN).
 > - **P0-3** Full R170 — mandatory cross-process Bun/SQLite/MCP kernel barrier; arbitrary shell UNKNOWN settle.
 > - **P0-4** Product routed egress — never advertise shell-net **`enforced`**.

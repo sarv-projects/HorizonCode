@@ -9,6 +9,8 @@
  */
 
 import { lookup as dnsLookupPromise } from "node:dns/promises";
+import * as http from "node:http";
+import * as https from "node:https";
 import { isIP } from "node:net";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
@@ -66,29 +68,99 @@ export async function checkDnsNotPrivate(
   url: string,
   opts?: { customFetchInjected?: boolean },
 ): Promise<string | null> {
-  if (process.env.HZ_ALLOW_PRIVATE_FETCH === "1") return null;
+  return (await checkDnsNotPrivatePinned(url, opts)).error;
+}
+
+export async function checkDnsNotPrivatePinned(
+  url: string,
+  opts?: { customFetchInjected?: boolean },
+): Promise<{ error: string | null; pinned?: { address: string; family: number } }> {
+  if (process.env.HZ_ALLOW_PRIVATE_FETCH === "1") return { error: null };
   let host: string;
   try {
     host = new URL(url).hostname.replace(/^\[/, "").replace(/\]$/, "");
   } catch {
-    return "invalid URL";
+    return { error: "invalid URL" };
   }
   if (isBlockedPrivateHost(host)) {
-    return `blocked private or internal host: ${host}`;
+    return { error: `blocked private or internal host: ${host}` };
   }
-  if (isIP(host) !== 0) return null;
+  const ipFamily = isIP(host);
+  if (ipFamily !== 0) return { error: null, pinned: { address: host, family: ipFamily } };
   try {
     const records = await dnsLookup(host);
     for (const rec of records) {
       if (isBlockedPrivateHost(rec.address)) {
-        return `hostname ${host} resolved to blocked private address ${rec.address}`;
+        return { error: `hostname ${host} resolved to blocked private address ${rec.address}` };
       }
     }
-    return null;
+    const first = records[0];
+    if (!first) return { error: `DNS resolution returned no records for ${host}` };
+    return { error: null, pinned: { address: first.address, family: first.family } };
   } catch (e) {
-    if (opts?.customFetchInjected && !usingCustomDns) return null;
-    return `DNS resolution failed for ${host}: ${msg(e)}`;
+    if (opts?.customFetchInjected && !usingCustomDns) return { error: null };
+    return { error: `DNS resolution failed for ${host}: ${msg(e)}` };
   }
+}
+
+function pinnedHttpsFetch(
+  url: string,
+  init: RequestInit,
+  pinned: { address: string; family: number },
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const mod = parsed.protocol === "http:" ? http : https;
+    const req = mod.request(
+      parsed,
+      {
+        method: init.method ?? "GET",
+        headers: init.headers as Record<string, string> | undefined,
+        // Bind the socket connection to the exact pre-validated IP address so
+        // DNS cannot be re-resolved to a private IP between check and connect.
+        lookup: (_hostname, _opts, cb) => {
+          cb(null, pinned.address, pinned.family);
+        },
+        ...(parsed.protocol === "https:" ? { servername: parsed.hostname } : {}),
+      },
+      (res) => {
+        const headers = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (Array.isArray(v)) {
+            for (const item of v) headers.append(k, item);
+          } else if (v !== undefined) {
+            headers.set(k, v);
+          }
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            res.on("data", (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
+            res.on("end", () => controller.close());
+            res.on("error", (err) => controller.error(err));
+          },
+          cancel() {
+            res.destroy();
+          },
+        });
+        resolve(
+          new Response(body, {
+            status: res.statusCode ?? 200,
+            statusText: res.statusMessage ?? "",
+            headers,
+          }),
+        );
+      },
+    );
+    req.on("error", reject);
+    if (init.signal) {
+      if (init.signal.aborted) {
+        req.destroy(new Error("The operation was aborted"));
+        return;
+      }
+      init.signal.addEventListener("abort", () => req.destroy(new Error("The operation was aborted")), { once: true });
+    }
+    req.end();
+  });
 }
 
 function fail(error: string): ToolResult {

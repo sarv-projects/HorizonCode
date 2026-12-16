@@ -12,11 +12,13 @@ bun run app/src/main.ts [options]
 | Flag | Description |
 | --- | --- |
 | `-p, --print <prompt>` | Run headlessly for a single prompt, print the response, and exit. |
-| `--mode <mode>` | Initial permission mode: `ask`, `accept-edits`, `plan`, or `auto`. |
+| `--output-format <fmt>` | Output format with `-p`: `text` (default), `json`, or `stream-json`. |
+| `--permission-mode <mode>` | Initial permission mode: `default`, `plan`, `accept-edits`, `read-only`, or `bypass-permissions`. |
+| `--dangerously-skip-permissions` | Alias for `--permission-mode bypass-permissions` (kernel hard denies stay enforced). |
+| `--allow-untrusted` | Explicit dev opt-in to keep write/exec tools when the Rust kernel is absent or unverified. |
 | `--mock` | Use the built-in deterministic `mock-1` provider (overrides `HZ_MODEL`). |
 | `--show-prompts` | Print the resolved system prompt (including `AGENTS.md` and skills) and exit. |
-| `--cwd <dir>` | Set the workspace root directory. |
-| `--verbose` | Show detailed kernel, loop-monitor, and runtime diagnostic notices. |
+| `--workspace <path>` | Set the workspace root directory. |
 | `--help` | Display CLI usage and available options. |
 
 ## Core Environment Variables
@@ -24,7 +26,9 @@ bun run app/src/main.ts [options]
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `HZ_MODEL` | Catalog / connected default | Override the active model ID (ignored when `--mock` is passed). |
-| `HZ_VERBOSE` | `0` | Enable verbose runtime and kernel diagnostic notices in the TUI. |
+| `HZ_KERNEL_PIN` | `auto` | Kernel binary SHA-256 pin mode: `auto` (refuses `trusted` when unpinned), `require` (fail hard on missing pin), or `off` (explicit unpinned local dev). |
+| `HZ_KERNEL_SHA256` | Manifest (`kernel/kernel.sha256`) | Expected 64-hex SHA-256 digest for the Rust `hz-kernel` binary. |
+| `HZ_VERBOSE_NOTICES` | `0` | Show suppressed runtime and kernel diagnostic notices in the TUI (`HZ_DEBUG=1` also enables them). |
 | `HZ_MARKDOWN_TRANSCRIPT` | `1` | Write Markdown session transcripts to `.hz/state/transcripts/`. Set `0` to disable. |
 | `HZ_TODO_DURABLE` | `0` | Persist `todo` checklists across turns/restarts when set to `1`. |
 | `HZ_EFFECT_HOST_KERNEL` | `require` (when kernel present) | EffectHost kernel enforcement mode. |

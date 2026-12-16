@@ -66,6 +66,7 @@ import {
   sandboxEnforcementPosture,
   sandboxRequireWslRefusal,
   sandboxWrapRequired,
+  verifySandboxHelperDigest,
   wslChildNetNotice,
   type SandboxChildPolicy,
 } from "./sandbox-spawn";
@@ -201,8 +202,18 @@ async function resolveSpawnPlan(
       roPaths: policy.roPaths,
       env: policyEnv,
     });
-    if (posture.enforced) return { argv: wrapArgvForSandbox(cmd, bin), wrapped: true, policy };
-    reason = posture.reason ?? "the sandbox posture is not verified";
+    if (posture.enforced) {
+      if (
+        posture.canary?.binarySha256 !== undefined &&
+        !verifySandboxHelperDigest(bin, posture.canary.binarySha256)
+      ) {
+        reason = "hz-sandbox-exec binary digest changed after canary verification";
+      } else {
+        return { argv: wrapArgvForSandbox(cmd, bin), wrapped: true, policy };
+      }
+    } else {
+      reason = posture.reason ?? "the sandbox posture is not verified";
+    }
     if (posture.violationDecode !== undefined) {
       // Live decode surfacing (ruling **1286**): the refusal explains itself
       // in the same model-facing card shape as a mode denial.
@@ -212,8 +223,15 @@ async function resolveSpawnPlan(
     // An explicit demand (sandboxWrap:true / "required" / HZ_SANDBOX_EXEC=1)
     // wraps only when the live canary passes; otherwise it refuses.
     const canary = await probeSandboxExec({ policy, env: policyEnv, binary: bin });
-    if (canary.ok) return { argv: wrapArgvForSandbox(cmd, bin), wrapped: true, policy };
-    reason = canary.reason ?? "the sandbox canary failed";
+    if (canary.ok) {
+      if (canary.binarySha256 !== undefined && !verifySandboxHelperDigest(bin, canary.binarySha256)) {
+        reason = "hz-sandbox-exec binary digest changed after canary verification";
+      } else {
+        return { argv: wrapArgvForSandbox(cmd, bin), wrapped: true, policy };
+      }
+    } else {
+      reason = canary.reason ?? "the sandbox canary failed";
+    }
   }
 
   if (required) {

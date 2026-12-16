@@ -1,0 +1,143 @@
+---
+import MarketingLayout from "../layouts/MarketingLayout.astro";
+const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
+const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
+
+const tools = [
+  { name: "read", cat: "code", risk: "read-only", desc: "Anchored file reader with line ranges and preimage hashes." },
+  { name: "grep", cat: "code", risk: "read-only", desc: "Fast regex & literal workspace content search." },
+  { name: "glob", cat: "code", risk: "read-only", desc: "Workspace-scoped file path matching with skip filters." },
+  { name: "repo_map", cat: "code", risk: "read-only", desc: "Compiled typed-array PageRank structural map of top exported symbols." },
+  { name: "code_navigate", cat: "code", risk: "read-only", desc: "Jump to symbol definitions and find all references across the codebase." },
+  { name: "ast_search", cat: "code", risk: "read-only", desc: "Structural AST pattern matching with metavariables — no brittle regex." },
+  { name: "lsp / lint", cat: "code", risk: "read-only", desc: "Live language-server compiler errors, types, and unresolved symbols." },
+  { name: "edit", cat: "edit", risk: "guarded", desc: "Multi-rung edit ladder (exact, anchored, CRLF/unicode-safe) with preimage checks." },
+  { name: "write", cat: "edit", risk: "guarded", desc: "Atomic workspace file creation/overwrite routed through Guard G1." },
+  { name: "apply_patch", cat: "edit", risk: "guarded", desc: "Multi-file unified and *** Begin Patch hunk applier with tied-best refusal." },
+  { name: "ast_edit", cat: "edit", risk: "guarded", desc: "AST-driven structural code replacement across files." },
+  { name: "undo", cat: "edit", risk: "guarded", desc: "Instant checkpoint-backed rollback of any agent file mutation." },
+  { name: "shell", cat: "shell", risk: "guarded", desc: "One-shot shell execution with egress policy, output budget, and spill logs." },
+  { name: "shell_bg", cat: "shell", risk: "guarded", desc: "Background jobs with polling, log tailing, and clean process-tree teardown." },
+  { name: "shell_session", cat: "shell", risk: "guarded", desc: "Cross-platform PTY daemon for interactive CLIs, REPLs, and test watchers." },
+  { name: "git_status / git_diff", cat: "vcs", risk: "read-only", desc: "Read-only working tree status and scoped diffs without spawning arbitrary shell." },
+  { name: "git_log / git_blame", cat: "vcs", risk: "read-only", desc: "Read-only commit history and line-by-line authorship inspection." },
+  { name: "jj_status / jj_diff / jj_log", cat: "vcs", risk: "read-only", desc: "Deferred read-only Jujutsu (.jj) workspace tools discovered via tool_search." },
+  { name: "agent", cat: "agents", risk: "scoped", desc: "Delegate to isolated subagent profiles (never, explore, plan, code, review)." },
+  { name: "code_mode", cat: "agents", risk: "guarded", desc: "Isolated Bun JS/TS subprocess chaining tools in one round-trip under EffectHost." },
+  { name: "session_search / session_read", cat: "context", risk: "read-only", desc: "Workspace-scoped SQLite FTS lookback across past sessions and compacted turns." },
+  { name: "ctx_inspect", cat: "context", risk: "read-only", desc: "Inspect live token budget, compaction state, and lookback availability." },
+  { name: "todo", cat: "context", risk: "guarded", desc: "Structured checklist persisted across restarts when HZ_TODO_DURABLE=1." },
+  { name: "web_fetch", cat: "web", risk: "guarded", desc: "HTTPS fetcher with DNS-pinned SSRF protection (validated IP + TLS SNI)." },
+  { name: "web_search", cat: "web", risk: "guarded", desc: "Ranked web search returning titles, URLs, and snippets (fail-closed by default)." },
+];
+---
+<MarketingLayout
+  title="Features & 44 Native Tools — HorizonCode"
+  description="Explore HorizonCode's 44 schema-validated tools, four execution surfaces, AST/LSP code intelligence, subagents, Code Mode, and interactive PTY sessions."
+  active="features"
+>
+  <section class="page-hero">
+    <div class="container">
+      <div class="pill"><span class="pulse-dot"></span> 44 Statically Registered Tools · Zero Runtime npm Deps</div>
+      <h1>Built for real repositories, <span class="grad">not toy demos</span></h1>
+      <p class="sub">
+        Every tool is schema-validated, pre-repaired before Guard G1, and bounded by your active permission mode — from PageRank repo maps and AST edits to PTY sessions and Code Mode.
+      </p>
+      <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+        <a class="btn btn-primary" href={`${base}/install/`}>Install HorizonCode</a>
+        <a class="btn btn-ghost" href={`${base}/reference/tools/`}>Full Tool Reference →</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:16px;">
+    <div class="container">
+      <div class="grid-4">
+        <div class="card">
+          <div class="eyebrow">Surface 01</div>
+          <h3 style="margin-bottom:8px;">Scrollback TUI</h3>
+          <p style="color:var(--text-muted);font-size:0.9rem;">Copyable, pipe-safe terminal output with streaming Markdown, folded read-only tool runs, and one-key approval cards.</p>
+        </div>
+        <div class="card">
+          <div class="eyebrow">Surface 02</div>
+          <h3 style="margin-bottom:8px;">Headless &amp; CI</h3>
+          <p style="color:var(--text-muted);font-size:0.9rem;">Pipe diffs into <code class="inline">-p</code> with <code class="inline">--permission-mode plan</code> and structured <code class="inline">json</code> / <code class="inline">stream-json</code> output.</p>
+        </div>
+        <div class="card">
+          <div class="eyebrow">Surface 03</div>
+          <h3 style="margin-bottom:8px;">ACP &amp; JSON-RPC</h3>
+          <p style="color:var(--text-muted);font-size:0.9rem;">Drive HorizonCode from Zed, JetBrains, VS Code, or Neovim over ACP v2 (<code class="inline">hzcode acp</code>) or <code class="inline">hzcode serve</code>.</p>
+        </div>
+        <div class="card">
+          <div class="eyebrow">Surface 04</div>
+          <h3 style="margin-bottom:8px;">Web Replay</h3>
+          <p style="color:var(--text-muted);font-size:0.9rem;">Inspect receipts, diffs, and timelines locally via <code class="inline">hzcode web</code> or export dark-mode HTML via <code class="inline">hzcode share</code>.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">Interactive Tool Explorer</div>
+        <h2>Filter HorizonCode's native toolbelt</h2>
+        <p>Read-only tools run freely in <code class="inline">plan</code> mode; mutating tools route through Guard G1, preimage verification, and hash-chained receipts.</p>
+      </div>
+
+      <div class="filter-bar" id="tool-filters">
+        <button class="f-btn active" data-cat="all">All Tools</button>
+        <button class="f-btn" data-cat="code">Code Intel &amp; AST</button>
+        <button class="f-btn" data-cat="edit">Editing &amp; Undo</button>
+        <button class="f-btn" data-cat="shell">Shell &amp; PTY</button>
+        <button class="f-btn" data-cat="vcs">Git &amp; Jujutsu</button>
+        <button class="f-btn" data-cat="agents">Subagents &amp; Code Mode</button>
+        <button class="f-btn" data-cat="context">Sessions &amp; Context</button>
+        <button class="f-btn" data-cat="web">Web &amp; SSRF-Safe</button>
+      </div>
+
+      <div class="grid-3" id="tool-grid">
+        {tools.map((t) => (
+          <div class="card tool-card" data-cat={t.cat}>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+              <span class="mono" style="font-weight:700;color:#f8fafc;font-size:0.96rem;">{t.name}</span>
+              <span class={`chip ${t.risk === "read-only" ? "chip-green" : "chip-cyan"}`}>{t.risk}</span>
+            </div>
+            <p style="color:var(--text-muted);font-size:0.89rem;">{t.desc}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <style>
+    .filter-bar {
+      display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin-bottom: 28px;
+    }
+    .f-btn {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      color: var(--text-muted); font-family: var(--mono); font-size: 0.78rem;
+      padding: 8px 14px; border-radius: 9px; cursor: pointer; transition: all 0.15s;
+    }
+    .f-btn:hover { border-color: var(--border-strong); color: var(--text); }
+    .f-btn.active {
+      background: var(--cyan-soft); border-color: rgba(34, 211, 238, 0.55); color: #67e8f9;
+    }
+    .tool-card.hidden { display: none; }
+  </style>
+
+  <script>
+    const btns = document.querySelectorAll<HTMLButtonElement>("#tool-filters .f-btn");
+    const cards = document.querySelectorAll<HTMLElement>("#tool-grid .tool-card");
+    btns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        btns.forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        const cat = btn.dataset.cat;
+        cards.forEach((c) => {
+          c.classList.toggle("hidden", cat !== "all" && c.dataset.cat !== cat);
+        });
+      });
+    });
+  </script>
+</MarketingLayout>

@@ -17,7 +17,22 @@
  * rather than silently weakening the requested posture.
  */
 
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import * as path from "node:path";
+
+export function sha256FileSync(filePath: string): string | undefined {
+  try {
+    return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+export function verifySandboxHelperDigest(binary: string, expectedSha256: string | undefined): boolean {
+  if (expectedSha256 === undefined) return false;
+  return sha256FileSync(binary) === expectedSha256;
+}
 import type { EnforcementOutcome, SandboxMode, SandboxSpawnKernel } from "../contracts";
 import { resolveSandboxExecBinary } from "./kernel";
 import {
@@ -123,6 +138,8 @@ export interface SandboxExecProbe {
   /** False when the canary could not even be attempted (missing helper, disabled). */
   probed: boolean;
   binary: string | null;
+  /** SHA-256 hex digest of `binary` captured at canary verification time. */
+  binarySha256?: string;
   fsRoot: string;
   fsMode: SandboxFsMode;
   childNet: SandboxChildNetMode;
@@ -147,7 +164,21 @@ export interface ProbeSandboxExecInput {
 const PROBE_TIMEOUT_MS = 5_000;
 const PROBE_STDERR_CAP = 2_000;
 /** Only these ambient vars reach the canary; the confinement vars are exact. */
-const PROBE_ENV_PASSTHROUGH = ["PATH", "HOME", "TMPDIR", "TMP", "LANG", "LC_ALL", "USER"] as const;
+const PROBE_ENV_PASSTHROUGH = [
+  "PATH",
+  "HOME",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "LC_ALL",
+  "USER",
+  "SystemRoot",
+  "ComSpec",
+  "COMSPEC",
+  "WINDIR",
+  "PATHEXT",
+] as const;
 
 const probeCache = new Map<string, Promise<SandboxExecProbe>>();
 
@@ -210,10 +241,12 @@ async function runProbe(
   baseEnv: Record<string, string | undefined>,
   timeoutMs: number,
 ): Promise<SandboxExecProbe> {
+  const probeArgs = process.platform === "win32" ? ["cmd.exe", "/C", "exit", "0"] : ["/bin/true"];
+  const probeCmdLabel = process.platform === "win32" ? "cmd.exe /C exit 0" : "/bin/true";
   let proc: ReturnType<typeof Bun.spawn>;
   try {
     proc = Bun.spawn({
-      cmd: [binary, "--", "/bin/true"],
+      cmd: [binary, "--", ...probeArgs],
       cwd: policy.fsRoot,
       env: probeChildEnv(policy, baseEnv),
       stdin: "ignore",
@@ -255,13 +288,14 @@ async function runProbe(
   }
   if (exitCode !== 0) {
     const detail = firstLine(stderr);
-    const reason = `hz-sandbox-exec -- /bin/true failed (exit ${exitCode})${detail !== "" ? `: ${detail}` : ""}`;
+    const reason = `hz-sandbox-exec -- ${probeCmdLabel} failed (exit ${exitCode})${detail !== "" ? `: ${detail}` : ""}`;
     return probeFailed(policy, binary, reason, { probed: true, exitCode, stderr });
   }
   return {
     ok: true,
     probed: true,
     binary,
+    binarySha256: sha256FileSync(binary),
     fsRoot: policy.fsRoot,
     fsMode: policy.fsMode,
     childNet: policy.childNet,
@@ -274,7 +308,8 @@ async function runProbe(
 }
 
 /**
- * Actually spawn `hz-sandbox-exec -- /bin/true` with the policy's exact env.
+ * Actually spawn `hz-sandbox-exec -- /bin/true` (Linux) or
+ * `hz-sandbox-exec.exe -- cmd.exe /C exit 0` (Windows) with the policy's exact env.
  * Cached per environment; concurrent callers share one probe.
  */
 export async function probeSandboxExec(input: ProbeSandboxExecInput): Promise<SandboxExecProbe> {
@@ -284,8 +319,8 @@ export async function probeSandboxExec(input: ProbeSandboxExecInput): Promise<Sa
   const binary = input.binary ?? resolveSandboxExecBinary({ ...process.env, ...env });
   const timeoutMs = input.timeoutMs ?? PROBE_TIMEOUT_MS;
 
-  if (process.platform !== "linux") {
-    return probeFailed(policy, binary ?? null, `the hz-sandbox-exec canary is Linux-only (this host is ${process.platform})`);
+  if (process.platform !== "linux" && process.platform !== "win32") {
+    return probeFailed(policy, binary ?? null, `the hz-sandbox-exec canary is Linux/Windows-only (this host is ${process.platform})`);
   }
   if (env.HZ_SANDBOX_EXEC === "0") {
     return probeFailed(policy, binary ?? null, "HZ_SANDBOX_EXEC=0 disables sandbox wrapping");

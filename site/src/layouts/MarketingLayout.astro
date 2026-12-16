@@ -1,0 +1,304 @@
+---
+interface Props {
+  title: string;
+  description: string;
+  active?: "home" | "features" | "security" | "models" | "install" | "changelog";
+}
+
+const { title, description, active = "home" } = Astro.props;
+const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
+const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
+---
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style is:global>
+      :root {
+        --bg: #07080c;
+        --bg-elev: #0d1017;
+        --bg-card: #111520;
+        --bg-card-hover: #151a28;
+        --border: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.16);
+        --text: #f4f6fb;
+        --text-muted: #94a3b8;
+        --text-dim: #64748b;
+        --cyan: #22d3ee;
+        --cyan-soft: rgba(34, 211, 238, 0.12);
+        --emerald: #34d399;
+        --emerald-soft: rgba(52, 211, 153, 0.12);
+        --amber: #fbbf24;
+        --rose: #fb7185;
+        --violet: #a78bfa;
+        --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html { scroll-behavior: smooth; background: var(--bg); color: var(--text); font-family: var(--sans); }
+      body {
+        min-height: 100vh;
+        overflow-x: hidden;
+        background-color: var(--bg);
+        background-image:
+          radial-gradient(ellipse 80% 50% at 50% -10%, rgba(34, 211, 238, 0.13), transparent 65%),
+          radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.04) 1px, transparent 0);
+        background-size: 100% 100%, 28px 28px;
+        line-height: 1.6;
+        -webkit-font-smoothing: antialiased;
+        display: flex;
+        flex-direction: column;
+      }
+      main { flex: 1; }
+      a { color: inherit; text-decoration: none; }
+      .container { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+
+      .site-nav {
+        position: sticky; top: 0; z-index: 60;
+        backdrop-filter: blur(16px);
+        background: rgba(7, 8, 12, 0.82);
+        border-bottom: 1px solid var(--border);
+      }
+      .site-nav-inner {
+        display: flex; align-items: center; justify-content: space-between;
+        height: 64px; gap: 16px;
+      }
+      .site-brand {
+        display: inline-flex; align-items: center; gap: 10px;
+        font-family: var(--mono); font-weight: 700; font-size: 1rem; letter-spacing: -0.02em;
+        white-space: nowrap;
+      }
+      .site-brand-mark {
+        color: var(--cyan); font-size: 1.15rem;
+        text-shadow: 0 0 18px rgba(34, 211, 238, 0.65);
+      }
+      .site-nav-links {
+        display: flex; align-items: center; gap: 22px;
+        font-size: 0.88rem; color: var(--text-muted);
+      }
+      .site-nav-links a { transition: color 0.15s ease; padding: 6px 2px; }
+      .site-nav-links a:hover, .site-nav-links a.active { color: var(--text); }
+      .site-nav-links a.active { color: var(--cyan); font-weight: 600; }
+      .site-nav-actions { display: flex; align-items: center; gap: 10px; }
+
+      .btn {
+        display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+        padding: 10px 18px; border-radius: 9px; font-weight: 600; font-size: 0.9rem;
+        transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+        cursor: pointer; border: 1px solid transparent; white-space: nowrap;
+      }
+      .btn-primary {
+        background: linear-gradient(135deg, #22d3ee, #06b6d4);
+        color: #041318;
+        box-shadow: 0 0 28px rgba(34, 211, 238, 0.24);
+      }
+      .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 0 36px rgba(34, 211, 238, 0.42); }
+      .btn-ghost {
+        background: rgba(255, 255, 255, 0.03);
+        border-color: var(--border-strong);
+        color: var(--text);
+      }
+      .btn-ghost:hover { border-color: rgba(34, 211, 238, 0.5); background: rgba(34, 211, 238, 0.07); }
+      .btn-sm { padding: 7px 14px; font-size: 0.83rem; }
+
+      .page-hero { padding: 72px 0 42px; text-align: center; }
+      .pill {
+        display: inline-flex; align-items: center; gap: 8px;
+        padding: 6px 14px; border-radius: 999px;
+        border: 1px solid rgba(34, 211, 238, 0.28);
+        background: rgba(34, 211, 238, 0.08);
+        font-family: var(--mono); font-size: 0.77rem; color: #67e8f9;
+        margin-bottom: 20px;
+      }
+      .pulse-dot {
+        width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
+        box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
+        animation: pulse 2s infinite;
+      }
+      @keyframes pulse {
+        0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
+        70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
+        100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+      }
+      .page-hero h1 {
+        font-size: clamp(2.1rem, 4.8vw, 3.6rem);
+        font-weight: 800; line-height: 1.09; letter-spacing: -0.04em;
+        max-width: 860px; margin: 0 auto 16px;
+      }
+      .grad {
+        background: linear-gradient(95deg, #f8fafc 0%, #67e8f9 55%, #34d399 100%);
+        -webkit-background-clip: text; background-clip: text; color: transparent;
+      }
+      .page-hero p.sub {
+        font-size: clamp(1rem, 1.6vw, 1.15rem);
+        color: var(--text-muted); max-width: 680px; margin: 0 auto 28px;
+      }
+      .section { padding: 56px 0; }
+      .section-head { text-align: center; max-width: 720px; margin: 0 auto 36px; }
+      .eyebrow {
+        font-family: var(--mono); font-size: 0.75rem; letter-spacing: 0.12em;
+        text-transform: uppercase; color: var(--cyan); margin-bottom: 8px;
+      }
+      .section-head h2 {
+        font-size: clamp(1.65rem, 3.2vw, 2.35rem); font-weight: 800; letter-spacing: -0.03em; margin-bottom: 10px;
+      }
+      .section-head p { color: var(--text-muted); font-size: 0.98rem; }
+
+      .card {
+        background: var(--bg-elev);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 24px;
+        transition: border-color 0.16s ease, transform 0.16s ease, background 0.16s ease;
+      }
+      .card:hover { border-color: rgba(34, 211, 238, 0.32); background: var(--bg-card); }
+      .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
+      .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+      .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+      .chip {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 3px 10px; border-radius: 999px;
+        font-family: var(--mono); font-size: 0.73rem;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid var(--border-strong);
+        color: #cbd5e1;
+      }
+      .chip-cyan { background: var(--cyan-soft); border-color: rgba(34, 211, 238, 0.32); color: #67e8f9; }
+      .chip-green { background: var(--emerald-soft); border-color: rgba(52, 211, 153, 0.32); color: #6ee7b7; }
+      .mono { font-family: var(--mono); }
+      code.inline {
+        font-family: var(--mono); font-size: 0.84em;
+        background: rgba(34, 211, 238, 0.09); border: 1px solid rgba(34, 211, 238, 0.2);
+        border-radius: 5px; padding: 1px 6px; color: #a5f3fc;
+      }
+
+      .site-footer {
+        margin-top: 64px;
+        border-top: 1px solid var(--border);
+        background: rgba(7, 8, 12, 0.92);
+        padding: 56px 0 36px;
+      }
+      .footer-grid {
+        display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 36px;
+        margin-bottom: 40px;
+      }
+      .footer-brand p {
+        margin-top: 12px; color: var(--text-muted); font-size: 0.88rem; max-width: 300px;
+      }
+      .footer-col h4 {
+        font-family: var(--mono); font-size: 0.76rem; text-transform: uppercase;
+        letter-spacing: 0.1em; color: var(--text); margin-bottom: 14px;
+      }
+      .footer-col ul { list-style: none; display: flex; flex-direction: column; gap: 9px; }
+      .footer-col a { font-size: 0.87rem; color: var(--text-muted); transition: color 0.15s; }
+      .footer-col a:hover { color: var(--cyan); }
+      .footer-bottom {
+        padding-top: 24px; border-top: 1px solid var(--border);
+        display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+        font-family: var(--mono); font-size: 0.78rem; color: var(--text-dim);
+      }
+
+      @media (max-width: 960px) {
+        .site-nav-links { display: none; }
+        .grid-3, .grid-4 { grid-template-columns: repeat(2, 1fr); }
+        .footer-grid { grid-template-columns: repeat(2, 1fr); }
+      }
+      @media (max-width: 640px) {
+        .grid-2, .grid-3, .grid-4, .footer-grid { grid-template-columns: 1fr; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="site-nav">
+      <div class="container site-nav-inner">
+        <a class="site-brand" href={`${base}/`}>
+          <span class="site-brand-mark">◆</span>
+          <span>HorizonCode</span>
+        </a>
+        <nav class="site-nav-links" aria-label="Primary">
+          <a href={`${base}/features/`} class={active === "features" ? "active" : ""}>Features</a>
+          <a href={`${base}/security/`} class={active === "security" ? "active" : ""}>Security</a>
+          <a href={`${base}/models/`} class={active === "models" ? "active" : ""}>Models</a>
+          <a href={`${base}/install/`} class={active === "install" ? "active" : ""}>Install</a>
+          <a href={`${base}/changelog/`} class={active === "changelog" ? "active" : ""}>Changelog</a>
+          <a href={`${base}/getting-started/overview/`}>Docs</a>
+        </nav>
+        <div class="site-nav-actions">
+          <a
+            class="btn btn-ghost btn-sm"
+            href="https://github.com/sarv-projects/HorizonCode"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            GitHub
+          </a>
+          <a class="btn btn-primary btn-sm" href={`${base}/install/`}>Get Started</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-brand">
+            <a class="site-brand" href={`${base}/`}>
+              <span class="site-brand-mark">◆</span>
+              <span>HorizonCode</span>
+            </a>
+            <p>
+              The terminal-first coding agent with a fail-closed Rust EffectHost kernel, 44 native tools, and cryptographic receipts.
+            </p>
+          </div>
+          <div class="footer-col">
+            <h4>Product</h4>
+            <ul>
+              <li><a href={`${base}/features/`}>Features &amp; 44 Tools</a></li>
+              <li><a href={`${base}/security/`}>Rust Kernel &amp; Security</a></li>
+              <li><a href={`${base}/models/`}>Models &amp; Providers</a></li>
+              <li><a href={`${base}/install/`}>Install &amp; Quickstart</a></li>
+              <li><a href={`${base}/changelog/`}>Changelog</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h4>Documentation</h4>
+            <ul>
+              <li><a href={`${base}/getting-started/overview/`}>Overview</a></li>
+              <li><a href={`${base}/core-concepts/architecture/`}>Architecture</a></li>
+              <li><a href={`${base}/core-concepts/permission-modes/`}>Permission Modes</a></li>
+              <li><a href={`${base}/automation/headless-and-ci/`}>Headless &amp; CI</a></li>
+              <li><a href={`${base}/reference/cli/`}>CLI &amp; Env Reference</a></li>
+            </ul>
+          </div>
+          <div class="footer-col">
+            <h4>Ecosystem</h4>
+            <ul>
+              <li><a href="https://github.com/sarv-projects/HorizonCode" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
+              <li><a href={`${base}/security/kernel-and-receipts/`}>EffectHost Spec</a></li>
+              <li><a href={`${base}/llms.txt`}>llms.txt (AI Index)</a></li>
+              <li><a href={`${base}/llms-full.txt`}>llms-full.txt</a></li>
+              <li><a href={`${base}/reference/troubleshooting/`}>Troubleshooting</a></li>
+            </ul>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <span>◆ HorizonCode (hzcode) — Terminal Coding Agent</span>
+          <span>Zero runtime npm deps · Rust EffectHost · Hash-chained receipts</span>
+        </div>
+      </div>
+    </footer>
+  </body>
+</html>

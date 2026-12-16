@@ -3,7 +3,7 @@ title: Sessions & Context
 description: Workspace-scoped SQLite sessions, /sessions picker, --resume, and in-session lookback.
 ---
 
-Every workspace maintains its own isolated session database (`.hz/state/`), indexed with SQLite full-text search (FTS) across both user prompts and assistant replies.
+Every workspace maintains its own isolated session database (`.hz/state/sessions.db`), indexed with SQLite full-text search (FTS) across both user prompts and assistant replies. When a trusted Rust kernel is active under EffectHost, session SQLite writes route through the kernel `sqlite.exec` OwnerLog primitive with preimage-digest pinning rather than ambient Bun SQLite writes.
 
 ## Resuming and switching sessions
 

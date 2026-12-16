@@ -22,7 +22,7 @@ hzcode --permission-mode plan
 # Auto-approve workspace edits
 hzcode --permission-mode accept-edits
 
-# Bypass interactive approval prompts (aliases: yolo, --dangerously-skip-permissions)
+# Bypass interactive approval prompts (alias: --dangerously-skip-permissions)
 hzcode --permission-mode bypass-permissions
 hzcode --dangerously-skip-permissions
 ```

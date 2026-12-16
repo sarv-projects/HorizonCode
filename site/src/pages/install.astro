@@ -1,0 +1,137 @@
+---
+import MarketingLayout from "../layouts/MarketingLayout.astro";
+const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
+const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
+---
+<MarketingLayout
+  title="Install & Quickstart — HorizonCode"
+  description="Clone, build the Rust EffectHost kernel, verify your setup with hzcode doctor, and launch HorizonCode on macOS, Linux, WSL, or Windows."
+  active="install"
+>
+  <section class="page-hero">
+    <div class="container">
+      <div class="pill"><span class="pulse-dot"></span> Bun 1.2+ · Rust 1.92+ · macOS / Linux / WSL / Windows</div>
+      <h1>Up and running in <span class="grad">under two minutes</span></h1>
+      <p class="sub">
+        Zero runtime npm dependencies. Build the compiled Rust kernel, run <code class="inline">bun install</code> for dev types, and test offline immediately with <code class="inline">--mock</code>.
+      </p>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:8px;">
+    <div class="container" style="max-width:860px;">
+      <div class="cmd-card">
+        <div class="cmd-tabs" id="inst-tabs">
+          <button class="c-tab active" data-os="unix">macOS / Linux / WSL</button>
+          <button class="c-tab" data-os="win">Windows (PowerShell)</button>
+          <button class="c-tab" data-os="mock">Offline Demo (--mock)</button>
+          <button class="c-tab" data-os="ci">Headless CI Audit</button>
+        </div>
+        <div class="cmd-body">
+          <pre id="inst-code"><code>git clone https://github.com/sarv-projects/HorizonCode.git
+cd HorizonCode
+(cd kernel &amp;&amp; cargo build --release --locked)
+(cd app &amp;&amp; bun install)
+bun run app/src/main.ts</code></pre>
+          <button class="copy-btn" id="inst-copy" type="button">Copy</button>
+        </div>
+      </div>
+
+      <div class="grid-3" style="margin-top:28px;">
+        <div class="card">
+          <div class="eyebrow">Step 1</div>
+          <h3 style="margin-bottom:8px;">Run Diagnostics</h3>
+          <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
+            Verify Bun, kernel path, SHA-256 pin, sandbox helper canary, git, and terminal capabilities:
+          </p>
+          <code class="inline">bun run app/src/main.ts doctor</code>
+        </div>
+        <div class="card">
+          <div class="eyebrow">Step 2</div>
+          <h3 style="margin-bottom:8px;">Connect a Provider</h3>
+          <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
+            Store API keys safely outside your repository via <code class="inline">/connect</code> inside the TUI or export a key:
+          </p>
+          <code class="inline">bun run app/src/main.ts login</code>
+        </div>
+        <div class="card">
+          <div class="eyebrow">Step 3</div>
+          <h3 style="margin-bottom:8px;">Verify Kernel Pin</h3>
+          <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
+            Pin your release binary in <code class="inline">kernel/kernel.sha256</code> (or <code class="inline">.win32</code>) so <code class="inline">HZ_KERNEL_PIN=auto</code> enters trusted mode.
+          </p>
+          <a href={`${base}/security/`} style="color:var(--cyan);font-size:0.85rem;font-weight:600;">Security Guide →</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <style>
+    .cmd-card {
+      background: #0a0d14; border: 1px solid var(--border-strong);
+      border-radius: 14px; overflow: hidden;
+      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    }
+    .cmd-tabs {
+      display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 14px 0;
+      border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, 0.02);
+    }
+    .c-tab {
+      background: none; border: none; color: var(--text-muted);
+      font-family: var(--mono); font-size: 0.78rem; padding: 10px 14px;
+      cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.15s;
+    }
+    .c-tab:hover { color: var(--text); }
+    .c-tab.active { color: var(--cyan); border-bottom-color: var(--cyan); }
+    .cmd-body {
+      position: relative; padding: 22px 24px;
+      font-family: var(--mono); font-size: 0.86rem; line-height: 1.75; color: #e2e8f0;
+      overflow-x: auto;
+    }
+    .copy-btn {
+      position: absolute; top: 16px; right: 16px;
+      background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border-strong);
+      color: var(--text); font-family: var(--mono); font-size: 0.74rem;
+      padding: 6px 12px; border-radius: 7px; cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+  </style>
+
+  <script>
+    const snippets: Record<string, string> = {
+      unix: `git clone https://github.com/sarv-projects/HorizonCode.git
+cd HorizonCode
+(cd kernel && cargo build --release --locked)
+(cd app && bun install)
+bun run app/src/main.ts`,
+      win: `git clone https://github.com/sarv-projects/HorizonCode.git
+cd HorizonCode
+cd kernel; cargo build --release --locked; cd ..
+cd app; bun install; cd ..
+bun run app/src/main.ts`,
+      mock: `bun run app/src/main.ts --mock -p "Map this repository and explain where the entry point lives"`,
+      ci: `git diff origin/main...HEAD | bun run app/src/main.ts \\
+  --permission-mode plan \\
+  -p "Review this diff for regressions, missing tests, or security issues"`,
+    };
+    const tabs = document.querySelectorAll<HTMLButtonElement>("#inst-tabs .c-tab");
+    const pre = document.querySelector<HTMLElement>("#inst-code code")!;
+    const copy = document.getElementById("inst-copy") as HTMLButtonElement;
+    let cur = "unix";
+    tabs.forEach((t) => {
+      t.addEventListener("click", () => {
+        tabs.forEach((x) => x.classList.remove("active"));
+        t.classList.add("active");
+        cur = t.dataset.os!;
+        pre.textContent = snippets[cur];
+      });
+    });
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(snippets[cur]);
+        copy.textContent = "Copied!";
+        setTimeout(() => (copy.textContent = "Copy"), 1500);
+      } catch {}
+    });
+  </script>
+</MarketingLayout>

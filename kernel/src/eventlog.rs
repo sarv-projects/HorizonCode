@@ -176,23 +176,29 @@ impl EventLog {
         self.state_dir.join("events")
     }
 
-    /// `session:abc` -> `session__abc` (`':'` -> `"__"`). Path separators are
-    /// neutralized too and traversal is rejected so a stream name can never
-    /// escape the events directory.
+    /// Injective filename sanitization (`%` -> `%25`, `:` -> `%3A`, `/` -> `%2F`,
+    /// `\` -> `%5C`, reserved/control bytes -> `%XX`). Two distinct stream names
+    /// can never collide on the same `.jsonl` file, and traversal is rejected.
     pub fn sanitize(stream: &str) -> Result<String, String> {
         let s = stream.trim();
         if s.is_empty() {
             return Err("stream must be a non-empty string".to_string());
         }
-        let sanitized: String = s
-            .replace(':', "__")
-            .chars()
-            .map(|c| match c {
-                '/' | '\\' | '\0' => '_',
-                c if c.is_control() => '_',
-                c => c,
-            })
-            .collect();
+        if s.contains("..") {
+            return Err(format!("stream name is not allowed: {}", stream));
+        }
+        let mut sanitized = String::with_capacity(s.len());
+        for b in s.bytes() {
+            match b {
+                b'%' | b':' | b'/' | b'\\' | b'<' | b'>' | b'"' | b'|' | b'?' | b'*' => {
+                    sanitized.push_str(&format!("%{:02X}", b));
+                }
+                b if b < 0x20 || b == 0x7f => {
+                    sanitized.push_str(&format!("%{:02X}", b));
+                }
+                _ => sanitized.push(b as char),
+            }
+        }
         if sanitized.contains("..") {
             return Err(format!("stream name is not allowed: {}", stream));
         }
@@ -1130,10 +1136,11 @@ fn cached_tail_still_on_disk(path: &Path, entry: &TailCacheEntry) -> bool {
 }
 
 pub fn read_lines(path: &Path) -> Result<Vec<String>, String> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let file = File::open(path).map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+    };
     let reader = BufReader::new(file);
     let mut lines = Vec::new();
     for line in reader.lines() {

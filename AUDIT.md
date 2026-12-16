@@ -1,5 +1,20 @@
 # AUDIT — re-audit of the HorizonCode specification set
 
+## Remediation addendum (2026-12-16)
+
+All 8 security and architecture findings from the post-Wave-5 audit have been implemented and verified locally (`bunx tsc --noEmit -p .`: 0 errors; targeted TS security/OwnerLog suites: 27/27 pass; `cargo test --locked -- eventlog receipt_issuer`: clean compile and unit passes). Status remains **pre-release / NOT RELEASED** pending root `LICENSE` decision and full release-gate sign-off.
+
+### Closed findings (2026-12-16)
+
+1. **`SessionStore` SQLite kernel OwnerLog (P0 release blocker)** — `app/src/core/session.ts`, `app/src/core/index.ts`, `app/tests/core/session-store-kernel-route.test.ts`: Routed `createSession`, `forkSession`, `touchSession`, `appendMessage`, `deleteSession`, `repairDanglingToolCalls`, and `truncateMessages` through the kernel `sqlite.exec` primitive (`OwnerLog`) with preimage-digest pinning, file-locked chunked batches (`<= 128` statements), and an in-memory read-through overlay (`sessionStoreMutationIsOwnerLog()` now returns `true` when a trusted kernel route is active under EffectHost, eliminating ambient Bun SQLite writes).
+2. **Sandbox helper post-canary substitution (High)** — `app/src/core/sandbox-spawn.ts`, `app/src/core/owned-spawn.ts`: `probeSandboxExec` captures the helper's SHA-256 digest (`binarySha256`) during canary verification, and `owned-spawn.ts` re-verifies `verifySandboxHelperDigest` immediately before `wrapArgvForSandbox`.
+3. **Event-chain verification treating inaccessible evidence as empty (Medium–High)** — `kernel/src/eventlog.rs`: `read_lines` and `read_head` now match `ErrorKind::NotFound` explicitly and fail closed on permission or I/O errors instead of falling back on `.exists()`.
+4. **Kernel trust asserted without verified digest in `auto` mode (Medium)** — `app/src/core/kernel-client.ts`, `app/tests/core/kernel-pin.test.ts`: `KernelClient.start()` now refuses to assert `"trusted"` mode when `pin.status === "unverified"` under `HZ_KERNEL_PIN=auto`, staying `"untrusted"` unless pinned (`HZ_KERNEL_SHA256` / `kernel/kernel.sha256` / `kernel/kernel.sha256.win32`) or explicitly opted out via `HZ_KERNEL_PIN=off`.
+5. **Event-stream name collisions (Medium)** — `kernel/src/eventlog.rs`, `app/src/core/kernel-receipts.ts`, `app/src/core/session-kernel-reconcile.ts`: Switched stream-name sanitization to injective percent-encoding (`%`, `:`, `/`, `\`, reserved/control bytes; rejecting `..`) so distinct stream names never share a physical audit file.
+6. **Receipt issuer key concurrent initialization race (Medium)** — `kernel/src/receipt_issuer.rs`: `load_or_create` now falls back to `read_key_file(&path)` when `permm::write_new` loses a concurrent creation race and `path.is_file()` already exists.
+7. **Web-fetch DNS validation not bound to connection (Medium)** — `app/src/tools/web-fetch.ts`: `checkDnsNotPrivatePinned` + `pinnedHttpsFetch` bind the validated public IP directly to `node:http` / `node:https` via custom `lookup` with TLS SNI `servername`, preventing DNS-rebinding SSRF.
+8. **Windows sandbox helper discovery & canary integration (Medium)** — `app/src/core/kernel-client.ts`, `app/src/core/sandbox-spawn.ts`, `app/tests/core/sandbox-spawn-windows.test.ts`: Added `.exe` suffix resolution on `win32` and enabled live Windows canary probing (`hz-sandbox-exec.exe -- cmd.exe /C exit 0` with required Windows environment variables).
+
 ## Remediation addendum (2026-12-08)
 
 Commit: `a6863d6` (Phases 0–2 P0/P1 audit remediation, refreshed release kernel seals, and Phase 2B superset loop engines). Status remains **pre-release / NOT RELEASED** pending full gate sign-off.
@@ -163,7 +178,7 @@ The callback passes the parent's cancellable signal and creates a step-limited c
 
 ### Release decision and audit coverage
 
-**Hold release.** The [coverage register](./docs/AUDIT-COVERAGE.md) inventories 1,610 tracked paths and 384,348 text lines from the inspected working tree. It distinguishes paths cited in this audit from pending analysis. The full line-by-line audit remains open.
+**Hold release.** The local coverage register (`docs/AUDIT-COVERAGE.md`, untracked) inventories 1,610 tracked paths and 384,348 text lines from the inspected working tree. It distinguishes paths cited in this audit from pending analysis. The full line-by-line audit remains open.
 
 | Priority | Release gate | Current evidence |
 | --- | --- | --- |

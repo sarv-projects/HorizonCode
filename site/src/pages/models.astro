@@ -1,0 +1,84 @@
+---
+import MarketingLayout from "../layouts/MarketingLayout.astro";
+const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
+const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
+
+const providers = [
+  { name: "Anthropic", env: "ANTHROPIC_API_KEY", badge: "Native", desc: "Prompt caching, extended thinking effort, and strict tool schemas." },
+  { name: "OpenAI", env: "OPENAI_API_KEY", badge: "Native", desc: "Responses & Chat Completions adapters with reasoning effort and apply_patch routing." },
+  { name: "Google Gemini", env: "GEMINI_API_KEY", badge: "Native", desc: "Long-context Gemini models with thinking controls and structured tool calls." },
+  { name: "NVIDIA NIM", env: "NVIDIA_API_KEY", badge: "Preset", desc: "Fast OpenAI-compatible catalog including MiniMax, Mistral Large, DeepSeek, and Llama." },
+  { name: "OpenRouter", env: "OPENROUTER_API_KEY", badge: "Preset", desc: "Unified routing across hundreds of frontier and open-weight coding models." },
+  { name: "Groq", env: "GROQ_API_KEY", badge: "Preset", desc: "Ultra-low-latency inference for fast repo exploration and subagent tasks." },
+  { name: "AWS Bedrock", env: "AWS_ACCESS_KEY_ID", badge: "Native", desc: "Native Bedrock Converse API adapter for enterprise cloud deployments." },
+  { name: "Azure OpenAI", env: "AZURE_OPENAI_API_KEY", badge: "Native", desc: "Native Azure OpenAI endpoint adapter with deployment-scoped routing." },
+  { name: "Ollama & Local", env: "OLLAMA_HOST / OPENAI_BASE_URL", badge: "Local", desc: "Run local open-weight models or any OpenAI-compatible server with zero cloud lock-in." },
+];
+---
+<MarketingLayout
+  title="Models & Providers — HorizonCode"
+  description="Bring your own API key across Anthropic, OpenAI, Google Gemini, NVIDIA NIM, OpenRouter, Groq, AWS Bedrock, Azure OpenAI, Ollama, or test offline with --mock."
+  active="models"
+>
+  <section class="page-hero">
+    <div class="container">
+      <div class="pill"><span class="pulse-dot"></span> Provider-Agnostic · BYOK · Built-In Offline --mock</div>
+      <h1>Every frontier model, <span class="grad">zero lock-in</span></h1>
+      <p class="sub">
+        Connect any cloud or local provider via <code class="inline">/connect</code> or standard environment variables. HorizonCode automatically applies per-provider quirk shims, reasoning timeouts, and cross-model fallback chains.
+      </p>
+      <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+        <a class="btn btn-primary" href={`${base}/everyday-use/models-and-providers/`}>Provider Docs</a>
+        <a class="btn btn-ghost" href={`${base}/install/`}>Try Offline with --mock</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top:16px;">
+    <div class="container">
+      <div class="grid-3">
+        {providers.map((p) => (
+          <div class="card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+              <h3 style="font-size:1.05rem;">{p.name}</h3>
+              <span class={`chip ${p.badge === "Native" ? "chip-cyan" : "chip-green"}`}>{p.badge}</span>
+            </div>
+            <p style="color:var(--text-muted);font-size:0.89rem;margin-bottom:14px;">{p.desc}</p>
+            <div class="mono" style="font-size:0.75rem;color:var(--text-dim);">{p.env}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="grid-2">
+        <div class="card">
+          <div class="eyebrow">Interactive Picker</div>
+          <h3 style="margin-bottom:10px;">Connected-first <code class="inline">/model</code> picker</h3>
+          <p style="color:var(--text-muted);font-size:0.92rem;margin-bottom:14px;">
+            <code class="inline">/model</code> defaults to <strong>[connected only]</strong> so you immediately see models ready to call. Press <code class="inline">Tab</code> to browse the full catalog, <code class="inline">Ctrl+F</code> to pin favorites, or <code class="inline">Ctrl+A</code> to connect a new key.
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <span class="chip chip-cyan">[thinking] effort</span>
+            <span class="chip">Tab: all providers</span>
+            <span class="chip">Ctrl+F: favorites</span>
+          </div>
+        </div>
+        <div class="card">
+          <div class="eyebrow">Resilience &amp; Shims</div>
+          <h3 style="margin-bottom:10px;">Automatic provider compatibility</h3>
+          <p style="color:var(--text-muted);font-size:0.92rem;margin-bottom:14px;">
+            Built-in shims (<code class="inline">ensure_system_first</code>, <code class="inline">trim_tool_call_ids</code>, <code class="inline">disable_strict_tools</code>) plus model-family reasoning timeouts and structured retry/quota taxonomy keep tool calls reliable across every backend.
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <span class="chip chip-green">tool-input-repair</span>
+            <span class="chip">402 quota fail-fast</span>
+            <span class="chip">--mock deterministic</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</MarketingLayout>

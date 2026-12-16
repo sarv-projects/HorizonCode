@@ -223,10 +223,29 @@ test.skipIf(!hasRustKernel)("a mismatched repository build is refused, not repla
   }
 });
 
+test.skipIf(!hasRustKernel)("auto mode with no pin does not assert trusted mode", async () => {
+  const workspace = tempDir("hz-pin-ws-unpinned-");
+  const stateDir = path.join(tempDir("hz-pin-state-unpinned-"), "kernel");
+  const client = new KernelClient({
+    workspace,
+    stateDir,
+    pinEnv: { HZ_KERNEL_BIN: rustKernelPath },
+    pinManifestPath: missingManifest(),
+  });
+  try {
+    expect(await client.start()).toBe("untrusted");
+    expect(client.mode).toBe("untrusted");
+    expect(client.pin?.status).toBe("unverified");
+    expect(client.modeReason).toContain("refusing to assert trusted mode without a verified digest");
+  } finally {
+    await client.close();
+  }
+});
+
 test.skipIf(!hasRustKernel)("a correct require pin starts the real kernel and says it verified", async () => {
   const workspace = tempDir("hz-pin-ws-good-");
   const stateDir = path.join(tempDir("hz-pin-state-good-"), "kernel");
-  const manifest = manifestFile(`${sha256File(rustKernelPath)}  hz-kernel\n`);
+  const manifest = manifestFile(`${sha256File(rustKernelPath)}  ${path.basename(rustKernelPath)}\n`);
   const client = new KernelClient({
     workspace,
     stateDir,

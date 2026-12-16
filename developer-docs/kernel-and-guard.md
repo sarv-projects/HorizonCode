@@ -8,6 +8,13 @@
 ## EffectHost Spine Invariants
 
 - When a trusted `hz-kernel` binary is present, HorizonCode defaults to `HZ_EFFECT_HOST_KERNEL=require` and `HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1`.
+- **Kernel Pin Verification (`HZ_KERNEL_PIN`)**: Under default `auto` mode, `KernelClient.start()` refuses to enter `"trusted"` mode if no binary digest pin (`HZ_KERNEL_SHA256` or `kernel/kernel.sha256` / `kernel/kernel.sha256.win32`) is present, falling back to `"untrusted"`. Use `HZ_KERNEL_PIN=require` to fail hard on missing pins, or `HZ_KERNEL_PIN=off` only for explicit unpinned local dev.
 - `HZ_EFFECT_HOST_KERNEL_EXTENDED=1` routes `hooks.json` and MCP tool invocations through the kernel `OwnerLog`.
-- `HZ_R170_SQLITE_BARRIER=1` and `HZ_R172_REQUIRE_KEYED=1` enforce SQLite mutator latches and keyed v2 issuer stamps on guarded receipts.
+- `HZ_R170_SQLITE_BARRIER=1` and `HZ_R172_REQUIRE_KEYED=1` enforce SQLite mutator latches and keyed v2 issuer stamps on guarded receipts. `SessionStore` SQLite writes route through the kernel `sqlite.exec` primitive (`sessionStoreMutationIsOwnerLog() === true` when trusted under EffectHost).
 - `HZ_HUMAN_PRINCIPAL_STRICT=1` and `HZ_HUMAN_CRYPTO_PRINCIPAL=1` bind interactive approvals to a local human principal signature (`humanSig`).
+
+## Sandbox Helper & Audit Ledger Integrity
+
+- **Cross-Platform Sandbox Canary & Digest Re-Verification**: `probeSandboxExec` (`app/src/core/sandbox-spawn.ts`) discovers `hz-sandbox-exec` (Linux) or `hz-sandbox-exec.exe` (Windows), runs a live canary check (`-- cmd.exe /C exit 0` on Windows), and records the helper's SHA-256 digest. `owned-spawn.ts` re-verifies `verifySandboxHelperDigest` immediately before every sandboxed spawn to prevent post-canary binary substitution.
+- **Injective Event-Stream Naming & Fail-Closed Chain Reads**: `EventLog::sanitize` (`kernel/src/eventlog.rs`) and TS receipt helpers (`kernel-receipts.ts`, `session-kernel-reconcile.ts`) use injective percent-encoding (`%`, `:`, `/`, `\`, reserved/control bytes; rejecting `..`) so distinct streams never collide on disk. `read_lines` and `read_head` treat only `ErrorKind::NotFound` as an empty chain and fail closed on permission or I/O errors.
+- **Race-Safe Receipt Issuer Key Init**: `ReceiptIssuer::load_or_create` (`kernel/src/receipt_issuer.rs`) handles concurrent initialization races by falling back to `read_key_file(&path)` if another process created the key first.

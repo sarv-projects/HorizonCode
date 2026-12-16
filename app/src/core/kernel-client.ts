@@ -142,13 +142,17 @@ export function kernelBinaryCandidates(repoRoot: string, platform: string): stri
 }
 
 /** Companion binary for `HZ_SANDBOX_EXEC=1` child wrapping (docs/33 §5.3). */
-export function resolveSandboxExecBinary(env: Record<string, string | undefined> = process.env): string | undefined {
+export function resolveSandboxExecBinary(
+  env: Record<string, string | undefined> = process.env,
+  platform: string = process.platform,
+): string | undefined {
   const override = typeof env.HZ_SANDBOX_EXEC_BIN === "string" ? env.HZ_SANDBOX_EXEC_BIN.trim() : "";
   if (override !== "") return existsSync(override) ? override : undefined;
+  const suffix = platform === "win32" ? ".exe" : "";
   const repoRoot = path.resolve(import.meta.dir, "../../..");
   const candidates = [
-    path.join(repoRoot, "kernel", "target", "release", "hz-sandbox-exec"),
-    path.join(repoRoot, "kernel", "target", "debug", "hz-sandbox-exec"),
+    path.join(repoRoot, "kernel", "target", "release", `hz-sandbox-exec${suffix}`),
+    path.join(repoRoot, "kernel", "target", "debug", `hz-sandbox-exec${suffix}`),
   ];
   return candidates.find((candidate) => existsSync(candidate));
 }
@@ -296,6 +300,15 @@ export class KernelClient {
         "untrusted",
         `kernel binary ${binary} refused by the pin check (${pin.reason}) — not started; ` +
           "no other kernel binary will be tried; start failed; using the local fallback",
+      );
+      return this.modeValue;
+    }
+    if (pin.status === "unverified") {
+      this.setMode(
+        "untrusted",
+        `kernel binary ${binary} is unpinned under HZ_KERNEL_PIN=auto (${pin.reason}) — ` +
+          "refusing to assert trusted mode without a verified digest; pin via HZ_KERNEL_SHA256 / kernel/kernel.sha256 " +
+          "or set HZ_KERNEL_PIN=off for explicit unpinned local dev; using the local fallback",
       );
       return this.modeValue;
     }
@@ -488,7 +501,7 @@ export class KernelClient {
         typeof pong?.supervisorEpoch === "number" ? `, epoch ${pong.supervisorEpoch}` : "";
       this.setMode(
         "trusted",
-        `kernel ${pong?.version ?? "unknown"} (${binary}${pin.status === "verified" ? ", sha256 verified" : ", sha256 unpinned"}${via}${epochNote})`,
+        `kernel ${pong?.version ?? "unknown"} (${binary}${pin.status === "verified" ? ", sha256 verified" : ", sha256 unpinned (HZ_KERNEL_PIN=off)"}${via}${epochNote})`,
       );
       return this.modeValue;
     } catch (err) {

@@ -15,5 +15,5 @@ HorizonCode separates **reasoning** (the LLM loop in TypeScript/Bun) from **host
 
 ## Trusted vs. untrusted kernel mode
 
-- **`kernel trusted` (default when the Rust kernel binary is verified):** Writes and execution route through the kernel guard with full hard-deny enforcement.
-- **`kernel untrusted` (in-process fallback):** When the Rust kernel binary is absent or unverified, HorizonCode defaults to **read-only** safety posture unless you explicitly pass `--allow-untrusted` for local development.
+- **`kernel trusted` (when the Rust kernel binary passes SHA-256 pin verification):** Writes, `SessionStore` SQLite mutations, and execution route through the kernel guard with full hard-deny enforcement.
+- **`kernel untrusted` (in-process fallback):** When the Rust kernel binary is absent, fails pin verification, or is unpinned under default `HZ_KERNEL_PIN=auto`, HorizonCode defaults to **read-only** safety posture unless you pin the binary (`HZ_KERNEL_SHA256` / `kernel/kernel.sha256`), pass `HZ_KERNEL_PIN=off` for explicit unpinned local dev, or pass `--allow-untrusted`.

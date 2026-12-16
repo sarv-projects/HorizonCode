@@ -18,9 +18,16 @@ When the EffectHost kernel detects unpaired mutating receipts or open `UNKNOWN` 
 1. Run `/unknown reconcile` (or `/unknown reconcile --probe` once the workspace is clean) to inspect and clear the latch.
 2. If you intentionally need to override after reviewing the ledger, run `/unknown release`.
 
+## Kernel starts in `untrusted` mode (`HZ_KERNEL_PIN=auto`)
+
+Under default `HZ_KERNEL_PIN=auto`, HorizonCode refuses to enter `trusted` mode if the `hz-kernel` binary has no verified SHA-256 pin.
+
+1. Pin the compiled binary in `kernel/kernel.sha256` (`kernel/kernel.sha256.win32` on Windows) or export `HZ_KERNEL_SHA256=<64-hex-sha256>`.
+2. For explicit unpinned local development only, set `HZ_KERNEL_PIN=off`.
+
 ## Too many `[effect-host-kernel]` or `[guard]` notices in chat
 
-Normal interactive runs hide internal kernel startup notices by default. If you see them in your transcript, check whether `HZ_VERBOSE=1` is set in your environment or `--verbose` was passed on the command line.
+Normal interactive runs hide internal kernel startup notices by default. If you see them in your transcript, check whether `HZ_VERBOSE_NOTICES=1` or `HZ_DEBUG=1` is set in your environment.
 
 ## `--mock` fails when `HZ_MODEL` is set
 
