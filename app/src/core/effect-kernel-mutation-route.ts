@@ -196,7 +196,7 @@ export function shellKernelRouteMissRequireDetail(
     case "timeout_arg":
       return "shell timeoutMs must be a finite 1000..600000 ms OwnerLog deadline — cannot kernel-route";
     case "compound":
-      return "compound shell command cannot kernel-route (ambient Bun shell refused under require)";
+      return "compound shell command cannot kernel-route (ambient Bun shell refused under require); run one simple command per shell call without &&, ;, |, or redirects";
     case "unparsed":
       return `shell command not safely splittable (${miss.unparsedSubreason ?? "unparsed"}) — ambient Bun shell refused under require`;
     case "metachar":
@@ -1334,6 +1334,7 @@ export async function tryKernelApplyPatchRoute(
   sessionId: string,
   effectId: string,
   args: Record<string, unknown>,
+  opts?: { admittedByLoop?: boolean },
 ): Promise<KernelMutationRouteOutcome | undefined> {
   const projections = applyPatchKernelProjections(args);
   if (!projections || projections.length === 0) return undefined;
@@ -1344,7 +1345,9 @@ export async function tryKernelApplyPatchRoute(
   if (projections.length > 1) {
     const atomic = await projectSingleFileAtomicPatch(workspace, args, projections);
     if (atomic) {
-      const outcome = await tryKernelWriteRoute(kernel, workspace, sessionId, effectId, atomic);
+      const outcome = await tryKernelWriteRoute(kernel, workspace, sessionId, effectId, atomic, {
+        admittedByLoop: opts?.admittedByLoop,
+      });
       if (outcome?.result.ok) {
         return {
           ...outcome,
@@ -1395,13 +1398,13 @@ export async function tryKernelApplyPatchRoute(
         ? await tryKernelWriteRoute(kernel, workspace, sessionId, effectId, {
             path: proj.path,
             content: proj.content,
-          })
+          }, { admittedByLoop: opts?.admittedByLoop })
         : proj.kind === "edit"
           ? await tryKernelEditRoute(kernel, workspace, sessionId, effectId, {
               path: proj.path,
               old: proj.old,
               new: proj.new,
-            })
+            }, { admittedByLoop: opts?.admittedByLoop })
           : proj.kind === "rename"
             ? await tryKernelRenameRoute(kernel, workspace, sessionId, effectId, {
                 from: proj.from,
@@ -1441,6 +1444,7 @@ export async function tryKernelAstEditRoute(
   sessionId: string,
   effectId: string,
   args: Record<string, unknown>,
+  opts?: { admittedByLoop?: boolean },
 ): Promise<KernelMutationRouteOutcome | undefined> {
   const proj = await astEditKernelProjection(workspace, args);
   if (proj?.kind === "edit") {
@@ -1448,7 +1452,7 @@ export async function tryKernelAstEditRoute(
       path: proj.path,
       old: proj.old,
       new: proj.new,
-    });
+    }, { admittedByLoop: opts?.admittedByLoop });
   }
   // A single-file many-site structural rewrite is one atomic fs.write, not
   // N independent fs.edit effects. Rust verifies the SHA-256 of the original
@@ -1460,7 +1464,7 @@ export async function tryKernelAstEditRoute(
     path: multi.path,
     content: multi.after,
     expectedPreimageDigest: sha256Hex(multi.before),
-  });
+  }, { admittedByLoop: opts?.admittedByLoop });
   if (!outcome?.result.ok) return outcome;
   return {
     ...outcome,

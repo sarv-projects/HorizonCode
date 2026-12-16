@@ -97,10 +97,43 @@ export function sessionStartTimestampMs(workspace: string, sessionId: string): n
   return earliest;
 }
 
+/** Collect effectIds and callIds recorded in sibling/subagent session streams. */
+function collectOtherSessionRefs(
+  workspace: string,
+  sessionId: string,
+): { effectIds: Set<string>; callIds: Set<string> } {
+  const effectIds = new Set<string>();
+  const callIds = new Set<string>();
+  const eventsDir = path.join(kernelStateDir(workspace), "events");
+  if (!existsSync(eventsDir)) return { effectIds, callIds };
+  const selfName = sanitizeStream(`session:${sessionId}`) + ".jsonl";
+  const selfEncoded = `session%3A${sessionId}.jsonl`;
+  let entries: string[];
+  try {
+    entries = readdirSync(eventsDir);
+  } catch {
+    return { effectIds, callIds };
+  }
+  for (const name of entries) {
+    if (!name.endsWith(".jsonl")) continue;
+    if (!name.startsWith("session__") && !name.startsWith("session%3A")) continue;
+    if (name === selfName || name === selfEncoded) continue;
+    for (const ev of readJsonl(path.join(eventsDir, name))) {
+      const payload = (ev.payload ?? {}) as Record<string, unknown>;
+      const eid = asString(payload.effectId);
+      if (eid) effectIds.add(eid);
+      const cid = asString(payload.callId) ?? asString(payload.id);
+      if (cid) callIds.add(cid);
+    }
+  }
+  return { effectIds, callIds };
+}
+
 /** Best-effort pairing: effectId, receipt payload callId, else tool name + order. */
 export function reconcileSessionKernel(workspace: string, sessionId: string): ReconcileReport {
   const events = readJsonl(sessionEventsPath(workspace, sessionId));
   const receipts = readJsonl(receiptsPath(workspace));
+  const otherSessionRefs = collectOtherSessionRefs(workspace, sessionId);
 
   let sessionStartMs: number | undefined;
   const sessionEffectIds = new Set<string>();
@@ -126,14 +159,18 @@ export function reconcileSessionKernel(workspace: string, sessionId: string): Re
   // postmortem, transcript-sync) are never LLM `tool.call` events and must
   // not be treated as unpaired tool receipts.
   // Also scope workspace-wide `receipts.jsonl` to this session: ignore receipts
-  // tagged for another session or timestamped before this session started
-  // (unless explicitly referenced by this session's event stream).
+  // tagged for another session, attributed to a sibling/subagent session's
+  // event stream, or timestamped before this session started (unless explicitly
+  // referenced by this session's event stream).
   const toolReceipts = receipts.filter((r) => {
     if (r.action === "effect.execute") return false;
     const rSession = asString(r.sessionId);
     if (rSession !== undefined && rSession !== sessionId) return false;
     const rEffectId = asString(r.effectId);
     if (rEffectId !== undefined && sessionEffectIds.has(rEffectId)) return true;
+    if (rEffectId !== undefined && otherSessionRefs.effectIds.has(rEffectId)) return false;
+    const rCallId = asString(r.callId);
+    if (rCallId !== undefined && otherSessionRefs.callIds.has(rCallId)) return false;
     if (sessionStartMs !== undefined && typeof r.ts === "string") {
       const rMs = Date.parse(r.ts);
       if (Number.isFinite(rMs) && rMs < sessionStartMs - 1_000) return false;

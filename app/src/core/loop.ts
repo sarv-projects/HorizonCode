@@ -4147,9 +4147,13 @@ async function executeTool(
       | Awaited<ReturnType<typeof tryKernelWriteRoute>>
       | undefined;
     if (call.name === "write" && writeArgsEligibleForKernelRoute(parsed.args)) {
-      routed = await tryKernelWriteRoute(deps.kernel, deps.workspace, deps.sessionId, effectId, parsed.args);
+      routed = await tryKernelWriteRoute(deps.kernel, deps.workspace, deps.sessionId, effectId, parsed.args, {
+        admittedByLoop: true,
+      });
     } else if (call.name === "edit" && editArgsEligibleForKernelRoute(parsed.args)) {
-      routed = await tryKernelEditRoute(deps.kernel, deps.workspace, deps.sessionId, effectId, parsed.args);
+      routed = await tryKernelEditRoute(deps.kernel, deps.workspace, deps.sessionId, effectId, parsed.args, {
+        admittedByLoop: true,
+      });
     } else if (call.name === "shell" && shellArgsEligibleForKernelRoute(parsed.args)) {
       routed = await tryKernelShellRoute(deps.kernel, deps.workspace, effectId, parsed.args, {
         sessionId: deps.sessionId, admittedByLoop: true,
@@ -4161,6 +4165,7 @@ async function executeTool(
         deps.sessionId,
         effectId,
         parsed.args,
+        { admittedByLoop: true },
       );
     } else if (call.name === "ast_edit" && astEditArgsEligibleForKernelRoute(parsed.args)) {
       routed = await tryKernelAstEditRoute(
@@ -4169,6 +4174,7 @@ async function executeTool(
         deps.sessionId,
         effectId,
         parsed.args,
+        { admittedByLoop: true },
       );
     } else if (call.name === "undo") {
       routed = await tryKernelUndoRoute(
