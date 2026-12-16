@@ -1,5 +1,5 @@
 /**
- * postmortem.ts — the post-mortem record (docs/30 §4 item 8, reduced form).
+ * postmortem.ts — the post-mortem record (internal design spec §4 item 8, reduced form).
  *
  * One post-mortem is one JSON file: `<stateDir>/postmortems/<epochMillis>-<shortid>.json`.
  * It never carries the transcript: it carries the transcript's *range*
@@ -33,7 +33,7 @@
  *
  * Not wired: nothing in the loop calls `recordPostmortem` yet — no loop path
  * writes a post-mortem on a failed run; the proposed wiring text lives in the
- * docs/28 ruling draft for this slice (the `docs/30` §4 item 8 remainder).
+ * docs/28 ruling draft for this slice (the `internal design spec` §4 item 8 remainder).
  * No eval RUNNER exists anywhere: this module is data plumbing.
  */
 

@@ -1,7 +1,7 @@
 /**
  * session-migrate.ts — ordered SQLite migrations for the session store (F5).
  *
- * ADAPT opencode `database/migration.ts`: `PRAGMA user_version` plus idempotent
+ * per HorizonCode `database/migration.ts`: `PRAGMA user_version` plus idempotent
  * steps under the existing `<db>.migrate.lock` (session.ts). Rebuild/projectors
  * are out of scope; migration 1 only adds the `projection_watermark` stub table
  * from docs/12 §4.2 so future projectors have a home.

@@ -1,7 +1,7 @@
 /**
- * Scrollback helpers for `/autonomy` and bare `/mode` (docs/30 §8 #14 reduced).
+ * Scrollback helpers for `/autonomy` and bare `/mode` (internal design spec §8 #14 reduced).
  *
- * Lists Plandex-style config presets beside permission modes; session-only
+ * Lists HorizonCode-style config presets beside permission modes; session-only
  * selection maps to `permissionMode` via the runtime hook (never a bypass).
  */
 

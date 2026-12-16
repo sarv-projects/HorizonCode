@@ -1,6 +1,6 @@
 /**
  * transcript.ts — session history export for /transcript pager (docs/13 D9 reduced)
- * and tail-first progressive mount budget (OpenCode 40/60 parity).
+ * and tail-first progressive mount budget (HorizonCode 40/60 parity).
  */
 
 import type { ChatMsg } from "../contracts";

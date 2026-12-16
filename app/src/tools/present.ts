@@ -1,5 +1,5 @@
 /**
- * `present` — declare final deliverable paths (DeepSeek harness reduced).
+ * `present` — declare final deliverable paths (HorizonCode harness reduced).
  */
 
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";

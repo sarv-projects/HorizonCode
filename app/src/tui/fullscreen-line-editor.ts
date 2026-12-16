@@ -65,7 +65,7 @@ export interface DeferredSubmitGuard {
 
 /**
  * Zero-dependency IME double-defer submit guard with re-entrancy lock and `cancel()`.
- * Mirrors OpenCode's `setTimeout(..., 0)` -> `setTimeout(..., 0)` submit guard so CJK/IME
+ * Mirrors HorizonCode's `setTimeout(..., 0)` -> `setTimeout(..., 0)` submit guard so CJK/IME
  * composition flushes its final character before submit executes.
  */
 export function createDeferredSubmitGuard(opts: DeferredSubmitGuardOptions = {}): DeferredSubmitGuard {

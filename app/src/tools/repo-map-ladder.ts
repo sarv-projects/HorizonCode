@@ -1,7 +1,7 @@
 /**
- * B-2 reduced (docs/30): per-call relevance budget expansion when no focus
+ * B-2 reduced (internal design spec): per-call relevance budget expansion when no focus
  * files are named, plus a 3-step map fallback ladder (focus → whole repo →
- * max-budget unhinted). ADAPT aider `get_repo_map` / `map_mul_no_files`.
+ * max-budget unhinted). per HorizonCode `get_repo_map` / `map_mul_no_files`.
  */
 
 import {
@@ -13,12 +13,12 @@ import {
 } from "./repo-map";
 import { DEFAULT_WINDOW_TOKENS } from "../core/output-budget";
 
-/** Default token budget multiplier when the model named no focus paths (aider `map_mul_no_files`, CLI default 2). */
+/** Default token budget multiplier when the model named no focus paths (HorizonCode `map_mul_no_files`, CLI default 2). */
 export const NO_FOCUS_BUDGET_MULTIPLIER = 2;
-/** Env override for that multiplier (aider `--map-multiplier-no-files` equivalent). */
+/** Env override for that multiplier (HorizonCode `--map-multiplier-no-files` equivalent). */
 export const MAP_MULTIPLIER_NO_FILES_ENV = "HZ_MAP_MULTIPLIER_NO_FILES";
 /**
- * Aider `repomap.py`: `min(int(max_map_tokens * map_mul_no_files),
+ * HorizonCode `repomap.py`: `min(int(max_map_tokens * map_mul_no_files),
  * max_context_window - padding)` with padding 4096. HorizonCode previously had
  * NO context-window cap on the repo-map budget; this closes that gap.
  */
@@ -26,7 +26,7 @@ export const REPO_MAP_CONTEXT_PADDING = 4096;
 /** Conservative default when the caller supplies no model context window. */
 export const DEFAULT_REPO_MAP_CONTEXT_WINDOW = DEFAULT_WINDOW_TOKENS;
 
-/** Parse the env multiplier; invalid/absent ⇒ the default. Aider accepts a float ≥ 0. */
+/** Parse the env multiplier; invalid/absent ⇒ the default. HorizonCode accepts a float ≥ 0. */
 export function mapMultiplierNoFiles(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env[MAP_MULTIPLIER_NO_FILES_ENV];
   if (raw === undefined || String(raw).trim() === "") return NO_FOCUS_BUDGET_MULTIPLIER;
@@ -34,7 +34,7 @@ export function mapMultiplierNoFiles(env: NodeJS.ProcessEnv = process.env): numb
   return Number.isFinite(n) && n >= 0 ? n : NO_FOCUS_BUDGET_MULTIPLIER;
 }
 
-/** Aider's context-window cap: the window minus the 4096-token padding (never negative). */
+/** HorizonCode's context-window cap: the window minus the 4096-token padding (never negative). */
 export function repoMapContextCap(contextWindowTokens: number = DEFAULT_REPO_MAP_CONTEXT_WINDOW): number {
   const window = Number.isFinite(contextWindowTokens) ? Math.floor(contextWindowTokens) : DEFAULT_REPO_MAP_CONTEXT_WINDOW;
   return Math.max(0, window - REPO_MAP_CONTEXT_PADDING);
@@ -61,7 +61,7 @@ export function effectiveRepoMapBudget(
   const multiplierOverride = typeof signals === "boolean" ? undefined : signals.multiplier;
   const base = Math.max(64, Math.min(requested ?? DEFAULT_MAX_TOKENS, HARD_MAX_TOKENS));
   // Focus wins: an explicit focus set is already maximal context. Otherwise the
-  // budget is expanded ONLY when the conversation names no files (aider
+  // budget is expanded ONLY when the conversation names no files (HorizonCode
   // `map-multiplier-no-files`), capped by `contextWindow - 4096`. Files already
   // in context (mentions, read/edit targets, attachments) suppress expansion.
   // A `boolean` third arg (legacy) is treated as the hasFilesInContext signal.

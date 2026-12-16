@@ -1,5 +1,5 @@
 /**
- * guard-prompt.ts — one prompt file per failure class (docs/30 C-10 reduced).
+ * guard-prompt.ts — one prompt file per failure class (internal design spec C-10 reduced).
  *
  * Each soft nudge is loaded from `prompts/guards/` and wrapped in
  * `<system-interrupt reason="…">`.

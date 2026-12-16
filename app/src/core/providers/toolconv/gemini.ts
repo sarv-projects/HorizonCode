@@ -1,7 +1,7 @@
 /**
  * toolconv/gemini.ts — Gemini/Gemma Pythonic `tool_code` dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/gemini.md — fenced ```tool_code blocks with
+ * Spec: HorizonCode docs/toolconv/gemini.md — fenced ```tool_code blocks with
  * `default_api.NAME(kwargs)` / `print(...)` / bare `NAME(...)` forms.
  */
 

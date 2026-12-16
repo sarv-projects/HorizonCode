@@ -1,6 +1,6 @@
 /**
  * `tool_search` — the Direct meta-tool that discovers Deferred tools
- * (research §1.6, codex ToolExposure reference).
+ * (research §1.6, HorizonCode ToolExposure reference).
  *
  * Deferred tools are absent from the default spec list. The model finds one by
  * describing what it needs; this tool scores each Deferred candidate's

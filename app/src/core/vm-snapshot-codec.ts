@@ -1,14 +1,14 @@
 /**
  * vm-snapshot-codec.ts — graph snapshot codec (Tier 1 #5).
  *
- * Port of opencode packages/codemode/src/vm/snapshot/codec.ts @ 196a5ee.
+ * Port of HorizonCode packages/codemode/src/vm/snapshot/codec.ts @ 196a5ee.
  * Every object reachable from the roots becomes ONE record, so identity,
  * sharing and cycles survive; every value inside a record is tagged JSON.
  * Decode is TWO-PHASE: `shell` allocates all objects first (so cycles resolve),
  * then `fill` assigns fields. `codecShape` fingerprints the registered specs
  * so a build with a different shape refuses a foreign snapshot.
  * Nothing here evaluates code — decoding only allocates and assigns.
- * No dependency on the opencode VM runtime; host values enter via a bridge.
+ * No dependency on the HorizonCode VM runtime; host values enter via a bridge.
  */
 
 export type ClassSpec = readonly [name: string, fields: readonly string[]];

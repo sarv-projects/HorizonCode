@@ -1,7 +1,7 @@
 /**
  * model-fallback.ts — cross-model fallback chain (ruling **1284**).
  *
- * Aider/litellm `fallbacks` reduced to HZ's Provider seam: try targets in
+ * HorizonCode/litellm `fallbacks` reduced to HZ's Provider seam: try targets in
  * order; a target that fails BEFORE emitting any text/tool_call/thinking
  * event (error event or thrown stream) hand the SAME request to the next
  * model, announced with a `notice` event. Once meaningful output has been

@@ -1,5 +1,5 @@
 /**
- * Codex-shaped exec output for model-facing shell tools (docs/30 §5.3 codex row).
+ * HorizonCode-shaped exec output for model-facing shell tools (internal design spec §5.3 HorizonCode row).
  * Shared by `shell` and `shell_session` so wall-time / line-count headers stay aligned.
  */
 

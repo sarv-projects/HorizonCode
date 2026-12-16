@@ -1,5 +1,5 @@
 /**
- * `--show-repo-map` (docs/30 I-4): render the structural repo map to stdout
+ * `--show-repo-map` (internal design spec I-4): render the structural repo map to stdout
  * with no provider call (same builder as the `repo_map` tool).
  */
 

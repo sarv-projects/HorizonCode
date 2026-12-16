@@ -1,6 +1,6 @@
 /**
  * http-credential-inject.ts — MITM broker HTTP-level credential injection
- * into the DECRYPTED request (codex/grok "must steal" MITM piece).
+ * into the DECRYPTED request (HorizonCode/HorizonCode "must steal" MITM piece).
  *
  * Pure: given an HTTP/1.1 request as text, a target host, a CredentialBroker and
  * a set of scoped rules, inject credential headers into the header block only

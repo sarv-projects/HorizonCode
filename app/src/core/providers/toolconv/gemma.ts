@@ -1,7 +1,7 @@
 /**
  * toolconv/gemma.ts — Gemma 4 token-delimited dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/gemma.md —
+ * Spec: HorizonCode docs/toolconv/gemma.md —
  * `<|tool_call>call:NAME{key:<|"|>value<|"|>}<tool_call|>`
  * (asymmetric pipes; string delimiter token `<|"|>`).
  */

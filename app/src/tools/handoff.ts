@@ -1,5 +1,5 @@
 /**
- * `handoff_*` — session handoff create / resume / search (docs/30 §8 #3).
+ * `handoff_*` — session handoff create / resume / search (internal design spec §8 #3).
  */
 
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";

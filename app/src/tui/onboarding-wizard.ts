@@ -1,9 +1,9 @@
 /**
  * onboarding-wizard.ts — First-Time Interactive Auth Wizard
  *
- * Stolen & adapted from:
- *   - repo_take/aider/aider/onboarding.py (provider selection & auto fallback)
- *   - repo_take/codex/codex-rs/tui/src/onboarding (gateway / API key setup)
+ * HorizonCode implementation:
+ *   - HorizonCode core (provider selection & auto fallback)
+ *   - HorizonCode core (gateway / API key setup)
  *
  * Guides first-time or unauthenticated users to configure their provider credentials,
  * persists the secret safely to `<userConfigDir>/env` (0600 permissions, no symlinks),

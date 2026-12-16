@@ -1,6 +1,6 @@
 /**
- * code-mode-vm.ts — minimal genuine stack bytecode VM (opencode VM ADAPT).
- * Source: repo_take/opencode/packages/codemode/src/vm/opcodes.ts (Op enum).
+ * code-mode-vm.ts — minimal genuine stack bytecode VM (HorizonCode VM HorizonCode implementation).
+ * Source: HorizonCode core (Op enum).
  *
  * A REAL interpreter over a meaningful subset of the upstream opcodes, with
  * upstream-identical values: constants, stack ops, arithmetic/comparison,

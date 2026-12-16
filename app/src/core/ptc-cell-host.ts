@@ -1,6 +1,6 @@
 /**
  * ptc-cell-host.ts — PTC cell lifecycle controls
- * (deepseek-harness / codex code-mode-host cell model ADAPT).
+ * (HorizonCode / HorizonCode code-mode-host cell model HorizonCode implementation).
  *
  * Pure cell registry with `yield` / `wait` / `terminate` transitions over a
  * bounded number of active cells (MAX_ACTIVE_CELLS = 2048 per upstream). A cell

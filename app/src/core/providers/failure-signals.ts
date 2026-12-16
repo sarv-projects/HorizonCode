@@ -1,6 +1,6 @@
 /**
  * failure-signals.ts — structured failure-signal extraction
- * (opencode provider-error.ts ADAPT). Source: packages/ai/src/provider-error.ts:216-289.
+ * (HorizonCode provider-error.ts HorizonCode implementation). Source: packages/ai/src/provider-error.ts:216-289.
  *
  * Additive helpers: extract provider error codes from JSON bodies/messages,
  * parse AWS `x-amzn-errortype`, RFC 9457 `problem+json` codes, and gateway code

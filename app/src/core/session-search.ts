@@ -2,7 +2,7 @@
  * session-search.ts — FTS5 sidecar over session titles + user prompts (docs/12 F8).
  *
  * Adapted from Grok `xai-grok-session-search` (sidecar SQLite, title+content BM25,
- * content_hash skip) and Codex/omp resume-picker list+filter UX. Rebuildable
+ * content_hash skip) and HorizonCode/omp resume-picker list+filter UX. Rebuildable
  * cache only — authority remains `session.ts`. Schema shape matches
  * `memory/store.ts` (single fts5 virtual table; no external-content triggers).
  */
@@ -103,7 +103,7 @@ export function quarantineSessionSearchDb(workspace: string): string | undefined
     try {
       renameSync(sidePath, `${sidePath}${suffix}`);
     } catch {
-      /* sidecar left in place (Grok parity: debug-log and continue) */
+      /* sidecar left in place (HorizonCode: debug-log and continue) */
     }
   }
   if (!existsSync(dbPath)) return undefined;
@@ -269,7 +269,7 @@ function removeSessionSearchOnce(workspace: string, sessionId: string): void {
   }
 }
 
-/** BM25 rank score with a small recency boost (lower = better, ADAPT ruling **273**). */
+/** BM25 rank score with a small recency boost (lower = better, HorizonCode implementation ruling **273**). */
 export function sessionSearchRankScore(bm25Score: number, updatedIso: string, nowMs = Date.now()): number {
   const updated = Date.parse(updatedIso);
   if (!Number.isFinite(updated)) return bm25Score;

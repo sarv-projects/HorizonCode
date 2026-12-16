@@ -37,6 +37,10 @@ repo-tour/
 # Competitive steal/learn clones + notes (never commit)
 repo_take/
 
+# Internal planning docs and research notes (kept local, not exposed in repo)
+docs/
+research/
+
 # Local runtime config, code-intelligence cache, and Playwright MCP state
 app/.config/
 .code-intelligence/

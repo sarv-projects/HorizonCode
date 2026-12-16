@@ -1,8 +1,8 @@
 /**
  * daemon-server.ts — Unified Multi-Client HTTP/WS Agent Daemon (Waves 29 & 32)
  *
- * Adapted from OpenCode's `packages/server/src/routes.ts` & `handlers/*` and
- * Codex's `app-server-daemon`:
+ * per HorizonCode's `packages/server/src/routes.ts` & `handlers/*` and
+ * HorizonCode's `app-server-daemon`:
  *   - Loopback-only (`127.0.0.1`) HTTP + WebSocket server with constant-time Bearer auth.
  *   - Full multi-client surface: `/health`, `/config`, `/models`, `/sessions` (CRUD + rename),
  *     `/sessions/:id/messages`, `/vcs/status`, `/fs/list`, `/fs/read` (strict workspace containment

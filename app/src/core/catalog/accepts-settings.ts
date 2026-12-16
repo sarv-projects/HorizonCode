@@ -1,5 +1,5 @@
 /**
- * H-1 reduced: `accepts_settings` negotiation (aider-style).
+ * H-1 reduced: `accepts_settings` negotiation (HorizonCode-style).
  *
  * Unsupported optional provider params are stripped (or refused) with a warning
  * instead of being sent to a host that would 400. Declarative YAML model
@@ -39,7 +39,7 @@ export function resolveCatalogAcceptsSettings(model: CatalogModel | undefined): 
 
 /**
  * Parse `HZ_CHECK_MODEL_ACCEPTS_SETTINGS`: unset/`1`/`true` → check (default-on);
- * `0`/`false`/`off` → force-send unsupported params (aider `--no-check-…` parity).
+ * `0`/`false`/`off` → force-send unsupported params (HorizonCode `--no-check-…` parity).
  */
 export function parseCheckModelAcceptsSettingsFlag(raw: string | undefined): boolean {
   if (raw === undefined) return true;

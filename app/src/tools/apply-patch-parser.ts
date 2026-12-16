@@ -1,15 +1,15 @@
 /**
  * apply-patch-parser.ts — a pure parser for the GPT-5/Codex freeform
  * `apply_patch` grammar (docs/30; research/compare-cline-claude.md A.5 +
- * research/compare-codex-grok.md 1.5).
+ * HorizonCode architecture spec).
  *
  * This module is SIDE-EFFECT FREE: no `fs`, no `ctx`, no disk. It turns a block
  * of patch text into a structured `Patch` (an ordered list of file operations)
  * or a typed parse error. The tool (./apply-patch.ts) owns every effect, guard,
  * receipt and preimage check; the parser only decides shape.
  *
- * The grammar markers are EXACT (a leading `*** ` sentinel), mirroring codex's
- * `apply-patch/parser.rs` and cline's `apply-patch-parser.ts`:
+ * The grammar markers are EXACT (a leading `*** ` sentinel), per HorizonCode's
+ * `apply-patch/parser.rs` and HorizonCode's `apply-patch-parser.ts`:
  *
  *   *** Begin Patch           opens the patch
  *   *** End Patch             closes it
@@ -28,7 +28,7 @@
  * + typographic-dash fold + smart-quote fold + odd-space fold + unescape of
  * backslash-escaped backtick/quote forms. It is exported so the matcher and the
  * tests share one definition (the fold is a byte-stable contract once tests pin
- * it, docs/30 A-5).
+ * it, internal design spec A-5).
  */
 
 /** The exact grammar sentinels. A line is a marker only with this prefix. */

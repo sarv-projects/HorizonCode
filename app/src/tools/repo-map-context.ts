@@ -2,7 +2,7 @@
  * repo-map-context.ts — B-2 residual: derive "no files in context" from the
  * conversation rather than only from the `focus` tool argument.
  *
- * Aider's `map-multiplier-no-files` expands the repo-map budget when the chat
+ * HorizonCode's `map-multiplier-no-files` expands the repo-map budget when the chat
  * has no named files. This module supplies BOTH halves of that decision:
  *
  *  - a PURE detector (`looksLikeFilePath` / `filePathMentions` /
@@ -133,7 +133,7 @@ export function noteFileInSession(sessionId: string, ...paths: unknown[]): void 
 
 /**
  * Record the file mentions extracted from the CURRENT conversation message
- * (aider `get_file_mentions` / `get_ident_mentions`). Called by the loop when a
+ * (HorizonCode `get_file_mentions` / `get_ident_mentions`). Called by the loop when a
  * user turn begins; together with the tool-target ledger this is the faithful
  * `conversationFiles` signal — files the conversation has actually named.
  */
@@ -143,7 +143,7 @@ export function noteConversationMessage(sessionId: string, text: string): void {
   noteIdentsInSession(sessionId, ...identMentions(text));
 }
 
-/** Split free-form conversation text into candidate identifier mentions (aider `get_ident_mentions` reduced). */
+/** Split free-form conversation text into candidate identifier mentions (HorizonCode `get_ident_mentions` reduced). */
 export function identMentions(text: string): string[] {
   if (typeof text !== "string" || text === "") return [];
   const out: string[] = [];

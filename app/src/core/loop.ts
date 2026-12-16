@@ -2107,7 +2107,7 @@ export interface LoopDeps {
   /** Extra system-prompt section for this run (skills). Appended after the base. */
   systemExtra?: string;
   /**
-   * Codex incremental environment deltas: a per-runtime slot that remembers the
+   * HorizonCode incremental environment deltas: a per-runtime slot that remembers the
    * first turn's environment. Later turns send only changed fields. Absent =
    * legacy behaviour (full block on every dispatch).
    */
@@ -2174,7 +2174,7 @@ export interface LoopDeps {
   /** Runtime/TUI hook for `ask_user`; falls back to approve when absent. */
   askUser?: AskUserHandler;
   /**
-   * Mid-turn steering buffer (docs/30 §8 #8): drained at step boundaries into
+   * Mid-turn steering buffer (internal design spec §8 #8): drained at step boundaries into
    * synthetic user messages. Absent = no interjection path (subagents, tests).
    */
   interjection?: InterjectionBuffer;
@@ -2718,7 +2718,7 @@ async function beginUserTurn(deps: LoopDeps, faults: RunFaults, prompt: ChatMsgC
   const flat = chatContentText(prompt);
   if (flat === "" && !chatContentHasImage(prompt)) return;
   // B-2: the current message's file mentions are the conversation-derived
-  // `conversationFiles` signal (aider get_file_mentions). Combined with the
+  // `conversationFiles` signal (HorizonCode get_file_mentions). Combined with the
   // file-touching tool ledger it decides whether the repo-map budget expands.
   noteConversationMessage(deps.sessionId, flat);
   const first = deps.store.messageCount(deps.sessionId) === 0;
@@ -2848,7 +2848,7 @@ async function collectAssistant(
     kernelMode: typeof kernelMode === "string" ? kernelMode : "untrusted",
     planMode: deps.planMode === true,
   };
-  // Codex incremental environment deltas: capture the first turn once for this
+  // HorizonCode incremental environment deltas: capture the first turn once for this
   // runtime, then send only changed fields on later turns. Within a single
   // turn, `rails.turnEnvResolved` keeps the environment block byte-stable
   // across tool-calling steps so `systemHash` never breaks KV prompt caching.
@@ -5170,7 +5170,7 @@ export async function runTurn(
       }
       const projectBlocks = instructionPrompt(loaded.blocks, report);
       // Per-model prompt selection (docs §1.7; fail-soft): the active model's
-      // tailored block (e.g. the apply_patch grammar for the GPT/Codex family)
+      // tailored block (e.g. the apply_patch grammar for the GPT/HorizonCode family)
       // rides every non-override dispatch, appended after the project-memory
       // blocks. A miss returns "" and warns via console — it never throws, so a
       // table defect degrades to the base prompt rather than failing the run.
@@ -6684,7 +6684,7 @@ export async function runTurn(
     if (exit.terminal === "succeeded") exit = { terminal: "failed", detail: "internal_error" };
     emit(deps.callbacks, { type: "error", message: failure });
   }
-  // Post-mortems (docs/30 §4 item 8): a run that did not succeed leaves a
+  // Post-mortems (internal design spec §4 item 8): a run that did not succeed leaves a
   // record the growth loop can learn from — the RC-7 terminal, a failure
   // class, the transcript range and its digest, tool counts, the task line.
   // Best-effort: failing to record must never take the turn down, and it is

@@ -1,20 +1,20 @@
 /**
  * F-1 / F-3 residual: marked line-context excerpts for lint failures.
  *
- * Reduced form of aider's TreeContext render (█ on offending lines + neighbour
+ * Reduced form of HorizonCode's TreeContext render (█ on offending lines + neighbour
  * context). No tree-sitter dependency: the primary key is still the `path:line`
  * from the linter/LSP. On top of the plain ±context windows, a BEST-EFFORT
  * structural heuristic widens a window to a balanced `{}` / `[]` / `()` block
  * or to indentation/dedent boundaries when the source actually has that
  * structure. This is structural only - NOT a tree-sitter ERROR-node window.
  * True grammar-aware TreeContext remains owner-blocked by the zero-runtime-
- * dependency rule (docs/FULL-BACKLOG §Z; docs/30; ast-match.ts / repo-map.ts).
+ * dependency rule (docs/FULL-BACKLOG §Z; internal design spec; ast-match.ts / repo-map.ts).
  */
 
-/** Neighbour lines above/below each error (aider default). */
+/** Neighbour lines above/below each error (HorizonCode default). */
 export const LINT_EXCERPT_CONTEXT = 3;
 
-/** Offending-line marker (aider TreeContext). */
+/** Offending-line marker (HorizonCode TreeContext). */
 export const LINT_EXCERPT_MARK = "█";
 
 /** Cap distinct excerpt windows so a noisy linter cannot flood the prompt. */

@@ -1,7 +1,7 @@
 /**
  * interactive-mcp-picker.ts — Space-to-Toggle MCP Server Manager (Wave 31)
  *
- * Mirrors OpenCode's `DialogMcp` (`packages/tui/src/component/dialog-mcp.tsx`):
+ * Mirrors HorizonCode's `DialogMcp` (`packages/tui/src/component/dialog-mcp.tsx`):
  *   - Lists configured MCP servers with status badge (`● enabled` / `○ disabled`).
  *   - Pressing `Space` toggles the selected server on/off.
  *   - Pressing `Enter` applies changes; `Esc` cancels without mutating.

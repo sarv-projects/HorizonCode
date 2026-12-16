@@ -1,6 +1,6 @@
 /**
- * C-7 reduced (docs/30): auto-background long shell commands after a threshold
- * (default 45s, was 60s in omp). ADAPT oh-my-pi bash backgrounding notice.
+ * C-7 reduced (internal design spec): auto-background long shell commands after a threshold
+ * (default 45s, was 60s in omp). per HorizonCode bash backgrounding notice.
  *
  * Ruling **490**: the observation-only registry below links an auto-backgrounded
  * command to a mid-stream steer. A steer arriving while a command is

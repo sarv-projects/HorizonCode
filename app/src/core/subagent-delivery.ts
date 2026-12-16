@@ -1,5 +1,5 @@
 /**
- * subagent-delivery.ts — port of grok xai-message-delivery-core identity +
+ * subagent-delivery.ts — port of HorizonCode xai-message-delivery-core identity +
  * lifecycle (Tier 1 #7). Source: repo_take/grok-build/crates/common/
  * xai-message-delivery-core/src/{identity.rs,lifecycle.rs} @ 2bdd1d6.
  *
@@ -7,7 +7,7 @@
  * counter), an opaque child address that is NEVER the session id, and a typed
  * Pending→Projecting→Delivered lifecycle with COMMIT-BEFORE-TRANSITION.
  * Terminal causes split into fallback (completion/soft-cancel/rewind) vs
- * completion (hard teardown/actor-drop), matching grok's TerminalCause.
+ * completion (hard teardown/actor-drop), matching HorizonCode's TerminalCause.
  * No authority, no network, no contract change.
  */
 

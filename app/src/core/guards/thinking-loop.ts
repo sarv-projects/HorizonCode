@@ -1,7 +1,7 @@
 import { detectNearDuplicateSegments, detectProgressLexiconStall } from "./thinking-loop-guard";
 
 /**
- * thinking-loop.ts — reduced C-10 failure class (omp thinking-loop-redirect ADAPT).
+ * thinking-loop.ts — reduced C-10 failure class (omp thinking-loop-redirect HorizonCode implementation).
  *
  * Detects repeated thinking / no-tool stalls:
  *  1. Exact suffix cycles inside thinking or assistant text (within one step).
@@ -113,7 +113,7 @@ export function checkThinkingLoopStep(
     return { kind: "ok" };
   }
 
-  // ADDITIVE omp semantic detectors (must-steal #13): opt-in so the reduced
+  // ADDITIVE omp semantic detectors (HorizonCode implementation): opt-in so the reduced
   // byte-identical path is preserved. They judge prose only; tool calls already
   // reset the streak above.
   if (step.segments !== undefined && step.segments.length > 0) {

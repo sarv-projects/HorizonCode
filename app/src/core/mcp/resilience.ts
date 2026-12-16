@@ -1,6 +1,6 @@
 /**
  * resilience.ts — MCP reconnect backoff scheduler & saved tool-listing cache
- * (ADAPT opencode `core/src/mcp/resilience.ts`).
+ * (per HorizonCode `core/src/mcp/resilience.ts`).
  *
  * Zero runtime deps:
  *  - Split retry backoff: fast exponential (1s -> 10s) for previously connected

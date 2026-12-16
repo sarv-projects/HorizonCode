@@ -4,7 +4,7 @@
  * Wire: `POST {endpoint}/model/{modelId}/converse-stream`, SigV4-signed
  * (service `bedrock`), AWS binary event-stream responses. Env credentials
  * only (`AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` [+ session token]);
- * this adapter writes nothing anywhere. Event shapes follow OpenCode's
+ * this adapter writes nothing anywhere. Event shapes follow HorizonCode's
  * `bedrock_converse.rs` (messageStart / contentBlock* / messageStop /
  * metadata); the signing + framing here are hand-rolled on node:crypto
  * (zero runtime dependencies, house rule).

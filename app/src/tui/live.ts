@@ -304,7 +304,7 @@ export interface StatusInfo {
   provider: string;
   /** 0-100, or undefined before the first context.usage event */
   contextPercent?: number;
-  /** Token estimate and window from `context.usage` (docs/30 §5.12). */
+  /** Token estimate and window from `context.usage` (internal design spec §5.12). */
   contextUsed?: number;
   contextWindow?: number;
   /** already shortened (~) workspace path */

@@ -1,5 +1,5 @@
 /**
- * DeepSeek-harness `systemPromptUpdate: 'in-history'` reduced (docs/30 §5.7).
+ * HorizonCode `systemPromptUpdate: 'in-history'` reduced (internal design spec §5.7).
  *
  * KV-cache discipline: keep the **stable** assembler prefix on `req.system` and
  * append volatile tail (environment, rails, hooks) as a trailing user envelope

@@ -1,6 +1,6 @@
 /**
- * I-2 reduced (docs/30): per-chunk context cost table with $ estimates and
- * remediation hints (ADAPT aider `/tokens`).
+ * I-2 reduced (internal design spec): per-chunk context cost table with $ estimates and
+ * remediation hints (per HorizonCode `/tokens`).
  *
  * Ruling 461: compaction summary text in history is its own row (not folded
  * into user/assistant/tool), with harness $ from usage-cost rates. $ columns

@@ -1,5 +1,5 @@
 /**
- * wrap-deepseek.ts — turn assistant text into tool_call events when a DeepSeek block closes.
+ * wrap-HorizonCode.ts — turn assistant text into tool_call events when a HorizonCode block closes.
  */
 
 import { randomUUID } from "node:crypto";
@@ -22,7 +22,7 @@ function emitDeepseekCalls(
   }));
 }
 
-/** Wrap a text-only provider: DeepSeek markers become `tool_call` events when closed. */
+/** Wrap a text-only provider: HorizonCode markers become `tool_call` events when closed. */
 export function wrapDeepseekToolProvider(inner: Provider): Provider {
   return {
     name: inner.name,

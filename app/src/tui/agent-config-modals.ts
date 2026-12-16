@@ -1,7 +1,7 @@
 /**
  * agent-config-modals.ts — `/agent` Profile Selector & `/config` Inspector (Wave 31)
  *
- * Mirrors OpenCode's `DialogAgent` (`dialog-agent.tsx`) and `DialogConfig` (`dialog-config.tsx`).
+ * Mirrors HorizonCode's `DialogAgent` (`dialog-agent.tsx`) and `DialogConfig` (`dialog-config.tsx`).
  */
 
 import * as readline from "node:readline";
@@ -81,7 +81,7 @@ export function formatConfigSummary(info: ConfigSummaryInput): string {
 }
 
 
-/** Interactive TTY arrow-key modal for `/agent` (mirrors OpenCode `DialogAgent`). */
+/** Interactive TTY arrow-key modal for `/agent` (mirrors HorizonCode `DialogAgent`). */
 export function runInteractiveAgentPicker(opts: {
   stdin?: NodeJS.ReadableStream;
   stdout?: NodeJS.WritableStream;

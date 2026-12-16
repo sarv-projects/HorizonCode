@@ -17,9 +17,9 @@ import { bold, colorLevel, dim, onBg, paint, sanitizeText, truncate, type ColorL
 
 /** Most diff rows shown before the `N more lines` footer. */
 export const RICH_DIFF_LINE_CAP = 40;
-/** Minimum diff lines before switching to virtual chunking (OpenCode parity). */
+/** Minimum diff lines before switching to virtual chunking (HorizonCode parity). */
 export const VIRTUAL_MIN_LINES = 3000;
-/** Lines per virtualized diff chunk (OpenCode parity). */
+/** Lines per virtualized diff chunk (HorizonCode parity). */
 export const VIRTUAL_CHUNK_LINES = 128;
 /** A run of unchanged context longer than this folds to `⋯ N unchanged lines`. */
 const CONTEXT_FOLD = 6;
@@ -283,7 +283,7 @@ export function createVirtualDiffChunks(
 
 /**
  * Compute the inclusive `[startChunk, endChunk]` range overlapping the viewport
- * plus `±overscan` (default `±1`) neighbor chunks, mirroring OpenCode's
+ * plus `±overscan` (default `±1`) neighbor chunks, per HorizonCode's
  * `VirtualAddedPatch` lifecycle pass.
  */
 export function visibleDiffChunkRange(

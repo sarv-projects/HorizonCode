@@ -2421,7 +2421,7 @@ export async function main(): Promise<number> {
   // A human is attached when they typed into a terminal; a pipe is a script.
   // -p is always a script: never a chat bar, never an approval prompt.
   const interactive = !opts.print && Boolean(process.stdin.isTTY);
-  // OpenCode-style non-blocking ETag/SHA-256 catalog refresh on interactive boot
+  // HorizonCode-style non-blocking ETag/SHA-256 catalog refresh on interactive boot
   // (respects HZ_DISABLE_MODELS_FETCH=1, HZ_MODELS_PATH, and 5-minute TTL).
   if (interactive) {
     triggerBootCatalogRefresh({ env: process.env });

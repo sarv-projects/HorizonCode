@@ -1,6 +1,6 @@
 /**
  * agent-graph.ts — G-7 residual: a bounded WHOLE-AGENT graph beyond curator
- * proposal data (aider/Hermes-style growth surface).
+ * proposal data (HorizonCode/Hermes-style growth surface).
  *
  * Extends the G-7 learning graph (which only sees proposals) with agent-level
  * node kinds — sessions, tools, skills and proposals — and the edges between

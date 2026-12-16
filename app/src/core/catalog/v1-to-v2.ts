@@ -2,7 +2,7 @@
  * v1-to-v2.ts — pure, zero-dependency converter from models.dev v1 (`/api.json`)
  * to models.dev v2 (`/experimental/v2.0/api.json?type=chat`) shape.
  *
- * Mirrors OpenCode's `models-dev/v1.ts` normalization so both v1 and v2
+ * Mirrors HorizonCode's `models-dev/v1.ts` normalization so both v1 and v2
  * payloads decode through the single tolerant `decodeCatalog` pipeline into
  * the same rich `Catalog` shape.
  *
@@ -42,9 +42,9 @@ function nonEmptyString(value: unknown): string | undefined {
 }
 
 /**
- * Normalize an OpenCode/AI SDK package specifier (mirrors OpenCode's
+ * Normalize an HorizonCode/AI SDK package specifier (mirrors HorizonCode's
  * `aisdk-native.ts` `packageName()`): strips `aisdk:` prefix and normalizes
- * `@opencode-ai/ai/` -> `@opencode/ai/`.
+ * `@HorizonCode-ai/ai/` -> `@HorizonCode/ai/`.
  */
 export function normalizeSdkPackageName(raw: unknown): string | undefined {
   const s = nonEmptyString(raw);
@@ -58,9 +58,9 @@ export function normalizeSdkPackageName(raw: unknown): string | undefined {
 }
 
 /**
- * Map a models.dev v1 `npm` package id, v2 `api.<protocol>` key, or OpenCode
- * `@opencode/ai/providers/*` entrypoint to one of HorizonCode's 5 zero-dep wire
- * protocols. Mirrors OpenCode's `provider.ts` + `aisdk-native.ts` package table.
+ * Map a models.dev v1 `npm` package id, v2 `api.<protocol>` key, or HorizonCode
+ * `@HorizonCode/ai/providers/*` entrypoint to one of HorizonCode's 5 zero-dep wire
+ * protocols. Mirrors HorizonCode's `provider.ts` + `aisdk-native.ts` package table.
  * Returns `undefined` when unrecognized (fail closed — never silently coerce).
  */
 export function mapProtocolIdentifier(raw: unknown): CatalogProviderProtocol | undefined {
@@ -77,7 +77,7 @@ export function mapProtocolIdentifier(raw: unknown): CatalogProviderProtocol | u
     return s;
   }
 
-  // Non-chat-only OpenCode/models.dev endpoints (images/embeddings/decisions/etc.)
+  // Non-chat-only HorizonCode/models.dev endpoints (images/embeddings/decisions/etc.)
   // do not map to a chat wire protocol.
   if (
     s === "images" ||
@@ -93,7 +93,7 @@ export function mapProtocolIdentifier(raw: unknown): CatalogProviderProtocol | u
     return undefined;
   }
 
-  // Anthropic Messages protocol (native + OpenCode + AI SDK).
+  // Anthropic Messages protocol (native + HorizonCode + AI SDK).
   if (
     s === "messages" ||
     s === "anthropic" ||
@@ -107,7 +107,7 @@ export function mapProtocolIdentifier(raw: unknown): CatalogProviderProtocol | u
     return "anthropic-messages";
   }
 
-  // OpenAI Responses protocol (native + OpenCode + AI SDK).
+  // OpenAI Responses protocol (native + HorizonCode + AI SDK).
   if (
     s === "responses" ||
     s === "openai" ||
@@ -125,7 +125,7 @@ export function mapProtocolIdentifier(raw: unknown): CatalogProviderProtocol | u
     return "openai-responses";
   }
 
-  // Google Gemini protocol (native + OpenCode + AI SDK).
+  // Google Gemini protocol (native + HorizonCode + AI SDK).
   if (
     s === "generate-content" ||
     s === "interactions" ||
@@ -148,7 +148,7 @@ export function mapProtocolIdentifier(raw: unknown): CatalogProviderProtocol | u
     return "ollama";
   }
 
-  // OpenAI Chat Completions compatible SDKs, gateways, and OpenCode providers.
+  // OpenAI Chat Completions compatible SDKs, gateways, and HorizonCode providers.
   if (
     s === "chat-completions" ||
     s === "cohere-chat" ||
@@ -213,7 +213,7 @@ const PREFERRED_API_KEYS = new Set([
 /**
  * Resolve the primary wire route from a models.dev v2 `model.api` ordered map
  * (`{ [protocolKey]: { base_url, sdk: { opencodeai, aisdk }, compatibility, headers } }`).
- * Mirrors OpenCode's `route()` in `packages/core/src/models-dev.ts`: selects the
+ * Mirrors HorizonCode's `route()` in `packages/core/src/models-dev.ts`: selects the
  * first chat-capable API entry in declaration order.
  */
 export function resolveApiRoute(rawApi: unknown): ResolvedApiRoute | undefined {

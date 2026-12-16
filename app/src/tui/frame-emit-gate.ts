@@ -1,6 +1,6 @@
 /**
  * frame-emit-gate.ts — TUI surface: zero-byte frame suppression + dedup
- * (grok terminal writer ADAPT).
+ * (HorizonCode terminal writer HorizonCode implementation).
  *
  * Pure gate over rendered frames: an empty frame is never written (a zero-byte
  * write can advance the terminal cursor or trigger a repaint), and an unchanged

@@ -1,5 +1,5 @@
 /**
- * resume-picker.ts — searchable session list for fullscreen-experimental (docs/30 §8 #1, docs/13 D13).
+ * resume-picker.ts — searchable session list for fullscreen-experimental (internal design spec §8 #1, docs/13 D13).
  *
  * Pure layout + state machine; terminal I/O lives in fullscreen-chat.ts.
  */

@@ -1,5 +1,5 @@
 /**
- * autonomy-presets.ts — product autonomy ladder (docs/30 §8 #14 reduced) plus
+ * autonomy-presets.ts — product autonomy ladder (internal design spec §8 #14 reduced) plus
  * envelope-profile aliases (audit/architecture-critique-verification-2026-11-19).
  *
  * Data-driven presets beside permission modes: a config `autonomy` name selects

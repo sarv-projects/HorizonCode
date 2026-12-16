@@ -1,13 +1,13 @@
 /**
  * `shell_session` — an additive, fail-closed, guard-authorized INTERACTIVE
- * terminal the model can drive (codex `unified_exec` exec_command + write_stdin,
- * convergent with oh-my-pi bash-interactive / bash-pty-selection).
+ * terminal the model can drive (HorizonCode `unified_exec` exec_command + write_stdin,
+ * per HorizonCode bash-interactive / bash-pty-selection).
  *
  * Why a single tool with a `mode` parameter (rather than two tools): the three
  * actions (`start`, `write`, `close`) all operate on the SAME session registry
  * and share the same guard/kill/buffer discipline. One tool with a discriminated
  * `mode` is simpler to register, keeps the session map in one module, and maps
- * cleanly onto codex's exec_command (`start`) + write_stdin (`write`) pair plus
+ * cleanly onto HorizonCode's exec_command (`start`) + write_stdin (`write`) pair plus
  * an explicit close. The model picks the action with `mode`.
  *
  * Relationship to `shell.ts`: shell.ts is the ONE-SHOT path and KEEPS its
@@ -39,7 +39,7 @@
  * backend is available AND not opted out, the command runs under util-linux
  * `script` (`["script","-qec", command, "/dev/null"]`) so the child gets a real
  * /dev/pts tty; otherwise it runs piped (`["bash","-lc", command]`). The opt-out
- * env var is `HZ_NO_PTY=1` (analogous to oh-my-pi's PI_NO_PTY). Capability
+ * env var is `HZ_NO_PTY=1` (per HorizonCode's PI_NO_PTY). Capability
  * detection checks `Bun.which("script")`. `canUseInteractivePty` is pure and
  * injectable so tests force PTY-vs-piped deterministically on a headless host.
  * Both argv forms go through spawnOwned and the SAME guard/kill/buffer path.
@@ -52,7 +52,7 @@
  * NF-016 owns the OS-level fix. Sessions are bounded (MAX_SESSIONS), have an
  * idle timeout and an overall/wall timeout, and are killed on explicit `close`.
  *
- * Output format MATCHES codex unified_exec: `Exit code: <n>` (or `Signal:
+ * Output format MATCHES HorizonCode unified_exec: `Exit code: <n>` (or `Signal:
  * <sig>` when killed), `Wall time: <s>s` (0.1s rounding), `Total output lines:
  * <n>` ONLY when the buffer was truncated/capped, then `Output:` + the
  * (minimised) buffered text. A still-running session reports its id + running
@@ -105,7 +105,7 @@ async function settleMsFor(ctx: ToolContext): Promise<number> {
   if (ctx.kernel !== undefined && (await kernelEnforcesProcessSandbox(ctx.kernel))) return SETTLE_SANDBOX_MS;
   return SETTLE_MS;
 }
-/** Opt-out env var: `HZ_NO_PTY=1` disables the PTY backend (cf. oh-my-pi PI_NO_PTY). */
+/** Opt-out env var: `HZ_NO_PTY=1` disables the PTY backend (per HorizonCode PI_NO_PTY). */
 export const NO_PTY_ENV = "HZ_NO_PTY";
 
 type SessionMode = "start" | "write" | "resize" | "close";
@@ -289,7 +289,7 @@ export interface PtyCapabilityOptions {
 }
 
 /**
- * Pure, injectable PTY-selection predicate, mirroring oh-my-pi's
+ * Pure, injectable PTY-selection predicate, per HorizonCode's
  * `canUseInteractiveBashPty`. Returns true ONLY when a PTY backend is actually
  * available AND the HZ_NO_PTY opt-out is not set. Kept side-effect-free so the
  * tests force PTY-vs-piped without a real tty.
@@ -472,7 +472,7 @@ function takeBuffer(session: Session): { text: string; truncated: boolean; raw: 
 }
 
 /**
- * Render a report in the codex unified_exec shape.
+ * Render a report in the HorizonCode unified_exec shape.
  *  - running: session id + "status: running", then `Output:` + buffered text.
  *  - exited: `Exit code: <n>` / `Signal: <sig>`, `Wall time: <s>s`,
  *    `Total output lines: <n>` ONLY when truncated, then `Output:` + text.
@@ -740,7 +740,7 @@ async function startSession(args: Record<string, unknown>, ctx: ToolContext): Pr
   sessions.set(session.id, session);
   startDraining(session);
 
-  // Let a short-lived command report its exit synchronously (codex shape).
+  // Let a short-lived command report its exit synchronously (HorizonCode shape).
   // Overall timeout does not run during this window — a short budget must not
   // expire before we can return Session / Status: running.
   const settled = await settlesWithin(session.proc.exited, await settleMsFor(ctx));

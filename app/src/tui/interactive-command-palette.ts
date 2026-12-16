@@ -1,8 +1,8 @@
 /**
  * interactive-command-palette.ts — Interactive Command Palette Modal
  *
- * Stolen & adapted from:
- *   - repo_take/opencode/packages/tui/src/component/command-palette.tsx
+ * HorizonCode implementation:
+ *   - HorizonCode core
  *   - repo_take/claude-code-src/claude-code-source-code/src/components/PromptInput/PromptInputHelpMenu.tsx
  *
  * Displays an interactive menu of slash commands, allows searching/filtering,

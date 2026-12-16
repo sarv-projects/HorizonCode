@@ -1,6 +1,6 @@
 //! Execpolicy: a declarative command allowlist for `shell.exec` admission.
 //!
-//! Modeled on codex's execpolicy (research/compare-codex-grok.md §1.2): a
+//! Modeled on HorizonCode's execpolicy (HorizonCode architecture spec): a
 //! `Policy` keyed by the first program token, `PrefixRule`s whose trailing args
 //! match a pattern, `NetworkRule`s with a normalized host, an order-independent
 //! `fingerprint()`, and a runtime `amend` path under a file lock. This module is
@@ -209,7 +209,7 @@ impl PrefixPattern {
 /* -------------------------------- PrefixRule ------------------------------- */
 
 /// A prefix pattern carrying the `Decision` it admits plus optional validation
-/// examples (codex R8: a rule that does not pass its own examples is refused).
+/// examples (HorizonCode R8: a rule that does not pass its own examples is refused).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrefixRule {
     pub pattern: PrefixPattern,
@@ -221,7 +221,7 @@ pub struct PrefixRule {
 }
 
 impl PrefixRule {
-    /// Validate the rule's own examples (codex R8). Returns the failing example
+    /// Validate the rule's own examples (HorizonCode R8). Returns the failing example
     /// detail, or `Ok(())`.
     fn validate_examples(&self) -> Result<(), String> {
         for (i, ex) in self.match_examples.iter().enumerate() {
@@ -356,7 +356,7 @@ pub struct ExecPolicy {
     /// Keyed by `PrefixPattern::index_key()`; several rules may share a program.
     pub rules_by_program: BTreeMap<String, Vec<PrefixRule>>,
     pub network_rules: Vec<NetworkRule>,
-    /// Codex `host_executable` pins (ruling **1277**): canonical executable
+    /// HorizonCode `host_executable` pins (ruling **1277**): canonical executable
     /// name -> sorted, deduped absolute paths allowed to inherit that name's
     /// bare-name rules when invoked by absolute path. A lookalike path not in
     /// the list inherits nothing.
@@ -393,7 +393,7 @@ impl ExecPolicy {
         ExecPolicy::default()
     }
 
-    /// Add a prefix rule, validating its examples first (codex R8). In-memory
+    /// Add a prefix rule, validating its examples first (HorizonCode R8). In-memory
     /// construction helper; the on-disk loader and the runtime amend path push
     /// directly, so this is exercised by the unit tests (hence `allow`).
     #[allow(dead_code)]
@@ -429,7 +429,7 @@ impl ExecPolicy {
                 }
             }
         }
-        // Host-executable fallback (ruling **1277**, codex): an ABSOLUTE argv[0]
+        // Host-executable fallback (ruling **1277**, HorizonCode): an ABSOLUTE argv[0]
         // may inherit bare-name rules by basename — but only when the name has
         // no pin, or this exact path is pinned for the name (and for the rule's
         // own program name when that name is pinned). An unpinned lookalike
@@ -452,7 +452,7 @@ impl ExecPolicy {
                         if let Some(rules) = self.rules_by_program.get(key) {
                             for rule in rules {
                                 // A rule whose own program name is pinned only
-                                // applies to pinned paths (codex retain rule).
+                                // applies to pinned paths (HorizonCode retain rule).
                                 if let Some(paths) =
                                     self.host_executables.get(&canonical_key(&rule.pattern.first))
                                 {
@@ -638,7 +638,7 @@ pub fn parse_policy(text: &str) -> Result<ExecPolicy, AllowlistError> {
     Ok(policy)
 }
 
-/// Parse + validate the `hostExecutables` object (codex pinning, ruling
+/// Parse + validate the `hostExecutables` object (HorizonCode pinning, ruling
 /// **1277**): bare names only, absolute paths whose basename equals the name,
 /// deduped. Any bad entry is a typed refusal (fail closed).
 fn parse_host_executables(
@@ -1295,7 +1295,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir1);
         let _ = fs::remove_dir_all(&dir2);
     }
-    // --- host_executable pinning (ruling 1277, codex steal) ---
+    // --- host_executable pinning (ruling 1277, HorizonCode steal) ---
 
     fn host_policy() -> ExecPolicy {
         let doc = r#"{"rules":[{"program":"git","args":["status"],"decision":"allow"}],

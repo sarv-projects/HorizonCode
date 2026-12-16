@@ -371,7 +371,7 @@ fn write_public_pem_0600(path: &Path, pem_bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Scoped credential injection rule (OpenAI Codex `credential_broker.rs` pattern).
+/// Scoped credential injection rule (OpenAI HorizonCode `credential_broker.rs` pattern).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CredentialRule {
     pub host: String,
@@ -382,7 +382,7 @@ pub struct CredentialRule {
 }
 
 /// Shared in-flight body-byte budget for terminated rewrites (ruling **1279**,
-/// codex `HTTP_BODY_DELTA_BYTE_BUDGET` reduced): total bytes held by live
+/// HorizonCode `HTTP_BODY_DELTA_BYTE_BUDGET` reduced): total bytes held by live
 /// leases across all brokers sharing this budget may not exceed the cap.
 /// Leases release on drop (RAII); a poisoned lock refuses (fail closed).
 pub const TERMINATED_BODY_BUDGET_BYTES: usize = 16 * 1024 * 1024;

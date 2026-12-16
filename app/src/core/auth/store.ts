@@ -2,7 +2,7 @@
  * auth/store.ts — OAuth token storage (docs/33 §5.6 reduced v1).
  *
  * Tokens live in user-config SQLite (`credentials.db`, mode 0600) with legacy
- * JSON import; refresh serialization uses `oauth-lock.ts` (OpenCode flock ADAPT);
+ * JSON import; refresh serialization uses `oauth-lock.ts` (HorizonCode flock HorizonCode implementation);
  * cross-process revision broadcast uses `oauth-refresh-notify.ts`.
  */
 

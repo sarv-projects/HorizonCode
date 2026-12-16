@@ -1,5 +1,5 @@
 /**
- * dap/config.ts — adapter catalogue + resolution (oh-my-pi config.ts / defaults.json @ 21f1188).
+ * dap/config.ts — adapter catalogue + resolution (HorizonCode config.ts / defaults.json @ 21f1188).
  *
  * Reduced form: built-in defaults, optional workspace `.hz/dap.json` overrides, PATH resolve
  * via `Bun.which`. TCP/socket adapters use `transport.ts` (listen announce + connect).

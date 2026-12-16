@@ -62,7 +62,7 @@ export interface RetryPolicy {
    */
   timeouts?: ProviderTimeoutOptions;
   /**
-   * ADDITIVE (grok circuit-breaker port, Tier 1 #8): when set, the breaker is
+   * ADDITIVE (HorizonCode circuit-breaker port, Tier 1 #8): when set, the breaker is
    * consulted before each request and fed the outcome. Absent = byte-identical
    * existing behavior. Shedding is advisory and never weakens the Guard.
    */
@@ -70,7 +70,7 @@ export interface RetryPolicy {
   /**
    * ADDITIVE: route key for the shared production breaker registry. When
    * `HZ_PROVIDER_CIRCUIT_BREAKER=1`, `fetchWithRetry` consults a per-route
-   * breaker automatically (grok port). Absent = no shared breaker.
+   * breaker automatically (HorizonCode port). Absent = no shared breaker.
    */
   breakerRoute?: string;
   /** Optional custom fetch transport (for injectable adapters like google/ollama). */
@@ -134,7 +134,7 @@ function headerValue(headers: RetryHeaderLike, name: string): string | undefined
 }
 
 /**
- * ADAPT opencode `model-retry.ts`: a provider may state `x-should-retry` on an
+ * per HorizonCode `model-retry.ts`: a provider may state `x-should-retry` on an
  * error response to override the local heuristic. `"true"` forces a retry,
  * `"false"` forbids one; anything else (or absent) defers to classification.
  * Additive seam — callers that never pass headers keep today's behavior.
@@ -306,7 +306,7 @@ export async function fetchWithRetry(
         if (!shouldRetryResponse(response.status, detail, response.headers) || attempt >= attempts) {
           return new Response(detail, { status: response.status, headers: response.headers });
         }
-        // Typed policy (codex port, opt-in): terminal never retries; server-
+        // Typed policy (HorizonCode port, opt-in): terminal never retries; server-
         // directed refuses without Retry-After; backoff/fallback use advice or
         // exponential backoff. Absent env = byte-identical existing behavior.
         let waitMs: number;

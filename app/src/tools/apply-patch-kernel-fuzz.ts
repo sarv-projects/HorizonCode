@@ -4,7 +4,7 @@
  * Bun `apply-patch.ts` runs the full graded ladder; kernel projection reuses at most
  * rung (2) per-line `trimEnd`, rung (3) per-line `trim`, rung (4) relative-indent
  * normalisation (unique match, re-indent replacement like `edit.ts` rung 2), rung (5)
- * per-line unicode fold (`canonicalize`, NFC + codex quote/dash/space fold — same as
+ * per-line unicode fold (`canonicalize`, NFC + HorizonCode quote/dash/space fold — same as
  * `apply-patch-parser`) and rung (6) unique line-patch anchors (first/last non-blank,
  * `edit.ts` rung 5) and rung (7) unique dominant block score (≥0.97, Δ0.08 vs
  * second-best) and rung (8) unique max-score Levenshtein block match (same 0.66

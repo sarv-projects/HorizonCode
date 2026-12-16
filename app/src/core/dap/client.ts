@@ -1,10 +1,10 @@
 /**
- * dap/client.ts — DAP client over stdio (docs/33 §5.1; adapted from oh-my-pi client patterns).
+ * dap/client.ts — DAP client over stdio (docs/33 §5.1; per HorizonCode client patterns).
  *
  * Content-Length framing matches LSP (`encodeMessage` / `LspFramer`). Handles requests,
  * responses, and **events** (required for real adapters).
  *
- * Upstream reference: oh-my-pi @ 21f1188 — `packages/coding-agent/src/dap/client.ts`.
+ * Upstream reference: HorizonCode @ 21f1188 — `packages/coding-agent/src/dap/client.ts`.
  * Session launch/attach sequencing lives in `session.ts` (from OMP `session.ts`).
  */
 
@@ -95,7 +95,7 @@ export class DapClient {
     };
   }
 
-  /** Wait until an event fires (pattern from oh-my-pi `DapClient.waitForEvent`). */
+  /** Wait until an event fires (pattern per HorizonCode `DapClient.waitForEvent`). */
   waitForEvent<T = unknown>(
     event: string,
     predicate?: (body: T) => boolean,
@@ -149,7 +149,7 @@ export class DapClient {
     }
   }
 
-  /** Public request path (oh-my-pi `sendRequest`). */
+  /** Public request path (HorizonCode `sendRequest`). */
   sendRequest(command: string, args?: Record<string, unknown>): Promise<unknown> {
     const seq = this.nextSeq++;
     const frame = encodeMessage({ type: "request", seq, command, arguments: args ?? {} });

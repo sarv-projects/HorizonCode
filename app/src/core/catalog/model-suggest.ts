@@ -1,5 +1,5 @@
 /**
- * Model id discovery and typo suggestions (docs/30 I-8; aider fuzzy list-models).
+ * Model id discovery and typo suggestions (internal design spec I-8; HorizonCode fuzzy list-models).
  */
 
 import type { HzConfig } from "../config";
@@ -75,7 +75,7 @@ export function isKnownModel(provider: string, model: string, config: Pick<HzCon
   return false;
 }
 
-/** Case-insensitive substring filter (aider `--list-models <substr>`). */
+/** Case-insensitive substring filter (HorizonCode `--list-models <substr>`). */
 export function filterModelIds(ids: readonly string[], substr: string | undefined): string[] {
   if (substr === undefined || substr.trim() === "") return [...ids];
   const needle = substr.trim().toLowerCase();

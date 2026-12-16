@@ -5,7 +5,7 @@
 //!     and `JOB_OBJECT_UILIMIT_*` (clipboard write, desktop switch, global UI hooks).
 //!   - Restricted Token + Low Integrity Level (`CreateRestrictedToken` with
 //!     `DISABLE_MAX_PRIVILEGE | LUA_TOKEN` + `S-1-16-4096` Low Integrity SID via
-//!     `SetTokenInformation(TokenIntegrityLevel)`), adapted from Codex `windows-sandbox-rs`.
+//!     `SetTokenInformation(TokenIntegrityLevel)`), per HorizonCode `windows-sandbox-rs`.
 //!   - Optional loopback proxy port confinement (`--proxy-port <port>` or `HZ_SANDBOX_PROXY_PORT`).
 //!
 //! Honest residual: Full AppContainer capability SIDs, workspace DACL/deny-read ACLs,
@@ -294,7 +294,7 @@ const FILE_WRITE_EA_MASK: DWORD = 0x0000_0010;
 const FILE_WRITE_ATTRIBUTES_MASK: DWORD = 0x0000_0080;
 const DELETE_MASK: DWORD = 0x0001_0000;
 const FILE_DELETE_CHILD_MASK: DWORD = 0x0000_0040;
-/// Read+write deny mask for a capability SID (Codex DenyAceKind masks,
+/// Read+write deny mask for a capability SID (HorizonCode DenyAceKind masks,
 /// combined): FILE_GENERIC_READ|GENERIC_READ | write set.
 const DENY_ACE_MASK: DWORD = FILE_GENERIC_READ_MASK
     | GENERIC_READ_MASK
@@ -417,7 +417,7 @@ fn convert_sid_text(sid_text: &str) -> Result<PSID, String> {
 
 /// Apply (idempotent SET-style replace via DENY_ACCESS mode) a deny ACE
 /// for `sid_text` on `path`, inheriting to children (ruling 1341,
-/// Phase 1b; Codex acl.rs add_deny_ace shape). Fails closed.
+/// Phase 1b; HorizonCode acl.rs add_deny_ace shape). Fails closed.
 fn apply_deny_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), String> {
     let psid = convert_sid_text(sid_text)?;
     let result = apply_explicit_ace(path, psid, DENY_ACCESS_MODE, DENY_ACE_MASK);
@@ -425,7 +425,7 @@ fn apply_deny_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), 
     result
 }
 
-/// Grant write-capable ACE for `sid_text` on `path` (Codex
+/// Grant write-capable ACE for `sid_text` on `path` (HorizonCode
 /// ensure_allow_write_aces shape). Required under WRITE_RESTRICTED:
 /// writes pass only when the object grants a restricting SID.
 fn apply_allow_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), String> {
@@ -682,7 +682,7 @@ const TOKEN_LINKED_TOKEN_CLASS: u32 = 19;
 const WIN_WORLD_SID: DWORD = 1;
 const SE_PRIVILEGE_ENABLED: DWORD = 0x0000_0002;
 
-/// Copy a SID into an owned byte buffer (Codex token_groups decode shape).
+/// Copy a SID into an owned byte buffer (HorizonCode token_groups decode shape).
 fn copy_sid_bytes(sid: PSID) -> Option<Vec<u8>> {
     if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
         return None;
@@ -739,7 +739,7 @@ fn scan_token_groups_for_logon(token: HANDLE) -> Option<Vec<u8>> {
     None
 }
 
-/// Logon-session SID bytes for `token` (Codex get_logon_sid_bytes shape:
+/// Logon-session SID bytes for `token` (HorizonCode get_logon_sid_bytes shape:
 /// TokenGroups scan, then TokenLinkedToken fallback).
 fn get_logon_sid_bytes(token: HANDLE) -> Result<Vec<u8>, String> {
     if let Some(v) = scan_token_groups_for_logon(token) {
@@ -799,7 +799,7 @@ fn enable_se_change_notify(token: HANDLE) -> Result<(), String> {
 }
 
 /// Capability SID shapes (rulings **1327**/**1338**, Windows design
-/// Phase 1a): AppContainer `S-1-15-3-<a>-<b>-<c>-<d>` or Codex
+/// Phase 1a): AppContainer `S-1-15-3-<a>-<b>-<c>-<d>` or HorizonCode
 /// domain-shaped `S-1-5-21-<a>-<b>-<c>-<d>`, decimal u32 components.
 /// Validated before conversion so a malformed operator/kernel-supplied
 /// SID fails closed.
@@ -851,7 +851,7 @@ fn create_restricted_low_integrity_token(capability_sid: Option<&str>, skip_low_
     }
     let _proc_guard = HandleGuard(proc_token);
 
-    // Optional capability SID (Phase 1a, ruling 1338): Codex
+    // Optional capability SID (Phase 1a, ruling 1338): HorizonCode
     // windows-sandbox-rs create_token_with_caps_from shape. Restrict
     // entries are [capability, logon, everyone] with attributes 0 and
     // flags DISABLE_MAX_PRIVILEGE|LUA_TOKEN|WRITE_RESTRICTED. The bare
@@ -959,7 +959,7 @@ fn create_restricted_low_integrity_token(capability_sid: Option<&str>, skip_low_
         }
     }
     // DISABLE_MAX_PRIVILEGE leaves SeChangeNotifyPrivilege disabled;
-    // Codex re-enables it so the child can traverse directories.
+    // HorizonCode re-enables it so the child can traverse directories.
     // Ruling 1353: do so for every restricted token — without it, Bun
     // script launches under the token fail EPERM on file opens that
     // need traverse checks (win32 MCP fixtures). Fail closed.
@@ -1444,7 +1444,7 @@ mod tests {
     #[test]
     fn capability_sid_restrict_array_accepted_codex_shape() {
         // Ruling 1338: the 1327 refusal came from the probe shape, not the
-        // host. Codex windows-sandbox-rs create_token_with_caps_from uses
+        // host. HorizonCode windows-sandbox-rs create_token_with_caps_from uses
         // restrict entries [capability, logon, everyone] (attributes 0),
         // flags DISABLE_MAX_PRIVILEGE|LUA_TOKEN|WRITE_RESTRICTED, and
         // S-1-5-21 domain-shaped capability SIDs. Mirroring that shape

@@ -1,14 +1,14 @@
 /**
  * sandbox-violation-decode.ts — violation→grant decode (ruling **1281**).
  *
- * Grok's `command::violation::decode` reduced to HZ's sandbox-mode model:
+ * HorizonCode's `command::violation::decode` reduced to HZ's sandbox-mode model:
  * given a sandbox denial (mode + capability + target), classify whether a
  * NARROWER grant would lift it, and name that grant. Decode is advisory —
  * it mints nothing, approves nothing, and widens nothing; the escalation
  * still travels through the paired `sandbox_permissions` + justification
  * approval prompt.
  *
- * Pins (Grok dispositions, HZ modes):
+ * Pins (HorizonCode dispositions, HZ modes):
  *  - Only `workspace-write` is ever proposed. Decode never proposes
  *    `danger-full-access`, and never proposes a grant the widened mode
  *    would still refuse (outside-workspace writes, protected targets).

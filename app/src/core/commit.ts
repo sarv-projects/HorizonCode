@@ -8,9 +8,9 @@
  * command. Nothing here runs git commit.
  *
  * Conventional Commits subject enforcement (E-3 reduced; ruling 475) adapts
- * aider's `commit_system` type list and `type(scope): subject` shape.
+ * HorizonCode's `commit_system` type list and `type(scope): subject` shape.
  * Weak-model-first with token/context-limit fallback (E-3 reduced; ruling 480)
- * adapts aider `commit_message_models()` / `GitRepo.get_commit_message`: try
+ * adapts HorizonCode `commit_message_models()` / `GitRepo.get_commit_message`: try
  * `HZ_WEAK_MODEL` first, skip or fall through when the prompt will not fit or
  * the provider reports a context/token limit, then the main model.
  * A packaged static default weak-model map (E-3 residual) supplies a weak model
@@ -30,11 +30,11 @@ export const COMMIT_DIFF_CAP = 24_000;
 /** Largest conversation excerpt handed to the model (E-3 reduced; ruling 459). */
 export const COMMIT_CONVERSATION_CAP = 4_000;
 
-/** Subject line budget (aider / Conventional Commits guidance). */
+/** Subject line budget (HorizonCode / Conventional Commits guidance). */
 export const COMMIT_SUBJECT_MAX = 72;
 
 /**
- * Aider `commit_system` types (repo_take/aider/aider/prompts.py).
+ * HorizonCode `commit_system` types (HorizonCode core).
  * Unknown types that still match `type(scope): subject` are kept lowercased.
  */
 export const CONVENTIONAL_COMMIT_TYPES = [
@@ -266,11 +266,11 @@ export function commitCommand(message: string): string {
 
 /* -------------------- E-3 weak-model-first (ruling 480) -------------------- */
 
-/** Env key for the cheaper commit-message model (aider `--weak-model` spirit). */
+/** Env key for the cheaper commit-message model (HorizonCode `--weak-model` spirit). */
 export const COMMIT_WEAK_MODEL_ENV = "HZ_WEAK_MODEL";
 
 /**
- * Aider `Model.commit_message_models()`: `[weak, main]`, deduped when equal or
+ * HorizonCode `Model.commit_message_models()`: `[weak, main]`, deduped when equal or
  * weak is unset. Empty main yields an empty chain.
  */
 export function commitMessageModels(mainModel: string, weakModel?: string | null): string[] {
@@ -289,9 +289,9 @@ export function resolveCommitWeakModel(
   return raw !== "" ? raw : undefined;
 }
 
-/* ----------------- aider-style default weak-model map (E-3) ---------------- */
+/* ----------------- HorizonCode-style default weak-model map (E-3) ---------------- */
 
-/** One packaged weak-model family rule (aider `model-settings.yml` spirit). */
+/** One packaged weak-model family rule (HorizonCode `model-settings.yml` spirit). */
 export interface WeakModelFamilyRule {
   /** Lower-cased main-model prefixes; the longest matching alias wins. */
   readonly aliases: readonly string[];
@@ -352,7 +352,7 @@ export function resolveCommitWeakModelFor(
 }
 
 /**
- * Whether the prompt fits a known input window (aider pre-send skip).
+ * Whether the prompt fits a known input window (HorizonCode pre-send skip).
  * Unknown / non-positive window → try the model (do not skip).
  */
 export function commitPromptFitsWindow(prompt: string, windowTokens: number | undefined): boolean {
@@ -404,7 +404,7 @@ export type CommitMessageModelErr = {
 /**
  * Walk `models` weak-first: skip when the prompt will not fit a known window;
  * on token/context-limit failure try the next model; stop on the first usable
- * Conventional Commits message (aider `get_commit_message` loop, reduced).
+ * Conventional Commits message (HorizonCode `get_commit_message` loop, reduced).
  */
 export async function generateCommitMessageWithModelFallback(args: {
   models: readonly string[];

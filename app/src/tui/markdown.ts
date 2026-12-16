@@ -27,7 +27,7 @@ export interface MarkdownOptions {
   /** emit OSC 8 hyperlinks (see `hyperlinksEnabled`) */
   hyperlinks?: boolean;
   /**
-   * ADDITIVE (Group F patchmark ADAPT): when true, `flushPartial` closes
+   * ADDITIVE (Group F patchmark HorizonCode implementation): when true, `flushPartial` closes
    * unclosed inline markers in the shown tail so it renders consistently
    * mid-stream. Default false = byte-identical existing behavior.
    */

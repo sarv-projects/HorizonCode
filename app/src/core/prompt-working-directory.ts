@@ -1,5 +1,5 @@
 /**
- * prompt-working-directory.ts — port of grok `prompt_working_directory`
+ * prompt-working-directory.ts — port of HorizonCode `prompt_working_directory`
  * (Tier 3). Source: repo_take/grok-build/crates/codegen/xai-grok-agent/src/
  * builder.rs:1289-1296. A display cwd substitutes for the real worktree path
  * in model-facing prompt text and AGENTS.md file paths, so the model never

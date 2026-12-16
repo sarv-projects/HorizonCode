@@ -142,7 +142,7 @@ export function formatCompletionDropdown(
 }
 
 /**
- * OpenCode-style left-rail completion popup (`┃` selection bar + highlighted
+ * HorizonCode-style left-rail completion popup (`┃` selection bar + highlighted
  * active row + full-width descriptions) for live interactive TTYs.
  */
 export function formatLiveCompletionPopup(

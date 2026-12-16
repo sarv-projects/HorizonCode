@@ -1,7 +1,7 @@
 /**
  * circuit-breaker.ts — tri-state provider circuit breaker.
  *
- * Full port of grok xai-circuit-breaker (breaker.rs, state.rs, config.rs,
+ * Full port of HorizonCode xai-circuit-breaker (breaker.rs, state.rs, config.rs,
  * window.rs) at pinned repo_take/grok-build @ 2bdd1d6. Adapted to TS/Bun:
  *
  *   - three states Closed/Open/HalfOpen with a LOCK-FREE `isOpenFast` mirror
@@ -191,7 +191,7 @@ export class CircuitBreaker {
         else this.close();
         break;
       case "open":
-        // still record into the window while shedding (grok does this)
+        // still record into the window while shedding (HorizonCode does this)
         break;
     }
   }

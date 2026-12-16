@@ -14,7 +14,7 @@
  *
  * Deliberately dependency-free: no `node:os` coupling. HorizonCode is a
  * cross-platform agent, so new-file normalisation does NOT gate on `os.EOL`
- * (unlike cline's executors/line-endings.ts, which forces CRLF on Windows). The
+ * (unlike HorizonCode's executors/line-endings.ts, which forces CRLF on Windows). The
  * ending is driven purely by the content's own detected ending.
  */
 

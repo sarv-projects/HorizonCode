@@ -1,7 +1,7 @@
 /**
  * turn-diff.ts -- the per-turn aggregated file diff (FEAT-003).
  *
- * Reference: codex `turn_diff_tracker.rs` (research §1.11/§3). Where a per-tool
+ * Reference: HorizonCode `turn_diff_tracker.rs` (research §1.11/§3). Where a per-tool
  * card shows one write at a time, this surface aggregates EVERY file change a
  * single model turn made into ONE unified diff -- independent of per-tool
  * output -- so the human sees the net effect of the turn, not a stream of

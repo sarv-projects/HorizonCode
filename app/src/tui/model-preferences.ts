@@ -1,7 +1,7 @@
 /**
  * model-preferences.ts — Persistent Model Favorites & Recent History (Wave 30)
  *
- * Mirrors OpenCode's `local.model.favorite()` and `local.model.recent()`
+ * Mirrors HorizonCode's `local.model.favorite()` and `local.model.recent()`
  * (`packages/tui/src/component/dialog-model.tsx`):
  *   - Persists favorite model IDs (`Ctrl+F`) and recently used models (up to 10)
  *     in `<userConfigDir>/model-prefs.json` (0600 permissions).

@@ -1,5 +1,5 @@
 /**
- * Mirror of docs/30 Wave F / goal-SKIP backlog (ruling 252). Documentation is
+ * Mirror of internal design spec Wave F / goal-SKIP backlog (ruling 252). Documentation is
  * authoritative; this list exists only for `hzcode doctor` honesty.
  */
 

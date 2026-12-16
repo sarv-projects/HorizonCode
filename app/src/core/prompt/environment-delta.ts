@@ -1,5 +1,5 @@
 /**
- * Codex incremental environment deltas (docs/28 §14).
+ * HorizonCode incremental environment deltas (docs/28 §14).
  *
  * The first turn of a session carries the full, byte-stable environment block.
  * Later turns carry only what changed since that first turn, so a long session

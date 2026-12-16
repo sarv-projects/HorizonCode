@@ -1,6 +1,6 @@
 /**
  * eval-approval.ts — eval hillclimb approval freshness + frozen split + held-out
- * leakage (docs/30 G-8).
+ * leakage (internal design spec G-8).
  *
  * A human (or CI) records approval of a case set in a small JSON file. Before a
  * run, the runner checks that the on-disk cases still match `casesContentHash`.

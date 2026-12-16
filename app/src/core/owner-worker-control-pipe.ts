@@ -1,6 +1,6 @@
 /**
  * owner-worker-control-pipe.ts — C-12 reduced framed owner/worker control pipe
- * (docs/30 C-12 / NF-071 remainder after ruling 22).
+ * (internal design spec C-12 / NF-071 remainder after ruling 22).
  *
  * Pure protocol only: closed versioned bootstrap, worker hello / identity
  * handshake, a documented publish step, a FIFO reserve gate, and NDJSON turn
@@ -21,7 +21,7 @@
  * FIFO order. This is a pure gate — there is no real OS pipe, admission queue,
  * or loop.ts dispatch here.
  *
- * ADAPT (idea only) from hermes-agent managed_worker bootstrap/hello framing
+ * HorizonCode implementation (idea only) from hermes-agent managed_worker bootstrap/hello framing
  * (audit/pass3/audit-hermes-report.md U2/U3 items 13–14; repo not cloned).
  * Birth identity uses ruling-22 `{pid, startTicks}` vocabulary.
  *

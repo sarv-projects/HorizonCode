@@ -1,5 +1,5 @@
 /**
- * Reduced compound-shell splitter (ADAPT grok bash_command_splitting).
+ * Reduced compound-shell splitter (HorizonCode implementation HorizonCode bash_command_splitting).
  *
  * Splits a line on top-level `&&`, `||`, `;`, and `|` outside quotes for
  * approval display, coarse per-segment risk, and per-segment guard checks.
@@ -28,7 +28,7 @@ const DENY_FRAGMENT = [/\brm\s+-[a-z]*r[a-z]*f?\s+\/(\s|$)/i, /\bmkfs\b/i, /\bdd
 const HIGH_FRAGMENT = [/\bsudo\b/i, /\bchmod\b/i, /\bcurl\b[^|]*\|\s*(sh|bash)\b/i, /\bgit\s+push\b.*--force/i, /\bwget\b/i, /\bcurl\b/i];
 
 /**
- * Group C (grok exec_risk ADAPT, zero runtime dependency): data-driven wrapper
+ * Group C (HorizonCode exec_risk HorizonCode implementation, zero runtime dependency): data-driven wrapper
  * heads that escalate risk. Pure/lexical, NOT tree-sitter AST. Risk-INCREASE
  * only — a scorer never lowers a risk below the existing segment heuristics,
  * and it is advisory (the Guard/execpolicy allow path is untouched).

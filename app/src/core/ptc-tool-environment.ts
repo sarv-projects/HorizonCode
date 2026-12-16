@@ -7,7 +7,7 @@
  *   - code-mode-host-bridge.ts (async host function bridge)
  *   - code-mode-vm.ts (bytecode execution)
  *
- * Source: repo_take/opencode (codemode modules & host bridge) + deepseek-harness PTC.
+ * Source: HorizonCode core (codemode modules & host bridge) + HorizonCode PTC.
  */
 
 import { emitToolSdk, type SdkLanguage, type SdkToolSpec } from "../tools/ptc-sdk-emitter";

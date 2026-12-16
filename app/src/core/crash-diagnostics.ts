@@ -1,5 +1,5 @@
 /**
- * crash-diagnostics.ts — Group G crash diagnostic data model (grok port).
+ * crash-diagnostics.ts — Group G crash diagnostic data model (HorizonCode port).
  * Source seam: kernel/src/effect_owner.rs:1662-1704 fault-injection exits
  * 86 (after prepare), 87 (after executing marker), 88 (before owner settle).
  *

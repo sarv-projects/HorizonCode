@@ -171,7 +171,7 @@ function isFile(file: string): boolean {
 }
 
 /** The AGENTS candidate for one directory: `AGENTS.override.md` REPLACES
- * `AGENTS.md` when present (ruling **1400**, Codex precedence), rather than
+ * `AGENTS.md` when present (ruling **1400**, HorizonCode precedence), rather than
  * stacking a second copy — only one project doc applies per directory. */
 function agentsCandidate(dir: string): Candidate {
   const override = path.join(dir, "AGENTS.override.md");
@@ -561,15 +561,15 @@ export function touchedPaths(tool: string, args: Record<string, unknown>): strin
 /* --------------------- per-model instruction templates --------------------- */
 
 /**
- * Per-model/family prompt selection (research/compare-codex-grok.md §1.7's
- * `render_model_instructions`, reduced form). Codex ships a distinct prompt per
+ * Per-model/family prompt selection (HorizonCode architecture spec's
+ * `render_model_instructions`, reduced form). HorizonCode ships a distinct prompt per
  * model file and a missing template logs a warning and returns empty — never
  * crashes. HorizonCode keeps ONE base prompt and appends an OPTIONAL per-model
  * block the same data-driven way routing resolves (model-tool-routing.ts): a
  * case-insensitive substring match on the model id and/or provider id selects
  * the block, and a miss returns "" (fail-soft).
  *
- * Today the only family with a block is GPT/Codex, which is routed to the
+ * Today the only family with a block is GPT/HorizonCode, which is routed to the
  * `apply_patch` tool (model-tool-routing.ts) and so needs to be told the exact
  * freeform grammar markers; other models keep the find/replace `edit` tool and
  * have no per-model block.
@@ -586,7 +586,7 @@ export interface ModelInstructionTemplate {
 }
 
 /**
- * The exact `apply_patch` grammar block for the GPT/Codex family. The markers
+ * The exact `apply_patch` grammar block for the GPT/HorizonCode family. The markers
  * here MUST stay byte-identical to the ones the apply_patch tool parses
  * (app/src/tools/apply-patch.ts) and names in its description.
  */

@@ -19,7 +19,7 @@
  * instead of silently replaying). So when a client attaches or resumes a
  * session that a previous process left interrupted mid-turn, the server
  * reconstructs it from the SessionStore + the append-only kernel event-log
- * before the next prompt. This maps to codex app-server's `daemon_recovery` +
+ * before the next prompt. This maps to HorizonCode app-server's `daemon_recovery` +
  * `rollout_reconstruction` and dsh's `ToolCallRecovery`, in reduced form: the
  * server is the leader that re-derives live state from durable state on attach.
  * The kernel event log is APPEND-ONLY — the server never edits past records; a

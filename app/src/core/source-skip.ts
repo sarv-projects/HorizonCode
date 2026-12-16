@@ -3,7 +3,7 @@
  * ast_search, symbol surfaces).
  *
  * Steal (ruling **1400**): expanded from the 10-entry list to the wider
- * dependency/artifact set the handed-over Rust workspace and Codex both name.
+ * dependency/artifact set the handed-over Rust workspace and HorizonCode both name.
  * Runtime state (.hz, .hzcode) and vendored trees are never source for ranking
  * or search.
  *

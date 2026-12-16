@@ -27,7 +27,7 @@ export type FullscreenMouseEffect =
 export interface FullscreenMouseInspectOptions {
   /** When true, a primary click on the status row opens the UNKNOWN inspector. */
   statusShowsUnknown?: boolean;
-  /** Grok R26 reduced: primary click on modal backdrop dismisses the overlay (ruling **313**). */
+  /** HorizonCode R26 reduced: primary click on modal backdrop dismisses the overlay (ruling **313**). */
   modalOverlayActive?: boolean;
 }
 

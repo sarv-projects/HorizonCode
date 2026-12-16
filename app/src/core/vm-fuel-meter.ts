@@ -1,6 +1,6 @@
 /**
- * vm-fuel-meter.ts — Group D fuel-metered VM scheduler (opencode VM ADAPT).
- * Source: repo_take/opencode/packages/codemode/src/vm/vm.ts:149-155,344-373.
+ * vm-fuel-meter.ts — Group D fuel-metered VM scheduler (HorizonCode VM HorizonCode implementation).
+ * Source: HorizonCode core
  *
  * Pure deterministic fuel accounting for a future bytecode VM: each instruction
  * costs 1 fuel, a native/built-in call costs NATIVE_FUEL (50), and when fuel

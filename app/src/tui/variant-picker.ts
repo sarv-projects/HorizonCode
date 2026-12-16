@@ -1,7 +1,7 @@
 /**
  * variant-picker.ts — Reasoning-Effort Selector (`DialogVariant` parity, Wave 26)
  *
- * Adapted from OpenCode's `DialogVariant` (`packages/tui/src/component/dialog-variant.tsx`):
+ * per HorizonCode's `DialogVariant` (`packages/tui/src/component/dialog-variant.tsx`):
  *   - Supports cycling and explicit selection of reasoning effort (`off`, `low`, `medium`, `high`, `max`).
  *   - Persists active selection to `process.env.HZ_REASONING_EFFORT` for immediate live turns.
  */

@@ -1,6 +1,6 @@
 /**
  * `lint` — compiler-grade errors via user lint commands or the LSP path
- * (docs/30 F-1 / F-3 reduced).
+ * (internal design spec F-1 / F-3 reduced).
  *
  * User `lint.commands` run first (ruling 210); otherwise LSP writethrough with
  * severity `error` only. Failures append marked line-context excerpts (ruling

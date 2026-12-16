@@ -1,5 +1,5 @@
 /**
- * batch-run.ts — resumable JSONL batch runner (docs/30 J-2 / J-4 / I-5 reduced).
+ * batch-run.ts — resumable JSONL batch runner (internal design spec J-2 / J-4 / I-5 reduced).
  *
  *   bun run batch --job <file.jsonl> [--filter text] [--arm prefix] [--shuffle [seed]]
  *                 [--slice start:end] [--write-config [path]] [--resume] [--config <path>]
@@ -79,7 +79,7 @@ export interface BatchCliOptions {
   onDrain?: (message: string) => void;
 }
 
-/** Adapt the guarded eval-runtime executor to one batch row. No answer text is
+/** HorizonCode implementation the guarded eval-runtime executor to one batch row. No answer text is
  * copied back: the row records only the RC-7 terminal and a tool count. */
 function guardedExecutorFrom(runtimeExecutor: EvalExecutor): BatchRowExecutor {
   return async (row: BatchJobRow) => {

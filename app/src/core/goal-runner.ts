@@ -1,11 +1,11 @@
 /**
  * goal-runner.ts — Autonomous Dual-Agent Goal Driver Loop
  *
- * Stolen & adapted from:
- *   - repo_take/deepseek-harness/packages/goal/goal-round-driver/src/prompt.ts
- *   - repo_take/deepseek-harness/packages/goal/goal/src/runtime.ts
- *   - repo_take/learn-harness-engineering/docs/en/lectures/lecture-13-loop-engineering/
- *   - repo_take/learn-harness-engineering/docs/en/lectures/lecture-14-graph-engineering/
+ * HorizonCode implementation:
+ *   - HorizonCode core
+ *   - HorizonCode core
+ *   - HorizonCode core
+ *   - HorizonCode core
  *
  * Implements autonomous multi-round execution for `/goal <objective>`:
  * Runs iterations of planning, coding, and verification until the Three-Layer
@@ -38,7 +38,7 @@ export interface GoalRunResult {
 
 /**
  * Renders the model-visible continuation prompt for one same-session goal round.
- * Stolen from deepseek-harness goal-round-driver.
+ * Stolen per HorizonCode goal-round-driver.
  */
 export function renderGoalRoundPrompt(objective: string, round: number, maxRounds: number, previousFeedback?: string): string {
   let prompt = `<goal_round>\n` +

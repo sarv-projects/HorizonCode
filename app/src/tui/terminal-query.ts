@@ -1,6 +1,6 @@
 /**
  * terminal-query.ts — terminal probe reply recognition
- * (grok terminal/probe.rs ADAPT). Pure: classify a reply sequence (DA1 /
+ * (HorizonCode terminal/probe.rs HorizonCode implementation). Pure: classify a reply sequence (DA1 /
  * XTVERSION / OSC-4 RGB truecolor) vs keystrokes, detect in-flight reply
  * prefixes so a late reply isn't delivered as input, and split a terminated
  * reply from what follows. No raw-fd IO, no escape writing — the caller owns

@@ -1,6 +1,6 @@
 /**
  * group-commit.ts — durable group-commit store (Group H, port of pi-durable /
- * chord group commit). Source pattern: repo_take/pi/packages/chord/src/store.
+ * chord group commit). Source pattern: HorizonCode core
  *
  * N task events are appended to `session_event` in ONE SQLite transaction with
  * a group digest over the ordered seq:digest list; a repeated group id is

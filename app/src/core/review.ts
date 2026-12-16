@@ -8,7 +8,7 @@
  *
  *  - cache parity. The fork's system prefix is the parent's compiled prefix
  *    BYTE-FOR-BYTE — same system prompt, same tool order — so it reuses the
- *    parent's prompt cache (docs/30 §2 G-1 records the upstream's ~26 % cost
+ *    parent's prompt cache (internal design spec §2 G-1 records the upstream's ~26 % cost
  *    cut). The parent's compile step records a sha256 of what it sent;
  *    `buildReviewFork` recomputes the digest over the bytes it was handed and
  *    REFUSES with `prefix-parity-mismatch` when the record and the bytes
@@ -33,7 +33,7 @@
  *     evidence: [<transcript event id or workspace-relative path>],
  *     reads:    [<workspace-relative path the proposal claims to have read>] }
  *
- * Numbers. NF-075 states no numeric description budget. docs/30 §2 G-3 records
+ * Numbers. NF-075 states no numeric description budget. internal design spec §2 G-3 records
  * the upstream's 60-char budget for a rendered description line; this slice does
  * NOT adopt that number (it budgets a prompt-render surface that does not exist
  * yet). The v1 numbers are title <= 120 chars and body <= 4,000 chars — carried
@@ -51,7 +51,7 @@
  * the workspace SpendLedger (HZ_SPEND_LIMIT_USD) and settles with reported usage;
  * this module never claims shell-net egress is enforced.
  *
- * Sources: docs/24 §5 NF-075 and its acceptance item §12.2 #67; docs/30 §2
+ * Sources: docs/24 §5 NF-075 and its acceptance item §12.2 #67; internal design spec §2
  * G-1…G-4 and §4 item 7; docs/11 §7.17(4) and ADR-010 (no self-widening
  * authority); docs/24 §10(4) (the learning loop is fenced).
  */

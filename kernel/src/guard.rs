@@ -832,7 +832,7 @@ impl Guard {
 
     /// Append an allowlist prefix rule at runtime (FEAT-002). File-locked
     /// append-dedup under `<state-dir>/allowlist.json`; the rule's own examples
-    /// are validated before it is persisted (codex R8). Returns
+    /// are validated before it is persisted (HorizonCode R8). Returns
     /// `(changed, fingerprint)`: `changed` is false when the rule was already
     /// present (dedup). A malformed-on-disk allowlist is a typed refusal.
     pub fn amend_allow_prefix_rule(

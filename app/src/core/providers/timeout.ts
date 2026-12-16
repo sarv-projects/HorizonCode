@@ -27,8 +27,8 @@ export const DEFAULT_TOTAL_TIMEOUT_MS = 300_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
 /**
- * Extended defaults for reasoning/queued model families (ADAPT opencode
- * `provider.ts`): Gemini while thinking before large tool calls and DeepSeek
+ * Extended defaults for reasoning/queued model families (per HorizonCode
+ * `provider.ts`): Gemini while thinking before large tool calls and HorizonCode
  * / o-series / R1 models while queued or reasoning can stay silent for minutes.
  */
 export const LONG_HEADER_TIMEOUT_MS = 600_000;
@@ -50,7 +50,7 @@ export function isLongReasoningModelFamily(modelFamily?: string): boolean {
   if (typeof modelFamily !== "string") return false;
   const normalized = modelFamily.trim().toLowerCase();
   if (normalized === "") return false;
-  // Strip optional provider prefix (e.g. "deepseek-ai/deepseek-r1" or "google/gemini-2.5-pro").
+  // Strip optional provider prefix (e.g. "HorizonCode-ai/HorizonCode-r1" or "google/gemini-2.5-pro").
   const base = normalized.includes("/") ? normalized.slice(normalized.lastIndexOf("/") + 1) : normalized;
   return (
     LONG_REASONING_FAMILIES.some((prefix) => base.startsWith(prefix)) ||
@@ -73,7 +73,7 @@ export interface ProviderTimeoutOptions {
   totalMs?: number;
   /** Longest silence tolerated between stream chunks. */
   idleMs?: number;
-  /** Optional model id/family (e.g. "deepseek-r1", "gemini-2.5-pro") for reasoning-aware defaults. */
+  /** Optional model id/family (e.g. "HorizonCode-r1", "gemini-2.5-pro") for reasoning-aware defaults. */
   modelFamily?: string;
 }
 

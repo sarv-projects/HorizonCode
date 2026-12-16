@@ -19,7 +19,7 @@ export const NUDGE_AFTER_IDENTICAL_TOOL_CALLS = 8;
 export const MAX_CONSECUTIVE_IDENTICAL_PROBLEMATIC_TOOL_CALLS = 8;
 export const MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS = 12;
 
-/** Tools whose identical repeats are rarely productive (Grok Read + Plan kinds). */
+/** Tools whose identical repeats are rarely productive (HorizonCode Read + Plan kinds). */
 export const PROBLEMATIC_LOOP_TOOLS: ReadonlySet<string> = new Set([
   "read",
   "grep",
@@ -44,7 +44,7 @@ export function isProblematicallyRepeatingTool(toolName: string): boolean {
 
 /**
  * A whole provider step is tight-tier only when every call in it is problematic
- * (Grok `step_is_problematically_repeating`).
+ * (HorizonCode `step_is_problematically_repeating`).
  */
 export function stepIsProblematicallyRepeating(calls: LoopDetectionCall[]): boolean {
   return calls.length > 0 && calls.every((call) => isProblematicallyRepeatingTool(call.name));
@@ -129,7 +129,7 @@ export function toolCallSignature(input: unknown): string {
   }
 }
 
-/** Sorted multiset signature for one provider sampling step (Grok `step_signature`). */
+/** Sorted multiset signature for one provider sampling step (HorizonCode `step_signature`). */
 export function stepSignature(calls: LoopDetectionCall[]): string {
   const parts = calls.map((call) => `${call.name}${NAME_ARGS_SEP}${toolCallSignature(call.input)}`);
   parts.sort();
@@ -208,7 +208,7 @@ export class LoopDetectionTracker {
   private readonly legacyConfig: LoopDetectionConfig | undefined;
   private readonly state: LoopDetectionState = createLoopDetectionState();
 
-  /** Pass `config` only in tests that pin the legacy cline 3/5 rail. */
+  /** Pass `config` only in tests that pin the legacy HorizonCode 3/5 rail. */
   constructor(config?: Partial<LoopDetectionConfig>) {
     if (config !== undefined) {
       this.legacyConfig = {

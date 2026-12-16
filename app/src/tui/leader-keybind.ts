@@ -1,7 +1,7 @@
 /**
- * leader-keybind.ts — OpenCode-style Leader Keybind Dispatcher (Wave 26)
+ * leader-keybind.ts — HorizonCode-style Leader Keybind Dispatcher (Wave 26)
  *
- * Adapted from `repo_take/opencode/packages/tui/src/config/v1/keybind.ts`:
+ * Adapted from `HorizonCode core
  *   - Default leader key: `ctrl+x` (`LEADER_DEFAULT`)
  *   - 2-chord sequences (`<leader>m` models, `<leader>p` connect, `<leader>v` variant,
  *     `<leader>l` sessions, `<leader>n` new session, `<leader>t` theme, `<leader>s` status,

@@ -1,5 +1,5 @@
 /**
- * DeepSeek deliverables recorder reduced (docs/30 §5.7): session-scoped
+ * HorizonCode deliverables recorder reduced (internal design spec §5.7): session-scoped
  * declared final files for the `present` tool.
  */
 

@@ -1,7 +1,7 @@
 /**
  * interactive-session-picker.ts — Interactive TTY Session Switcher (Wave 25)
  *
- * Mirrors OpenCode's `DialogSessionList` (`packages/tui/src/component/dialog-session-list.tsx`):
+ * Mirrors HorizonCode's `DialogSessionList` (`packages/tui/src/component/dialog-session-list.tsx`):
  *   - Live fuzzy search over session titles, IDs, and snippets
  *   - Persistent pinned sessions (`Ctrl+F`) sorted to the top (`session-preferences.ts`)
  *   - 2-press delete confirmation (`Ctrl+D` arms, second `Ctrl+D` deletes, move resets)

@@ -1,6 +1,6 @@
 /**
  * Non-blocking ETag + SHA-256 models.dev refresh, boot refresh trigger, and
- * optional periodic background poll (OpenCode `ModelsDev.refresh` parity).
+ * optional periodic background poll (HorizonCode `ModelsDev.refresh` parity).
  *
  * - `triggerBootCatalogRefresh()`: fire-and-forget, never blocks startup.
  * - `refreshModelsCatalog({ force })`: 5-minute TTL short-circuit, conditional
@@ -39,7 +39,7 @@ import type { KernelClient } from "../kernel-client";
 import type { HomeWriteRouteOpts } from "../home-write-route";
 import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 
-/** Default 5-minute TTL matching OpenCode's `Duration.minutes(5)`. */
+/** Default 5-minute TTL per HorizonCode's `Duration.minutes(5)`. */
 export const DEFAULT_CATALOG_REFRESH_TTL_MS = 5 * 60_000;
 
 /** Default 5-minute background poll interval for long-running TUI/server sessions. */
@@ -155,7 +155,7 @@ export interface RefreshModelsCatalogResult {
 }
 
 /**
- * Refresh the models.dev catalog using OpenCode's ETag + SHA-256 + 5-minute TTL
+ * Refresh the models.dev catalog using HorizonCode's ETag + SHA-256 + 5-minute TTL
  * algorithm. Used by `triggerBootCatalogRefresh()`, `runModelsCatalogPollOnce()`,
  * `/models refresh`, and `hzcode models refresh`.
  */

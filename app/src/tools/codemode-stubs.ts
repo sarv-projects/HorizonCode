@@ -388,7 +388,7 @@ export function codemodeTypedStubsEnabled(
 
 /**
  * Feedback notice returned when a Code Mode snippet produces neither console
- * output nor a non-undefined return value (digested from OpenCode codemode/repl.ts).
+ * output nor a non-undefined return value (per HorizonCode codemode/repl.ts).
  */
 export const CODEMODE_REPL_EMPTY_NOTICE =
   "(no output — print with console.log(...) or return a value from your Code Mode snippet)";
@@ -437,7 +437,7 @@ function fnv1aHex(input: string): string {
 
 /**
  * Build a revisioned, canonicalized Code Mode tool catalog snapshot
- * (digested from Codex `tool_catalog.rs` catalog admission model).
+ * (per HorizonCode `tool_catalog.rs` catalog admission model).
  */
 export function createCodemodeCatalogSnapshot(
   specs: readonly ToolSpecWithExamples[],

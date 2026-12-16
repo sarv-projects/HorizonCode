@@ -358,7 +358,7 @@ struct HardenedProcessOutput {
 /// Windows capability-SID opt-in (ruling **1340**, design Phase 1): when
 /// `HZ_WIN_CAPABILITY_SID=1`, kernel-routed shell.exec passes a persisted
 /// per-workspace domain-shaped capability SID to hz-sandbox-exec, whose
-/// token carries it via the Codex restrict-array shape (ruling 1338).
+/// token carries it via the HorizonCode restrict-array shape (ruling 1338).
 /// Default off until Phase-1b DACL ACEs keyed by the SID land.
 #[cfg(windows)]
 fn win_capability_sid_enabled() -> bool {

@@ -1,6 +1,6 @@
 /**
- * code-mode-generator.ts — resumable generator engine (opencode YIELD/RESUME/YSTAR ADAPT).
- * Source: repo_take/opencode/packages/codemode/src/vm/{generators.ts,opcodes.ts}.
+ * code-mode-generator.ts — resumable generator engine (HorizonCode YIELD/RESUME/YSTAR HorizonCode implementation).
+ * Source: HorizonCode core
  *
  * A genuine execution engine for generator bytecode with EXPLICIT suspended
  * frames: `next(value)` runs until YIELD ({value, done:false}, saving pc+stack)

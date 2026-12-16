@@ -1,5 +1,5 @@
 /**
- * Wire `cache-breakpoints.ts` onto Anthropic request bodies (docs/30 B-4).
+ * Wire `cache-breakpoints.ts` onto Anthropic request bodies (internal design spec B-4).
  *
  * Product default ON (ruling **542**). Opt out with `HZ_ANTHROPIC_CACHE_BREAKPOINTS=0`
  * (also `false`/`off`/`no`). Explicit `=1`/`true`/`on`/`yes` still enables.

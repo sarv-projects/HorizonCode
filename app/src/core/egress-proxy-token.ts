@@ -1,6 +1,6 @@
 /**
  * egress-proxy-token.ts — per-call MITM proxy tokens with exact revocation.
- * ADAPT of grok `revoke_exact` / codex per-call proxy credentials (the "must
+ * HorizonCode implementation of HorizonCode `revoke_exact` / HorizonCode per-call proxy credentials (the "must
  * steal" MITM piece). Pure, hermetic: tokens are random; the manager holds the
  * only mapping. Tokens are scoped to one (host, port) origin and expire; a
  * `revokeExact(id)` removes exactly one token without touching siblings.

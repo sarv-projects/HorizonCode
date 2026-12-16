@@ -1,6 +1,6 @@
 /**
  * Emergency history shrink when the provider returns CONTEXT_WINDOW_EXCEEDED.
- * Route-on-code (docs/30 §8 #12); one forced compaction pass per run before fail.
+ * Route-on-code (internal design spec §8 #12); one forced compaction pass per run before fail.
  */
 
 import type { ProviderFailureCode } from "../contracts";
@@ -8,7 +8,7 @@ import type { ProviderFailureCode } from "../contracts";
 /** Four-step emergency shrink ladder (plan Task 10); step is clamped to the last rung. */
 export const EMERGENCY_SHRINK_LADDER = [0.85, 0.7, 0.5, 0.35] as const;
 
-/** Image-budget hysteresis band (Tier 1 #11 / opencode compaction). */
+/** Image-budget hysteresis band (Tier 1 #11 / HorizonCode compaction). */
 export const IMAGE_BUDGET_LOW_WATER = 0.5;
 export const IMAGE_BUDGET_HIGH_WATER = 0.7;
 

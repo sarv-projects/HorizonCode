@@ -1,5 +1,5 @@
 /**
- * `/settings` and observability (docs/30 I-4, ADAPT aider): effective runtime
+ * `/settings` and observability (internal design spec I-4, per HorizonCode): effective runtime
  * settings with secrets masked — no API call, no writes.
  */
 

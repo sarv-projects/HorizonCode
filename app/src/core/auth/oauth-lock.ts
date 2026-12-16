@@ -1,5 +1,5 @@
 /**
- * oauth-lock.ts — cross-process refresh serialization (ADAPT OpenCode Credential flock).
+ * oauth-lock.ts — cross-process refresh serialization (per HorizonCode Credential flock).
  *
  * Pair with `oauth-refresh-notify.ts`: the holder bumps `*.refresh.gen` after SQLite
  * commits so other processes can poll instead of racing another refresh.

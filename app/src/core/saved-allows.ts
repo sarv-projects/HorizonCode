@@ -1,5 +1,5 @@
 /**
- * saved-allows.ts — durable session-grant recall (docs/30 §8 #6 ADAPT OpenCode saved allows).
+ * saved-allows.ts — durable session-grant recall (internal design spec §8 #6 per HorizonCode saved allows).
  *
  * Primary store: `saved_allows` in workspace `hzcode.db` (SQL). `saved-allows.json`
  * under state root is a 0600 export mirror. The next `createRuntime` rehydrates
@@ -48,7 +48,7 @@ export const SAVED_ALLOWS_MAX = 64;
 export type SavedAllowRow = {
   kind: GuardKind;
   target: string;
-  /** OpenCode presentation action (redundant with kind; aids inspection). */
+  /** HorizonCode presentation action (redundant with kind; aids inspection). */
   action?: string;
   savedAt: string;
 };

@@ -1,6 +1,6 @@
 /**
  * tool-loadout-delta.ts — Group B dynamic tool loadout delta announcements
- * (pi agent-loop ADAPT).
+ * (pi agent-loop HorizonCode implementation).
  *
  * When a mid-session tool visibility change occurs, emit toolsAdded /
  * toolsRemoved SYSTEM DELTAS rather than mutating the frozen prompt prefix.

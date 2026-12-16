@@ -1,6 +1,6 @@
 /**
  * agent-profiles.ts: specialised subagent presets (CURRENT_RUN §5.0.1,
- * docs/30 §5.11; contract AgentProfileV1, docs/15 §2.6/§3.6, docs/05 §4.9).
+ * internal design spec §5.11; contract AgentProfileV1, docs/15 §2.6/§3.6, docs/05 §4.9).
  *
  * A preset is DATA: a tool allow-list, a prompt block, an optional model
  * override and a step cap. The invariant is the profile-level half of D17

@@ -2,7 +2,7 @@
  * automation-scheduler.ts — lease-elected automation scheduler core
  * (ruling **1297**).
  *
- * Resolves the docs/08 (scheduler MUST) vs docs/30 (scheduler SKIP)
+ * Resolves the docs/08 (scheduler MUST) vs internal design spec (scheduler SKIP)
  * contradiction in favor of a reduced, honest core: persisted jobs
  * (interval or 5-field cron), claim-under-lock dispatch (the file lock
  * elects a single runner per due slot across processes), and an INJECTED

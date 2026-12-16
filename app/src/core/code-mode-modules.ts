@@ -1,6 +1,6 @@
 /**
  * code-mode-modules.ts — data-driven module registry for VM IMPORT
- * (opencode IMPORT opcode 24 ADAPT).
+ * (HorizonCode IMPORT opcode 24 HorizonCode implementation).
  *
  * Modules are injected as plain data (name → exports object). No filesystem,
  * no node require, no eval — the host decides exactly what a program may

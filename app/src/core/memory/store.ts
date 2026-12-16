@@ -410,7 +410,7 @@ export function memorySearch(workspace: string, query: string, limit = 8): strin
   return memorySearchHits(workspace, query, { limit, banks: [PROJECT_BANK] }).map((h) => h.content);
 }
 
-/** mnemopi `shared_*` ADAPT: recall across project + user + shared with bank labels. */
+/** mnemopi `shared_*` HorizonCode implementation: recall across project + user + shared with bank labels. */
 export function sharedMemorySearch(
   workspace: string,
   query: string,

@@ -1,5 +1,5 @@
 /**
- * cache-breakpoints.ts — reduced Anthropic cache-control planner (docs/30 B-4 / §7).
+ * cache-breakpoints.ts — reduced Anthropic cache-control planner (internal design spec B-4 / §7).
  *
  * Pure planner: up to BREAKPOINT_CAP ephemeral markers on content blocks. ON by
  * default with an explicit opt-out, matching the wire (docs/28 ruling 542):

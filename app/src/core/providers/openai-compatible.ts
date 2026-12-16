@@ -2,8 +2,8 @@
  * openai-compatible.ts — a generic OpenAI chat-completions adapter.
  *
  * One OpenAI-chat-shaped provider parameterized by data — { name, baseUrl,
- * credential } — unlocks DeepSeek / Groq / Together / OpenRouter / xAI / vLLM /
- * NVIDIA-NIM / any compatible host as CONFIG, not code. It mirrors opencode's
+ * credential } — unlocks HorizonCode / Groq / Together / OpenRouter / xAI / vLLM /
+ * NVIDIA-NIM / any compatible host as CONFIG, not code. It mirrors HorizonCode's
  * providers/openai-compatible.ts: the returned Provider.name is the configured
  * host id (e.g. "groq"), NOT the literal "openai-compatible".
  *

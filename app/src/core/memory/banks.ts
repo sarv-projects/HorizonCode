@@ -1,5 +1,5 @@
 /**
- * banks.ts — mnemopi-style named memory banks (docs/30 §8 #4 ADAPT).
+ * banks.ts — mnemopi-style named memory banks (internal design spec §8 #4 HorizonCode implementation).
  *
  * Reduced form: three logical banks (`project`, `user`, `shared`) stored as
  * partitioned FTS rows (bank UNINDEXED column), not separate SQLite files per bank.
@@ -21,7 +21,7 @@ export type MemoryBankId = typeof PROJECT_BANK | typeof USER_BANK | typeof SHARE
 
 export const MEMORY_BANKS: readonly MemoryBankId[] = [PROJECT_BANK, USER_BANK, SHARED_BANK];
 
-/** Banks searched by shared-style cross-bank recall (`shared_*` ADAPT). */
+/** Banks searched by shared-style cross-bank recall (`shared_*` HorizonCode implementation). */
 export const SHARED_RECALL_BANKS: readonly MemoryBankId[] = [PROJECT_BANK, USER_BANK, SHARED_BANK];
 
 const BANK_NAME_RE = /^[a-z0-9_-]{1,64}$/;

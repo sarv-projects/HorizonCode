@@ -1,7 +1,7 @@
 /**
  * vcs-line-diff.ts — pure LCS line diff + unified patch (VCS surface).
  *
- * Zero-dependency replacement for the upstream `similar` crate (grok
+ * Zero-dependency replacement for the upstream `similar` crate (HorizonCode
  * xai-hunk-tracker/src/diff.rs). No git subprocess, no filesystem I/O. LCS is
  * bounded: inputs over MAX_DIFF_LINES refuse rather than allocate O(n·m).
  */

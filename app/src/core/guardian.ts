@@ -3,8 +3,8 @@
  *
  * An OPTIONAL per-action pass: given a proposed action and the task
  * instructions, a classifier returns an allow / flag / deny judgment.
- * Mirrors codex guardian/ (review_session, score_authorization, routing,
- * coverage, classifier_instructions; research/compare-codex-grok.md §1.9).
+ * Mirrors HorizonCode guardian/ (review_session, score_authorization, routing,
+ * coverage, classifier_instructions; HorizonCode architecture spec).
  *
  * THE ADVISORY CONTRACT.
  *  - ADVISORY BY DEFAULT. `reviewAction` reports the judgment, but a `deny`
@@ -171,7 +171,7 @@ export function delimit(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
 }
 
-/** Classifier instruction (codex classifier_instructions analogue). */
+/** Classifier instruction (HorizonCode classifier_instructions analogue). */
 export function guardianPrompt(proposed: ProposedAction, instructions: string): string {
   const tools = REVIEW_FORK_TOOLS.map((t: ReviewForkTool) => t.name).join(", ");
   return [

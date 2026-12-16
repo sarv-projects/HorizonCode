@@ -1,8 +1,8 @@
 /**
- * provider-presets.ts — Unified OpenCode-superset provider catalog (Wave 23).
+ * provider-presets.ts — Unified HorizonCode-superset provider catalog (Wave 23).
  *
  * Single source of truth for built-in and OpenAI-compatible providers ported from
- * `repo_take/opencode/packages/ai/src/providers/` + HorizonCode's native adapters.
+ * `HorizonCode core + HorizonCode's native adapters.
  * Powers `/connect [provider]`, `hzcode login <provider>`, `Runtime.connectProvider()`,
  * `/model <provider>/<model>` auto-swap, and the interactive `/model` picker.
  */
@@ -12,7 +12,7 @@ import { loadCatalog } from "./catalog/catalog";
 export type ProviderAdapterKind = "openai" | "anthropic" | "google" | "nvidia" | "ollama" | "openai-compatible";
 
 export interface ProviderPreset {
-  /** Canonical provider slug (matches models.dev / OpenCode id where possible). */
+  /** Canonical provider slug (matches models.dev / HorizonCode id where possible). */
   readonly id: string;
   /** Additional lookup aliases (e.g. "together" -> "togetherai", "dashscope" -> "alibaba"). */
   readonly aliases?: readonly string[];
@@ -37,7 +37,7 @@ export interface ProviderPreset {
 }
 
 /**
- * Ordered list of all built-in + OpenCode-parity providers.
+ * Ordered list of all built-in + HorizonCode-parity providers.
  * Keep the first 7 entries in their established order for wizard numeric stability.
  */
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
@@ -113,7 +113,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     description: "Local models via Ollama (no API key required)",
     keyless: true,
   },
-  // --- OpenCode-parity providers (ported from repo_take/opencode/packages/ai/src/providers/) ---
+  // --- HorizonCode-parity providers (ported from HorizonCode core) ---
   {
     id: "deepseek",
     name: "DeepSeek",

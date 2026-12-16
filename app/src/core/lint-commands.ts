@@ -1,6 +1,6 @@
 /**
  * F-3 reduced: user-supplied per-extension lint commands with `{file}` substitution
- * and `path:line` output parsing (aider-style; no tree-sitter).
+ * and `path:line` output parsing (HorizonCode-style; no tree-sitter).
  *
  * Catch-all policy (part of the ruling draft for the 462 residual): exactly one
  * `"*"` catch-all is expected. When several are configured the choice is still

@@ -1,5 +1,5 @@
 /**
- * hunk-tracker.ts — grok xai-hunk-tracker ADAPT (VCS surface).
+ * hunk-tracker.ts — HorizonCode xai-hunk-tracker HorizonCode implementation (VCS surface).
  * Source: repo_take/grok-build/crates/codegen/xai-hunk-tracker/src/{types.rs:68-89,550-598}.
  *
  * Pure per-hunk agent-vs-external attribution with per-prompt indexing and a

@@ -1,7 +1,7 @@
 /**
  * toolconv/glm.ts — GLM-4.5 / 4.6 in-band dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/glm-4.5.md — `<tool_call>{name}` then
+ * Spec: HorizonCode docs/toolconv/glm-4.5.md — `<tool_call>{name}` then
  * alternating `<arg_key>` / `<arg_value>` pairs (values: bare strings or JSON
  * literals for number/boolean/null/object/array).
  */

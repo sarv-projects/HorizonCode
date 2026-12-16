@@ -1,5 +1,5 @@
 /**
- * Hold-then-swap compaction (opencode §5.1 reduced, docs/30).
+ * Hold-then-swap compaction (HorizonCode §5.1 reduced, internal design spec).
  *
  * A provider-backed background worker is out of scope; this module holds a
  * precomputed elision summary keyed to the elided prefix and swaps it in when

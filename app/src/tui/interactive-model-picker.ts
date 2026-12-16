@@ -1,8 +1,8 @@
 /**
  * interactive-model-picker.ts — Interactive TTY Model & Provider Selector
  *
- * Adapted from OpenCode's DialogModel <-> DialogIntegration loop, Claude Code's
- * ModelPicker, and Aider's SwitchCoder:
+ * per HorizonCode's DialogModel <-> DialogIntegration loop, HorizonCode's
+ * ModelPicker, and HorizonCode's SwitchCoder:
  *   - Live fuzzy search with provider connection badges (active / ready / no key)
  *   - Ctrl+P hotkey inside the modal to connect/configure any provider without leaving TUI
  *   - Automatic in-TUI `/connect <provider>` bridge when selecting an unconnected provider
@@ -102,7 +102,7 @@ export function isModelProviderConfigured(
 let cachedAllModels: readonly CuratedModelOption[] | undefined;
 
 /**
- * Full OpenCode-superset model list for interactive fuzzy `/model` search:
+ * Full HorizonCode-superset model list for interactive fuzzy `/model` search:
  * curated top models + all 30 preset defaults + models.dev catalog snapshot models.
  */
 export function allPickerModels(): readonly CuratedModelOption[] {
@@ -156,7 +156,7 @@ export function allPickerModels(): readonly CuratedModelOption[] {
 /**
  * Return ONLY models belonging to providers that are currently connected
  * (API key present in `env`, or active non-mock provider, or Ollama if OLLAMA_HOST set).
- * Mirrors OpenCode's `DialogModel`, keeping `/model` focused on ready-to-use models.
+ * Mirrors HorizonCode's `DialogModel`, keeping `/model` focused on ready-to-use models.
  */
 export function connectedPickerModels(
   env: NodeJS.ProcessEnv = process.env,

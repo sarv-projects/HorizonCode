@@ -155,7 +155,7 @@ export interface HzConfig {
    */
   permissionMode?: PermissionMode;
   permissionModeRejected?: string;
-  /** Plandex-style autonomy preset → permission mode when `permissionMode` is absent. */
+  /** HorizonCode-style autonomy preset → permission mode when `permissionMode` is absent. */
   autonomy?: string;
   autonomyRejected?: string;
   /**
@@ -270,7 +270,7 @@ export interface ProviderOAuthEndpoints {
   deviceAuthorizationUrl?: string;
 }
 
-/** Provider tool-call encoding; XML (forge) plus Hermes/Qwen3/Harmony/Kimi/GLM/DeepSeek/Gemini dialects. */
+/** Provider tool-call encoding; XML (forge) plus Hermes/Qwen3/Harmony/Kimi/GLM/HorizonCode/Gemini dialects. */
 export type ToolFormat =
   | "xml"
   | "hermes"

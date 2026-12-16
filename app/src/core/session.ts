@@ -690,7 +690,7 @@ export class SessionStore {
         metaFor(msg),
       ]);
       this.db.run("UPDATE sessions SET updated = ? WHERE id = ?", [ts, sessionId]);
-      // Index titles + user prompts only (Grok session-search content shape).
+      // Index titles + user prompts only (HorizonCode session-search content shape).
       if (msg.role === "user" || msg.role === "assistant") this.refreshSearchIndex(sessionId);
       return id;
     });

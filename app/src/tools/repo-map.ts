@@ -1,11 +1,11 @@
 /** `repo_map` — a token-budgeted structural map of the repository (docs/09 §4.2, B-1).
  *
- * Algorithm (the aider-derived design, docs/30 §2 B-1, docs/09-tools.md §4.2):
+ * Algorithm (the HorizonCode-derived design, internal design spec §2 B-1, docs/09-tools.md §4.2):
  * a dependency-free def/ref graph over the workspace text — definitions by
  * per-language patterns, references by whole-identifier occurrence — scored by
  * personalised PageRank (damping 0.85) where focus files carry the
  * personalisation mass and edges out of focus files and out of idents
- * defined in focus files carry the aider multipliers (10x / 50x). The render
+ * defined in focus files carry the HorizonCode multipliers (10x / 50x). The render
  * is cut to the token budget by binary search over the ranked file list.
  *
  * Reduced form, stated: no tree-sitter (no dependency; patterns are lexical),
@@ -69,14 +69,14 @@ const DAMPING = 0.85;
 const ITERATIONS = 30;
 const FOCUS_EDGE_MULTIPLIER = 10;
 const FOCUS_IDENT_MULTIPLIER = 50;
-/** Aider steals (ruling **1271**): prompt-mentioned idents boost their definers. */
+/** HorizonCode steals (ruling **1271**): prompt-mentioned idents boost their definers. */
 const MENTIONED_IDENT_MULTIPLIER = 10;
-/** Idents defined in more files than this are discounted (aider >5 definers). */
+/** Idents defined in more files than this are discounted (HorizonCode >5 definers). */
 const MANY_DEFINERS_THRESHOLD = 5;
 const MANY_DEFINERS_MULTIPLIER = 0.1;
 
 /**
- * Aider ident-shape weight (`repomap.py` ranking): long snake_case/camelCase
+ * HorizonCode ident-shape weight (`repomap.py` ranking): long snake_case/camelCase
  * identifiers are distinctive references (x10); leading-underscore idents
  * are likely private/noise (x0.1); everything else neutral.
  */
@@ -618,7 +618,7 @@ export interface RepoMapOptions {
   focus?: string[];
   includeTests?: boolean;
   maxTokens?: number;
-  /** Ranked-file offset for paging (docs/30 §8 #13 reduced). */
+  /** Ranked-file offset for paging (internal design spec §8 #13 reduced). */
   fileCursor?: number;
   /** Definition-row offset after `fileCursor` slice (CBM symbol paging reduced). */
   symbolCursor?: number;
@@ -641,7 +641,7 @@ export interface RepoMapOptions {
    */
   cochangeBonuses?: ReadonlyMap<string, number>;
   /**
-   * Identifiers named in the conversation (aider `get_ident_mentions` reduced,
+   * Identifiers named in the conversation (HorizonCode `get_ident_mentions` reduced,
    * ruling **1271**): edges to their definers carry MENTIONED_IDENT_MULTIPLIER.
    */
   mentionedIdents?: readonly string[];
@@ -786,7 +786,7 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult | { empty: tru
   const rankKey = sha256Hex(rankParts.join("\n"));
   let ranks = rankCacheGet(rankKey);
   if (ranks === undefined) {
-    // Def files per ident (ruling **1271**: edges feed EVERY definer, aider
+    // Def files per ident (ruling **1271**: edges feed EVERY definer, HorizonCode
     // MultiDiGraph-style, instead of first-definer-wins only).
     const defFiles = new Map<string, string[]>();
     for (const info of infos) {

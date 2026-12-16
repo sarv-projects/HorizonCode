@@ -1,14 +1,14 @@
 /**
- * interjection.ts — mid-turn steering buffer (docs/30 §8 #8, C-9 reduced slice).
+ * interjection.ts — mid-turn steering buffer (internal design spec §8 #8, C-9 reduced slice).
  *
- * ADAPT from Grok `xai-interjection-core`: FIFO buffer, one synthetic user
+ * HorizonCode implementation from HorizonCode `xai-interjection-core`: FIFO buffer, one synthetic user
  * message per entry at the next safe step boundary (never merged). The loop
  * drains; producers push while a turn is in flight.
  */
 
 import type { ChatContentPart } from "../contracts";
 
-/** Match Grok's large-prompt cap for interjection bodies. */
+/** Match HorizonCode's large-prompt cap for interjection bodies. */
 export const INTERJECTION_LARGE_PROMPT_THRESHOLD = 25_000;
 
 export const INTERJECTION_NOTE =
@@ -105,7 +105,7 @@ function truncateInterjectionBody(text: string): string {
   return `${text.slice(0, INTERJECTION_LARGE_PROMPT_THRESHOLD)}... [truncated]`;
 }
 
-/** Wrap raw user text as a mid-turn synthetic user message (Grok `format_interjection`). */
+/** Wrap raw user text as a mid-turn synthetic user message (HorizonCode `format_interjection`). */
 export function formatInterjection(text: string): string {
   const body = truncateInterjectionBody(typeof text === "string" ? text : "");
   return frameSteeredUserTurn(INTERJECTION_NOTE, userQueryEnvelope(body));
@@ -139,7 +139,7 @@ export function formatInterrupt(text: string): string {
  */
 /**
  * Stranded mid-turn steer that never reached a step boundary (e.g. abort).
- * `interrupted` selects the Grok interrupt envelope vs the mid-turn steer envelope.
+ * `interrupted` selects the HorizonCode interrupt envelope vs the mid-turn steer envelope.
  */
 export function formatStrandedInterjections(
   entries: readonly PendingInterjection[],

@@ -2,7 +2,7 @@
  * Reproducible head-to-head benchmark scaffold (ruling 644).
  *
  * Defines a fixed task matrix and competitor discovery so live runs against
- * Claude Code / Codex / Oh My Pi / OpenCode are comparable. Default is
+ * HorizonCode / HorizonCode / Oh My Pi / HorizonCode are comparable. Default is
  * **dry-run** (no competitor spawn). Set `HZ_H2H_LIVE=1` to attempt PATH
  * binaries — still fails closed per missing competitor rather than inventing
  * pass rates.

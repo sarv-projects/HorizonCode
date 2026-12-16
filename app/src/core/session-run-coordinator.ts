@@ -1,6 +1,6 @@
 /**
  * session-run-coordinator.ts — per-session serialized execution coordinator
- * with the "doorbell" (`pendingWake`) pattern (ADAPT opencode `session/run-coordinator.ts`).
+ * with the "doorbell" (`pendingWake`) pattern (per HorizonCode `session/run-coordinator.ts`).
  *
  * Zero runtime deps. Serializes active execution per session key while allowing
  * distinct sessions to run concurrently. A `wake(key)` arriving during an active

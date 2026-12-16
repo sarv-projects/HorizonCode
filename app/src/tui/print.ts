@@ -1,7 +1,7 @@
 /**
  * print.ts: one non-interactive turn (`hzcode -p "prompt"`).
  *
- * Claude Code `-p --output-format json|stream-json` and `codex exec --json`
+ * HorizonCode `-p --output-format json|stream-json` and `HorizonCode exec --json`
  * are the references. The prompt is sent as ONE turn and the process exits
  * with the canonical code from exitCodeFor (docs/14 §3.2; never restated
  * here). Output formats:

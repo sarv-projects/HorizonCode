@@ -1,7 +1,7 @@
 /**
  * streaming-tool-executor.ts — Streaming tool executor with shared/exclusive
  * scheduling barriers and asymmetric bash-only sibling cancellation
- * (adapted from Claude Code's `StreamingToolExecutor.ts`).
+ * (per HorizonCode's `StreamingToolExecutor.ts`).
  *
  * Key properties:
  *  - Accepts tool calls incrementally via `enqueue(call)` while LLM streaming

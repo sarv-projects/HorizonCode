@@ -2,7 +2,7 @@
  * task-board-orchestrator.ts — Autonomous Multi-Agent Task-Board Driver
  *
  * Implements full autonomous multi-agent task execution under WIP=1 rules.
- * Stolen & adapted from repo_take/learn-harness-engineering (Lectures 08 & 14),
+ * HorizonCode implementation HorizonCode core (Lectures 08 & 14),
  * repo_take/claude-code (task board / subagent mailbox), and repo_take/deepseek-harness.
  *
  * Features:

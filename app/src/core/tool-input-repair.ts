@@ -1,6 +1,6 @@
 /**
  * tool-input-repair.ts — schema-driven deterministic tool-input coercion & alias
- * repair (ADAPT opencode `plugin/tool-input-repair.ts`).
+ * repair (per HorizonCode `plugin/tool-input-repair.ts`).
  *
  * Zero runtime deps. Repairs apply ONLY when the tool's JSON Schema unambiguously
  * supports them, and strictly BEFORE kernel guard admission so the kernel always

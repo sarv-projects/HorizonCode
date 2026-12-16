@@ -231,7 +231,7 @@ export async function admitSpillWrite(
  * payload; persist after Guard admit via `writeSpillFile` / `putBlob`
  * (ruling 584).
  */
-/** Model/tool arg for lossless-resumable output continuation (docs/30 §8 #15). */
+/** Model/tool arg for lossless-resumable output continuation (internal design spec §8 #15). */
 export const TOOL_OUTPUT_OFFSET_ARG = "outputOffset";
 
 export function parseToolOutputContinuationOffset(args: Record<string, unknown>): number | undefined {
@@ -249,7 +249,7 @@ export function stripToolOutputContinuationArgs(args: Record<string, unknown>): 
 }
 
 /**
- * Continue a truncated tool result from a prior `nextOffset` (CBM / docs/30 §8 #15 reduced).
+ * Continue a truncated tool result from a prior `nextOffset` (CBM / internal design spec §8 #15 reduced).
  */
 export function planToolOutputFromOffset(
   output: string,

@@ -1,5 +1,5 @@
 /**
- * credential-db.ts — SQLite credential store (ADAPT OpenCode credential/sql.ts).
+ * credential-db.ts — SQLite credential store (per HorizonCode credential/sql.ts).
  *
  * OAuth tokens live in the user config dir; the db file is mode 0600.
  */

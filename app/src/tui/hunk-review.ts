@@ -10,7 +10,7 @@ import { createVirtualDiffChunks, renderVirtualDiffWindow, VIRTUAL_MIN_LINES } f
 
 export type HunkReviewDecision = "accept" | "reject" | "edit";
 
-/** Attribution tag distinguishing agent-authored hunks from external/human edits (Codex git-attribution). */
+/** Attribution tag distinguishing agent-authored hunks from external/human edits (HorizonCode git-attribution). */
 export type HunkSource = "agent" | "external" | "mixed";
 
 export interface HunkReviewItem {

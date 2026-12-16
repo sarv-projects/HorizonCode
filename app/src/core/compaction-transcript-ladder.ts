@@ -10,7 +10,7 @@ import { PINNED_HEADING, SUMMARY_HEADING } from "./compaction";
 import type { CompactionGeneration } from "./compaction-generation";
 
 /**
- * Full five-rung ladder (Tier 1 #11 / opencode whole→clipped→removed→user-only→omitted):
+ * Full five-rung ladder (Tier 1 #11 / HorizonCode whole→clipped→removed→user-only→omitted):
  *   full      = whole transcript
  *   summarized= clipped tail + pinned summary
  *   pinned    = removed tail, pinned constraints only

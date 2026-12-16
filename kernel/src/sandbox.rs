@@ -1,7 +1,7 @@
 //! Sandbox: a FAIL-CLOSED per-call `SandboxMode` ladder with capability-detected
 //! OS enforcement (FEAT-004; NF-016 item 11; docs/11 S1-S9).
 //!
-//! Modeled on dsh's `escalation.ts` (research/compare-ohmypi-deepseek.md §2.4,
+//! Modeled on dsh's `escalation.ts` (HorizonCode architecture spec,
 //! L140-146): a per-call `SandboxMode = read-only | workspace-write |
 //! danger-full-access`, a strictly-WIDER_MODES table, byte-for-byte model-facing
 //! escalation/denial markers, and a one-shot `approveEscalation` that widens a
@@ -145,7 +145,7 @@ pub const ESCALATION_TARGETS: &[SandboxMode] =
 
 /// The model-facing denial marker (dsh `sandboxDenialMarker(mode)`), reproduced
 /// byte-for-byte from `escalation.ts` as quoted in
-/// research/compare-ohmypi-deepseek.md §2.4:
+/// HorizonCode architecture spec:
 ///   `[sandbox: file access denied under ${mode} mode]`
 pub fn sandbox_denial_marker(mode: SandboxMode) -> String {
     format!("[sandbox: file access denied under {} mode]", mode.as_str())
@@ -153,7 +153,7 @@ pub fn sandbox_denial_marker(mode: SandboxMode) -> String {
 
 /// The model-facing escalation-hint marker (dsh `escalationHintMarker(subject)`),
 /// reproduced BYTE-FOR-BYTE from `escalation.ts` as quoted in
-/// research/compare-ohmypi-deepseek.md §2.4 L145. The source separates
+/// HorizonCode architecture spec L145. The source separates
 /// "available" from "retry" with an EM DASH (U+2014) — preserved exactly, as
 /// this is model-facing text:
 ///   `[sandbox: escalation available — retry this exact ${subject} once with

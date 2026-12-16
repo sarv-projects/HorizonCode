@@ -1,5 +1,5 @@
 /**
- * scripted.ts — a deterministic model, IN the library (docs/30 §4 item 8,
+ * scripted.ts — a deterministic model, IN the library (internal design spec §4 item 8,
  * "test-model-in-library").
  *
  * The mock provider (`providers/mock.ts`) answers one canned line and can run

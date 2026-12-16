@@ -1,7 +1,7 @@
 /**
- * Largest cacheable `ChatMsg[]` prefix (docs/30 B-4 / aider `cacheable_messages()` reduced).
+ * Largest cacheable `ChatMsg[]` prefix (internal design spec B-4 / HorizonCode `cacheable_messages()` reduced).
  *
- * ADAPT opencode `cache-policy.ts` `messages: { tail: 1 }`: breakpoints (and
+ * per HorizonCode `cache-policy.ts` `messages: { tail: 1 }`: breakpoints (and
  * keep-alive pings) must not treat the volatile conversation tail as stable.
  * HorizonCode's transcript uses `role: "tool"` for tool results; the last such
  * message may still grow while a call is in flight or when output is truncated
@@ -66,7 +66,7 @@ export function cacheableBlocksCutIndex(blocks: readonly CacheableBlock[]): numb
   return blocks.length;
 }
 
-/** Longest `ChatMsg[]` prefix safe to mark cache-stable (aider `cacheable_messages()` shape). */
+/** Longest `ChatMsg[]` prefix safe to mark cache-stable (HorizonCode `cacheable_messages()` shape). */
 export function cacheableMessagesPrefix(messages: readonly ChatMsg[]): ChatMsg[] {
   const cut = cacheableMessagesCutIndex(messages);
   return messages.slice(0, cut);

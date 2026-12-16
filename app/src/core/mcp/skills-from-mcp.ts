@@ -28,7 +28,7 @@ export interface McpSkillPreview {
   crystallize: string;
 }
 
-/** Skill resources are `skill://` URIs (OpenCode convention), scheme-insensitive. */
+/** Skill resources are `skill://` URIs (HorizonCode convention), scheme-insensitive. */
 export function isMcpSkillResource(resource: McpResourceInfo): boolean {
   return /^skill:\/\//i.test(resource.uri.trim());
 }

@@ -1,7 +1,7 @@
 /**
  * openai-usage.ts — pure, additive OpenAI-compatible usage decoder.
  *
- * ADAPT of opencode's `packages/ai/src/protocols/openai-chat.ts` `mapUsage`
+ * HorizonCode implementation of HorizonCode's `packages/ai/src/protocols/openai-chat.ts` `mapUsage`
  * plus its `ProviderShared` token helpers (sum/subtract/total). No runtime
  * dependencies, no I/O, no dynamic import: given a raw `usage` object from a
  * chat-completions frame it returns HorizonCode's `Usage` contract.
@@ -9,7 +9,7 @@
  * OpenAI-compatible hosts disagree on where they put the cache/reasoning
  * breakdown. Every known dialect is read here, in precedence order:
  *   cached read:  prompt_tokens_details.cached_tokens (OpenAI),
- *                 prompt_cache_hit_tokens (DeepSeek), cached_tokens (Zai),
+ *                 prompt_cache_hit_tokens (HorizonCode), cached_tokens (Zai),
  *                 cache_read_input_tokens (DigitalOcean / Anthropic-style)
  *   cache write:  prompt_tokens_details.cache_write_tokens,
  *                 cache_created_input_tokens,
@@ -18,7 +18,7 @@
  *                 reasoning_tokens
  *
  * `inputTokens` / `outputTokens` stay the provider's INCLUSIVE totals (matching
- * the AI.Usage contract and opencode's mapUsage). `nonCachedInputTokens` is the
+ * the AI.Usage contract and HorizonCode's mapUsage). `nonCachedInputTokens` is the
  * derived non-overlapping breakdown. `totalTokens` prefers the provider's own
  * `total_tokens` and otherwise falls back to input + output.
  *

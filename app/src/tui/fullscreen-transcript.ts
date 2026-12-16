@@ -109,7 +109,7 @@ export interface FullscreenTranscriptRenderOptions {
   unicode?: boolean;
 }
 
-/** ADAPT scrollback render path: runtime events → fullscreen transcript lines (tests). */
+/** HorizonCode implementation scrollback render path: runtime events → fullscreen transcript lines (tests). */
 export function transcriptLinesFromRendererEvents(
   events: readonly RuntimeEvent[],
   opts: FullscreenTranscriptRenderOptions,

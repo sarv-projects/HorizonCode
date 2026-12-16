@@ -1,6 +1,6 @@
 /**
- * J-1 reduced (docs/30): SWE-bench-shaped `preds.json` writer with zero harness
- * dependency (ADAPT mini-swe-agent `update_preds_file`).
+ * J-1 reduced (internal design spec): SWE-bench-shaped `preds.json` writer with zero harness
+ * dependency (HorizonCode implementation mini-swe-agent `update_preds_file`).
  */
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";

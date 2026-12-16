@@ -2,7 +2,7 @@
  * mmr-lite.ts — lexical MMR over BM25 candidates (no embeddings).
  *
  * Greedy max marginal relevance using Jaccard similarity on word tokens.
- * ADAPT from Grok `mmr.rs` ideas; ranking input stays SQLite bm25().
+ * HorizonCode implementation from HorizonCode `mmr.rs` ideas; ranking input stays SQLite bm25().
  */
 
 export type ScoredMemoryCandidate = {

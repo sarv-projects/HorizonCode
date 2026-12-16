@@ -1,7 +1,7 @@
 /**
  * live-steering.ts — agent-side channel for mid-stream provider steer (C-9).
  *
- * ADAPT from omp `packages/agent/src/live-steering.ts` (LiveSteeringChannel):
+ * HorizonCode implementation from omp `packages/agent/src/live-steering.ts` (LiveSteeringChannel):
  * a provider that can inject user input into the response it is streaming
  * (OpenAI Responses `response.steer`) claims queued text through this channel.
  * Accepted steers are recorded as what the model saw; rejected / undeliverable

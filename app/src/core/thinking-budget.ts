@@ -1,5 +1,5 @@
 /**
- * thinking-budget.ts — bounded thinking-token cap (course/clawspring ADAPT).
+ * thinking-budget.ts — bounded thinking-token cap (course/clawspring HorizonCode implementation).
  *
  * Pure per-turn accumulator: each `add(text)` estimates tokens (bytes/4, the
  * repo-wide convention) and admits up to a cap. The first delta that crosses

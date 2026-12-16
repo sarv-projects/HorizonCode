@@ -1,6 +1,6 @@
 /**
- * code-mode-host-bridge.ts — VM async host bridge (opencode HostCalls ADAPT).
- * Source: repo_take/opencode/packages/codemode/src/vm/vm.ts:386-414.
+ * code-mode-host-bridge.ts — VM async host bridge (HorizonCode HostCalls HorizonCode implementation).
+ * Source: HorizonCode core
  *
  * A host call is an async function the VM may invoke by name. When bytecode
  * reaches `HOST_CALL <constIndex>`, the bridge:

@@ -1,6 +1,6 @@
 /**
  * list-pagination.ts — MCP `tools/list` / `resources/list` cursor passthrough
- * (docs/09 §4.7 reduced form; docs/30 §8 #13 MCP proxy residual).
+ * (docs/09 §4.7 reduced form; internal design spec §8 #13 MCP proxy residual).
  *
  * The protocol may return `nextCursor` on a list result; the client must pass it
  * back as `cursor` on the following request until the field is absent. This module

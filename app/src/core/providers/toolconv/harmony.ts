@@ -1,7 +1,7 @@
 /**
  * toolconv/harmony.ts — OpenAI Harmony in-band dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/harmony.md — assistant commentary channel with
+ * Spec: HorizonCode docs/toolconv/harmony.md — assistant commentary channel with
  * `to=functions.NAME` and JSON body terminated by `<|call|>`.
  */
 

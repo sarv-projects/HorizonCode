@@ -3,7 +3,7 @@
  * every mutation has a revertible checkpoint (`HZ_GIT_DIRTY_COMMIT_BEFORE_EDIT=0`
  * opts out), plus a separate lint-fix commit after a successful mutation
  * (`edit` / `write` / `apply_patch`) that follows `lint` on the same path
- * (`HZ_GIT_LINT_FIX_COMMIT=1`). ADAPT aider `need_commit_before_edits` /
+ * (`HZ_GIT_LINT_FIX_COMMIT=1`). per HorizonCode `need_commit_before_edits` /
  * post-`lint_edited` second commit — one file at a time, harness-initiated.
  * The lint-fix commit remains opt-in: it is a second, independently revertible
  * unit, not part of the edit safety net.

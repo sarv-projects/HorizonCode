@@ -2,7 +2,7 @@
  * studio-tui.ts — HorizonCode Truecolor Full-Canvas TUI (Wave 33.2)
  *
  * Distinct Cursor-inspired minimalist layout with HorizonCode's teal/emerald
- * trust-spine identity (no OpenCode block logo, no purple rail):
+ * trust-spine identity (no HorizonCode block logo, no purple rail):
  *   - Clean top-aligned header (`◆ HorizonCode v0.1.0` + `● kernel trusted` pill + tip)
  *   - Full-width shaded user message bars + real Markdown rendering for assistant
  *     responses (bold, inline code pills, fenced code blocks, clean bullets)
@@ -1382,7 +1382,7 @@ export async function runStudioTui(
         paint();
         return;
       }
-      // OpenCode-style Ctrl+X leader chords (m model, p connect, t theme, l sessions, n new, s status, v effort, q exit)
+      // HorizonCode-style Ctrl+X leader chords (m model, p connect, t theme, l sessions, n new, s status, v effort, q exit)
       if (!state.busy && (leaderMachine.isArmed() || (key.ctrl && key.name === "x" && state.input === ""))) {
         const matched = leaderMachine.feed({
           name: key.name,

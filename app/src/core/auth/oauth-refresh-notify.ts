@@ -1,7 +1,7 @@
 /**
  * oauth-refresh-notify.ts — cross-process OAuth store revision broadcast.
  *
- * ADAPT `oauth-lock.ts` flock pairing: after SQLite commits a token revision,
+ * HorizonCode implementation `oauth-lock.ts` flock pairing: after SQLite commits a token revision,
  * bump a per-provider generation counter (`oauth/<provider>.refresh.gen`, mode
  * 0600) so other hzcode processes can poll and reload without polling SQLite.
  */

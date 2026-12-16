@@ -401,7 +401,7 @@ class HzRuntimeImpl implements HzRuntime {
   private readonly budget: RunBudget;
   /** Plan mode's per-session toggle (the TUI's /plan); off by default. */
   private planOn = false;
-  /** Codex incremental environment deltas: first-turn environment for this runtime. */
+  /** HorizonCode incremental environment deltas: first-turn environment for this runtime. */
   private readonly promptEnvironmentSlot: { current?: EnvironmentInfo; turns?: number } = {};
   /** The non-plan permission mode (default | accept-edits | read-only). */
   private mode: Exclude<PermissionMode, "plan"> = "default";
@@ -1627,7 +1627,7 @@ class HzRuntimeImpl implements HzRuntime {
     };
     let out = mapHits();
     if (out.length === 0) {
-      // Heal a missing/stale sidecar once (Grok bootstrap idea, sync and cheap).
+      // Heal a missing/stale sidecar once (HorizonCode bootstrap idea, sync and cheap).
       reindexSessionSearch(this.workspace, this.store.listSessions(500), (id) => this.store.searchableText(id));
       out = mapHits();
     }
@@ -2862,7 +2862,7 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
         if (msgs.length === 0) return undefined;
         return formatCacheablePrefixMeasure(measureCacheablePrefix(msgs));
       },
-      // Live 1-token warming re-send (ruling **1274**, aider steal). Refused
+      // Live 1-token warming re-send (ruling **1274**, HorizonCode steal). Refused
       // while a turn is in flight, for non-Anthropic providers, and while a
       // spend limit is configured (ping spend would bypass the spend ledger).
       ping: buildAnthropicCacheKeepalivePing({

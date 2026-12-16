@@ -1,5 +1,5 @@
 /**
- * OpenCode-style permission vocabulary (`{ action, resource }` rows; docs/30 §8 #6).
+ * HorizonCode-style permission vocabulary (`{ action, resource }` rows; internal design spec §8 #6).
  */
 
 import type { GuardKind } from "../contracts";
@@ -7,7 +7,7 @@ import type { GuardKind } from "../contracts";
 /** Closed permission effect tokens used by the multi-resource projector. */
 export type PermissionEffect = "allow" | "ask" | "deny";
 
-/** Presentation / saved-row action name (OpenCode built-ins). */
+/** Presentation / saved-row action name (HorizonCode built-ins). */
 export function openCodeActionForGuardKind(kind: GuardKind | string): string {
   if (kind === "fs.read") return "read";
   if (kind === "fs.write") return "edit";
@@ -27,7 +27,7 @@ export function permissionActionResourceLines(kind: GuardKind | string, target: 
 }
 
 /**
- * OpenCode multi-resource fold: deny > ask > allow (docs/30 §8 #6 residual).
+ * HorizonCode multi-resource fold: deny > ask > allow (internal design spec §8 #6 residual).
  * An empty list is allow (nothing tightened the batch).
  */
 export function foldPermissionEffects(effects: readonly PermissionEffect[]): PermissionEffect {

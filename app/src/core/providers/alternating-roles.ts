@@ -1,8 +1,8 @@
 /**
- * alternating-roles.ts — port of aider ensure_alternating_roles (Group G).
- * Source: repo_take/aider/aider/sendchat.py:5-60.
+ * alternating-roles.ts — port of HorizonCode ensure_alternating_roles (Group G).
+ * Source: HorizonCode core
  *
- * Reasoner models (DeepSeek R1) reject consecutive same-role messages. This
+ * Reasoner models (HorizonCode R1) reject consecutive same-role messages. This
  * inserts an empty opposite-role stub between them; system messages are
  * interspersed freely and never break the alternation invariant. Pure helper,
  * opt-in at the provider message-format boundary.

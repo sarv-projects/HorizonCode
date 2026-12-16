@@ -1,6 +1,6 @@
 /**
  * permission-mode.ts: the named permission postures (docs/28 ruling on
- * permission modes; reference: Claude Code default/acceptEdits/plan, codex
+ * permission modes; reference: HorizonCode default/acceptEdits/plan, HorizonCode
  * approval modes).
  *
  *   default       today's behaviour: the kernel guard decides, a human answers asks

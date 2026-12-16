@@ -78,7 +78,7 @@ import { mergeSandboxExecVethJoinSpawnEnv } from "./sandbox-exec-veth-join";
 import { mergeSandboxNetnsHonestySpawnEnv } from "./sandbox-netns-route";
 import { mergeSandboxNetnsProductDefaultSpawnEnv } from "./sandbox-netns-spawn-product-default";
 
-/** Paths that must stay read-only under workspace-write (Grok hook write-deny adapt). */
+/** Paths that must stay read-only under workspace-write (HorizonCode hook write-deny HorizonCode implementation). */
 export function sandboxHookWriteDenyRoPaths(workspace: string, stateDir: string, home?: string): string[] {
   const ro = new Set<string>();
   // Only an existing state dir can be handed to Landlock as an RO carve-out:

@@ -1,6 +1,6 @@
 /**
  * compaction-micro.ts — Dual-Path MicroCompact + 3-Failure AutoCompact Circuit Breaker
- * (adapted from Claude Code's `microCompact.ts` + `autoCompact.ts`).
+ * (per HorizonCode's `microCompact.ts` + `autoCompact.ts`).
  *
  * Two complementary compaction paths:
  *  - Cold path (`microCompactColdPath`): when idle gap >= `gapThresholdMinutes`

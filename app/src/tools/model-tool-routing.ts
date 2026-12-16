@@ -4,7 +4,7 @@
  * Some models speak a different editing dialect than others: the GPT-5/Codex
  * family is trained to emit the `apply_patch` freeform grammar, where
  * Anthropic/others do better with the find/replace `edit` tool. Rather than
- * scatter `model.includes("codex")` checks through the loop and the tools, the
+ * scatter `model.includes("HorizonCode")` checks through the loop and the tools, the
  * decision lives in ONE data-driven rule table, evaluated ONCE per run against
  * the active model + provider (see research/compare-cline-claude.md A.7, whose
  * `ToolRoutingRule` + `resolveToolRoutingConfig` this mirrors in reduced form).
@@ -51,8 +51,8 @@ export interface ToolRoutingRule {
 }
 
 /**
- * The shipped defaults: the GPT/Codex family (by provider `openai` OR a model
- * id containing `codex`/`gpt`) gets `apply_patch` enabled and the find/replace
+ * The shipped defaults: the GPT/HorizonCode family (by provider `openai` OR a model
+ * id containing `HorizonCode`/`gpt`) gets `apply_patch` enabled and the find/replace
  * `edit` tool disabled; everything else is untouched (no rule matches, so `edit`
  * stays enabled and `apply_patch` is not forced off — it simply is not forced
  * on). Two rules rather than one so either signal alone (provider or model id)

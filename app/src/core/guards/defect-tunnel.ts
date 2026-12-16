@@ -1,6 +1,6 @@
 /**
- * defect-tunnel.ts — port of opencode's DeclinedError tunneling + CorrectedError steering.
- * Source: repo_take/opencode/packages/core/src/permission.ts:67-76,272-278.
+ * defect-tunnel.ts — port of HorizonCode's DeclinedError tunneling + CorrectedError steering.
+ * Source: HorizonCode core
  *
  * A user's PLAIN decline (`PermissionDeclinedError` / `UserDeclinedDefect`) is an
  * uncaught defect: leaf tools and wrappers with blanket `catch` / `mapError`
@@ -9,7 +9,7 @@
  *
  * A decline WITH steering feedback (`PermissionCorrectedError` / `CorrectedError`)
  * stays structured and propagates the user's exact steering instruction cleanly
- * back to the agent loop (`loop.ts`) so the model can adapt without crashing the
+ * back to the agent loop (`loop.ts`) so the model can HorizonCode implementation without crashing the
  * session.
  *
  * Pure TS — no Effect dependency, no authority change.
@@ -151,7 +151,7 @@ export function formatSteeringToolOutput(feedback: string): string {
 
 /**
  * Run `fn` and map its errors via `mapError`, EXCEPT a plain user decline,
- * which tunnels through as a defect. This is the TS equivalent of opencode's
+ * which tunnels through as a defect. This is the TS equivalent of HorizonCode's
  * `Effect.catchTag("Permission.DeclinedError", (e) => Effect.die(e))`.
  */
 export function mapToolErrorKeepingDecline<T>(

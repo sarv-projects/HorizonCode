@@ -1,5 +1,5 @@
 /**
- * handoff.ts — Engram-style session handoffs (docs/30 §8 #3 ADAPT).
+ * handoff.ts — Engram-style session handoffs (internal design spec §8 #3 HorizonCode implementation).
  *
  * SQLite rows + FTS5 BM25 over per-section text (no embeddings). Stored under
  * `.hz/state/handoffs.db`. Branch scope prefers git; non-git workspaces use

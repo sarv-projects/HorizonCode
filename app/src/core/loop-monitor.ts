@@ -1,6 +1,6 @@
 /**
  * loop-monitor.ts — Agentic-loop telemetry projection & repeat-tool guard
- * (digested from deepseek-harness `session-stats/projection.ts` &
+ * (per HorizonCode `session-stats/projection.ts` &
  * `guard/repeat-tool-reminder/src/index.ts`).
  *
  * Zero runtime deps:

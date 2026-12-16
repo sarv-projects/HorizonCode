@@ -1,5 +1,5 @@
 /**
- * permission-presentation.ts — human-facing approval copy (ADAPT OpenCode `permission.ts`).
+ * permission-presentation.ts — human-facing approval copy (per HorizonCode `permission.ts`).
  *
  * Maps guard kinds and targets into a short title + detail lines for the
  * approval card. Does not change guard decisions.
@@ -217,7 +217,7 @@ export function permissionPresentationForRequest(
   );
 }
 
-/** Lines shown after the user picks "always" (OpenCode `permissionAlwaysLines`). */
+/** Lines shown after the user picks "always" (HorizonCode `permissionAlwaysLines`). */
 export function permissionAlwaysLines(
   kind: string,
   target: string,
@@ -300,7 +300,7 @@ export function savedAllowStaleFootnote(
 
 export { sessionGrantTtlMinutes };
 
-/** Copy when headless / unattended cannot prompt (OpenCode unattended deny). */
+/** Copy when headless / unattended cannot prompt (HorizonCode unattended deny). */
 export function formatUnattendedApprovalDenial(
   presentation: PermissionPresentation,
   kind: string,

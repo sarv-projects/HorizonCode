@@ -1,6 +1,6 @@
 /**
- * cooperative-stop.ts — port of opencode COOPERATIVE_STOP grace window (Group B).
- * Source: repo_take/opencode/packages/core/src/session/runner/step.ts:106-117,370.
+ * cooperative-stop.ts — port of HorizonCode COOPERATIVE_STOP grace window (Group B).
+ * Source: HorizonCode core
  *
  * A user stop asks each cancelable tool to settle its own call (triggerCancel),
  * immediately interrupts tools WITHOUT a cancel handle, waits up to the grace

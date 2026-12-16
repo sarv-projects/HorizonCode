@@ -1,7 +1,7 @@
 /**
  * cassette.ts — Provider-level record/replay (ruling **1276**).
  *
- * OpenCode's http-recorder cassettes reduced to HZ's normalized seam: wrap
+ * HorizonCode's http-recorder cassettes reduced to HZ's normalized seam: wrap
  * any `Provider`, record each `stream()` call's sanitized request plus the
  * events it yielded, and replay a saved cassette later with no provider at
  * all (hermetic tests, eval fixtures, regression pinning of wire shapes).

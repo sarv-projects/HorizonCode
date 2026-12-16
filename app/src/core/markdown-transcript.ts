@@ -1,5 +1,5 @@
 /**
- * markdown-transcript.ts — E-4 (docs/30): continuous Markdown chat transcript
+ * markdown-transcript.ts — E-4 (internal design spec): continuous Markdown chat transcript
  * under state, ON by default with an explicit opt-out
  * (`HZ_MARKDOWN_TRANSCRIPT=0`).
  *
@@ -8,7 +8,7 @@
  * `appendMarkdownTranscriptEvent`. `syncMarkdownTranscript` remains as the
  * full-history mirror/safety net; both share the same in-process cursor so a
  * message is written exactly once. Secrets are masked like `/export`. Parser +
- * resume-from-transcript helpers restore `ChatMsg[]` from that file (aider
+ * resume-from-transcript helpers restore `ChatMsg[]` from that file (HorizonCode
  * `split_chat_history_markdown` / `--restore-chat-history` spirit, adapted to
  * HZ `## role` sections).
  */

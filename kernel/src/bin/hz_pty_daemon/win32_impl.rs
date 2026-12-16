@@ -486,7 +486,7 @@ fn spawn_conpty_cmdline(
     }
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
-    // wezterm shape (via Codex utils/pty): explicit std handles set to
+    // wezterm shape (via HorizonCode utils/pty): explicit std handles set to
     // INVALID_HANDLE_VALUE makes the kernel substitute the pseudoconsole
     // handles. NULL handles + no flag instead inherit the parent's
     // console — the exact 1324 probe symptom (ruling 1343).

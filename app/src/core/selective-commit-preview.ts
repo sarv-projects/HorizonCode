@@ -1,7 +1,7 @@
 /**
  * selective-commit-preview.ts — read-only would-commit preview (ruling **1288**).
  *
- * The first slice of selective commit (oh-my-pi steal): attribute every
+ * The first slice of selective commit (HorizonCode steal): attribute every
  * journaled change to the agent or to foreign edits, and show exactly what a
  * selective commit WOULD include. This module writes nothing and runs no
  * git subprocess — the commit write is the kernel `git.commit` OwnerLog

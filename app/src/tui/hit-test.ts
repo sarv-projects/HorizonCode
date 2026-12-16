@@ -37,7 +37,7 @@ export interface FullscreenHitRectOptions {
   insetPaneRows?: number;
   /** When true, row 1 is occupied by the persistent UNKNOWN/R170 latch banner. */
   hasBanner?: boolean;
-  /** Grok R6/R11 reduced: full-frame hit target while a modal overlay owns the loop. */
+  /** HorizonCode R6/R11 reduced: full-frame hit target while a modal overlay owns the loop. */
   modalOverlay?: "completion";
 }
 
@@ -120,7 +120,7 @@ export function buildFullscreenHitRects(
   return rects;
 }
 
-/** Grok R11 reduced: resize bumps layout version so prior hit rects fail `hitTestAt`. */
+/** HorizonCode R11 reduced: resize bumps layout version so prior hit rects fail `hitTestAt`. */
 export function hitTestCacheAfterResize(
   width: number,
   height: number,

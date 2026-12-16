@@ -109,7 +109,7 @@
  *     `priority`, no `capability`/`if` matcher (exact tool names or `*`), no
  *     `once`, `sync`, `asyncRewake` or declared `capabilities`.
  *   - Protocol: one JSON line in, one JSON line out, NOT the ratified exit-code
- *     contract (0 pass / 10 ask / 20 deny). The `ask` verdict (Claude Code's
+ *     contract (0 pass / 10 ask / 20 deny). The `ask` verdict (HorizonCode's
  *     exit-10 wake) and ARGUMENT REWRITING stay residual (ruling 35 / docs/28):
  *     anything that is not an exact allow/deny (plus the optional observation
  *     context note) is an unclassified output and fails closed at a deciding

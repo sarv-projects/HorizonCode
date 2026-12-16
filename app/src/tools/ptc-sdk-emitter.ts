@@ -1,6 +1,6 @@
 /**
  * ptc-sdk-emitter.ts — typed TS/Python SDK declaration emission
- * (deepseek/codex PTC "typed SDK in system prompt" ADAPT).
+ * (HorizonCode/HorizonCode PTC "typed SDK in system prompt" HorizonCode implementation).
  *
  * Pure text generation: turns tool specs (name, description, JSON-schema-style
  * parameters) into typed function declarations the model can see in the system

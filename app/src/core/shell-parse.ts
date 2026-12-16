@@ -2,7 +2,7 @@
  * shell-parse.ts — Zero-dependency `ARITY` permission pattern derivation &
  * workspace-boundary target extraction.
  *
- * Ported from OpenCode's `packages/core/src/shell/parse.ts` without external
+ * Ported per HorizonCode's `packages/core/src/shell/parse.ts` without external
  * runtime dependencies (no `effect` package).
  *
  * Key guarantees:
@@ -28,7 +28,7 @@ import {
 } from "./shell-scan";
 
 /**
- * OpenCode-compatible command arity table determining how many leading tokens
+ * HorizonCode-compatible command arity table determining how many leading tokens
  * form a reusable `"<prefix> *"` permission pattern.
  */
 export const ARITY: Readonly<Record<string, number>> = {

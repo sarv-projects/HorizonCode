@@ -1,6 +1,6 @@
 /**
- * batch-runner.ts — resumable JSONL batch jobs (docs/30 J-2 reduced) and progress
- * text for batch ETA/histogram/running cost (docs/30 I-5 reduced).
+ * batch-runner.ts — resumable JSONL batch jobs (internal design spec J-2 reduced) and progress
+ * text for batch ETA/histogram/running cost (internal design spec I-5 reduced).
  *
  * Each line is one job row. Resume skips rows whose status is `done` or `failed`.
  * Deterministic --filter/--shuffle/--slice selection is available for planning.

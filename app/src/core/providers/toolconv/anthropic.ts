@@ -1,7 +1,7 @@
 /**
  * toolconv/anthropic.ts — Anthropic modern XML tool dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/anthropic.md — `<function_calls>` / `<invoke>` /
+ * Spec: HorizonCode docs/toolconv/anthropic.md — `<function_calls>` / `<invoke>` /
  * `<parameter>` (optional `antml:` prefix). Reuses MiniMax invoke parsing.
  */
 

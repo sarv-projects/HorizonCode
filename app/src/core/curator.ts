@@ -2,7 +2,7 @@
  * curator.ts — NF-075 growth loop v1, the editorial standard and the curator.
  *
  * `validateProposal` is the editorial standard as a function (docs/24 §5 NF-075;
- * docs/30 §2 G-2/G-3; acceptance docs/24 §12.2 #67). A proposal is refused with
+ * internal design spec §2 G-2/G-3; acceptance docs/24 §12.2 #67). A proposal is refused with
  * ONE typed reason — first failure wins, and the order is deliberate, so a
  * caller can rely on which check fired:
  *
@@ -21,7 +21,7 @@
  * do-not-capture markers are deliberately blunt; ADR-010 and docs/11 §7.17(4)
  * put the proposal boundary, not the reviewer, where widening is stopped.
  *
- * Numbers. NF-075 states no numeric description budget. docs/30 §2 G-3 records
+ * Numbers. NF-075 states no numeric description budget. internal design spec §2 G-3 records
  * the upstream's 60-char budget **tied to what the prompt renders**; this slice
  * does not adopt it, because the render path it measures does not exist here yet
  * (a residual, not a silent substitution). The v1 numbers are title <= 120 and
@@ -49,14 +49,14 @@
  * this module adds no serializer of its own and there is no import cycle
  * (curator -> review -> canon).
  *
- * Curator archive-as-maximum (docs/30 §2 G-4): the stronger form lives in
+ * Curator archive-as-maximum (internal design spec §2 G-4): the stronger form lives in
  * `core/curator-archive.ts` — an append-only, immutable archive with a pre-run
  * content+time snapshot and named pins, and NO delete or prune operation.
  * `archiveProposalBatch` here is the thin, pure helper that snapshots a batch
  * and archives it; neither the store nor the archive ever writes a skill,
  * memory, prompt or session (ADR-010).
  *
- * Untrusted-source hygiene (docs/30 §2 G-6, Trojan-Source): text entering the
+ * Untrusted-source hygiene (internal design spec §2 G-6, Trojan-Source): text entering the
  * editorial standard is stripped of invisible/bidi controls by
  * `core/distill-sanitize.ts` BEFORE the widening/do-not-capture scans. Without
  * that, a zero-width character inside a token (`a\u200Bllow`) hides it from the
@@ -178,7 +178,7 @@ export function findAuthorityWidening(text: string): string[] {
 
 /**
  * The do-not-capture block as v1 markers: unresolved failures and negative tool
- * claims are what the block forbids capturing (docs/30 §2 G-2), because they
+ * claims are what the block forbids capturing (internal design spec §2 G-2), because they
  * harden into refusals later. Substring match on lower-cased, whitespace-
  * collapsed text; deliberately blunt — see the module header.
  */

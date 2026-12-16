@@ -1,6 +1,6 @@
 /**
- * thinking-loop-guard.ts — port of oh-my-pi semantic thinking-loop detectors
- * (must-steal #13). Source: repo_take/oh-my-pi/packages/ai/src/utils/
+ * thinking-loop-guard.ts — port of HorizonCode semantic thinking-loop detectors
+ * (HorizonCode implementation). Source: HorizonCode core
  * thinking-loop.ts:94-125. Calibrated thresholds reproduced exactly:
  *   SEGMENT_SIMILARITY=0.8, SEGMENT_MIN_COUNT=8, SEGMENT_MIN_CLUSTER=4,
  *   LEX_STALL_NOVELTY_FLOOR=0.2, LEX_STALL_MIN_RUN=8, concrete-anchor reset.

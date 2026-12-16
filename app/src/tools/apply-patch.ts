@@ -2,7 +2,7 @@
  * `apply_patch` — the GPT-5/Codex freeform patch tool.
  *
  * A single string argument carries the whole patch (the grammar lives in the
- * string, like codex/cline); ./apply-patch-parser.ts turns it into a structured
+ * string, like HorizonCode/HorizonCode); ./apply-patch-parser.ts turns it into a structured
  * `Patch` and this module applies every file operation through the SAME kernel
  * guard -> approve -> preimage(sha256 TOCTOU) -> protectedTarget -> writeAtomic
  * discipline that `edit` and `write` use. It NEVER bypasses the guard and never
@@ -10,7 +10,7 @@
  * `fs.write` GuardAction on its REAL (symlink-resolved) target, is confined to
  * cwd lexically, and records a change-journal entry.
  *
- * Context matching uses a GRADED FUZZ LADDER (docs/30; research A.5 + codex
+ * Context matching uses a GRADED FUZZ LADDER (internal design spec; research A.5 + HorizonCode
  * seek_sequence 1.5) over the file's lines, carrying a fuzz cost:
  *
  *   (1) exact canonical match            -> fuzz 0

@@ -1,6 +1,6 @@
 //! Egress: a per-origin network-authority decider for `net.fetch` admission.
 //!
-//! Modeled on grok's egress proxy decider (research/compare-codex-grok.md §2.1,
+//! Modeled on HorizonCode's egress proxy decider (HorizonCode architecture spec,
 //! L103-110): a `Decider` that maps `(origin, call) -> EgressDecision` where an
 //! origin is `(scheme, host, port)` and the four outcomes are
 //! `{Allow, Deny, Ask, AllowAndRecord{would: WouldBe}}`. Per-origin rules
@@ -8,12 +8,12 @@
 //! scheme/host/port, not a boolean). Observe mode records what enforce mode
 //! WOULD have done (`AllowAndRecord{would}`) without blocking — a safe
 //! policy-rollout path. A two-level hold budget (proxy-wide + per command tag)
-//! models grok's `503 overloaded before a card` ceiling as PURE data. Records
+//! models HorizonCode's `503 overloaded before a card` ceiling as PURE data. Records
 //! are content-free (`BlockedRequest{host, port, call, decided, hold_ms,
 //! deadline_unix}` — NO path/headers/body).
 //!
 //! SCOPE. This module is the DECIDER and its POLICY — pure, fully unit-testable
-//! logic. The real connection parking (grok's `hold()` returning a
+//! logic. The real connection parking (HorizonCode's `hold()` returning a
 //! `oneshot::Receiver<bool>`), the async MITM/routed-proxy that enforces N10,
 //! and DNS pinning / rebind re-check (N4) are OUT of scope and DEFERRED
 //! (recorded in docs/28 as residuals). The hold budget here is the accounting
@@ -39,7 +39,7 @@
 
 // Dead-code note: the `HoldBudget`, `BlockedRequest`, the observe-mode
 // `WouldBe`/`DenySource` accessors and the `DEFAULT_*` / `BLOCKED_REQUEST_CAPACITY`
-// constants are the PURE, fully unit-tested model of grok's hold mechanism and
+// constants are the PURE, fully unit-tested model of HorizonCode's hold mechanism and
 // content-free records. Their only live consumer — the async MITM/routed-proxy
 // that actually parks connections and broadcasts records to a UI channel — is
 // DEFERRED (see the module header and docs/28 ruling 43). They are exercised by
@@ -172,7 +172,7 @@ pub fn parse_origin(url: &str) -> Result<Origin, String> {
 
 /* ------------------------------ EgressDecision ----------------------------- */
 
-/// Where a deny came from (grok's `DenySource`): a per-host deny ROW in the
+/// Where a deny came from (HorizonCode's `DenySource`): a per-host deny ROW in the
 /// policy, or the org-level `disallowed_web_fetch_domains` denylist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DenySource {
@@ -190,7 +190,7 @@ impl DenySource {
 }
 
 /// What enforce mode WOULD have done, recorded by observe mode without blocking
-/// (grok's `WouldBe`).
+/// (HorizonCode's `WouldBe`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WouldBe {
     Allowed,
@@ -208,7 +208,7 @@ impl WouldBe {
     }
 }
 
-/// The four decider outcomes (grok's `Decision`).
+/// The four decider outcomes (HorizonCode's `Decision`).
 /// `AllowAndRecord{would}` is observe mode: it ADMITS (never blocks) but records
 /// what enforce mode would have decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -292,9 +292,9 @@ impl OriginRule {
 pub struct EgressPolicy {
     pub rules: Vec<OriginRule>,
     /// Hosts the org forbids outright; a match here denies with
-    /// `DenySource::WebFetchDenylist` (grok's `disallowed_web_fetch_domains`).
+    /// `DenySource::WebFetchDenylist` (HorizonCode's `disallowed_web_fetch_domains`).
     pub disallowed_web_fetch_domains: Vec<String>,
-    /// Observe mode (grok's safe-rollout path): every enforce-mode answer is
+    /// Observe mode (HorizonCode's safe-rollout path): every enforce-mode answer is
     /// instead returned as `AllowAndRecord{would}` so nothing is blocked while a
     /// new policy is evaluated.
     pub observe: bool,
@@ -572,20 +572,20 @@ impl EgressPolicy {
 
 /* ------------------------------- HoldBudget -------------------------------- */
 
-/// Default proxy-wide concurrent-hold ceiling (grok `DEFAULT_MAX_HELD`).
+/// Default proxy-wide concurrent-hold ceiling (HorizonCode `DEFAULT_MAX_HELD`).
 pub const DEFAULT_MAX_HELD: u32 = 16;
-/// Default per-command-tag concurrent-hold ceiling (grok
+/// Default per-command-tag concurrent-hold ceiling (HorizonCode
 /// `DEFAULT_MAX_HELD_PER_CALL`): one command's unanswered asks can't pin every
 /// slot.
 pub const DEFAULT_MAX_HELD_PER_CALL: u32 = 8;
-/// Default hold timeout in seconds (grok `DEFAULT_HOLD_TIMEOUT`): a held request
+/// Default hold timeout in seconds (HorizonCode `DEFAULT_HOLD_TIMEOUT`): a held request
 /// auto-denies (`403`) after this long.
 pub const DEFAULT_HOLD_TIMEOUT_SECS: i64 = 600;
 
-/// A command identifier a per-call budget is keyed on (grok's `CommandTag`).
+/// A command identifier a per-call budget is keyed on (HorizonCode's `CommandTag`).
 pub type CommandTag = String;
 
-/// Over-budget outcome (grok's `503 overloaded before a card`): a hold is
+/// Over-budget outcome (HorizonCode's `503 overloaded before a card`): a hold is
 /// refused because a ceiling is already reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overloaded {
@@ -602,7 +602,7 @@ pub struct HoldToken {
     tag: Option<CommandTag>,
 }
 
-/// The accounting half of grok's hold mechanism, modeled as PURE data (no real
+/// The accounting half of HorizonCode's hold mechanism, modeled as PURE data (no real
 /// connection is parked here — that async MITM proxy is DEFERRED, see the module
 /// header). Tracks how many holds are outstanding proxy-wide and per command
 /// tag, and refuses over-budget BEFORE a card would be raised.
@@ -638,7 +638,7 @@ impl HoldBudget {
     /// Try to take one hold for `tag`. Refuses with `Overloaded::ProxyWide` when
     /// the proxy-wide ceiling is reached, or `Overloaded::PerCall` when this
     /// tag's per-call ceiling is reached (the proxy-wide check is first, as
-    /// grok's `Semaphore` gate sits before the per-credential budget).
+    /// HorizonCode's `Semaphore` gate sits before the per-credential budget).
     pub fn try_hold(&mut self, tag: Option<CommandTag>) -> Result<HoldToken, Overloaded> {
         if self.held_total >= self.max_held {
             return Err(Overloaded::ProxyWide);
@@ -665,7 +665,7 @@ impl HoldBudget {
     }
 
     /// The absolute deadline (`deadline_unix`, seconds) a hold taken at
-    /// `now_unix_secs` auto-denies at (grok `DEFAULT_HOLD_TIMEOUT`).
+    /// `now_unix_secs` auto-denies at (HorizonCode `DEFAULT_HOLD_TIMEOUT`).
     pub fn deadline_unix(now_unix_secs: i64) -> i64 {
         now_unix_secs + DEFAULT_HOLD_TIMEOUT_SECS
     }
@@ -673,11 +673,11 @@ impl HoldBudget {
 
 /* ----------------------------- BlockedRequest ------------------------------ */
 
-/// The bounded record-buffer capacity (grok `BLOCKED_REQUEST_CAPACITY`): the UI
+/// The bounded record-buffer capacity (HorizonCode `BLOCKED_REQUEST_CAPACITY`): the UI
 /// card / log channel keeps at most this many recent records.
 pub const BLOCKED_REQUEST_CAPACITY: usize = 256;
 
-/// A CONTENT-FREE record of a decided egress request (grok's `BlockedRequest`).
+/// A CONTENT-FREE record of a decided egress request (HorizonCode's `BlockedRequest`).
 /// Carries ONLY the routing triple, the call tag, the outcome, and the hold
 /// timing — deliberately NO `path`, NO `headers`, NO `body`, so a record can
 /// never leak a secret-bearing URL query, auth header, or request body into a UI

@@ -25,7 +25,7 @@
  * fully (the existing env/config key resolution feeds `apiKey`; `ollama` is
  * `none`). The `oauth` arm is RESERVED, not yet used by any code path — it is
  * declared now so later additive OAuth work (PKCE loopback + token refresh,
- * following opencode `plugin/provider/chatgpt.ts`) extends an existing contract
+ * following HorizonCode `plugin/provider/chatgpt.ts`) extends an existing contract
  * rather than making a second breaking change to this LAW file.
  *
  * Kernel state layout (under --state-dir; default `<workspace>/.hz/state/kernel`
@@ -252,15 +252,15 @@ export interface EgressOrigin {
   host: string; // normalized bare host, lowercased
   port: number; // explicit, defaulted per scheme (443 https, 80 http)
 }
-/** Where a deny came from (grok DenySource): a per-host row, or the org denylist. */
+/** Where a deny came from (HorizonCode DenySource): a per-host row, or the org denylist. */
 export type EgressDenySource = "deny_row" | "web_fetch_denylist";
-/** What enforce mode WOULD have done, recorded by observe mode (grok WouldBe). */
+/** What enforce mode WOULD have done, recorded by observe mode (HorizonCode WouldBe). */
 export type EgressWouldBe =
   | { kind: "allowed" }
   | { kind: "denied"; source: EgressDenySource }
   | { kind: "asked" };
 /**
- * The four decider outcomes (grok Decision). `allow_and_record` is observe
+ * The four decider outcomes (HorizonCode Decision). `allow_and_record` is observe
  * mode: it ADMITS (never blocks) but records what enforce mode would have done.
  */
 export type EgressDecision =
@@ -294,7 +294,7 @@ export interface EgressPolicyDoc {
   observe?: boolean; // safe-rollout: record would-be answers without blocking
 }
 /**
- * A CONTENT-FREE record of a decided egress request (grok BlockedRequest).
+ * A CONTENT-FREE record of a decided egress request (HorizonCode BlockedRequest).
  * Carries ONLY the routing triple, the call tag, the outcome, and the hold
  * timing — deliberately NO path/headers/body, so a record can never leak a
  * secret-bearing URL query, auth header, or request body. The buffer is bounded
@@ -308,19 +308,19 @@ export interface EgressBlockedRequest {
   holdMs: number;
   deadlineUnix: number;
 }
-/** grok DEFAULT_MAX_HELD: proxy-wide concurrent-hold ceiling. */
+/** HorizonCode DEFAULT_MAX_HELD: proxy-wide concurrent-hold ceiling. */
 export const EGRESS_DEFAULT_MAX_HELD = 16;
-/** grok DEFAULT_MAX_HELD_PER_CALL: per command-tag concurrent-hold ceiling. */
+/** HorizonCode DEFAULT_MAX_HELD_PER_CALL: per command-tag concurrent-hold ceiling. */
 export const EGRESS_DEFAULT_MAX_HELD_PER_CALL = 8;
-/** grok DEFAULT_HOLD_TIMEOUT (seconds): a held request auto-denies after this. */
+/** HorizonCode DEFAULT_HOLD_TIMEOUT (seconds): a held request auto-denies after this. */
 export const EGRESS_DEFAULT_HOLD_TIMEOUT_SECS = 600;
-/** grok BLOCKED_REQUEST_CAPACITY: bounded record-buffer size. */
+/** HorizonCode BLOCKED_REQUEST_CAPACITY: bounded record-buffer size. */
 export const EGRESS_BLOCKED_REQUEST_CAPACITY = 256;
 
 /**
  * Fail-closed per-call SandboxMode ladder (FEAT-004) — mirrors
  * kernel/src/sandbox.rs byte-for-byte in semantics. Modeled on dsh's
- * escalation.ts (research/compare-ohmypi-deepseek.md §2.4). The kernel reports
+ * escalation.ts (HorizonCode architecture spec). The kernel reports
  * the enforcement posture of a requested mode against the LIVE host
  * capabilities over the additive "sandbox.report" method and FAILS CLOSED: a
  * mode that requires FS confinement unavailable on the host returns a typed
@@ -556,7 +556,7 @@ export interface ApprovalRequest {
   /** Dispatch tool name (e.g. `shell`, `write`); prompt-only linkage to the call card. */
   tool?: string;
   /**
-   * Multi-resource projector (docs/30 §8 #6 residual; ruling 563): every
+   * Multi-resource projector (internal design spec §8 #6 residual; ruling 563): every
    * concrete resource the admission batch covers. Prompt-only; when absent the
    * card falls back to `detail` as the single resource.
    */
@@ -605,7 +605,7 @@ export interface ToolContext {
   receipt(rec: ReceiptInput): Promise<Receipt>;
   /**
    * Model context window in tokens, used by the repo-map no-files budget cap
-   * (B-2, aider `max_context_window - padding`). Absent = the shipped default.
+   * (B-2, HorizonCode `max_context_window - padding`). Absent = the shipped default.
    */
   contextWindowTokens?: number;
   /** Present when the runtime supports delegation (the `agent` tool). */
@@ -654,7 +654,7 @@ export interface SandboxSpawnKernel {
 }
 
 /**
- * D-5 uniform observation contract (ADAPT mini-swe-agent `environments/local.py`
+ * D-5 uniform observation contract (HorizonCode implementation mini-swe-agent `environments/local.py`
  * and `docker.py`): every execution backend returns these keys, including on
  * failure, so the agent/prompt layers never branch on transport type.
  * `output` is combined stdout/stderr; `returncode` is -1 when no exit code
@@ -679,7 +679,7 @@ export interface ToolResult {
 }
 
 /**
- * Tool exposure class (research §1.6, codex ToolExposure reference). Controls
+ * Tool exposure class (research §1.6, HorizonCode ToolExposure reference). Controls
  * which specs the model sees in the default tool list; it never changes a
  * tool's dispatch resolution (getTool resolves any registered tool by name).
  *
@@ -792,30 +792,30 @@ export interface Usage {
   /** Provider-reported cache read tokens, when present. */
   cacheReadInputTokens?: number;
   /**
-   * ADDITIVE (opencode mapUsage): reasoning / thinking tokens inside
+   * ADDITIVE (HorizonCode mapUsage): reasoning / thinking tokens inside
    * `outputTokens` (OpenAI `completion_tokens_details.reasoning_tokens`).
    */
   reasoningTokens?: number;
   /**
-   * ADDITIVE (opencode mapUsage): `inputTokens` minus cache-read and
+   * ADDITIVE (HorizonCode mapUsage): `inputTokens` minus cache-read and
    * cache-write tokens — the non-overlapping billable input breakdown.
    */
   nonCachedInputTokens?: number;
   /**
-   * ADDITIVE (opencode mapUsage): provider-reported total tokens when present,
+   * ADDITIVE (HorizonCode mapUsage): provider-reported total tokens when present,
    * otherwise `inputTokens + outputTokens`.
    */
   totalTokens?: number;
   /**
-   * ADDITIVE (opencode mapUsage): cache-write tokens on OpenAI-compatible hosts
+   * ADDITIVE (HorizonCode mapUsage): cache-write tokens on OpenAI-compatible hosts
    * that report them (`cache_write_tokens` / `cache_created_input_tokens`).
    */
   cacheWriteInputTokens?: number;
 }
 
 /**
- * Stable provider failure taxonomy (additive; docs/30 §8 #12, deepseek-harness +
- * codex convergence). Route retry and compaction on `code`, not message text.
+ * Stable provider failure taxonomy (additive; internal design spec §8 #12, HorizonCode +
+ * HorizonCode convergence). Route retry and compaction on `code`, not message text.
  */
 export type ProviderFailureCode =
   | "NO_ADAPTER"
@@ -1012,7 +1012,7 @@ export type RuntimeEvent =
   // Harness-side facade events only; the kernel catalogue is unchanged.
   | { type: "effect.unknown"; effectId: string; tool: string; receiptId?: string; callId?: string }
   | { type: "effect.reconciled"; effectId: string }
-  // ADDITIVE (docs/30 §8 #8 / C-9): mid-turn steer admitted to the transcript.
+  // ADDITIVE (internal design spec §8 #8 / C-9): mid-turn steer admitted to the transcript.
   // `text` is the raw user body (display); the stored message carries the
   // synthetic envelope. Ignored by consumers that do not render interjections.
   | { type: "interjection.queued"; text: string }

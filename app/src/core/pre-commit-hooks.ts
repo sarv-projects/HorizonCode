@@ -1,6 +1,6 @@
 /**
- * F-2 reduced (docs/30): detect local pre-commit hook ids so the harness can
- * tell the model what already runs on commit (ADAPT aider harness lint list).
+ * F-2 reduced (internal design spec): detect local pre-commit hook ids so the harness can
+ * tell the model what already runs on commit (per HorizonCode harness lint list).
  */
 
 import { existsSync, readFileSync } from "node:fs";

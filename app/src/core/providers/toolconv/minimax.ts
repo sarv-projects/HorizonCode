@@ -1,7 +1,7 @@
 /**
  * toolconv/minimax.ts — MiniMax `<minimax:tool_call>` / `<invoke>` dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/minimax.md — envelope with sibling invoke/parameter
+ * Spec: HorizonCode docs/toolconv/minimax.md — envelope with sibling invoke/parameter
  * elements; parameter bodies are delimiter-matched (not XML-escaped).
  */
 

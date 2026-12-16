@@ -1,6 +1,6 @@
 /**
- * reverse-jsonl-scanner.ts — codex rollout ReverseJsonlScanner ADAPT.
- * Source: codex-rs/rollout/src/reverse_jsonl_scanner.rs:11-110.
+ * reverse-jsonl-scanner.ts — HorizonCode rollout ReverseJsonlScanner HorizonCode implementation.
+ * Source: hz-kernel/rollout/src/reverse_jsonl_scanner.rs:11-110.
  *
  * Pure scan of an in-memory NDJSON blob from the END: records are returned
  * newest-first, blank lines skipped, invalid JSON returned as `rejected`

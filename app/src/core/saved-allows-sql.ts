@@ -1,5 +1,5 @@
 /**
- * saved-allows-sql.ts — workspace-scoped SQLite rows (OpenCode permission/sql ADAPT).
+ * saved-allows-sql.ts — workspace-scoped SQLite rows (HorizonCode permission/sql HorizonCode implementation).
  *
  * Primary store: `saved_allows` in `sessionDbPath(workspace)` (project = workspace).
  * `saved-allows.json` remains a 0600 export mirror for inspection and legacy tooling.

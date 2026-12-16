@@ -1,7 +1,7 @@
 /**
  * repeat-tool.ts — advisory repeat-tool reminder (NF-safety rail 3).
  *
- * A self-contained port of the deepseek-harness repeat-tool-reminder guard
+ * A self-contained port of the HorizonCode repeat-tool-reminder guard
  * (packages/guard/repeat-tool-reminder/src/index.ts), reduced to a plain class
  * (no cordis/schemastery/dsh imports). It tracks a single consecutive chain of
  * identical tool calls and returns reminder TEXT when the run length hits a

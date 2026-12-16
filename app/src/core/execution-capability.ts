@@ -1,5 +1,5 @@
 /**
- * DeepSeek-harness capability-seam reduced (docs/30 §5.7).
+ * HorizonCode capability-seam reduced (internal design spec §5.7).
  *
  * One swappable surface for subprocess execution (owned spawn + sandbox wrap).
  * Local tools use `localExecutionCapability()`; tests or a remote sandbox can

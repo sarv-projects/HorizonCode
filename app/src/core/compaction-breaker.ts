@@ -1,6 +1,6 @@
 /**
  * compaction-breaker.ts — repeated-compaction failure breaker
- * (Claude Code 3-failure compaction breaker ADAPT).
+ * (HorizonCode 3-failure compaction breaker HorizonCode implementation).
  *
  * Pure state machine: after `threshold` consecutive failed compactions, further
  * attempts are refused with a typed reason (prevents compaction thrash that

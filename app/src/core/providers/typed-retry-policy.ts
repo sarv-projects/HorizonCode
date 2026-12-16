@@ -1,8 +1,8 @@
 /**
- * typed-retry-policy.ts — port of codex RetryPolicy (Tier 1 #1).
- * Source: repo_take/codex/codex-rs/protocol/src/error.rs:84-89,460-522.
+ * typed-retry-policy.ts — port of HorizonCode RetryPolicy (Tier 1 #1).
+ * Source: HorizonCode core
  *
- * The four semantic variants codex uses, reduced to the HorizonCode failure
+ * The four semantic variants HorizonCode uses, reduced to the HorizonCode failure
  * taxonomy: `never` (terminal), `server_directed` (only a server Retry-After),
  * `backoff` (server advice or exponential backoff), `fall_back_to_http`
  * (like backoff, but marks a transport fallback to a caller). Pure decision
@@ -15,7 +15,7 @@ export type RetryPolicy = "never" | "server_directed" | "backoff" | "fall_back_t
 
 const MAX_BACKOFF_MS = 20_000;
 
-/** Map a classified HorizonCode failure code to the codex policy variant. */
+/** Map a classified HorizonCode failure code to the HorizonCode policy variant. */
 export function retryPolicyForCode(code: ProviderFailureCode | undefined): RetryPolicy {
   switch (code) {
     case "AUTH":
@@ -40,7 +40,7 @@ export function retryPolicyForCode(code: ProviderFailureCode | undefined): Retry
 
 /**
  * Delay before the given (1-based) retry, or `null` for a terminal error.
- * `serverDelayMs` is the parsed `Retry-After`. Faithful to codex: `never`
+ * `serverDelayMs` is the parsed `Retry-After`. Faithful to HorizonCode: `never`
  * never delays; `server_directed` refuses without server advice; `backoff`
  * and `fall_back_to_http` use server advice when present, else backoff.
  */

@@ -3143,7 +3143,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
         showPrompt();
         return;
       }
-      // OpenCode-style direct chords (Ctrl+P palette, Ctrl+T effort) & Ctrl+X leader chords
+      // HorizonCode-style direct chords (Ctrl+P palette, Ctrl+T effort) & Ctrl+X leader chords
       if (!busy && answerWaiter === null && key !== undefined) {
         const line = String((rl as unknown as { line?: string }).line ?? "");
         const isLeaderOrDirectChord = leaderMachine.isArmed() || (key.ctrl === true && (key.name === "x" || key.name === "p" || key.name === "t"));

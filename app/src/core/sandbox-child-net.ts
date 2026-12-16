@@ -1,5 +1,5 @@
 /**
- * Child network lockdown env (docs/33 §5.3; Grok child_net reduced).
+ * Child network lockdown env (docs/33 §5.3; HorizonCode child_net reduced).
  *
  * `HZ_SANDBOX_CHILD_NET=off` tells `hz-sandbox-exec` to apply userns+netns
  * network-off. Config file key `sandboxChildNet: "off"` maps to the same env at

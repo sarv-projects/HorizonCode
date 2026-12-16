@@ -1,6 +1,6 @@
 /**
  * markdown-tail-heal.ts — Group F streaming markdown tail-healing
- * (opencode patchmark `healStreamingInline` / `computeTailHeal` ADAPT).
+ * (HorizonCode patchmark `healStreamingInline` / `computeTailHeal` HorizonCode implementation).
  *
  * Pure prose-only helper: given an incomplete streaming markdown tail, report
  * the unclosed inline markers and append their closers so a partially-rendered

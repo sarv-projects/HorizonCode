@@ -1,5 +1,5 @@
 /**
- * eval-run.ts — the runnable eval runner (docs/30 §4 item 8).
+ * eval-run.ts — the runnable eval runner (internal design spec §4 item 8).
  *
  * Cases in, a graded pass rate out. This is the CLI half over `core/evals.ts`
  * (grading) and `core/eval-executor.ts` (execution): it loads cases — from a

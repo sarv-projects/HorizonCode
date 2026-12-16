@@ -49,7 +49,7 @@ export function cochangesEnabled(env: NodeJS.ProcessEnv = process.env): boolean 
 
 export const DEFAULT_COCHANGE_WINDOW = 50;
 export const MAX_COCHANGE_WINDOW = 500;
-/** Upper bound on the normalized edge bonus (matching aider-style co-change caps). */
+/** Upper bound on the normalized edge bonus (per HorizonCode-style co-change caps). */
 export const MAX_BONUS = 0.25;
 /** Hard cap on the number of tracked pairs (kept by highest count, then key). */
 export const MAX_PAIRS = 4_000;

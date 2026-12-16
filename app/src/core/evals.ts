@@ -1,7 +1,7 @@
 /**
  * evals.ts — eval cases built from post-mortems, the enforced
  * answer-isolation precondition, and the executor-injected eval runner
- * (docs/30 §4 item 8, reduced form).
+ * (internal design spec §4 item 8, reduced form).
  *
  * Five things live here and nothing else:
  *  1. `evalCaseFromPostmortem(pm)`: a candidate case in a LOCAL form, plainly
@@ -24,7 +24,7 @@
  *     provider call and no loop run, which is what makes the grader fully
  *     unit-testable today. NOTHING in the product wires this to the live loop:
  *     the loop/provider executor and the test-model-in-library are the
- *     remaining docs/30 §4 item 8 pieces (named at the bottom). The runner
+ *     remaining internal design spec §4 item 8 pieces (named at the bottom). The runner
  *     DOES read the clock once per case (wall-clock duration) and derives USD
  *     cost from usage the executor chooses to report — see item 5.
  *  5. Cost/latency metrics (F-4, additive): every graded case carries an
@@ -783,7 +783,7 @@ function gradeAssertions(
 }
 
 /**
- * Run one eval case (docs/30 §4 item 8, runner half — reduced form).
+ * Run one eval case (internal design spec §4 item 8, runner half — reduced form).
  *
  * Dependency-injected: no I/O, no provider call, no loop run, no randomness.
  * The ONE clock read is the wall-clock measurement around the injected

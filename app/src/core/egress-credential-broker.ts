@@ -1,6 +1,6 @@
 /**
  * egress-credential-broker.ts — MITM credential broker + body secret
- * substitution. ADAPT of codex `network-proxy` BodySecretSubstitutionConfig /
+ * substitution. HorizonCode implementation of HorizonCode `network-proxy` BodySecretSubstitutionConfig /
  * grok `xai-grok-egress-proxy` credential broker (the "must steal" MITM piece).
  *
  * Credentials are held ONLY in the broker object. A forwarded body may carry

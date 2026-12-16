@@ -1,5 +1,5 @@
 /**
- * eval-executor.ts — the live-loop executor for the eval runner (docs/30 §4
+ * eval-executor.ts — the live-loop executor for the eval runner (internal design spec §4
  * item 8; the piece `core/evals.ts` names as "not in this slice").
  *
  * `core/evals.ts` grades; it never runs anything. This module runs ONE eval

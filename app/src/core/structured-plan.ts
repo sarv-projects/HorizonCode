@@ -1,7 +1,7 @@
 /**
- * structured-plan.ts — port of plandex ParseSubtasks (Tier 1 #14).
+ * structured-plan.ts — port of HorizonCode ParseSubtasks (Tier 1 #14).
  *
- * Source: repo_take/plandex/app/server/model/parse/subtasks.go:10-89
+ * Source: HorizonCode core
  * Adapted to TS. Parses a model reply's `### Tasks` section into numbered
  * subtasks with `Uses:` file lists, then builds STEP-SCOPED context: only the
  * files a given subtask declares, never the whole tree. No embeddings, no

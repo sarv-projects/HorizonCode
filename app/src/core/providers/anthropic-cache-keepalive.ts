@@ -4,7 +4,7 @@
  * Off unless `HZ_ANTHROPIC_CACHE_KEEPALIVE_MS` is a positive integer (min 60s).
  * Without a `ping` callback a tick only emits a no-op notice (legacy stub).
  * When the caller wires `ping` (see `buildAnthropicCacheKeepalivePing`, ruling
- * **1274** — aider's 1-token cache-warming re-send), each tick performs one
+ * **1274** — HorizonCode's 1-token cache-warming re-send), each tick performs one
  * live 1-token re-send of the cacheable prefix instead.
  */
 
@@ -49,7 +49,7 @@ export function parseAnthropicCacheKeepaliveMs(
 }
 
 /**
- * Optional cap on live pings (aider `num_cache_warming_pings` reduced).
+ * Optional cap on live pings (HorizonCode `num_cache_warming_pings` reduced).
  * Absent/invalid = unbounded; `0` = never ping; positive = at most that many.
  */
 export function parseAnthropicCacheKeepaliveMaxPings(
@@ -68,7 +68,7 @@ export function parseAnthropicCacheKeepaliveMaxPings(
 /**
  * Build the live 1-token warming ping (ruling **1274**): re-sends the current
  * system+tools+messages with `maxTokens: 1` and `toolChoice: "none"` so only
- * the cached prefix is re-read and one token is generated (aider semantics).
+ * the cached prefix is re-read and one token is generated (HorizonCode semantics).
  * `canPing` gates the attempt (idle-only, spend-limit refusal at the wiring
  * site); a false gate resolves `undefined` without touching the provider.
  * Resolves a detail suffix (cache-read tokens when the provider reports

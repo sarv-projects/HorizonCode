@@ -296,7 +296,7 @@ export function isWorkspaceTrustApprovalTitle(title?: string): boolean {
   return /trust this workspace|workspace trust|re-trust|folder trust/i.test(t);
 }
 
-/** Human-readable inventory for trust prompts (Grok folder-trust UX adapt). */
+/** Human-readable inventory for trust prompts (HorizonCode folder-trust UX HorizonCode implementation). */
 export function workspaceTrustSurfaceSummary(workspace: string): string[] {
   const currents = collectWorkspaceTrustDigests(workspace);
   const lines: string[] = [];
@@ -323,7 +323,7 @@ export function workspaceTrustRiskBlurb(): string {
 
 export type WorkspaceTrustGate = "no_surfaces" | "unlisted" | "unbound" | "stale" | "trusted";
 
-/** Coarse gate for UX prompts (Grok folder-trust adapt). */
+/** Coarse gate for UX prompts (HorizonCode folder-trust HorizonCode implementation). */
 export function workspaceTrustGate(
   workspace: string,
   home: string,

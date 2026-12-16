@@ -1,7 +1,7 @@
 /**
  * shell-scan.ts — Portable zero-dependency static Shell AST scanner.
  *
- * Ported and adapted from OpenCode's `packages/core/src/shell/scan.ts` to cover
+ * Ported and per HorizonCode's `packages/core/src/shell/scan.ts` to cover
  * Bash/Zsh/POSIX and PowerShell syntax without external runtime dependencies.
  *
  * Key capabilities:

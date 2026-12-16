@@ -1,7 +1,7 @@
 /**
  * toolconv/kimi.ts — Kimi K2 in-band dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/kimi-k2.md — section markers with
+ * Spec: HorizonCode docs/toolconv/kimi-k2.md — section markers with
  * `functions.{name}:{idx}` ids and JSON args after `<|tool_call_argument_begin|>`.
  */
 

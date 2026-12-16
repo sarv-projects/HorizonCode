@@ -1,13 +1,13 @@
 /**
- * failure-codes.ts — classify provider HTTP failures (docs/30 §8 #12 ADAPT).
+ * failure-codes.ts — classify provider HTTP failures (internal design spec §8 #12 HorizonCode implementation).
  *
- * Regex message routes are ported in reduced form from deepseek-harness error
- * helpers and codex retry routing: one closed code union in contracts.ts.
+ * Regex message routes are ported in reduced form per HorizonCode error
+ * helpers and HorizonCode retry routing: one closed code union in contracts.ts.
  */
 
 import type { ProviderFailureCode } from "../../contracts";
 
-/** Closed union cardinality for doctor / status (docs/30 §8 #12). */
+/** Closed union cardinality for doctor / status (internal design spec §8 #12). */
 export const PROVIDER_FAILURE_CODE_NAMES: readonly ProviderFailureCode[] = [
   "NO_ADAPTER",
   "MISSING_CREDENTIAL",
@@ -34,7 +34,7 @@ export function summarizeProviderFailureCodes(): string {
   return `${PROVIDER_FAILURE_CODE_NAMES.length} closed codes; classifyProviderFailure + retryAttemptsForFailureCode (openai-compat + anthropic + ollama + google HTTP/SSE)`;
 }
 
-/** Broader context-overflow phrases (ADAPT opencode `provider-error.ts` patterns). */
+/** Broader context-overflow phrases (per HorizonCode `provider-error.ts` patterns). */
 const CTX_WINDOW =
   /context.?window|maximum.?context|prompt(?: is)? too.?long|prompt (?:exceeds max length|超长)|input.?too.?long|input(?: \(\d+ tokens\))? is longer than the model'?s context length|too.?many.?tokens|max(?:imum)?_?(?:prompt|context)_?tokens|exceeds (?:the )?(?:model'?s )?maximum context length|input token count.*exceeds the maximum|input tokens exceeds? the model'?s? context limit|exceeded this model context window limit|number of input tokens exceeds maximum length|tokens in request more than max tokens allowed|maximum context length is \d+ tokens|requested input length \d+ exceeds maximum input length|exceeds (?:the )?maximum allowed input length|exceeds the available context size|greater than the context length|`inputs` tokens \+ `max_new_tokens` must be <= \d+|too large for the model'?s configured input limit|too large for model with \d+ maximum context length|token limit exceeded|reduce the length of the messages|context_length_exceeded|model_context_window_exceeded/i;
 /** Explicit provider error codes that mean context overflow regardless of phrasing. */
@@ -43,7 +43,7 @@ const CTX_CODES = /context_length_exceeded|model_context_window_exceeded|request
  * Throttle / account-cap / byte-size cap phrasing must never be read as token
  * context overflow. A 429 body saying "too many tokens processed" is a rate
  * limit, and a 64 MiB HTTP 413 body cap is payload-too-large — compaction cannot
- * fix either (opencode `provider-error.ts` exclusions).
+ * fix either (HorizonCode `provider-error.ts` exclusions).
  */
 const CTX_EXCLUSIONS =
   /rate.?limit|too.?many.?requests|throttl|too.?many.?tokens(?: per day)?,? please wait|max[_ ]tokens must be less than|\brequest size exceeds the limit of\b|\brequest bodies must be at most\b/i;
@@ -107,7 +107,7 @@ export function classifyProviderFailure(status: number, body?: string): Provider
   if (status >= 500) return "TRANSIENT";
   if (status === 413) return "CONTEXT_WINDOW_EXCEEDED";
   // 402 Payment Required: billing/credit exhaustion is terminal, never retry
-  // (aider ExInfo special-case, ruling **1270**).
+  // (HorizonCode ExInfo special-case, ruling **1270**).
   if (status === 402) return "QUOTA";
   return "UNKNOWN";
 }

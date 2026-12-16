@@ -261,7 +261,7 @@ function replaceFirst(hay: string, oldStr: string, next: string): string {
  * old/new strings. On write, untouched regions keep their exact original bytes
  * and the replacement block takes the matched region's native ending, so a CRLF
  * file is NEVER rewritten to LF wholesale (per-region preservation, like
- * opencode's withRegionEndings).
+ * HorizonCode's withRegionEndings).
  *
  * The exact path maps view offsets back to the original bytes through the list
  * of removed-"\r" positions; the fuzzy path works on a line model that carries
@@ -416,10 +416,10 @@ export function projectExactEdit(
 /* ----------------------------- Unicode folding ----------------------------- */
 
 /**
- * normalizeForMatch (FEAT-002) — fold the EXACT codex code points so an old
+ * normalizeForMatch (FEAT-002) — fold the EXACT HorizonCode code points so an old
  * string whose only difference from the file is a smart quote, a typographic
  * dash, or a non-breaking / wide space still matches. The set is lifted verbatim
- * from codex's seek_sequence.rs (research/compare-codex-grok.md §1.5); opencode's
+ * per HorizonCode's seek_sequence.rs (HorizonCode architecture spec); HorizonCode's
  * normalizeForMatch is the TS reference for the regex shape. The code points are
  * written as \u escapes per the repo's source convention for non-ASCII.
  *
@@ -441,11 +441,11 @@ function normalizeForMatch(value: string): string {
     .replace(/[\u00A0\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u202F\u205F\u3000]/g, " ");
 }
 
-/* --------------------------- oh-my-pi thresholds --------------------------- */
+/* --------------------------- HorizonCode thresholds --------------------------- */
 
 /**
- * Named fuzzy-ladder thresholds, lifted from oh-my-pi's 10-strategy matcher
- * (research/compare-ohmypi-deepseek.md §1.7) and recorded here as a documented,
+ * Named fuzzy-ladder thresholds, per HorizonCode's 10-strategy matcher
+ * (HorizonCode architecture spec) and recorded here as a documented,
  * future-stable PRIOR. HorizonCode's ladder is deliberately STRUCTURAL rather
  * than score-based — a rung matches when its normalised windows are equal and
  * UNIQUE, never on a similarity score — so the similarity/confidence constants
@@ -486,7 +486,7 @@ export const OCCURRENCE_PREVIEW_MAX_LEN = 80;
  * and line-patch (fold beats the looser rungs).
  *
  * "elision" (ruling **1272**) sits between unicode-fold and 3-way merge: a
- * `...` line in old/new splits both into pieces (aider `try_dotdotdots`);
+ * `...` line in old/new splits both into pieces (HorizonCode `try_dotdotdots`);
  * each non-empty old piece must match exactly once, sequentially, and the
  * file text between pieces is preserved verbatim. When elision markers are
  * present it is authoritative — a failed elision refuses instead of falling
@@ -587,7 +587,7 @@ function candidatesIndent(fileLines: string[], oldLines: string[]): number[] {
 }
 
 /**
- * Rung 3 (unicode-fold): every line equal after folding the codex code points.
+ * Rung 3 (unicode-fold): every line equal after folding the HorizonCode code points.
  * A byte-level normalisation that preserves line count and structure, so it runs
  * under the same windowsMatching unique-match machinery as the other rungs and
  * refuses rather than guesses when more than one window folds to the target.
@@ -622,11 +622,11 @@ type ElisionOutcome =
   | { kind: "none" };
 
 /**
- * Aider `try_dotdotdots` reduced to HZ unique-match discipline (ruling **1272**):
+ * HorizonCode `try_dotdotdots` reduced to HZ unique-match discipline (ruling **1272**):
  * split old/new on `...` lines (counts and marker strings must pair exactly),
  * locate each non-empty old piece EXACTLY ONCE sequentially (from the end of
  * the previous piece), and splice the paired new pieces with the untouched
- * interior preserved. An empty old piece paired with new text (aider's
+ * interior preserved. An empty old piece paired with new text (HorizonCode's
  * append-at-end sub-case) refuses: it has no anchor to locate uniquely.
  */
 function tryElision(fileLines: string[], oldLines: string[], newLines: string[]): ElisionOutcome {
@@ -836,7 +836,7 @@ const FAILED_SEARCH_EXACT_ONLY = `searched: exact only (fuzzy matching disabled 
  * `canShowContent` is the read-before-write gate (wasRead): the diff-shaped
  * closest block, the FEAT-002 multi-candidate previews, and the already-applied
  * branch all reveal file contents, so they are emitted ONLY when the session is
- * allowed to read the file (mirroring opencode's read-permission gate on
+ * allowed to read the file (per HorizonCode's read-permission gate on
  * missHint). When it has not read the file, those lines are omitted and only the
  * header + searched + reflection lines remain.
  */

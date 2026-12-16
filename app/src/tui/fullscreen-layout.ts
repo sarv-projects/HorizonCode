@@ -22,7 +22,7 @@ export interface FullscreenLayoutRows {
   inputRow: number;
 }
 
-/** Reduced in-app scrollback pane slice (Grok R1–R12 residual; ruling 284). */
+/** Reduced in-app scrollback pane slice (HorizonCode R1–R12 residual; ruling 284). */
 export interface FullscreenInsetPaneLayout extends FullscreenLayoutRows {
   insetPaneRows: number;
   insetPaneStart: number;
@@ -228,7 +228,7 @@ function applyFullRowStyle(buf: CellBuffer, row: number, style: CellStyle): void
 }
 
 /**
- * Fullscreen frame with a dim inset scrollback pane (Grok R1–R12 reduced; ruling 299).
+ * Fullscreen frame with a dim inset scrollback pane (HorizonCode R1–R12 reduced; ruling 299).
  * Main transcript uses `transcript`; bottom `insetPaneRows` show `insetScrollback` tail.
  */
 export function buildFullscreenFrameWithInsetPane(opts: FullscreenInsetFrameInput): CellBuffer {

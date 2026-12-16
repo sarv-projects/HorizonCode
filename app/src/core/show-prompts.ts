@@ -1,5 +1,5 @@
 /**
- * `--show-prompts` (docs/30 I-1; doc 14 prompt inspection): build the same
+ * `--show-prompts` (internal design spec I-1; doc 14 prompt inspection): build the same
  * ProviderRequest the loop would send on the next dispatch, with a synthetic
  * user turn, and print it — no provider call.
  */

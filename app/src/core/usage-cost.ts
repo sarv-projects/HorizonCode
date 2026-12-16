@@ -1,6 +1,6 @@
 /**
- * H-2 reduced (docs/30): cache-write / cache-read token fields and a rough USD
- * estimate when adapters expose usage (ADAPT aider cost accounting).
+ * H-2 reduced (internal design spec): cache-write / cache-read token fields and a rough USD
+ * estimate when adapters expose usage (per HorizonCode cost accounting).
  *
  * ADDITIVE: when a models.dev catalog is supplied (or registered), its v1 cost
  * data wins per-field over the historical hardcoded table. An explicit `0` in

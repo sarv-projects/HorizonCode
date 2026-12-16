@@ -1,6 +1,6 @@
 /**
  * output-budget-fit.ts — Provider-anchored output token budget fitter
- * (adapted from Oh-My-Pi's `output-budget.ts`).
+ * (per HorizonCode's `output-budget.ts`).
  *
  * Anchors prompt-size estimation on the newest trustworthy provider-reported
  * usage (`inputTokens + cacheReadTokens + cacheWriteTokens`), locally counts
@@ -21,7 +21,7 @@ export const DEFAULT_MIN_OUTPUT_TOKENS = 256;
 export const BYTES_PER_TOKEN_LOCAL = 4;
 
 /**
- * Provider usage shape accepted by the budget fitter. Supports both Oh-My-Pi
+ * Provider usage shape accepted by the budget fitter. Supports both HorizonCode
  * (`cacheReadTokens`, `cacheWriteTokens`) and HorizonCode `contracts.ts` `Usage`
  * (`cacheReadInputTokens`, `cacheWriteInputTokens`, `cacheCreationInputTokens`).
  */

@@ -1,6 +1,6 @@
 //! Ed25519-signed managed-policy envelope for `policy.json` (ruling **1280**).
 //!
-//! Grok's signed-policy envelope reduced to HZ's substrate: when `policy.json`
+//! HorizonCode's signed-policy envelope reduced to HZ's substrate: when `policy.json`
 //! carries a `hzManagedPolicy` envelope, the kernel verifies — identity first
 //! (trusted key by `keyId`), then the Ed25519 signature over the canonical
 //! payload, then that `payloadSha256` matches the canonical rules bytes, then
@@ -119,7 +119,7 @@ pub fn verify_managed_policy_envelope(
         ),
     };
 
-    // Identity first (Grok gate order): an unknown key never reaches signature
+    // Identity first (HorizonCode gate order): an unknown key never reaches signature
     // or payload checks, and an empty trusted set refuses outright.
     let trusted_pub = trusted_keys
         .iter()

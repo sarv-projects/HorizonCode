@@ -1,7 +1,7 @@
 /**
- * manifest.ts — workspace MEMORY.md index + topic files (docs/33 §5.4 / docs/30 §8 #10).
+ * manifest.ts — workspace MEMORY.md index + topic files (docs/33 §5.4 / internal design spec §8 #10).
  *
- * Adapted from Claude Code `memdir/memdir.ts`: bounded index (line + byte caps with
+ * per HorizonCode `memdir/memdir.ts`: bounded index (line + byte caps with
  * an explicit warning), detail in topic files under `memory/*.md`. HorizonCode keeps
  * the index ask-gated (ruling 148); topic bodies are read-only for the prompt/FTS.
  */

@@ -1,18 +1,18 @@
 /**
- * catalog.ts — the model catalog seam (spec research/compare-providers.md §5.4).
+ * catalog.ts — the model catalog seam (spec HorizonCode architecture spec).
  *
  * HorizonCode's catalog today is `DEFAULT_MODELS` in config.ts: five hardcoded
- * strings. opencode instead relies on a models.dev snapshot (230 providers /
+ * strings. HorizonCode instead relies on a models.dev snapshot (230 providers /
  * 8787 models, packages/core/src/models-dev.ts), validated at build with a
  * `MINIMUM_PROVIDERS = 100` floor. This module ports the SHAPE and the SEAM of
  * that design, reduced to the fields HorizonCode actually reads, so a later PR
  * can swap the data source without touching callers.
  *
  * What lands here:
- *  - A reduced catalog record mirroring opencode's normalized shape: per model
+ *  - A reduced catalog record per HorizonCode's normalized shape: per model
  *    `{ id, provider, limit: { context, output? }, capabilities?, cost? }` and
  *    per provider a default model id.
- *  - TOLERANT decoding (mirrors opencode's `normalize()`): an unparseable model
+ *  - TOLERANT decoding (mirrors HorizonCode's `normalize()`): an unparseable model
  *    is SKIPPED and collected in `rejected`, never fatal. A whole catalog that
  *    is not even an object yields an empty catalog with one rejection line.
  *  - `loadCatalog()` precedence (docs/33 §5.8):
@@ -25,12 +25,12 @@
  *  - `validateCatalog(catalog, { minProviders })`: throws below the floor.
  *
  * DELIBERATE DEFERRAL (documented in docs/28): the full ~8 MB models.dev
- * snapshot bundle and the live refresh (ETag/digest, 5-minute poll) opencode
+ * snapshot bundle and the live refresh (ETag/digest, 5-minute poll) HorizonCode
  * ships are OUT OF SCOPE for this PR — too heavy for review and unavailable
  * under the no-network sandbox. The curated set + the seam + the floor concept
  * land now; `fetchLiveCatalog` marks exactly where the refresh hooks in.
  *
- * MINIMUM_PROVIDERS decision: opencode's floor "is a floor, not equality:
+ * MINIMUM_PROVIDERS decision: HorizonCode's floor "is a floor, not equality:
  * guards against an error page or a truncated body that still parses as a small
  * object." That guard only makes sense for an EXTERNALLY-sourced snapshot (the
  * env override or a live fetch), which is expected to be the full catalog. The
@@ -78,12 +78,12 @@ export {
   type ResolvedApiRoute,
 };
 
-/** opencode's build-time floor (packages/core/script/models-snapshot.ts). */
+/** HorizonCode's build-time floor (packages/core/script/models-snapshot.ts). */
 export const MINIMUM_PROVIDERS = 100;
 
 /**
- * The v2 experimental models.dev API (matches OpenCode `ModelsDev.catalogPath`),
- * fetched from `https://models.opencode.ai`, `HZ_MODELS_URL`, or models.dev directly.
+ * The v2 experimental models.dev API (matches HorizonCode `ModelsDev.catalogPath`),
+ * fetched from `https://models.HorizonCode.ai`, `HZ_MODELS_URL`, or models.dev directly.
  */
 export const CATALOG_PATH = "/experimental/v2.0/api.json?type=chat,decision,image";
 /** Legacy models.dev v1 endpoint used as a 404 fallback on custom v1 mirrors. */
@@ -173,7 +173,7 @@ export interface ModelModalities {
   output?: string[];
 }
 
-/** One catalog model, the normalized shape (opencode `Model.Info`). */
+/** One catalog model, the normalized shape (HorizonCode `Model.Info`). */
 export interface CatalogModel {
   id: string;
   provider: string;
@@ -191,7 +191,7 @@ export interface CatalogModel {
   capabilities?: ModelCapabilities;
   cost?: ModelCost;
   /**
-   * H-1: optional provider params this model accepts (aider `accepts_settings`).
+   * H-1: optional provider params this model accepts (HorizonCode `accepts_settings`).
    * Present (including `[]`) wins over capability derivation in
    * `resolveCatalogAcceptsSettings`.
    */
@@ -246,7 +246,7 @@ export function catalogCacheMetaPath(home: string = homedir()): string {
 }
 
 export interface CatalogCacheMeta {
-  /** Epoch milliseconds of the last successful check or refresh (OpenCode `updatedAt`). */
+  /** Epoch milliseconds of the last successful check or refresh (HorizonCode `updatedAt`). */
   updatedAt?: number;
   etag?: string;
   /** SHA-256 of the raw fetched body; a 200 with identical bytes is not a change. */
@@ -384,7 +384,7 @@ function decodeCostTiers(cost: Record<string, unknown>): ModelCostTier[] | undef
 }
 
 /**
- * Decode one model entry TOLERANTLY (mirrors opencode's per-model
+ * Decode one model entry TOLERANTLY (mirrors HorizonCode's per-model
  * `Schema.decodeUnknownResult`): returns the normalized model, or a readable
  * reason string. A reason is collected by the caller and never thrown — an
  * entry this build does not understand is skipped, not a failure of the whole
@@ -417,7 +417,7 @@ function decodeCacheWritePrice(rawCache: Record<string, unknown> | undefined): n
 }
 
 /**
- * Decode OpenCode / models.dev v2.0 nested `cost.text` shape:
+ * Decode HorizonCode / models.dev v2.0 nested `cost.text` shape:
  *   `{ input: { price, unit?, cache?: { read, write, explicit }, overrides? },
  *      output: { price, unit?, overrides? } }`
  * Enforces R50: non-per-token units or missing prices return `undefined` (never `$0`).
@@ -651,7 +651,7 @@ export function decodeModel(provider: string, key: string, value: unknown): Cata
   if (cost) {
     // v2.0 places per-token chat pricing under `cost.text` (either nested
     // `{ input: { price, cache, overrides }, output: { price, overrides } }` from
-    // models.dev/OpenCode snapshot or flat `{ input, output, cache_read, cache_write }`).
+    // models.dev/HorizonCode snapshot or flat `{ input, output, cache_read, cache_write }`).
     // R50: if `cost` carries no finite per-token numbers, `model.cost` stays `undefined`.
     const costText = asRecord(cost.text);
     const nestedCost = costText ? decodeNestedV2TextCost(costText) : undefined;
@@ -710,7 +710,7 @@ function decodeProvider(key: string, value: unknown, rejected: string[]): Catalo
     if (envVars.length > 0) provider.env = envVars;
   }
   // v2 snapshots carry per-model `api` routes rather than top-level `protocol`/`baseUrl`.
-  // Derive provider defaults from the most common chat-model route (OpenCode parity).
+  // Derive provider defaults from the most common chat-model route (HorizonCode parity).
   const derivedBaseUrl = mostCommonValue(
     modelPool.map((m) => m.baseUrl).filter((u): u is string => u !== undefined),
   );
@@ -762,7 +762,7 @@ export function decodeCatalog(value: unknown): Catalog {
 
 /**
  * Enforce the MINIMUM_PROVIDERS floor on an EXTERNALLY-sourced snapshot (the env
- * override or a live fetch). opencode's rationale: "A floor, not equality:
+ * override or a live fetch). HorizonCode's rationale: "A floor, not equality:
  * guards against an error page or a truncated body that still parses as a small
  * object." Throws below the floor. It is DELIBERATELY NOT applied to the curated
  * boot-time floor, which is small by design (see the module header).
@@ -790,7 +790,7 @@ export function curatedCatalog(): Catalog {
  * under INTEGRATIONS_ONLY and is NEVER called from `loadCatalog` by default or
  * from tests — a byte-identical placeholder so the refresh seam is documented
  * without pulling the network into the build. Wiring it on would also add the
- * deferred ETag/digest refresh (opencode's `ModelsDev.refresh`).
+ * deferred ETag/digest refresh (HorizonCode's `ModelsDev.refresh`).
  */
 export type CatalogHttpFetch = (
   url: string,
@@ -891,7 +891,7 @@ export function summarizeCatalogDiff(before: Catalog, after: Catalog): string {
 
 /**
  * Pure staleness check for notices/refresh eligibility. A stale cache is still
- * USED — this never triggers a network call on boot. Default TTL is opencode's
+ * USED — this never triggers a network call on boot. Default TTL is HorizonCode's
  * five minutes.
  */
 export function isCatalogCacheStale(
@@ -1269,10 +1269,10 @@ function applyFreeModelsFilter(catalog: LoadedCatalog, env: CatalogEnv): LoadedC
 
 /**
  * Resolve the effective catalog (pure; the environment is injectable). Precedence:
- *   (1) `HZ_MODELS_PATH` — local catalog file override bypassing cache (OpenCode parity);
+ *   (1) `HZ_MODELS_PATH` — local catalog file override bypassing cache (HorizonCode parity);
  *   (2) `HZ_MODELS_SNAPSHOT` — a validated external snapshot file (>= MINIMUM_PROVIDERS);
  *   (3) the user cache from `hzcode models refresh` or background poll;
- *   (4) the committed `models-dev.snapshot.json` when present (OpenCode trimmed v2 snapshot);
+ *   (4) the committed `models-dev.snapshot.json` when present (HorizonCode trimmed v2 snapshot);
  *   (5) the curated offline snapshot (the boot floor).
  * The live-fetch path stays an explicit extension point and is not consulted here.
  */

@@ -1,5 +1,5 @@
 /**
- * dap/session.ts — launch/attach/step sequencing adapted from oh-my-pi session.ts (pin 21f1188).
+ * dap/session.ts — launch/attach/step sequencing per HorizonCode session.ts (pin 21f1188).
  *
  * OMP rule: many adapters do not answer `launch`/`attach` until after `configurationDone`.
  * Subscribe to `stopped` before firing start; fire start without awaiting; send
@@ -106,7 +106,7 @@ async function startWithConfigurationDone(
 
 /**
  * Run DAP initialize → launch (in flight) → configurationDone → await launch → wait stopped.
- * Matches oh-my-pi `DapSessionManager.launch` ordering.
+ * Matches HorizonCode `DapSessionManager.launch` ordering.
  */
 export async function launchSession(client: DapClient, options: DapLaunchOptions): Promise<DapLaunchResult> {
   const launchArgs: Record<string, unknown> = {
@@ -137,7 +137,7 @@ export function attachTargetLabel(options: Pick<DapAttachOptions, "pid" | "port"
 
 /**
  * Run DAP initialize → attach (in flight) → configurationDone → await attach → wait stopped.
- * Matches oh-my-pi `DapSessionManager.attach` ordering (pid/port/host args).
+ * Matches HorizonCode `DapSessionManager.attach` ordering (pid/port/host args).
  */
 export async function attachSession(client: DapClient, options: DapAttachOptions): Promise<DapAttachResult> {
   if (options.pid === undefined && options.port === undefined) {
@@ -173,7 +173,7 @@ export interface DapStepResult {
 
 /**
  * After a stop: subscribe to the next `stopped`, send continue/next/stepIn/stepOut,
- * then await the stop (oh-my-pi `continue` / `#step`).
+ * then await the stop (HorizonCode `continue` / `#step`).
  */
 export async function stepSession(
   client: DapClient,

@@ -11,7 +11,7 @@
  *   Review this change and list risks. Focus: {{args}}
  *
  * `/name some text` expands the body, replacing `{{args}}` (or `$ARGUMENTS`,
- * Claude Code style) with the text after the name; a body with no placeholder
+ * HorizonCode style) with the text after the name; a body with no placeholder
  * gets the args appended. The expansion is sent as the user message.
  *
  * A command is prompt text and nothing else: it carries no authority. Whatever

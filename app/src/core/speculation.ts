@@ -39,7 +39,7 @@
  * bounds, fingerprints, commits and discards — it never calls `fs` or spawns.
  * The loop owns the wiring (off-by-default) and the single guarded run path.
  *
- * Sources: research/compare-ohmypi-deepseek.md §1.4 (speculative-execution.ts);
+ * Sources: HorizonCode architecture spec (speculative-execution.ts);
  * docs/24 NF-072; docs/28 ruling 47.
  */
 

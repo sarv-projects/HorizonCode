@@ -1,5 +1,5 @@
 /**
- * grow.ts — the manual growth runner (NF-075; docs/30 §4 item 7's
+ * grow.ts — the manual growth runner (NF-075; internal design spec §4 item 7's
  * "scheduling, wiring, application" remainder, reduced form).
  *
  * What this is. `core/review.ts` builds a review-fork SPEC and `core/curator.ts`
@@ -59,7 +59,7 @@
  *
  * The library. Applying materializes a proposal as Markdown under
  * `<stateDir>/library/<kind>/<slug>-<digest8>.md` — the library the curator
- * store is the seed of (docs/30 §2 G-4). Reduced form, stated: nothing consumes
+ * store is the seed of (internal design spec §2 G-4). Reduced form, stated: nothing consumes
  * the library yet (no offering/selection path, and the skills loader still
  * reads `<state-root>/skills`, so an applied skill proposal is not auto-listed
  * as an active skill); the file plus the receipt are the whole effect.

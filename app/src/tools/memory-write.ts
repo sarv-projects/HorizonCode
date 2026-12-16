@@ -1,5 +1,5 @@
 /**
- * `memory_remember` / `memory_forget` — mnemopi-style FTS bank writes (docs/30 §8 #4 ADAPT).
+ * `memory_remember` / `memory_forget` — mnemopi-style FTS bank writes (internal design spec §8 #4 HorizonCode implementation).
  */
 
 import * as path from "node:path";

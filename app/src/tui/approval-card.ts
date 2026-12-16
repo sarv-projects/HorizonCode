@@ -17,7 +17,7 @@ export type Risk = "low" | "medium" | "high";
 export type KeyAnswer = "y" | "n" | "a";
 
 /**
- * 3-stage OpenCode-style approval flow:
+ * 3-stage HorizonCode-style approval flow:
  * - `permission` (Stage 1): allow once (`y`), allow always (`a` -> Stage 2), reject/steer (`n`/`r` -> Stage 3), Esc/Ctrl+C decline.
  * - `always_confirm` (Stage 2): displays the exact pattern/scope to be saved before confirming (`y`/`Enter`) or returning (`Esc`/`n`).
  * - `reject_steer` (Stage 3): optional steering instruction input (`Enter` with text -> `rejected_with_steering`; `Enter` empty -> plain `declined`; `Esc` -> back to Stage 1).
@@ -46,7 +46,7 @@ export interface ApprovalCardInput {
   /** The tool or guard kind, e.g. `shell.exec`. */
   kind: string;
   title: string;
-  /** Optional presentation icon prefix (OpenCode-style). */
+  /** Optional presentation icon prefix (HorizonCode-style). */
   icon?: string;
   /** Extra lines between tool row and risk (e.g. path / command summary). */
   presentationLines?: string[];
@@ -280,7 +280,7 @@ export function createApprovalStageState(opts?: {
 }
 
 /**
- * Pure 3-stage keypress reducer matching OpenCode's permission prompt:
+ * Pure 3-stage keypress reducer per HorizonCode's permission prompt:
  * - Stage 1 (`permission`): `y` -> approve once, `a` -> Stage 2 (`always_confirm`), `n`/`r` -> Stage 3 (`reject_steer`), `Esc`/`Ctrl+C` -> plain decline.
  * - Stage 2 (`always_confirm`): `y`/`Enter`/`a` -> approve always, `Esc`/`n`/`Backspace` -> back to Stage 1, `Ctrl+C` -> plain decline.
  * - Stage 3 (`reject_steer`): printable chars edit `steeringInput`, `Backspace`/`Ctrl+U` delete, `Ctrl+C` clears non-empty input or returns to Stage 1, `Esc` -> back to Stage 1, `Enter` -> `rejected_with_steering` (if non-empty) or plain `declined` (if empty).

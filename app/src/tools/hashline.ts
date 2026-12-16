@@ -1,6 +1,6 @@
 /**
  * Hashline anchors (docs/28 ruling 64), after grok-build's `grok_build_hashline/scheme.rs`
- * (research/compare-codex-grok.md section 2.2).
+ * (HorizonCode architecture spec).
  *
  * An anchor is `LINE:LOCAL:CONTEXT`, e.g. `22:abc:rst`:
  *  - LINE    1-based line number in the LF view `read` shows;

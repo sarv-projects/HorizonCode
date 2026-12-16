@@ -1,5 +1,5 @@
 /**
- * Typed decision helper reduced (opencode C-11): deterministic `score` → `choice`
+ * Typed decision helper reduced (HorizonCode C-11): deterministic `score` → `choice`
  * among thinking-effort rungs.
  *
  * Two paths live here, both fully local (no provider / model call):
@@ -9,7 +9,7 @@
  * 2. `scoreTaskDifficultyCalibrated` — an opt-in LOCAL estimate built from
  *    documented deterministic input features (text length, tool count, prior
  *    step outcomes) and a reviewable prior table. It is NOT a statistically
- *    fitted model and NOT a live typed judge (docs/research/steal-opencode-cline.md
+ *    fitted model and NOT a live typed judge (docs/HorizonCode architecture spec
  *    §A.9 stays externally blocked). `probability` is a deterministic prior-based
  *    estimate in [0,1], not an empirically calibrated probability.
  *

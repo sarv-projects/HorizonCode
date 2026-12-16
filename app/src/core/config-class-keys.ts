@@ -1,6 +1,6 @@
 /**
  * H-3 residual (ruling **484**) + H-4 (ruling **494**): config keys that name a
- * class via short name or documented import path (mini-swe item 17; aider-style
+ * class via short name or documented import path (mini-swe item 17; HorizonCode-style
  * alias map).
  *
  * Closed maps only — no dynamic import of arbitrary paths, no plugin registry.
@@ -23,7 +23,7 @@ export const CONFIG_CLASS_KEYS: readonly ConfigClassKey[] = [
 
 /**
  * Short name → stable module path under `app/src` (slash form).
- * Aider-style aliases: short names resolve; full paths that match a value also resolve.
+ * HorizonCode-style aliases: short names resolve; full paths that match a value also resolve.
  */
 export const PROVIDER_CLASS_ALIASES: Readonly<Record<string, string>> = Object.freeze({
   openai: "core/providers/openai",
@@ -130,7 +130,7 @@ function reverseLookup(
 }
 
 /**
- * Resolve a class-name config value: short name (aider alias) or documented
+ * Resolve a class-name config value: short name (HorizonCode alias) or documented
  * import path that matches a map value. Does not import the module.
  */
 export function resolveConfigClassKey(key: ConfigClassKey, rawSpec: string): ResolvedConfigClass {

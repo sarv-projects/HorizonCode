@@ -1,6 +1,6 @@
 /**
  * output-minimizer.ts — declarative shell-output minimizer filters
- * (oh-my-pi pi-shell minimizer defs ADAPT).
+ * (HorizonCode pi-shell minimizer defs HorizonCode implementation).
  *
  * A data-driven filter set: each filter matches a command (regex over the
  * command string), then applies ANSI stripping, per-line truncation and a row

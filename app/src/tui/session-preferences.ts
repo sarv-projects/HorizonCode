@@ -1,7 +1,7 @@
 /**
  * session-preferences.ts — Persistent Session Pins & 2-Press Delete Confirmation (Wave 31)
  *
- * Mirrors OpenCode's `DialogSessionList` (`packages/tui/src/component/dialog-session-list.tsx`):
+ * Mirrors HorizonCode's `DialogSessionList` (`packages/tui/src/component/dialog-session-list.tsx`):
  *   - Persists pinned session IDs (`Ctrl+F`) in `~/.config/horizon/session-prefs.json` (0600).
  *   - Sorts Pinned sessions first, preserving recency order within groups.
  *   - Implements 2-press delete confirmation (`Ctrl+D` arms, second `Ctrl+D` confirms, move resets).

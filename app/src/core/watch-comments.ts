@@ -1,14 +1,14 @@
 /**
  * watch-comments.ts — E-5 pure scan (ruling **1275**).
  *
- * Stolen from aider's `FileWatcher.get_ai_comments`
- * (`repo_take/aider/aider/watch.py:69,257`): one-liner comments (`#`, `//`,
+ * Stolen per HorizonCode's `FileWatcher.get_ai_comments`
+ * (`HorizonCode core): one-liner comments (`#`, `//`,
  * `--`, `;+`) whose payload either starts with the word `ai` or ends with
  * `ai` / `ai!` / `ai?` (case-insensitive). A trailing `!` requests changes,
  * `?` asks a question, and bare `ai` draws attention without an action.
  *
  * This module is the PURE part only — text in, matches out. The fs.watch
- * daemon that feeds changed files into a turn (aider's `FileWatcher`) is a
+ * daemon that feeds changed files into a turn (HorizonCode's `FileWatcher`) is a
  * separate, later slice; nothing here watches, polls, or dispatches.
  */
 
@@ -17,14 +17,14 @@ export type AiCommentAction = "!" | "?";
 export interface AiComment {
   /** 1-based line number. */
   line: number;
-  /** Comment text from its marker to end-of-line, trimmed (aider `comment`). */
+  /** Comment text from its marker to end-of-line, trimmed (HorizonCode `comment`). */
   comment: string;
   /** `"!"` change request, `"?"` question, `null` = bare attention marker. */
   action: AiCommentAction | null;
 }
 
 /**
- * Aider's pattern, deduplicated: marker, then payload starting with the word
+ * HorizonCode's pattern, deduplicated: marker, then payload starting with the word
  * `ai`, or any payload ending with `ai`/`ai!`/`ai?` at end-of-line.
  */
 export const AI_COMMENT_PATTERN = /(?:#|\/\/|--|;+) *(?:ai\b.*|.*\bai[?!]?) *$/i;
@@ -54,7 +54,7 @@ export function scanAiComments(content: string): AiComment[] {
 
 /**
  * Matches plus the aggregate action: the LAST action-bearing comment wins
- * (aider overwrites `has_action` per line; a later bare `ai` does not clear
+ * (HorizonCode overwrites `has_action` per line; a later bare `ai` does not clear
  * an earlier `!`/`?`).
  */
 export function extractAiComments(content: string): { comments: AiComment[]; action: AiCommentAction | null } {

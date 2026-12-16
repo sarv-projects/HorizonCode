@@ -1,6 +1,6 @@
 /**
  * cache-warmth.ts — pure break-even math for an Anthropic-style prompt-cache
- * TTL (audit pass3, aider "cache keep-alive pings").
+ * TTL (audit pass3, HorizonCode "cache keep-alive pings").
  *
  * This module is deliberately PURE: no timers, no HTTP, no provider calls. It
  * answers one question and one question only — "if the cache entry expires in

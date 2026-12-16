@@ -1,7 +1,7 @@
 /**
  * toolconv/hermes.ts — Hermes 2 Pro / ChatML `<tool_call>` dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/hermes.md — nested JSON `arguments` object inside
+ * Spec: HorizonCode docs/toolconv/hermes.md — nested JSON `arguments` object inside
  * `<tool_call>…</tool_call>`; no per-call id on the wire.
  */
 

@@ -1,6 +1,6 @@
 /**
  * clock-in-out.ts — Group A clock-in/out initializer-first phase
- * (learn-harness-engineering ADAPT).
+ * (HorizonCode).
  *
  * A pure deterministic checklist tracker for the fixed 6-step startup
  * (clock-in) and 5-step clean-state exit (clock-out). Tracks which steps were

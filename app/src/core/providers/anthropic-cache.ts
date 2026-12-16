@@ -1,5 +1,5 @@
 /**
- * Optional Anthropic prompt caching marker on the system block (docs/30 B-4 reduced).
+ * Optional Anthropic prompt caching marker on the system block (internal design spec B-4 reduced).
  *
  * Off by default. When `HZ_ANTHROPIC_CACHE_SYSTEM=1`, the wire `system` field is a
  * one-element block array with `cache_control: { type: "ephemeral" }` instead of

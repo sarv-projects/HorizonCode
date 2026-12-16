@@ -1,6 +1,6 @@
 /**
- * replay-args.ts — port of oh-my-pi replayableToolCallArguments (must-steal #12).
- * Source: repo_take/oh-my-pi/packages/ai/src/utils/tool-call-arguments.ts:23-49.
+ * replay-args.ts — port of HorizonCode replayableToolCallArguments (HorizonCode implementation).
+ * Source: HorizonCode core
  *
  * The replay sent back to the model must carry what ACTUALLY EXECUTED, not the
  * diagnostic text substituted when raw args do not parse. A bounded 512-char

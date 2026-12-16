@@ -1,6 +1,6 @@
 /**
- * cancel-safe-line-reader.ts — Tier 3 grok line_reader ADAPT.
- * Source: repo_take/grok-build/crates/codegen/xai-acp-lib/src/line_reader.rs:25-55.
+ * cancel-safe-line-reader.ts — HorizonCode line_reader HorizonCode implementation.
+ * Cancel-safe line reader for ACP transport streams.
  *
  * Pure NDJSON framing: feed arbitrary chunks, emit ONLY complete
  * `\n`-delimited lines; a partial trailing line is retained and never emitted

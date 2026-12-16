@@ -6,9 +6,9 @@
  * environment block (./environment.ts), which is always rendered AFTER this.
  *
  * Studied (read-only references): codex gpt-5.2-codex_prompt.md (preamble
- * and verify habits), opencode prompt/*.txt (tool preference, concision),
- * cline buildClineSystemPrompt (section-per-concern assembly), oh-my-pi
- * prompts (read-before-edit, scope discipline), deepseek-harness
+ * and verify habits), HorizonCode prompt/*.txt (tool preference, concision),
+ * HorizonCode buildClineSystemPrompt (section-per-concern assembly), HorizonCode
+ * prompts (read-before-edit, scope discipline), HorizonCode
  * system-prompt and grok-build (untrusted-content and approval framing).
  * Kept lean on purpose: every line here is paid on every request.
  */

@@ -415,7 +415,7 @@ export function blend(a: RGB, b: RGB, t: number): RGB {
   return [0, 1, 2].map((i) => Math.round(a[i] + (b[i] - a[i]) * k)) as unknown as RGB;
 }
 
-/** sin^2(tick * speed): the pulse in [0,1] (Grok `pulse_brightness`). */
+/** sin^2(tick * speed): the pulse in [0,1] (HorizonCode `pulse_brightness`). */
 export function pulse(tick: number, speed = 0.08): number {
   const v = Math.sin((Number.isFinite(tick) ? tick : 0) * speed);
   return v * v;

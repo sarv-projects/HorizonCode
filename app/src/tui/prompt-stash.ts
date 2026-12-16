@@ -1,5 +1,5 @@
 /**
- * prompt-stash.ts — Prompt Draft Stash (OpenCode `DialogStash` / `draft-stash.ts` parity, Wave 30)
+ * prompt-stash.ts — Prompt Draft Stash (HorizonCode `DialogStash` / `draft-stash.ts` parity, Wave 30)
  *
  * Lets users stash an in-progress prompt (`/stash <text>`), list stashed entries
  * (`/stash list`), pop the latest entry back (`/stash pop`), or clear (`/stash clear`).

@@ -1,7 +1,7 @@
 /**
- * toolconv/deepseek.ts — DeepSeek-V3.1 in-band dialect (docs/33 §5.5).
+ * toolconv/HorizonCode.ts — HorizonCode-V3.1 in-band dialect (docs/33 §5.5).
  *
- * Spec: oh-my-pi docs/toolconv/deepseek.md — fullwidth-pipe markers
+ * Spec: HorizonCode docs/toolconv/HorizonCode.md — fullwidth-pipe markers
  * (`｜` U+FF5C) and SentencePiece `▁` (U+2581) separators. Do not ASCII-fold.
  */
 
@@ -12,7 +12,7 @@ export interface ParsedDeepseekToolCall {
   args: Record<string, unknown>;
 }
 
-/** Verbatim DeepSeek control tokens (fullwidth pipe + ▁). */
+/** Verbatim HorizonCode control tokens (fullwidth pipe + ▁). */
 const FW = "\uFF5C";
 const SP = "\u2581";
 export const DS_TOOL_CALL_BEGIN = `<${FW}tool${SP}call${SP}begin${FW}>`;
@@ -52,7 +52,7 @@ function parseDeepseekCallPayload(
 }
 
 /**
- * Scan `buffer` from `fromIndex` for closed DeepSeek tool-call blocks only.
+ * Scan `buffer` from `fromIndex` for closed HorizonCode tool-call blocks only.
  * Stops at the first incomplete marker sequence (fail-closed for partial streams).
  */
 export function drainCompleteDeepseekToolCalls(
@@ -84,7 +84,7 @@ export function drainCompleteDeepseekToolCalls(
   return { calls, errors, nextIndex: i };
 }
 
-/** Parse complete DeepSeek V3.1 tool-call blocks from assistant text. */
+/** Parse complete HorizonCode V3.1 tool-call blocks from assistant text. */
 export function parseDeepseekToolCalls(
   text: string,
   allowed: ReadonlySet<string>,
@@ -102,7 +102,7 @@ export function parseDeepseekToolCalls(
   return { calls, rest, errors };
 }
 
-/** System prompt appendix matching DeepSeek's `## Tools` advertisement. */
+/** System prompt appendix per HorizonCode's `## Tools` advertisement. */
 export function renderDeepseekToolInstructions(specs: ToolSpec[]): string {
   if (specs.length === 0) return "";
   const sections: string[] = [

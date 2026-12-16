@@ -23,7 +23,7 @@ HorizonCode equips the agent with structured, schema-validated tools grouped by 
 | --- | --- |
 | `edit` | Exact-match, all-occurrences, or anchored line-range file edits. |
 | `write` | Create or overwrite files, creating parent directories as needed. |
-| `apply_patch` | Apply multi-file unified / Codex-style `*** Begin Patch` diffs. |
+| `apply_patch` | Apply multi-file unified or `*** Begin Patch` diffs. |
 | `ast_edit` | AST-driven structural replacement across a file. |
 | `undo` | Revert the agent's previous change to a file. |
 | `present` | Declare intended final deliverable file paths. |

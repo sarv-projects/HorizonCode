@@ -1,5 +1,5 @@
 /**
- * I-4 residual — opt-in local-only analytics NDJSON log (ADAPT aider
+ * I-4 residual — opt-in local-only analytics NDJSON log (per HorizonCode
  * `--analytics-log`). Never opens a network socket. Off by default.
  *
  * Enable with `HZ_ANALYTICS_LOG=1` (default path under workspace state) or

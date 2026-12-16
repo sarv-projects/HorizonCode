@@ -202,7 +202,7 @@ async function* streamOpenAiCompatibleInner(
   let messages: readonly unknown[] = settings.messageFormatter
     ? settings.messageFormatter.formatMessages(wire.messages ?? [])
     : toOpenAiMessages(wire.messages ?? []);
-  // ADDITIVE Group G (aider port): reasoner models (DeepSeek R1) reject
+  // ADDITIVE Group G (HorizonCode port): reasoner models (HorizonCode R1) reject
   // consecutive same-role messages. Opt-in via env; default byte-identical.
   if (
     process.env.HZ_ENSURE_ALTERNATING_ROLES === "1" &&
@@ -385,7 +385,7 @@ async function* streamOpenAiCompatibleInner(
         yield { type: "error", message: text };
         return;
       }
-      // Full OpenAI-compatible usage decode (opencode mapUsage), including the
+      // Full OpenAI-compatible usage decode (HorizonCode mapUsage), including the
       // Moonshot `choice.usage` dialect. Top-level usage wins when both exist.
       const choice = Array.isArray(event.choices) ? event.choices[0] : undefined;
       const choiceUsage = choice !== null && typeof choice === "object" ? (choice as Record<string, unknown>).usage : undefined;

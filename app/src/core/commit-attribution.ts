@@ -1,5 +1,5 @@
 /**
- * commit-attribution.ts — commit trailer truth table (docs/30 E-2, ruling 202).
+ * commit-attribution.ts — commit trailer truth table (internal design spec E-2, ruling 202).
  *
  * Maps `--attribute-*` CLI flags AND the matching `HZ_ATTRIBUTE_*` environment
  * variables to documented git trailers. The reduced feature (CLI flags only)

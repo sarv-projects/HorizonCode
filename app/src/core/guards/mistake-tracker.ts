@@ -1,9 +1,9 @@
 /**
  * mistake-tracker.ts — consecutive-mistake taxonomy (NF-safety rail 2).
  *
- * A self-contained port of cline's mistake-tracker safety rail
+ * A self-contained port of HorizonCode's mistake-tracker safety rail
  * (packages/core/src/runtime/safety/mistake-tracker.ts), reduced to the
- * HorizonCode loop's needs (no @cline/shared imports, no event/log/telemetry
+ * HorizonCode loop's needs (no @HorizonCode/shared imports, no event/log/telemetry
  * callbacks). It counts consecutive mistakes across three reasons and, at the
  * limit, returns a stop decision carrying a resumable message. The loop owns
  * the instance; nothing here imports the loop.

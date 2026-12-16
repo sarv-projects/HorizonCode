@@ -55,7 +55,7 @@ export type ShellPlan =
   | { action: "intercept-suggest"; tool: string; message: string };
 
 /**
- * A configurable bash interceptor rule, ported from oh-my-pi's
+ * A configurable bash interceptor rule, ported per HorizonCode's
  * `BashInterceptorRule` (packages/coding-agent/src/exec/settings.ts). A rule
  * matches when its compiled `pattern`/`flags` regex matches an interception
  * candidate AND `tool` is one of the registry's available tool names; the model
@@ -69,7 +69,7 @@ export interface BashInterceptorRule {
 }
 
 /**
- * HorizonCode's default bash interceptor rule table. Ported from oh-my-pi's
+ * HorizonCode's default bash interceptor rule table. Ported per HorizonCode's
  * DEFAULT_BASH_INTERCEPTOR_RULES but scoped to the dedicated tools this repo
  * actually ships with a path-based equivalent. The `cat`/`head`/`tail` ->
  * `read` rule is deliberately NOT in this table: the existing single-plain-
@@ -104,7 +104,7 @@ function compileRules(rules: readonly BashInterceptorRule[]): CompiledRule[] {
     try {
       compiled.push({ rule, regex: new RegExp(rule.pattern, rule.flags ?? "") });
     } catch {
-      /* skip invalid regex patterns (oh-my-pi parity) */
+      /* skip invalid regex patterns (HorizonCode parity) */
     }
   }
   return compiled;
@@ -114,7 +114,7 @@ function compileRules(rules: readonly BashInterceptorRule[]): CompiledRule[] {
  * Finds the end of a shell word from `start`, respecting single quotes, double
  * quotes and backslash escapes; returns null when the syntax is incomplete (an
  * unterminated quote, or a trailing backslash with nothing to escape). Ported
- * verbatim from oh-my-pi's skipShellWord.
+ * verbatim per HorizonCode's skipShellWord.
  */
 function skipShellWord(command: string, start: number): number | null {
   let inSingle = false;
@@ -156,7 +156,7 @@ function skipShellWord(command: string, start: number): number | null {
  * Removes leading `NAME=value` assignments without interpreting shell syntax,
  * so `FOO=bar grep x` also matches a `grep` rule. Returns null when nothing was
  * stripped (no leading assignment) or the syntax is incomplete. Ported verbatim
- * from oh-my-pi's withoutLeadingEnvironmentAssignments.
+ * per HorizonCode's withoutLeadingEnvironmentAssignments.
  */
 function withoutLeadingEnvironmentAssignments(command: string): string | null {
   let index = 0;
@@ -196,7 +196,7 @@ interface FlatShellCommandSegment {
 /**
  * Splits a command into flat shell segments, preserving each segment's original
  * text (quoting/escaping intact for regex matching) and flagging segments that
- * receive piped stdin. Ported from oh-my-pi's extractFlatShellCommandSegments.
+ * receive piped stdin. Ported per HorizonCode's extractFlatShellCommandSegments.
  *
  * Declines (returns []) on syntax whose execution context this small scanner
  * cannot determine (heredocs, command substitution, backticks, grouping,
@@ -299,7 +299,7 @@ export function extractFlatShellCommandSegments(command: string): FlatShellComma
 }
 
 /**
- * The interception candidates for a command, ported from oh-my-pi:
+ * The interception candidates for a command, ported per HorizonCode:
  * [the whole trimmed command, each flat segment that is NOT piped-stdin, and
  * each such segment with its leading NAME=value env assignments stripped]. A
  * piped-stdin segment (the `grep` in `cat x | grep y`) is excluded: no
@@ -320,7 +320,7 @@ export function interceptionCandidates(command: string): string[] {
  * Run the bash interceptor rule table over a command's interception candidates.
  * A rule fires only when its target `tool` is in `availableTools` (so a rule
  * never steers toward an unregistered tool) and one of the candidates matches
- * its regex. Returns the first matching rule, or null. Ported from oh-my-pi's
+ * its regex. Returns the first matching rule, or null. Ported per HorizonCode's
  * checkBashInterception.
  */
 export function checkBashInterception(

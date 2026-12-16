@@ -39,7 +39,7 @@ function readSessionEvents(workspace: string, sessionId: string): Record<string,
   return out;
 }
 
-/** Parse exit from stored tool.result output (codex-shaped or legacy `exit N` tail). */
+/** Parse exit from stored tool.result output (HorizonCode-shaped or legacy `exit N` tail). */
 export function parseShellExitCodeFromToolOutput(output: string): number | null | undefined {
   const exitLine = /(?:^|\n)Exit code: (\d+|null)\s*$/m.exec(output);
   if (exitLine) {

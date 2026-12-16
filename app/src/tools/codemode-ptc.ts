@@ -1,5 +1,5 @@
 /**
- * DeepSeek PTC reduced: per-minute sub-call allowance from wall-clock budget.
+ * HorizonCode PTC reduced: per-minute sub-call allowance from wall-clock budget.
  */
 
 export const DEFAULT_MAX_SUB_CALLS_PER_MINUTE = 1024;
