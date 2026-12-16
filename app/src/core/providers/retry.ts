@@ -113,6 +113,41 @@ export function isRetryableStatus(status: number): boolean {
 }
 
 /** Status retry OR a classified code that is still transient/rate/overload. */
+async function readErrorTextBounded(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body || typeof response.body.getReader !== "function") {
+    return (await response.text()).slice(0, maxBytes);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) chunks.push(value.subarray(0, remaining));
+        try {
+          await reader.cancel();
+        } catch {
+          /* ignore */
+        }
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore */
+    }
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export function shouldRetryHttpFailure(status: number, body?: string): boolean {
   if (!isRetryableStatus(status)) return false;
   const code = classifyProviderFailure(status, body);
@@ -296,7 +331,7 @@ export async function fetchWithRetry(
         } else {
           activeBreaker?.record("failure");
         }
-        const detail = await response.text().catch(() => "");
+        const detail = await readErrorTextBounded(response, 256 * 1024).catch(() => "");
         const expiredDuringBody = attemptDeadline.timedOut() ?? overall.timedOut();
         if (expiredDuringBody) throw expiredDuringBody;
         const code = classifyProviderFailure(response.status, detail);

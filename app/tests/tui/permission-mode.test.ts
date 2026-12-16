@@ -36,7 +36,7 @@ describe("--permission-mode", () => {
   test("an unknown name exits 2 and lists the valid ones", async () => {
     const r = await run(["--permission-mode", "nope", "-p", "hi"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("default, plan, accept-edits, read-only, bypass-permissions");
+    expect(r.stderr).toContain("default, plan, accept-edits, full-auto, read-only, bypass-permissions");
   }, 30_000);
 
   test("-p with accept-edits runs, keeps stdout clean, and says the mode on stderr", async () => {

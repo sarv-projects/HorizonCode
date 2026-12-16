@@ -357,8 +357,14 @@ export type EnvLike = Record<string, string | undefined>;
 
 /** Persisted notification prefs (`docs/13` D15). User config only. */
 export interface NotifyConfig {
+  enabled?: boolean;
   bell?: boolean;
+  sound?: boolean;
+  desktop?: boolean;
   minMs?: number;
+  onTurnComplete?: boolean;
+  onApprovalNeeded?: boolean;
+  onError?: boolean;
 }
 
 /**
@@ -805,10 +811,26 @@ function parseStatusLine(value: unknown): HzConfig["statusLine"] | undefined {
 function parseNotify(value: unknown): NotifyConfig | undefined {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const o = value as Record<string, unknown>;
-  const bell = o.bell === true ? true : o.bell === false ? false : undefined;
+  const bool = (v: unknown): boolean | undefined => (v === true ? true : v === false ? false : undefined);
+  const enabled = bool(o.enabled);
+  const bell = bool(o.bell);
+  const sound = bool(o.sound);
+  const desktop = bool(o.desktop);
+  const onTurnComplete = bool(o.onTurnComplete);
+  const onApprovalNeeded = bool(o.onApprovalNeeded);
+  const onError = bool(o.onError);
   const minMs = typeof o.minMs === "number" && Number.isFinite(o.minMs) ? Math.max(0, Math.floor(o.minMs)) : undefined;
-  if (bell === undefined && minMs === undefined) return undefined;
-  return { ...(bell !== undefined ? { bell } : {}), ...(minMs !== undefined ? { minMs } : {}) };
+  const out: NotifyConfig = {
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(bell !== undefined ? { bell } : {}),
+    ...(sound !== undefined ? { sound } : {}),
+    ...(desktop !== undefined ? { desktop } : {}),
+    ...(minMs !== undefined ? { minMs } : {}),
+    ...(onTurnComplete !== undefined ? { onTurnComplete } : {}),
+    ...(onApprovalNeeded !== undefined ? { onApprovalNeeded } : {}),
+    ...(onError !== undefined ? { onError } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /**
@@ -2107,7 +2129,7 @@ export const CONFIG_KEYS: Record<string, { type: string; description: string; en
   permissionMode: {
     type: "string",
     description: "Starting permission mode.",
-    enum: ["default", "plan", "accept-edits", "read-only", "bypass-permissions"],
+    enum: ["default", "plan", "accept-edits", "full-auto", "read-only", "bypass-permissions"],
   },
   autonomy: {
     type: "string",

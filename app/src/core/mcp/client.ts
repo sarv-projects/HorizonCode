@@ -684,7 +684,7 @@ export class McpClient implements McpToolCaller {
       const session = response.headers.get("mcp-session-id");
       if (session) this.httpSessionId = session;
       if (!response.ok) {
-        const detail = await response.text().catch(() => "");
+        const detail = await this.readTextBounded(response, 256 * 1024).catch(() => "");
         throw new McpRpcError(this.serverId, response.status, `${method}: HTTP ${response.status} ${detail.slice(0, 200)}`);
       }
       const contentType = response.headers.get("content-type") ?? "";
@@ -692,7 +692,7 @@ export class McpClient implements McpToolCaller {
       if (contentType.includes("text/event-stream") && response.body !== null) {
         message = await this.readSseResponseMessage(response.body, id, Math.max(0, timeoutMs));
       } else {
-        const text = await response.text();
+        const text = await this.readTextBounded(response, 16 * 1024 * 1024);
         const parsed: unknown = JSON.parse(text);
         message = parsed as Record<string, unknown>;
       }
@@ -713,12 +713,51 @@ export class McpClient implements McpToolCaller {
     }
   }
 
+  /** Read a response body up to `maxBytes` so a hostile or runaway server cannot OOM the client. */
+  private async readTextBounded(response: Response, maxBytes: number): Promise<string> {
+    if (!response.body || typeof response.body.getReader !== "function") {
+      const text = await response.text();
+      if (Buffer.byteLength(text, "utf8") > maxBytes) {
+        throw new McpTransportError(this.serverId, `HTTP response body exceeded maximum size (${maxBytes} bytes)`);
+      }
+      return text;
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* ignore */
+          }
+          throw new McpTransportError(this.serverId, `HTTP response body exceeded maximum size (${maxBytes} bytes)`);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        /* ignore */
+      }
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  }
+
   /** Read an SSE stream until the JSON-RPC response for `id` arrives. */
   private async readSseResponseMessage(
     body: ReadableStream<Uint8Array>,
     id: number,
     _timeoutMs: number,
   ): Promise<Record<string, unknown> | undefined> {
+    const MAX_MCP_SSE_CHARS = 16 * 1024 * 1024;
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -727,6 +766,9 @@ export class McpClient implements McpToolCaller {
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > MAX_MCP_SSE_CHARS) {
+          throw new McpTransportError(this.serverId, `MCP SSE buffer exceeded maximum size (${MAX_MCP_SSE_CHARS} chars)`);
+        }
         let idx: number;
         while ((idx = buffer.indexOf("\n")) >= 0) {
           const line = buffer.slice(0, idx).trim();

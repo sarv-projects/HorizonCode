@@ -296,6 +296,7 @@ impl EventLog {
     }
 
     /// Read events with `seq >= fromSeq` (default 1), at most `limit` (default all).
+    /// Streams lines incrementally so long-horizon logs do not load the entire file into memory.
     pub fn read(
         &self,
         stream: &str,
@@ -304,8 +305,15 @@ impl EventLog {
     ) -> Result<Vec<Value>, String> {
         let path = self.stream_path(stream)?;
         let from_seq = from_seq.unwrap_or(1);
+        let file = match fs::File::open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+        };
+        let reader = std::io::BufReader::new(file);
         let mut out = Vec::new();
-        for (index, line) in read_lines(&path)?.into_iter().enumerate() {
+        for (index, line_res) in std::io::BufRead::lines(reader).enumerate() {
+            let line = line_res.map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
             if line.trim().is_empty() {
                 continue;
             }
@@ -323,6 +331,14 @@ impl EventLog {
                     ));
                 }
             };
+            if let Some(rec_stream) = event.get("stream").and_then(|v| v.as_str()) {
+                if rec_stream != stream {
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: event stream {stream} contains mismatched stream {rec_stream:?} at line {}",
+                        index + 1
+                    ));
+                }
+            }
             let seq = event.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
             if seq < from_seq {
                 continue;
@@ -488,13 +504,14 @@ pub fn write_head(path: &Path, seq: u64, hash: &str) -> Result<(), String> {
 }
 
 /// Read a chain file's anchor.
+/// Only `NotFound` maps to `HeadState::Absent`; permission/I/O errors return
+/// `HeadState::Invalid` so inaccessible evidence never looks like an absent anchor.
 pub fn read_head(path: &Path) -> HeadState {
     let head = head_path(path);
-    if !head.exists() {
-        return HeadState::Absent;
-    }
-    let Ok(text) = fs::read_to_string(&head) else {
-        return HeadState::Invalid;
+    let text = match fs::read_to_string(&head) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return HeadState::Absent,
+        Err(_) => return HeadState::Invalid,
     };
     let Ok(value) = serde_json::from_str::<Value>(text.trim()) else {
         return HeadState::Invalid;

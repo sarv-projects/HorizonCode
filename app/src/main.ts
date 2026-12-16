@@ -164,7 +164,7 @@ const HELP = [
   "  --mock               offline demo, no key   --version    print the version",
   "  -p, --print [text]   one non-interactive turn, print the answer (prompt from stdin if no text)",
   "  --output-format <f>  with -p: text (default) | json | stream-json",
-  "  --permission-mode <m>  default | plan | accept-edits | read-only | bypass-permissions (/mode in chat)",
+  "  --permission-mode <m>  default | plan | accept-edits | full-auto | read-only | bypass-permissions (/mode in chat)",
   "  --dangerously-skip-permissions  alias for --permission-mode bypass-permissions (kernel hard denies stay enforced)",
   "  --allow-untrusted    explicit dev opt-in: keep write/execution tools when the Rust kernel is absent or unverified (default: read-only)",
   "  --max-steps <n>      cap model steps per turn (0 = unlimited)",

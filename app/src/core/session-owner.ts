@@ -230,6 +230,7 @@ export function isOwnerLive(
 function sameIdentity(owner: SessionOwnerRecord, identity: SessionOwnerRecord): boolean {
   return (
     owner.pid === identity.pid &&
+    owner.epoch === identity.epoch &&
     (owner.bootId ?? null) === (identity.bootId ?? null) &&
     (owner.startTicks ?? null) === (identity.startTicks ?? null) &&
     (owner.host ?? null) === (identity.host ?? null)

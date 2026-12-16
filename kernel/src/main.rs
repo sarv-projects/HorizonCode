@@ -437,30 +437,73 @@ fn serve(
 }
 
 fn serve_stdin(kernel: &Kernel, handle_gate: &std::sync::Mutex<()>) -> i32 {
+    use std::io::Read;
+    const MAX_STDIN_FRAME_BYTES: usize = 16 * 1024 * 1024;
     let stdin = std::io::stdin();
+    let mut reader = std::io::BufReader::new(stdin.lock());
     let mut out = BufWriter::new(std::io::stdout().lock());
+    let mut buf: Vec<u8> = Vec::new();
 
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(line) => line,
+    loop {
+        buf.clear();
+        let mut limited = reader.by_ref().take((MAX_STDIN_FRAME_BYTES + 1) as u64);
+        let n = match limited.read_until(b'\n', &mut buf) {
+            Ok(n) => n,
             Err(e) => {
                 eprintln!("error: cannot read stdin: {}", e);
                 return 1;
             }
         };
+        if n == 0 {
+            break;
+        }
+        if buf.len() > MAX_STDIN_FRAME_BYTES {
+            // Drain remainder of oversized line so framing stays synchronized.
+            if !buf.ends_with(b"\n") {
+                let mut discard = Vec::new();
+                let _ = reader.read_until(b'\n', &mut discard);
+            }
+            let response = canon::error_response(
+                Value::Null,
+                &format!("request frame exceeded maximum size ({MAX_STDIN_FRAME_BYTES} bytes)"),
+            );
+            if serde_json::to_writer(&mut out, &response).is_err()
+                || out.write_all(b"\n").is_err()
+                || out.flush().is_err()
+            {
+                return 1;
+            }
+            continue;
+        }
+        let line = match std::str::from_utf8(&buf) {
+            Ok(s) => s,
+            Err(e) => {
+                let response = canon::error_response(Value::Null, &format!("invalid utf-8 request line: {}", e));
+                if serde_json::to_writer(&mut out, &response).is_err()
+                    || out.write_all(b"\n").is_err()
+                    || out.flush().is_err()
+                {
+                    return 1;
+                }
+                continue;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let response = match serde_json::from_str::<Value>(&line) {
+        let response = match serde_json::from_str::<Value>(line) {
             Ok(request) => {
                 let _guard = handle_gate.lock().unwrap_or_else(|e| e.into_inner());
                 kernel.handle(&request)
             }
             Err(e) => canon::error_response(Value::Null, &format!("malformed request line: {}", e)),
         };
-        let _ = serde_json::to_writer(&mut out, &response);
-        let _ = out.write_all(b"\n");
-        let _ = out.flush();
+        if serde_json::to_writer(&mut out, &response).is_err()
+            || out.write_all(b"\n").is_err()
+            || out.flush().is_err()
+        {
+            return 1;
+        }
     }
     0
 }
@@ -1093,7 +1136,7 @@ fn selftest_run(dir: &Path, anchor: &eventlog::AnchorConfig) -> i32 {
                 .unwrap_or_default()
                 .to_string();
             let expected = canon::anchor_digest(&canon::envelope_preimage(&event), Some(&key));
-            let head = eventlog::read_head(&keyed_dir.join("events/session__selftest-keyed.jsonl"));
+            let head = eventlog::read_head(&keyed_dir.join("events/session%3Aselftest-keyed.jsonl"));
             checks.check(
                 "keyed anchor is HMAC over the record preimage",
                 matches!(&head, eventlog::HeadState::Present(1, digest) if digest == &expected && digest != &event_hash),
@@ -1105,7 +1148,7 @@ fn selftest_run(dir: &Path, anchor: &eventlog::AnchorConfig) -> i32 {
             checks.check("keyed chain verifies", verified);
 
             // Rewrite the anchor into the legacy (unkeyed) shape: fail closed.
-            let head_path = keyed_dir.join("events/session__selftest-keyed.jsonl.head");
+            let head_path = keyed_dir.join("events/session%3Aselftest-keyed.jsonl.head");
             let legacy_body =
                 serde_json::to_string(&json!({ "hash": event_hash, "seq": 1 })).unwrap_or_default();
             let wrote = std::fs::write(&head_path, format!("{}\n", legacy_body)).is_ok();

@@ -362,14 +362,12 @@ export function createServer(opts: ServerOptions): ServerHandle {
   }
 
   /**
-   * Before any session exists the real mode is not known yet, but it is not
-   * "unknown" either: createRuntime starts the Rust kernel exactly when
-   * resolveKernelBinary finds one (side-effect free, no state dir touched), and
-   * otherwise runs the local fallback. A session opened later reports the
-   * measured mode and takes over.
+   * Before any session exists the real kernel trust state has not been verified
+   * yet (binary existence alone does not prove pin verification or successful
+   * kernel startup). Report "untrusted" until a live runtime confirms "trusted".
    */
   function predictKernelMode(): KernelMode {
-    return resolveKernelBinary() !== undefined ? "trusted" : "untrusted";
+    return "untrusted";
   }
 
   async function handleHello(): Promise<unknown> {
@@ -588,26 +586,53 @@ export function createServer(opts: ServerOptions): ServerHandle {
   }
 
   async function start(): Promise<void> {
+    const MAX_LINE_BYTES = 8 * 1024 * 1024;
+    const MAX_QUEUED_REQUESTS = 128;
+    let queuedCount = 0;
+    const enqueueLine = (line: string, chainRef: { current: Promise<void> }): void => {
+      if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
+        send({
+          id: null,
+          error: { code: -32600, message: `request frame exceeded maximum size (${MAX_LINE_BYTES} bytes)` },
+        });
+        return;
+      }
+      if (interjectBypassesQueue(requestMethod(line))) {
+        void handleLine(line).catch(() => undefined);
+        return;
+      }
+      if (queuedCount >= MAX_QUEUED_REQUESTS) {
+        send({
+          id: null,
+          error: { code: -32000, message: `server overloaded: pending request queue limit (${MAX_QUEUED_REQUESTS}) exceeded` },
+        });
+        return;
+      }
+      queuedCount += 1;
+      chainRef.current = chainRef.current
+        .then(() => handleLine(line))
+        .catch(() => undefined)
+        .finally(() => {
+          queuedCount = Math.max(0, queuedCount - 1);
+        });
+    };
+
     const input = opts.input;
     // A Node Readable gets a line reader; an async iterable of lines/bytes is
     // consumed directly (tests push lines; stdio pushes a byte stream).
     if (typeof (input as Readable).on === "function" && typeof (input as Readable).pipe === "function") {
       const rl = readline.createInterface({ input: input as Readable, crlfDelay: Infinity, terminal: false });
       // Serialize line handling so responses keep request order per connection.
-      let chain: Promise<void> = Promise.resolve();
+      const chainRef = { current: Promise.resolve() };
       await new Promise<void>((resolve) => {
         rl.on("line", (line: string) => {
-          if (interjectBypassesQueue(requestMethod(line))) {
-            void handleLine(line).catch(() => undefined);
-            return;
-          }
-          chain = chain.then(() => handleLine(line)).catch(() => undefined);
+          enqueueLine(line, chainRef);
         });
         rl.on("close", () => {
-          void chain.then(() => resolve());
+          void chainRef.current.then(() => resolve());
         });
         rl.on("error", () => {
-          void chain.then(() => resolve());
+          void chainRef.current.then(() => resolve());
         });
       });
       return;
@@ -615,30 +640,30 @@ export function createServer(opts: ServerOptions): ServerHandle {
     // Async-iterable transport: chunks may be whole lines or arbitrary byte
     // slices, so buffer and split on newlines.
     let buf = "";
-    let chain = Promise.resolve();
+    const chainRef = { current: Promise.resolve() };
     for await (const chunk of input as AsyncIterable<string | Uint8Array | Buffer>) {
       if (stopped) break;
       buf += typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      if (buf.length > MAX_LINE_BYTES && !buf.includes("\n")) {
+        buf = "";
+        send({
+          id: null,
+          error: { code: -32600, message: `request frame exceeded maximum size (${MAX_LINE_BYTES} bytes)` },
+        });
+        continue;
+      }
       let nl = buf.indexOf("\n");
       while (nl >= 0) {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
-        if (interjectBypassesQueue(requestMethod(line))) {
-          void handleLine(line).catch(() => undefined);
-        } else {
-          chain = chain.then(() => handleLine(line));
-        }
+        enqueueLine(line, chainRef);
         nl = buf.indexOf("\n");
       }
     }
     if (buf.trim() !== "") {
-      if (interjectBypassesQueue(requestMethod(buf))) {
-        void handleLine(buf).catch(() => undefined);
-      } else {
-        chain = chain.then(() => handleLine(buf));
-      }
+      enqueueLine(buf, chainRef);
     }
-    await chain;
+    await chainRef.current;
   }
 
   async function stop(): Promise<void> {

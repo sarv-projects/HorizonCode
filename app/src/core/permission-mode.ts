@@ -3,28 +3,25 @@
  * permission modes; reference: HorizonCode default/acceptEdits/plan, HorizonCode
  * approval modes).
  *
- *   default       today's behaviour: the kernel guard decides, a human answers asks
- *   plan          the existing plan mode (plan.ts): writes are staged, not applied
- *   accept-edits  an fs.write the guard would ASK about, inside the workspace, is
- *                 answered yes; shell, network, spawn, MCP and every write outside
- *                 the workspace stay exactly as default
- *   read-only     every fs.write, shell.exec and mcp.invoke is refused before it can
- *                 run (an MCP tool can write, so it is refused with the rest). net.fetch
- *                 (a read), LSP/MCP server start and agent/code_mode spawns are left to
- *                 the guard: a child inherits this mode and a code_mode bridge call is
- *                 decided on its own merits, so neither can write or run a command
+ *   default            the kernel guard decides, a human answers asks
+ *   plan               writes are staged, not applied; read-only shell allowed
+ *   accept-edits       in-workspace non-sensitive fs.write asks are answered yes;
+ *                      shell, network, spawn, MCP and outside-workspace writes ask
+ *   full-auto          Bounded Autonomy (recommended for long uninterrupted runs):
+ *                      in-workspace non-sensitive writes and non-destructive local
+ *                      shell commands auto-approve inside the OS sandbox so prompt
+ *                      cache stays warm; outside-workspace, sensitive paths, git
+ *                      push, network and destructive commands stay guarded
+ *   read-only          every fs.write, shell.exec, spawn and mcp.invoke is refused
+ *   bypass-permissions Opt-in escape hatch for throwaway containers/CI: auto-approves
+ *                      all guard asks while kernel hard deny rules and guardian enforce
+ *                      remain active; emits a loud warning and audit receipts
  *
  * The mode is a policy layer ABOVE the kernel guard and can only narrow or
  * auto-answer an ASK: it never produces an allow the guard did not, and a
  * kernel `deny` (including the kernel-state protection) is final and is never
  * even re-asked. The decision functions here are pure; GuardGate (loop.ts)
  * applies them.
- *
- * There is deliberately NO bypass/yolo mode (docs/28): a mode that answers every
- * ask would also answer the asks that guard exfiltration (net.fetch, spawn, MCP)
- * and the shell, and the only thing left standing would be the kernel deny rules,
- * which cover a fixed list, not intent. `--permission-mode yolo` is refused with
- * a message saying so rather than being silently mapped to something weaker.
  *
  * Source of the starting mode: the `--permission-mode` flag, else the USER
  * config file's `permissionMode`, else `default`. A workspace never supplies
@@ -38,12 +35,13 @@ import { realpathish } from "./paths";
 import { isSensitiveRel } from "./sensitive-paths";
 export { isSensitiveRel } from "./sensitive-paths";
 
-export type PermissionMode = "default" | "plan" | "accept-edits" | "read-only" | "bypass-permissions";
+export type PermissionMode = "default" | "plan" | "accept-edits" | "full-auto" | "read-only" | "bypass-permissions";
 
 export const PERMISSION_MODES: readonly PermissionMode[] = [
   "default",
   "plan",
   "accept-edits",
+  "full-auto",
   "read-only",
   "bypass-permissions",
 ];
@@ -54,7 +52,8 @@ const PERMISSION_MODE_NARROWNESS: Record<PermissionMode, number> = {
   plan: 1,
   default: 2,
   "accept-edits": 3,
-  "bypass-permissions": 4,
+  "full-auto": 4,
+  "bypass-permissions": 5,
 };
 
 /** Lattice meet for fork: child posture is never wider than parent or the active mode. */
@@ -79,6 +78,7 @@ export function parsePermissionMode(value: unknown): PermissionMode | undefined 
   if (typeof value !== "string") return undefined;
   const name = value.trim().toLowerCase().replace(/_/g, "-");
   if (name === "acceptedits") return "accept-edits";
+  if (name === "fullauto" || name === "bounded-autonomy") return "full-auto";
   if (name === "readonly") return "read-only";
   if (BYPASS_NAMES.includes(name)) return "bypass-permissions";
   return isPermissionMode(name) ? name : undefined;
@@ -131,6 +131,28 @@ export function acceptEditsWriteAutoApproves(
   return !isSensitiveRel(lexical) && !isSensitiveRel(real);
 }
 
+/** Commands that must stay guarded even under `full-auto` Bounded Autonomy. */
+const FULL_AUTO_GUARDED_SHELL_RE =
+  /(?:\brm\s+-[^\s]*r[^\s]*f|\brm\s+-[^\s]*f[^\s]*r|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bsudo\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|\bcurl\b[^|]*\|\s*(?:sh|bash)|\bwget\b[^|]*\|\s*(?:sh|bash))/i;
+
+/** In-workspace non-sensitive writes and non-destructive local shell commands for `full-auto`. */
+export function fullAutoApproves(
+  action: GuardAction,
+  workspace: string,
+  inside: (target: string, workspace: string) => boolean,
+): boolean {
+  if (action.kind === "fs.write") {
+    return acceptEditsWriteAutoApproves(action, workspace, inside);
+  }
+  if (action.kind === "fs.read") {
+    return inside(action.target, workspace);
+  }
+  if (action.kind === "shell.exec") {
+    return !FULL_AUTO_GUARDED_SHELL_RE.test(action.target);
+  }
+  return false;
+}
+
 export function modeAutoApproves(
   mode: PermissionMode | undefined,
   action: GuardAction | undefined,
@@ -139,6 +161,7 @@ export function modeAutoApproves(
 ): boolean {
   if (action === undefined) return false;
   if (mode === "bypass-permissions") return true;
+  if (mode === "full-auto") return fullAutoApproves(action, workspace, inside);
   if (mode !== "accept-edits") return false;
   return acceptEditsWriteAutoApproves(action, workspace, inside);
 }
@@ -150,6 +173,8 @@ export function modeBadge(mode: PermissionMode): string {
       return "PLAN";
     case "accept-edits":
       return "ACCEPT-EDITS";
+    case "full-auto":
+      return "FULL-AUTO";
     case "read-only":
       return "READ-ONLY";
     case "bypass-permissions":
@@ -166,6 +191,8 @@ export function describeMode(mode: PermissionMode): string {
       return "plan: writes and edits are staged for review (/changes, /apply, /discard); shell allows read-only commands (command-guard blocks mutating patterns)";
     case "accept-edits":
       return "accept-edits: in-workspace write/edit asks are answered yes (not CI/hook/manifest/shell-rc files); shell and everything else ask as usual";
+    case "full-auto":
+      return "full-auto: bounded autonomy — in-workspace non-sensitive writes and local non-destructive shell commands auto-approve inside the sandbox so prompt cache stays warm; outside-workspace, sensitive paths, git push, network and destructive commands stay guarded";
     case "read-only":
       return "read-only: every write, shell command and MCP tool call is refused";
     case "bypass-permissions":

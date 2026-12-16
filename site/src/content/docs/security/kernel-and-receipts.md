@@ -21,7 +21,7 @@ When a trusted Rust kernel binary is present, HorizonCode defaults to fail-close
 
 ## Approval Identity, SQLite OwnerLog & Sandbox Integrity
 
-- **Kernel-Owned Session SQLite (`sqlite.exec` OwnerLog)**: When a trusted kernel is active under EffectHost, `SessionStore` SQLite writes (`sessions.db`) route through the kernel `sqlite.exec` primitive with preimage-digest pinning and file-locked chunked batches rather than ambient Bun SQLite writes.
+- **Kernel-Owned Session SQLite (`sqlite.exec` OwnerLog)**: When a trusted kernel is active under EffectHost, `SessionStore` SQLite writes (`hzcode.db`) route through the kernel `sqlite.exec` primitive with preimage-digest pinning and file-locked chunked batches rather than ambient Bun SQLite writes.
 - **SQLite Mutator Latch (`HZ_R170_SQLITE_BARRIER=1`)**: Guards mutating state transitions under EffectHost.
 - **Keyed Issuer Stamps (`HZ_R172_REQUIRE_KEYED=1`)**: Requires keyed v2 issuer stamps on guarded receipts (with race-safe concurrent issuer key initialization).
 - **Human Principal Gates (`HZ_HUMAN_PRINCIPAL_STRICT=1`, `HZ_HUMAN_CRYPTO_PRINCIPAL=1`)**: Ties interactive user approvals to a verified local human principal signature (`humanSig`) on the approval path.

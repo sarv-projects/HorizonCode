@@ -1102,7 +1102,7 @@ export interface RuntimeOptions {
    * auto-answer an ask; there is no bypass value. Absent = the user config's
    * `permissionMode`, else `default`.
    */
-  permissionMode?: "default" | "plan" | "accept-edits" | "read-only" | "bypass-permissions";
+  permissionMode?: "default" | "plan" | "accept-edits" | "full-auto" | "read-only" | "bypass-permissions";
   /**
    * Explicit dev opt-in (ADDITIVE): when the Rust kernel is absent or its pin
    * check failed, the runtime defaults to READ-ONLY because guard decisions are

@@ -129,6 +129,26 @@ pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     file.flush()
 }
 
+/// Atomically create a brand-new owner-only state file (fails with
+/// `ErrorKind::AlreadyExists` if the file already exists so concurrent writers
+/// cannot overwrite each other).
+pub fn write_create_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    private_file_parent(path)?;
+    let mut file = options.open(path)?;
+    #[cfg(windows)]
+    ensure_owner_only_dacl(path, false, true)?;
+    file.write_all(contents)?;
+    file.flush()
+}
+
 #[cfg(any(windows, test))]
 fn resolve_icacls_path_from(system_root: Option<&str>) -> std::path::PathBuf {
     let root = system_root

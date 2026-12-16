@@ -1,7 +1,7 @@
 /** `read` — read a text file (optionally a line range) with line numbers. */
 
-import { readFile, realpath, stat } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { open, realpath } from "node:fs/promises";
+import { constants as fsConstants, existsSync } from "node:fs";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { ARTIFACT_MAX_BYTES, isArtifactUri, isContained, parseArtifactUri, resolveArtifactPath } from "../core/artifact-uri";
 import { blobBodyPath } from "../core/blobs";
@@ -112,21 +112,35 @@ async function readOnePath(
         return fail(`file not found: ${rel}`);
       }
 
-      let st;
+      const openFlags =
+        process.platform !== "win32" && typeof fsConstants.O_NOFOLLOW === "number"
+          ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
+          : fsConstants.O_RDONLY;
+      let fh;
       try {
-        st = await stat(resolved);
-      } catch {
+        fh = await open(resolved, openFlags);
+      } catch (err) {
+        const code = (err as { code?: string })?.code;
+        if (code === "EISDIR") return fail(`is a directory: ${rel}`);
+        if (code === "ELOOP") {
+          return fail(`HZ_PRECONDITION_FAILED: read refused: ${rel} became a symlink after authorization`);
+        }
         return fail(`file not found: ${rel}`);
       }
-      if (st.isDirectory()) return fail(`is a directory: ${rel}`);
-      // FIFOs block forever, devices are unbounded (e.g. /dev/zero) and sockets
-      // are not files: only regular files are read.
-      if (!st.isFile()) return fail(`not a regular file: ${rel}`);
-      if (st.size > (artifactMode ? ARTIFACT_MAX_BYTES : MAX_FILE_BYTES)) {
-        return fail(`file too large to read safely: ${rel} (${st.size} bytes)`);
+      let buf: Buffer;
+      try {
+        const st = await fh.stat();
+        if (st.isDirectory()) return fail(`is a directory: ${rel}`);
+        // FIFOs block forever, devices are unbounded (e.g. /dev/zero) and sockets
+        // are not files: only regular files are read.
+        if (!st.isFile()) return fail(`not a regular file: ${rel}`);
+        if (st.size > (artifactMode ? ARTIFACT_MAX_BYTES : MAX_FILE_BYTES)) {
+          return fail(`file too large to read safely: ${rel} (${st.size} bytes)`);
+        }
+        buf = await fh.readFile();
+      } finally {
+        await fh.close().catch(() => undefined);
       }
-
-      const buf = await readFile(resolved);
       if (isBinary(buf)) return fail(`binary file (contains a NUL byte): ${rel}`);
 
       const text = buf.toString("utf8");

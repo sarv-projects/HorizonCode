@@ -1134,8 +1134,16 @@ export const codemodeTool: Tool = {
             resultDigest: sha256Hex(result.output),
             leaseId,
           });
-        } catch {
-          /* a receipt failure must not fail the program's call */
+        } catch (err) {
+          if (kernelClient !== undefined && kernelClient.mode === "trusted") {
+            const msg = err instanceof Error ? err.message : String(err);
+            reply(message.rpcId, {
+              ok: false,
+              output: `HZ_RECEIPT_FAILED: ${msg}`,
+              error: `HZ_RECEIPT_FAILED: ${msg}`,
+            });
+            return;
+          }
         }
         reply(message.rpcId, result);
       };

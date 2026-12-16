@@ -8,7 +8,7 @@
 import * as path from "node:path";
 import type { GuardAction } from "../contracts";
 import type { AutonomyPresetId } from "./autonomy-presets";
-import { acceptEditsWriteAutoApproves, type PermissionMode } from "./permission-mode";
+import { acceptEditsWriteAutoApproves, fullAutoApproves, type PermissionMode } from "./permission-mode";
 import { isGitPushCommand, isVerificationShellCommand } from "./verification-shell";
 
 /** Envelope tiers with distinct auto-approve rules (not permission-mode aliases). */
@@ -242,6 +242,10 @@ export function permissionModeAutoApproves(
   inside: (target: string, workspace: string) => boolean,
 ): boolean {
   if (mode === "bypass-permissions" && action !== undefined) return true;
+  if (mode === "full-auto" && action !== undefined) {
+    if ((action.kind === "fs.write" || action.kind === "fs.read") && isSystemBoundaryPath(action.target)) return false;
+    return fullAutoApproves(action, workspace, inside);
+  }
   if (tier === "pilot-autonomous" || tier === "unattended") return false;
   if (mode !== "accept-edits" || action === undefined) return false;
   if (action.kind !== "fs.write") return false;

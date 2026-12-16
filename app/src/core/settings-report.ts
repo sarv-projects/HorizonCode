@@ -70,6 +70,21 @@ export function renderSettingsReport(opts: SettingsReportOptions): string {
   if (config.permissionMode) lines.push(line("permissionMode", config.permissionMode));
   if (config.autonomy) lines.push(line("autonomy", config.autonomy));
   if (config.theme) lines.push(line("theme", config.theme));
+  {
+    const n = config.notify;
+    const enabled = n?.enabled === false ? "off" : "on";
+    const sound = (n?.sound ?? n?.bell) === false ? "off" : "on";
+    const desktop = n?.desktop === true ? "on" : "off";
+    const minMs = n?.minMs ?? 30_000;
+    const triggers = [
+      `turn=${n?.onTurnComplete === false ? "off" : "on"}`,
+      `approval=${n?.onApprovalNeeded === false ? "off" : "on"}`,
+      `error=${n?.onError === false ? "off" : "on"}`,
+    ].join(", ");
+    lines.push(
+      `  notifications: ${enabled} (sound=${sound}, desktop=${desktop}, min=${minMs}ms; ${triggers}; /notify to configure)`,
+    );
+  }
   if (config.budget) {
     const parts: string[] = [];
     if (config.budget.maxSteps !== undefined) parts.push(`maxSteps=${config.budget.maxSteps}`);

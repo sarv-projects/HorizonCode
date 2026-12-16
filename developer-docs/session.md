@@ -2,7 +2,7 @@
 
 ## Workspace Scoping & Kernel-Owned SQLite
 
-- Sessions are stored per workspace under `<workspace>/.hz/state/` in SQLite (`sessions.db`) and optional Markdown transcripts (`.hz/state/transcripts/<session-id>.md`, disabled via `HZ_MARKDOWN_TRANSCRIPT=0`).
+- Sessions are stored per workspace under `<workspace>/.hz/state/` in SQLite (`hzcode.db`, with legacy `.hzcode/db.sqlite` fallback) and optional Markdown transcripts (`.hz/state/transcripts/<session-id>.md`, disabled via `HZ_MARKDOWN_TRANSCRIPT=0`).
 - When a trusted Rust kernel route is active under EffectHost (`app/src/core/session.ts`, wired in `app/src/core/index.ts`), `SessionStore` mutations (`createSession`, `forkSession`, `touchSession`, `appendMessage`, `deleteSession`, `repairDanglingToolCalls`, `truncateMessages`) route through the kernel `sqlite.exec` primitive (`OwnerLog`) with preimage-digest pinning, file-locked chunked batches (`<= 128` statements), and an in-memory read-through overlay (`sessionStoreMutationIsOwnerLog() === true`), avoiding ambient Bun SQLite writes.
 - `/sessions` and `--resume` read from the active workspace store so sessions from one repository never leak into another.
 

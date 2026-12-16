@@ -7646,14 +7646,31 @@ fn open_posix_pty_pair() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd),
             libc::close(master);
             return Err(format!("unlockpt failed: {e}"));
         }
-        let mut name = [0i8; 128];
-        if libc::ptsname_r(master, name.as_mut_ptr(), name.len()) != 0 {
-            let e = std::io::Error::last_os_error();
-            libc::close(master);
-            return Err(format!("ptsname_r failed: {e}"));
-        }
-        let path = CStr::from_ptr(name.as_ptr());
-        let slave = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
+        let slave_path = {
+            #[cfg(target_os = "linux")]
+            {
+                let mut name = [0 as libc::c_char; 128];
+                if libc::ptsname_r(master, name.as_mut_ptr(), name.len()) != 0 {
+                    let e = std::io::Error::last_os_error();
+                    libc::close(master);
+                    return Err(format!("ptsname_r failed: {e}"));
+                }
+                CStr::from_ptr(name.as_ptr()).to_owned()
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                static PTSNAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _guard = PTSNAME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let ptr = libc::ptsname(master);
+                if ptr.is_null() {
+                    let e = std::io::Error::last_os_error();
+                    libc::close(master);
+                    return Err(format!("ptsname failed: {e}"));
+                }
+                CStr::from_ptr(ptr).to_owned()
+            }
+        };
+        let slave = libc::open(slave_path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
         if slave < 0 {
             let e = std::io::Error::last_os_error();
             libc::close(master);
@@ -7799,7 +7816,7 @@ fn pty_daemon_connect(pipe_name: &str) -> Result<std::fs::File, String> {
                 std::ptr::null_mut(),
             )
         };
-        if !handle.is_null() {
+        if !handle.is_null() && handle != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
             return Ok(unsafe { std::fs::File::from_raw_handle(handle as _) });
         }
         // 231 = ERROR_PIPE_BUSY: server instance exists but busy; retry.

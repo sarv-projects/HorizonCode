@@ -49,6 +49,9 @@ import {
 } from "../core/session-grant-clock";
 import { grantRemainingMinutesFromMs } from "./grant-ttl";
 import { inspectPrincipalPosture, type PrincipalMode } from "./trust-spine-status";
+import { homedir } from "node:os";
+import { defaultConfigPath, loadConfig } from "../core/config";
+import { emitNotifyEvent, notifyPrefsMerged } from "./notify";
 import { emitOsc7501 } from "./osc7501";
 import { createRenderer, diffBlock, previewOf, type Renderer } from "./render";
 import { bold, cyan, dim, errorMessage, sanitizeText, terminalWidth, truncate, yellow } from "./style";

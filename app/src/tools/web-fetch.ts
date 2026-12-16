@@ -391,14 +391,18 @@ export const webFetchTool: Tool = {
       let res: Response;
       let hops = 0;
       for (;;) {
-        const dnsErr = await checkDnsNotPrivate(currentUrl, { customFetchInjected: usingCustomHttp });
-        if (dnsErr !== null) return fail(dnsErr);
-        res = await httpFetch(currentUrl, {
+        const dnsCheck = await checkDnsNotPrivatePinned(currentUrl, { customFetchInjected: usingCustomHttp });
+        if (dnsCheck.error !== null) return fail(dnsCheck.error);
+        const reqInit: RequestInit = {
           method: "GET",
           redirect: "manual",
           signal: controller.signal,
           headers: currentHeaders,
-        });
+        };
+        res =
+          !usingCustomHttp && dnsCheck.pinned !== undefined
+            ? await pinnedHttpsFetch(currentUrl, reqInit, dnsCheck.pinned)
+            : await httpFetch(currentUrl, reqInit);
         if (!REDIRECT_STATUSES.has(res.status)) break;
         const location = res.headers.get("location");
         if (!location) break;

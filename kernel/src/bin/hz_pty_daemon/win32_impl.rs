@@ -240,9 +240,10 @@ impl DaemonState {
                     true
                 }
                 WinChild::ConPty { process, .. } => unsafe {
-                    let mut code: u32 = 0xDEADBEEF;
+                    const STILL_ACTIVE: u32 = 259;
+                    let mut code: u32 = 0;
                     windows_sys::Win32::System::Threading::GetExitCodeProcess(process.0, &mut code) != 0
-                        && code == 0xDEADBEEF
+                        && code == STILL_ACTIVE
                 },
             })
             .count()

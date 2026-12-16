@@ -44,11 +44,25 @@ function parseFrontmatter(raw) {
 }
 
 function stripMdxImports(body) {
-  return body
+  let out = body
     .split(/\r?\n/)
     .filter((line) => !/^import\s+.+\s+from\s+["']/.test(line.trim()))
-    .join("\n")
-    .trim();
+    .join("\n");
+  // Convert Starlight <LinkCard title="..." description="..." href="..." /> into Markdown links
+  out = out.replace(
+    /<LinkCard\b[^>]*>/g,
+    (tag) => {
+      const title = tag.match(/title="([^"]*)"/)?.[1] ?? "Link";
+      const desc = tag.match(/description="([^"]*)"/)?.[1] ?? "";
+      const href = tag.match(/href="([^"]*)"/)?.[1] ?? "";
+      return `- [${title}](${href})${desc ? `: ${desc}` : ""}`;
+    },
+  );
+  // Convert <TabItem label="..."> into Markdown subheadings
+  out = out.replace(/<TabItem\b[^>]*label="([^"]*)"[^>]*>/g, "\n### $1\n");
+  // Strip Starlight container wrapper tags
+  out = out.replace(/<\/?(?:CardGrid|Tabs|TabItem|Steps|Aside)(?:\s[^>]*)?>/g, "");
+  return out.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 const files = walk(docsDir);

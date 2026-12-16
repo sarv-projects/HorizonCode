@@ -900,11 +900,12 @@ impl Guard {
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
         };
-        {
+        let prev_leases = {
             let mut held = self
                 .leases
                 .lock()
                 .map_err(|_| "guard state lock poisoned".to_string())?;
+            let snapshot = held.clone();
             held.retain(|l| !l.is_expired(now_ms));
             if held.len() >= MAX_LEASES {
                 if let Some(evict_idx) = soonest_eviction_index(
@@ -916,8 +917,14 @@ impl Guard {
                 }
             }
             held.push(lease.clone());
+            snapshot
+        };
+        if let Err(err) = self.persist_approvals() {
+            if let Ok(mut held) = self.leases.lock() {
+                *held = prev_leases;
+            }
+            return Err(err);
         }
-        self.persist_approvals()?;
         Ok(lease)
     }
 
@@ -960,11 +967,12 @@ impl Guard {
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
         };
-        {
+        let prev_grants = {
             let mut held = self
                 .grants
                 .lock()
                 .map_err(|_| "guard state lock poisoned".to_string())?;
+            let snapshot = held.clone();
             held.retain(|g| !g.is_expired(now_ms));
             if held.len() >= MAX_GRANTS {
                 if let Some(evict_idx) = soonest_eviction_index(
@@ -976,8 +984,14 @@ impl Guard {
                 }
             }
             held.push(grant.clone());
+            snapshot
+        };
+        if let Err(err) = self.persist_approvals() {
+            if let Ok(mut held) = self.grants.lock() {
+                *held = prev_grants;
+            }
+            return Err(err);
         }
-        self.persist_approvals()?;
         Ok(grant)
     }
 
@@ -1061,17 +1075,21 @@ impl Guard {
         session_id: Option<&str>,
         now_ms: i64,
     ) -> Option<Lease> {
-        let lease = {
+        let (lease, prev_leases) = {
             let mut held = self.leases.lock().ok()?;
+            let snapshot = held.clone();
             held.retain(|lease| !lease.is_expired(now_ms));
             let index = held.iter().position(|lease| {
                 lease_visible_to(lease, session_id)
                     && lease.kind == action.kind
                     && pattern_matches(&lease.pattern, &action.target)
             })?;
-            held.remove(index)
+            (held.remove(index), snapshot)
         };
         if let Err(err) = self.persist_approvals() {
+            if let Ok(mut held) = self.leases.lock() {
+                *held = prev_leases;
+            }
             eprintln!(
                 "hz-kernel: guard persist_approvals failed after consuming lease {}: {err}",
                 lease.lease_id
@@ -1097,17 +1115,21 @@ impl Guard {
         session_id: Option<&str>,
         now_ms: i64,
     ) -> Option<Lease> {
-        let lease = {
+        let (lease, prev_leases) = {
             let mut held = self.leases.lock().ok()?;
+            let snapshot = held.clone();
             held.retain(|lease| !lease.is_expired(now_ms));
             let index = held.iter().position(|lease| {
                 lease_visible_to(lease, session_id)
                     && lease.kind == action.kind
                     && lease.pattern == action.target
             })?;
-            held.remove(index)
+            (held.remove(index), snapshot)
         };
         if let Err(err) = self.persist_approvals() {
+            if let Ok(mut held) = self.leases.lock() {
+                *held = prev_leases;
+            }
             eprintln!(
                 "hz-kernel: guard persist_approvals failed after consuming exact lease {}: {err}",
                 lease.lease_id

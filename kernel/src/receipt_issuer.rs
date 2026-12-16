@@ -28,9 +28,9 @@ pub fn load_or_create(state_dir: &Path, create: bool) -> Result<Option<Vec<u8>>,
         .map_err(|e| format!("cannot create {}: {}", state_dir.display(), e))?;
     permm::private_dir(state_dir)
         .map_err(|e| format!("cannot secure {}: {}", state_dir.display(), e))?;
-    match permm::write_new(&path, hex.as_bytes()) {
+    match permm::write_create_new(&path, hex.as_bytes()) {
         Ok(()) => Ok(Some(raw.to_vec())),
-        Err(err) if path.is_file() => {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists || path.is_file() => {
             // Concurrent process won the race to initialize `.receipt-issuer.key`.
             read_key_file(&path).map_err(|read_err| {
                 format!("cannot write {}: {}; fallback read failed: {}", path.display(), err, read_err)

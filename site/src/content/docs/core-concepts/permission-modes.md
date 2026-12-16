@@ -3,26 +3,30 @@ title: Permission Modes
 description: Control how HorizonCode approves file writes, shell commands, and MCP calls.
 ---
 
-HorizonCode provides five permission modes so you can match autonomy to the task. Switch anytime via `--permission-mode <mode>` at startup or `/mode <mode>` inside chat.
+HorizonCode provides six permission modes so you can match autonomy to the task. Switch anytime via `--permission-mode <mode>` at startup or `/mode <mode>` inside chat.
 
 | Mode | File edits | Shell & MCP | Notes |
 |---|---|---|---|
 | `default` | Prompt (`y` / `n` / `a`) | Prompt (`y` / `n` / `a`) | Safest interactive default; `a` ("always") mints a target-scoped session lease |
 | `plan` | Staged in memory | Read-only only | Inspect staged diffs with `/changes`, then `/apply` or `/discard` |
 | `accept-edits` | Auto-approved in workspace | Prompt | Fast iteration on code while still gating shell and external tools |
+| `full-auto` | Auto-approved in workspace | Local non-destructive shell auto-approved; network/MCP/push guarded | **Bounded Autonomy (recommended for long uninterrupted runs)** — keeps LLM prompt cache warm while kernel boundaries stay enforced |
 | `read-only` | Refused | Refused | Safe for auditing unfamiliar repositories or CI analysis |
-| `bypass-permissions` | Auto-approved | Auto-approved | Full autonomous speed; **kernel hard denies still remain enforced** |
+| `bypass-permissions` | Auto-approved | Auto-approved | Opt-in escape hatch for throwaway containers/CI; emits a loud warning and audit receipts while **kernel hard denies still remain enforced** |
 
 ## CLI aliases
 
 ```bash
+# Bounded Autonomy: long uninterrupted runs inside the workspace sandbox
+hzcode --permission-mode full-auto
+
 # Plan mode (stage changes before writing)
 hzcode --permission-mode plan
 
 # Auto-approve workspace edits
 hzcode --permission-mode accept-edits
 
-# Bypass interactive approval prompts (alias: --dangerously-skip-permissions)
+# Opt-in escape hatch for throwaway containers / CI (alias: --dangerously-skip-permissions)
 hzcode --permission-mode bypass-permissions
 hzcode --dangerously-skip-permissions
 ```

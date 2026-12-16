@@ -2308,7 +2308,7 @@ fn chain_append_verify_and_read_in_seq_order() {
     }
 
     // stream name sanitization: ':' -> '__' on disk
-    assert!(dir.path().join("events/session__chain.jsonl").is_file());
+    assert!(dir.path().join("events/session%3Achain.jsonl").is_file());
 
     let report = kernel.ok("log.verify", json!({ "stream": stream }));
     assert_eq!(report["ok"], json!(true));
@@ -2365,7 +2365,7 @@ fn chain_append_verify_and_read_in_seq_order() {
     assert_eq!(absent_report, json!({ "ok": true, "count": 0 }));
 
     // the on-disk file is the same chain the protocol reported
-    let lines = fs::read_to_string(dir.path().join("events/session__chain.jsonl")).unwrap();
+    let lines = fs::read_to_string(dir.path().join("events/session%3Achain.jsonl")).unwrap();
     assert_eq!(lines.lines().count(), 7);
 }
 
@@ -2412,7 +2412,7 @@ fn one_corrupted_byte_breaks_verification_with_broken_at() {
         assert_eq!(report["count"], json!(5));
     }
 
-    let path = dir.path().join("events/session__tamper.jsonl");
+    let path = dir.path().join("events/session%3Atamper.jsonl");
     let original = fs::read_to_string(&path).unwrap();
     // Exactly one byte changes (0 -> 7) inside the first event's payload, keeping
     // the JSON valid so the *hash* check, not the parser, is what fails.
@@ -2439,7 +2439,7 @@ fn tampered_middle_payload_breaks_at_that_seq() {
         }
     }
 
-    let path = dir.path().join("events/session__middle.jsonl");
+    let path = dir.path().join("events/session%3Amiddle.jsonl");
     let original = fs::read_to_string(&path).unwrap();
     let tampered = original.replacen("\"payload\":{\"i\":2}", "\"payload\":{\"i\":222}", 1);
     assert_ne!(original, tampered);
@@ -2463,7 +2463,7 @@ fn truncated_line_breaks_at_that_seq() {
         }
     }
 
-    let path = dir.path().join("events/session__truncate.jsonl");
+    let path = dir.path().join("events/session%3Atruncate.jsonl");
     let original = fs::read_to_string(&path).unwrap();
     let truncated = &original[..original.len() - 4]; // cut mid-object: invalid JSON tail
     fs::write(&path, truncated).unwrap();
@@ -2481,8 +2481,8 @@ fn truncated_line_breaks_at_that_seq() {
 fn tail_truncation_is_detected_and_appends_are_refused() {
     let dir = TempDir::new("anchor-truncate");
     let stream = "session:anchor";
-    let path = dir.path().join("events/session__anchor.jsonl");
-    let head_path = dir.path().join("events/session__anchor.jsonl.head");
+    let path = dir.path().join("events/session%3Aanchor.jsonl");
+    let head_path = dir.path().join("events/session%3Aanchor.jsonl.head");
     {
         let mut kernel = Kernel::start(dir.path());
         for i in 0..3u64 {
@@ -2533,7 +2533,7 @@ fn tail_truncation_is_detected_and_appends_are_refused() {
 fn a_rewritten_or_corrupt_anchor_is_detected() {
     let dir = TempDir::new("anchor-rewrite");
     let stream = "session:anchor2";
-    let head_path = dir.path().join("events/session__anchor2.jsonl.head");
+    let head_path = dir.path().join("events/session%3Aanchor2.jsonl.head");
     {
         let mut kernel = Kernel::start(dir.path());
         for i in 0..3u64 {
@@ -2633,7 +2633,7 @@ fn keyed_anchor_is_hmac_over_the_record_preimage() {
     );
 
     let head: Value = serde_json::from_str(
-        fs::read_to_string(dir.path().join("events/session__keyed.jsonl.head"))
+        fs::read_to_string(dir.path().join("events/session%3Akeyed.jsonl.head"))
             .unwrap()
             .trim(),
     )
@@ -2695,7 +2695,7 @@ fn keyed_verify_refuses_legacy_anchor_and_append_refuses_it_too() {
     assert!(message.contains("HZ_ACCEPT_LEGACY_ANCHORS=1"), "{}", message);
     let message = keyed.err("log.append", json!({ "stream": stream, "event": event_seed(9) }));
     assert!(message.contains("HZ_PRECONDITION_FAILED"), "{}", message);
-    assert_eq!(fs::read_to_string(dir.path().join("events/session__legacy.jsonl")).unwrap().lines().count(), 2);
+    assert_eq!(fs::read_to_string(dir.path().join("events/session%3Alegacy.jsonl")).unwrap().lines().count(), 2);
 
     // opt-in: verify succeeds and the next append writes a keyed anchor
     drop(keyed); // release CB-6 supervisor lease before successor owner
@@ -2710,7 +2710,7 @@ fn keyed_verify_refuses_legacy_anchor_and_append_refuses_it_too() {
     let third = accepting.ok("log.append", json!({ "stream": stream, "event": event_seed(9) }));
     assert_eq!(third["seq"], json!(3));
     let head: Value = serde_json::from_str(
-        fs::read_to_string(dir.path().join("events/session__legacy.jsonl.head"))
+        fs::read_to_string(dir.path().join("events/session%3Alegacy.jsonl.head"))
             .unwrap()
             .trim(),
     )
@@ -2751,7 +2751,7 @@ fn keyed_anchor_fails_closed_on_wrong_key_and_missing_anchor() {
     assert!(message.contains("disagrees with its anchor"), "{}", message);
 
     // deleting the anchor drops the keyed material: typed refusal, not legacy acceptance
-    fs::remove_file(dir.path().join("events/session__strict.jsonl.head")).unwrap();
+    fs::remove_file(dir.path().join("events/session%3Astrict.jsonl.head")).unwrap();
     drop(wrong); // release CB-6 supervisor lease before successor owner
     let mut keyed = Kernel::start_with_env(dir.path(), &[("HZ_ANCHOR_KEY", key_a.as_str())]);
     let message = keyed.err("log.verify", json!({ "stream": stream }));

@@ -71,13 +71,16 @@ jobs:
       - name: Install build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config unzip
 
       - name: Check out the repository
         uses: actions/checkout@v4
 
       - name: Install the Rust toolchain (stable)
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Test Rust kernel on container overlayfs
         working-directory: kernel

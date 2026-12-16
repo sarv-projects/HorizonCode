@@ -66,6 +66,9 @@ export async function* readSse(
         chunk = chunk.slice(0, -1);
       }
       buffer += chunk.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      if (buffer.length > MAX_SSE_BUFFER_CHARS) {
+        throw new Error(`SSE stream buffer exceeded maximum size (${MAX_SSE_BUFFER_CHARS} chars)`);
+      }
       let index = buffer.indexOf("\n\n");
       while (index >= 0) {
         const block = buffer.slice(0, index);
@@ -73,9 +76,6 @@ export async function* readSse(
         const message = parseBlock(block);
         if (message) yield message;
         index = buffer.indexOf("\n\n");
-      }
-      if (buffer.length > MAX_SSE_BUFFER_CHARS) {
-        throw new Error(`SSE stream buffer exceeded maximum size (${MAX_SSE_BUFFER_CHARS} chars)`);
       }
     }
     let tailChunk = decoder.decode();

@@ -52,7 +52,7 @@ import { applyHunkDecisions, parseDiffHunks, renderHunkReview } from "./hunk-rev
 import { startTerminalCapabilityProbe } from "./terminal-query";
 import { copyAssistantFromHistory } from "./clipboard";
 import { formatCommandPalette } from "./command-palette";
-import { bellOnTurnEnd, notifyPrefsMerged, runNotifyCommand } from "./notify";
+import { bellOnTurnEnd, emitNotifyEvent, notifyPrefsMerged, runNotifyCommand } from "./notify";
 import { buildSessionTree } from "./session-tree";
 import { runWorktreeSlash } from "./worktree-slash";
 import { runSnapshotSlash } from "./snapshot-slash";
@@ -1953,7 +1953,13 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     } catch (err) {
       turnHadError = true;
       emitOsc7501((c) => process.stdout.write(c), "error");
-      renderer.error(`request failed: ${errorMessage(err)}`);
+      const errMsg = errorMessage(err);
+      emitNotifyEvent(
+        "error",
+        `request failed: ${errMsg}`,
+        notifyPrefsMerged(loadConfig(process.env, defaultConfigPath(process.env.HOME?.trim() || homedir())).notify),
+      );
+      renderer.error(`request failed: ${errMsg}`);
     } finally {
       busy = false;
       if (!turnHadError) emitOsc7501((c) => process.stdout.write(c), "done");
