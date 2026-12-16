@@ -4,18 +4,18 @@ const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 
 const tools = [
-  { name: "read", cat: "code", risk: "read-only", desc: "Anchored file reader with line ranges and preimage hashes." },
+  { name: "read", cat: "code", risk: "read-only", desc: "Anchored file reader with line ranges and integrity hashes." },
   { name: "grep", cat: "code", risk: "read-only", desc: "Fast regex & literal workspace content search." },
   { name: "glob", cat: "code", risk: "read-only", desc: "Workspace-scoped file path matching with skip filters." },
   { name: "repo_map", cat: "code", risk: "read-only", desc: "Compiled typed-array PageRank structural map of top exported symbols." },
   { name: "code_navigate", cat: "code", risk: "read-only", desc: "Jump to symbol definitions and find all references across the codebase." },
   { name: "ast_search", cat: "code", risk: "read-only", desc: "Structural AST pattern matching with metavariables — no brittle regex." },
   { name: "lsp / lint", cat: "code", risk: "read-only", desc: "Live language-server compiler errors, types, and unresolved symbols." },
-  { name: "edit", cat: "edit", risk: "guarded", desc: "Multi-rung edit ladder (exact, anchored, CRLF/unicode-safe) with preimage checks." },
-  { name: "write", cat: "edit", risk: "guarded", desc: "Atomic workspace file creation/overwrite routed through Guard G1." },
-  { name: "apply_patch", cat: "edit", risk: "guarded", desc: "Multi-file unified and *** Begin Patch hunk applier with tied-best refusal." },
+  { name: "edit", cat: "edit", risk: "guarded", desc: "Multi-rung edit ladder (exact, anchored, CRLF/unicode-safe) with stale-file protection." },
+  { name: "write", cat: "edit", risk: "guarded", desc: "Atomic workspace file creation and overwrite verified by the Rust kernel." },
+  { name: "apply_patch", cat: "edit", risk: "guarded", desc: "Multi-file unified and *** Begin Patch hunk applier with ambiguity protection." },
   { name: "ast_edit", cat: "edit", risk: "guarded", desc: "AST-driven structural code replacement across files." },
-  { name: "undo", cat: "edit", risk: "guarded", desc: "Instant checkpoint-backed rollback of any agent file mutation." },
+  { name: "undo", cat: "edit", risk: "guarded", desc: "Instant checkpoint-backed rollback of any agent file change." },
   { name: "shell", cat: "shell", risk: "guarded", desc: "One-shot shell execution with egress policy, output budget, and spill logs." },
   { name: "shell_bg", cat: "shell", risk: "guarded", desc: "Background jobs with polling, log tailing, and clean process-tree teardown." },
   { name: "shell_session", cat: "shell", risk: "guarded", desc: "Cross-platform PTY daemon for interactive CLIs, REPLs, and test watchers." },
@@ -23,12 +23,12 @@ const tools = [
   { name: "git_log / git_blame", cat: "vcs", risk: "read-only", desc: "Read-only commit history and line-by-line authorship inspection." },
   { name: "jj_status / jj_diff / jj_log", cat: "vcs", risk: "read-only", desc: "Deferred read-only Jujutsu (.jj) workspace tools discovered via tool_search." },
   { name: "agent", cat: "agents", risk: "scoped", desc: "Delegate to isolated subagent profiles (never, explore, plan, code, review)." },
-  { name: "code_mode", cat: "agents", risk: "guarded", desc: "Isolated Bun JS/TS subprocess chaining tools in one round-trip under EffectHost." },
+  { name: "code_mode", cat: "agents", risk: "guarded", desc: "Isolated Bun JS/TS subprocess chaining tools in a single round-trip." },
   { name: "session_search / session_read", cat: "context", risk: "read-only", desc: "Workspace-scoped SQLite FTS lookback across past sessions and compacted turns." },
   { name: "ctx_inspect", cat: "context", risk: "read-only", desc: "Inspect live token budget, compaction state, and lookback availability." },
   { name: "todo", cat: "context", risk: "guarded", desc: "Structured checklist persisted across restarts when HZ_TODO_DURABLE=1." },
   { name: "web_fetch", cat: "web", risk: "guarded", desc: "HTTPS fetcher with DNS-pinned SSRF protection (validated IP + TLS SNI)." },
-  { name: "web_search", cat: "web", risk: "guarded", desc: "Ranked web search returning titles, URLs, and snippets (fail-closed by default)." },
+  { name: "web_search", cat: "web", risk: "guarded", desc: "Ranked web search returning titles, URLs, and snippets (disabled by default until enabled)." },
 ];
 ---
 <MarketingLayout
@@ -82,7 +82,7 @@ const tools = [
       <div class="section-head">
         <div class="eyebrow">Interactive Tool Explorer</div>
         <h2>Filter HorizonCode's native toolbelt</h2>
-        <p>Read-only tools run freely in <code class="inline">plan</code> mode; mutating tools route through Guard G1, preimage verification, and hash-chained receipts.</p>
+        <p>Read-only tools run freely in <code class="inline">plan</code> mode; mutating tools require your approval, pass Rust kernel checks, and leave tamper-evident receipts.</p>
       </div>
 
       <div class="filter-bar" id="tool-filters">

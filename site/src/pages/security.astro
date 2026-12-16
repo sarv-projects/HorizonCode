@@ -4,16 +4,16 @@ const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 ---
 <MarketingLayout
-  title="Security & Rust EffectHost Kernel — HorizonCode"
-  description="How HorizonCode separates agent reasoning from host authority with a fail-closed Rust kernel, SHA-256 binary pinning, SQLite OwnerLog, sandbox helper verification, and hash-chained receipts."
+  title="Security & Rust Kernel — HorizonCode"
+  description="How HorizonCode separates agent reasoning from host authority with a compiled Rust security kernel, SHA-256 binary pinning, kernel-managed session storage, sandbox verification, and tamper-evident receipts."
   active="security"
 >
   <section class="page-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> Fail-Closed Rust EffectHost · Guard G1 · Audited Receipts</div>
-      <h1>Trust boundaries enforced in <span class="grad">compiled Rust</span></h1>
+      <div class="pill"><span class="pulse-dot"></span> Compiled Rust Security Kernel · Scoped Approvals · Audited Receipts</div>
+      <h1>Every file edit and shell command, <span class="grad">verified by Rust</span></h1>
       <p class="sub">
-        HorizonCode separates LLM orchestration (TypeScript/Bun) from host authority (<code class="inline">hz-kernel</code>). Every mutating write, shell command, MCP call, and session SQLite update is evaluated, pinned, and receipted.
+        HorizonCode separates LLM reasoning (TypeScript/Bun) from host execution (<code class="inline">hz-kernel</code>). Every file write, shell command, MCP call, and session database update is checked, pinned, and recorded.
       </p>
       <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
         <a class="btn btn-primary" href={`${base}/security/kernel-and-receipts/`}>Read Full Security Spec</a>
@@ -74,7 +74,7 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
   <section class="section">
     <div class="container">
       <div class="section-head">
-        <div class="eyebrow">Interactive Guard G1 Simulator</div>
+        <div class="eyebrow">Interactive Policy Simulator</div>
         <h2>See how <code class="inline">deny &gt; lease &gt; ask</code> resolves</h2>
         <p>Click any action scenario to inspect how the Rust kernel evaluates policy, permission modes, and receipts.</p>
       </div>

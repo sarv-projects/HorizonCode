@@ -1,11 +1,11 @@
 ---
 title: Overview
-description: What HorizonCode (hzcode) is, its four surfaces, Rust EffectHost kernel, and where to start.
+description: What HorizonCode (hzcode) is, its four surfaces, Rust security kernel, and where to start.
 ---
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, navigates, edits, executes, and verifies code directly inside your repository while routing sensitive host effects through a fail-closed Rust EffectHost kernel (`hz-kernel`).
+**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, navigates, edits, executes, and verifies code directly inside your repository while enforcing every file write, shell command, and tool call through a compiled Rust security kernel (`hz-kernel`).
 
 ## Explore by topic
 
@@ -17,7 +17,7 @@ import { CardGrid, LinkCard } from "@astrojs/starlight/components";
   />
   <LinkCard
     title="Rust Kernel & Receipts"
-    description="Fail-closed EffectHost spine, HZ_KERNEL_PIN=auto, SQLite OwnerLog, sandbox canary verification, and receipt reconciliation."
+    description="Binary SHA-256 pinning, kernel-managed session storage, sandbox verification, and tamper-evident receipts."
     href="/HorizonCode/security/kernel-and-receipts/"
   />
   <LinkCard

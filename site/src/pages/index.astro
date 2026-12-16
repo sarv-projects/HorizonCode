@@ -7,10 +7,10 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>HorizonCode — Terminal Coding Agent with a Fail-Closed Rust Kernel</title>
+    <title>HorizonCode — The Terminal Coding Agent Built for Speed and Control</title>
     <meta
       name="description"
-      content="Explore, edit, run, and verify code directly in your terminal — backed by a fail-closed Rust EffectHost kernel, permission modes, 44 native tools, Code Mode, and auditable receipts."
+      content="Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 44 native tools, Code Mode, and verifiable receipts."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -370,17 +370,18 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         <div class="container">
           <div class="pill">
             <span class="pulse-dot"></span>
-            <span>v0.1 · Bun TUI + Fail-Closed Rust EffectHost Kernel</span>
+            <span>Terminal-Native · Compiled Rust Security Kernel · 44 Built-In Tools</span>
           </div>
           <h1>
-            The terminal coding agent with a <span class="grad">fail-closed Rust kernel.</span>
+            The terminal coding agent <span class="grad">you can actually trust.</span>
           </h1>
           <p class="hero-sub">
-            Explore, edit, run, and verify code directly in your terminal — with permission modes, 25+ native code-intelligence tools, scoped subagents, Code Mode, and cryptographic receipts.
+            Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 44 native tools, scoped subagents, and verifiable receipts.
           </p>
           <div class="hero-cta">
-            <a href={`${base}/getting-started/quickstart/`} class="btn btn-primary">Read the Quickstart →</a>
-            <a href={`${base}/security/kernel-and-receipts/`} class="btn btn-ghost">Explore Rust Kernel Guard</a>
+            <a href={`${base}/install/`} class="btn btn-primary">Install HorizonCode →</a>
+            <a href={`${base}/security/`} class="btn btn-ghost">Explore Rust Kernel</a>
+            <a href={`${base}/features/`} class="btn btn-ghost">Browse 44 Tools</a>
           </div>
 
           <div class="install-box">
@@ -442,7 +443,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
           <div class="section-head">
             <div class="eyebrow">Architecture</div>
             <h2>Reasoning in TypeScript. Enforcement in Rust.</h2>
-            <p>Click any layer in the execution pipeline to inspect how HorizonCode keeps side effects fail-closed and auditable.</p>
+            <p>Click any layer in the execution pipeline to see how HorizonCode verifies every write, shell command, and tool call.</p>
           </div>
 
           <div class="arch-flow">
@@ -454,22 +455,22 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
             <button class="arch-node" data-arch="loop">
               <div class="arch-step">02 · REASON</div>
               <div class="arch-title">Agent Loop</div>
-              <div class="arch-sub">25+ tools, scoped subagents, isolated Code Mode</div>
+              <div class="arch-sub">44 native tools, scoped subagents, isolated Code Mode</div>
             </button>
             <button class="arch-node" data-arch="guard">
               <div class="arch-step">03 · POLICY</div>
-              <div class="arch-title">Guard G1</div>
-              <div class="arch-sub">ASK/ACT/PLAN/AUTO modes, egress policy, humanSig</div>
+              <div class="arch-title">Policy Guard</div>
+              <div class="arch-sub">Permission modes, egress policy, human approvals</div>
             </button>
             <button class="arch-node" data-arch="kernel">
               <div class="arch-step">04 · ENFORCE</div>
-              <div class="arch-title">Rust EffectHost</div>
-              <div class="arch-sub">Fail-closed spine, no ambient Bun fallback</div>
+              <div class="arch-title">Rust Kernel</div>
+              <div class="arch-sub">Compiled execution boundary, SHA-256 pinned</div>
             </button>
             <button class="arch-node" data-arch="ledger">
               <div class="arch-step">05 · PROVE</div>
               <div class="arch-title">Receipt Ledger</div>
-              <div class="arch-sub">SQLite receipts, keyed stamps, reconcile &amp; undo</div>
+              <div class="arch-sub">Tamper-evident receipts, reconcile &amp; instant undo</div>
             </button>
           </div>
 
@@ -501,7 +502,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
             <article class="card">
               <div class="card-icon">⌘</div>
               <h3>Permission Modes</h3>
-              <p>Switch instantaneously between <strong>ASK</strong> (confirm every mutation), <strong>ACT / accept-edits</strong>, <strong>PLAN</strong> (read-only), and <strong>AUTO</strong> without restarting your session.</p>
+              <p>Switch instantaneously between <strong>default</strong> (confirm writes), <strong>plan</strong> (stage diffs), <strong>accept-edits</strong>, <strong>read-only</strong>, and <strong>bypass-permissions</strong> without restarting your session.</p>
               <a class="card-link" href={`${base}/core-concepts/permission-modes/`}>Permission modes →</a>
             </article>
 
@@ -509,7 +510,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
               <div class="card-icon">◈</div>
               <h3>AST &amp; LSP Code Intelligence</h3>
               <p>Go beyond regex: <code>repo_map</code>, <code>code_navigate</code>, <code>ast_search</code>, <code>ast_edit</code>, <code>apply_patch</code>, and live <code>lsp</code> diagnostics with one-command <code>/undo</code>.</p>
-              <a class="card-link" href={`${base}/reference/tools/`}>Browse all 25+ tools →</a>
+              <a class="card-link" href={`${base}/features/`}>Browse all 44 tools →</a>
             </article>
 
             <article class="card">
@@ -521,9 +522,9 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
 
             <article class="card">
               <div class="card-icon">⛨</div>
-              <h3>Fail-Closed Rust Kernel</h3>
-              <p><code>HZ_EFFECT_HOST_KERNEL=require</code> routes file edits, hooks, MCP calls, and Code Mode through a trusted Rust binary with SQLite mutator latches and session-scoped receipt reconciliation.</p>
-              <a class="card-link" href={`${base}/security/kernel-and-receipts/`}>Kernel &amp; receipts →</a>
+              <h3>Rust Security Kernel</h3>
+              <p>Every file edit, shell command, MCP call, and session database write is checked by a SHA-256-pinned Rust binary with scoped approvals and verifiable receipts.</p>
+              <a class="card-link" href={`${base}/security/`}>Security architecture →</a>
             </article>
 
             <article class="card">
@@ -578,7 +579,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
 
     <footer>
       <div class="container footer-inner">
-        <div>◆ <strong>HorizonCode</strong> · Terminal coding agent with a fail-closed Rust kernel</div>
+        <div>◆ <strong>HorizonCode</strong> · The terminal coding agent built for speed and control</div>
         <div class="footer-links">
           <a href={`${base}/features/`}>Features</a>
           <a href={`${base}/security/`}>Security</a>
@@ -740,17 +741,17 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         },
         loop: {
           title: 'Agent Loop, Subagents & Code Mode',
-          desc: 'Dispatches 25+ schema-validated tools (AST, LSP, Git, patch, undo), delegates scoped work to least-privilege subagent profiles, and chains multi-tool reads in isolated Bun Code Mode.',
+          desc: 'Dispatches 44 schema-validated tools (AST, LSP, Git, Jujutsu, patch, undo), delegates scoped work to least-privilege subagent profiles, and chains multi-tool reads in isolated Bun Code Mode.',
           chips: ['repo_map · ast_edit · lsp', 'never / explore / plan / code / review', 'code_mode', 'HZ_TODO_DURABLE=1']
         },
         guard: {
-          title: 'Guard G1 Policy & Human Principal',
-          desc: 'Evaluates every tool call against the active permission mode (ASK, ACT, PLAN, AUTO), shell egress policy, and cryptographic humanSig approval gates before any mutation runs.',
+          title: 'Policy Guard & Scoped Approvals',
+          desc: 'Evaluates every tool call against your active permission mode (default, plan, accept-edits, read-only, bypass-permissions), shell egress policy, and signed local approvals before any write runs.',
           chips: ['HZ_GUARD_G1_WIRE=1', 'HZ_HUMAN_PRINCIPAL_STRICT=1', 'HZ_HUMAN_CRYPTO_PRINCIPAL=1', 'egress:advisory']
         },
         kernel: {
-          title: 'Trusted Rust EffectHost Kernel',
-          desc: 'Fail-closed Rust execution spine that refuses unrouted ambient Bun fallbacks, routes hooks.json and MCP calls through OwnerLog, and isolates edit-repair rungs.',
+          title: 'Compiled Rust Security Kernel',
+          desc: 'Verifies every file write, shell command, hook, MCP call, and session SQLite update through a SHA-256-pinned Rust binary so nothing bypasses your permission policy.',
           chips: ['HZ_EFFECT_HOST_KERNEL=require', 'HZ_EFFECT_HOST_NO_AMBIENT_FALLBACK=1', 'HZ_EFFECT_HOST_KERNEL_EXTENDED=1', 'HZ_CODEMODE_EFFECT_HOST=1']
         },
         ledger: {

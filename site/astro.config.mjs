@@ -10,7 +10,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "HorizonCode",
-      tagline: "Terminal-first coding agent with a sandboxed Rust kernel guard and auditable receipts.",
+      tagline: "Terminal-first coding agent backed by a Rust security kernel, permission modes, and verifiable receipts.",
       social: [
         {
           icon: "github",

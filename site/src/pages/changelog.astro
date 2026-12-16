@@ -30,7 +30,7 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
           <li><strong>SessionStore SQLite OwnerLog (P0):</strong> Routed all <code class="inline">SessionStore</code> mutations through the Rust kernel <code class="inline">sqlite.exec</code> primitive with preimage-digest pinning, file-locked chunked batches, and an in-memory read-through overlay.</li>
           <li><strong>Strict <code class="inline">HZ_KERNEL_PIN=auto</code> Trust:</strong> Unpinned kernels no longer enter <code class="inline">trusted</code> mode automatically; requires a verified SHA-256 pin or explicit <code class="inline">HZ_KERNEL_PIN=off</code> for local dev.</li>
           <li><strong>Windows Sandbox Canary &amp; Post-Canary SHA-256 Re-Verify:</strong> Added <code class="inline">hz-sandbox-exec.exe</code> discovery + live Windows canary and pre-spawn SHA-256 re-verification on both Linux and Windows.</li>
-          <li><strong>Ledger, Issuer &amp; SSRF Hardening:</strong> Injective percent-encoded event-stream filenames, fail-closed <code class="inline">NotFound</code>-only chain verification, race-safe concurrent receipt issuer key initialization, and DNS-pinned <code class="inline">web_fetch</code> connections.</li>
+          <li><strong>Ledger, Issuer &amp; SSRF Hardening:</strong> Collision-free percent-encoded event-stream filenames, strict <code class="inline">NotFound</code>-only empty-chain verification, race-safe concurrent receipt issuer key initialization, and DNS-pinned <code class="inline">web_fetch</code> connections.</li>
         </ul>
       </article>
 

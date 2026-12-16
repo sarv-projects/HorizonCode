@@ -2,9 +2,9 @@
 
 # ◆ HorizonCode
 
-**The terminal coding agent with a fail-closed Rust kernel.**
+**The terminal coding agent built for speed and control.**
 
-Explore, edit, run, and verify code directly in your terminal — with permission modes, 44 native tools, AST/LSP code intelligence, scoped subagents, Code Mode, and cryptographic receipts.
+Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 44 native tools, AST/LSP code intelligence, scoped subagents, and verifiable receipts.
 
 [Website & Docs](https://sarv-projects.github.io/HorizonCode/) · [Quickstart](#quickstart) · [Developer Docs](./developer-docs/README.md) · [`llms.txt`](https://sarv-projects.github.io/HorizonCode/llms.txt)
 
@@ -14,7 +14,7 @@ Explore, edit, run, and verify code directly in your terminal — with permissio
 
 ## Why HorizonCode
 
-- **Authority-separated safety** — Agent reasoning runs in TypeScript/Bun (`app/`); every mutating file write, shell command, hook, and MCP call is evaluated by the compiled Rust kernel (`hz-kernel`) under `deny > lease > ask` with hash-chained receipts.
+- **Built-in Rust security boundary** — Agent reasoning runs in TypeScript/Bun (`app/`); every file write, shell command, hook, and MCP call is checked by the compiled Rust kernel (`hz-kernel`) with strict deny rules, scoped approvals, and tamper-evident receipts.
 - **Four ways to run** — Launch the scrollback-native **Terminal UI**, automate scripts and CI with **Headless `-p`**, connect editors over **ACP**, or drive interactive CLIs via PTY-backed **`shell_session`**.
 - **Permission modes on tap** — Switch between `default`, `accept-edits`, `plan` (staged/read-only), `read-only`, and `bypass-permissions` mid-session without restarting.
 - **Real code intelligence** — Ranked `repo_map`, `code_navigate`, `ast_search`, `ast_edit`, `apply_patch`, symbol-graph queries, and live `lsp` diagnostics — plus `/undo` checkpoints and `jj` / `git` inspection.
