@@ -10,12 +10,16 @@ import { createVirtualDiffChunks, renderVirtualDiffWindow, VIRTUAL_MIN_LINES } f
 
 export type HunkReviewDecision = "accept" | "reject" | "edit";
 
+/** Attribution tag distinguishing agent-authored hunks from external/human edits (Codex git-attribution). */
+export type HunkSource = "agent" | "external" | "mixed";
+
 export interface HunkReviewItem {
   index: number;
   path: string;
   header: string;
   lines: string[];
   decision?: HunkReviewDecision;
+  source?: HunkSource;
 }
 
 /** Split a unified diff into 1-based hunks; file headers before the first @@ are ignored. */
@@ -85,6 +89,52 @@ const DECISION_MARK: Record<HunkReviewDecision, string> = {
   edit: "e",
 };
 
+const SOURCE_BADGE: Record<HunkSource, string> = {
+  agent: "[agent]",
+  external: "[ext]",
+  mixed: "[mix]",
+};
+
+function normRelPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+/**
+ * Attribute hunks to `"agent"`, `"external"`, or `"mixed"` based on the sets of
+ * workspace-relative paths touched by the agent vs external/human edits.
+ */
+export function attributeHunksFromPaths(
+  hunks: readonly HunkReviewItem[],
+  agentPaths: ReadonlySet<string> | readonly string[],
+  externalPaths?: ReadonlySet<string> | readonly string[],
+): HunkReviewItem[] {
+  const agentSet = new Set([...agentPaths].map(normRelPath));
+  const extSet = externalPaths ? new Set([...externalPaths].map(normRelPath)) : undefined;
+  return hunks.map((hunk) => {
+    const key = normRelPath(hunk.path);
+    const byAgent = agentSet.has(key);
+    const byExt = extSet ? extSet.has(key) : !byAgent;
+    let source: HunkSource;
+    if (byAgent && byExt) source = "mixed";
+    else if (byAgent) source = "agent";
+    else source = "external";
+    return { ...hunk, source };
+  });
+}
+
+/** Filter hunks by attribution source (`"agent" | "external" | "mixed"`). */
+export function filterHunksBySource(
+  hunks: readonly HunkReviewItem[],
+  source: HunkSource,
+): HunkReviewItem[] {
+  return hunks.filter((h) => h.source === source);
+}
+
+/** Return a copy with `decision: "accept"` set only on hunks attributed to `"agent"`. */
+export function acceptAgentHunksOnly(hunks: readonly HunkReviewItem[]): HunkReviewItem[] {
+  return hunks.map((h) => (h.source === "agent" ? { ...h, decision: "accept" as const } : { ...h }));
+}
+
 export interface HunkReviewRenderOptions {
   /** 0-based scroll offset into the active hunk diff when virtualized. */
   scrollTop?: number;
@@ -109,7 +159,8 @@ export function renderHunkReview(
   for (const hunk of hunks) {
     const mark = hunk.decision === undefined ? "?" : DECISION_MARK[hunk.decision];
     const pointer = hunk.index - 1 === cursor ? "❯" : " ";
-    lines.push(`${pointer} [${hunk.index}] ${mark} ${hunk.path} ${hunk.header}`);
+    const badge = hunk.source !== undefined ? ` ${SOURCE_BADGE[hunk.source]}` : "";
+    lines.push(`${pointer} [${hunk.index}] ${mark}${badge} ${hunk.path} ${hunk.header}`);
     const useVirtual =
       hunk.lines.length >= VIRTUAL_MIN_LINES ||
       (opts.viewportHeight !== undefined && hunk.index - 1 === cursor);

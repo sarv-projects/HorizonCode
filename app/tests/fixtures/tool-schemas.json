@@ -199,7 +199,7 @@
   },
   {
     "concurrencyClass": "exclusive",
-    "description": "Run a JavaScript program in an isolated Bun subprocess to chain tool calls, filter large outputs, and compute. Use `await tools.call(name, args)` to call tools; `await tools.kv.set/get` for state; console.log is collected; `return` a value to get it back. Typed stubs (ruling 641; HZ_CODEMODE_TYPED_STUBS=0 disables): tools.call(name,args); tools.kv.get/set; calls return Promise<{ok,output,error?}>. read({path?,paths?,offset?,limit?,anchors?,summary?})→{ok,output,error} write({path,content,force?})→{ok,output,error} edit({path,old?,new,all?,start_anchor?,end_anchor?})→{ok,output,error} grep({pattern,path?,glob?})→{ok,output,error} glob({pattern,path?})→{ok,output,error} shell({command,cwd?,timeoutMs?,stdin?})→{ok,output,error,exitCode} todo({action,text?,reason?,ops?})→{ok,output,error} repo_map({path?,maxTokens?,focus?,includeTests?,fileCursor?,symbolCursor?,symbolGraph?,symbolGraphQuery?,fallbackLadder?})→{ok,output,error} ast_search({pat,path?,glob?,lang?})→{ok,output,error} lsp({op,path})→{ok,output,error}",
+    "description": "Run JavaScript in an isolated Bun subprocess for chained tool calls, filtering, and computation. `tools.call(name,args)` invokes tools; `tools.kv` stores state; console.log is collected; return a value. Typed stubs (ruling 641; HZ_CODEMODE_TYPED_STUBS=0 disables): tools.call(name,args); tools.kv.get/set; calls return Promise<{ok,output,error?}>. read({path?,paths?,offset?,limit?,anchors?,summary?})→{ok,output,error} write({path,content,force?})→{ok,output,error} edit({path,old?,new,all?,start_anchor?,end_anchor?})→{ok,output,error} grep({pattern,path?,glob?})→{ok,output,error} glob({pattern,path?})→{ok,output,error} shell({command,cwd?,timeoutMs?,stdin?})→{ok,output,error,exitCode} todo({action,text?,reason?,ops?})→{ok,output,error} repo_map({path?,maxTokens?,focus?,includeTests?,fileCursor?,symbolCursor?,symbolGraph?,symbolGraphQuery?,fallbackLadder?})→{ok,output,error} ast_search({pat,path?,glob?,lang?})→{ok,output,error} code_navigate({op?,symbol,glob?})→{ok,output,error} lsp({op,path})→{ok,output,error}",
     "exposure": "direct",
     "name": "code_mode",
     "parameters": {
@@ -248,6 +248,36 @@
       },
       "required": [
         "words"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "concurrencyClass": "shared",
+    "description": "Find a symbol's definitions or its references across the workspace. op:'definition' returns declaration sites; op:'references' returns word-boundary uses (declaration lines excluded). Lexical scan over the same per-language patterns repo_map uses — not an LSP/database lookup.",
+    "exposure": "direct",
+    "name": "code_navigate",
+    "parameters": {
+      "properties": {
+        "glob": {
+          "description": "Only scan files matching this glob, e.g. '*.ts'.",
+          "type": "string"
+        },
+        "op": {
+          "description": "The lookup (default: definition).",
+          "enum": [
+            "definition",
+            "references"
+          ],
+          "type": "string"
+        },
+        "symbol": {
+          "description": "The identifier to find, e.g. 'buildRepoMap'.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "symbol"
       ],
       "type": "object"
     }
@@ -669,6 +699,71 @@
       "required": [
         "text"
       ],
+      "type": "object"
+    }
+  },
+  {
+    "concurrencyClass": "shared",
+    "description": "Read-only `jj diff` in the workspace (git-format unified diff, optional revision and path).",
+    "exposure": "deferred",
+    "name": "jj_diff",
+    "parameters": {
+      "properties": {
+        "cwd": {
+          "description": "Repository path relative to workspace (default: workspace root).",
+          "type": "string"
+        },
+        "path": {
+          "description": "Optional workspace-relative path to restrict the diff.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "Optional Jujutsu revision or revset (e.g. '@' or '@-').",
+          "type": "string"
+        },
+        "stat": {
+          "description": "Show diffstat summary instead of full patch (default false).",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "concurrencyClass": "shared",
+    "description": "Read-only `jj log` in the workspace (bounded revision graph history).",
+    "exposure": "deferred",
+    "name": "jj_log",
+    "parameters": {
+      "properties": {
+        "cwd": {
+          "description": "Repository path relative to workspace (default: workspace root).",
+          "type": "string"
+        },
+        "limit": {
+          "description": "Max revisions to return (default 20, max 100).",
+          "type": "number"
+        },
+        "revisions": {
+          "description": "Optional Jujutsu revset (e.g. 'ancestors(@, 10)').",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  {
+    "concurrencyClass": "shared",
+    "description": "Read-only `jj status` in the workspace (working copy changes and parent commit).",
+    "exposure": "deferred",
+    "name": "jj_status",
+    "parameters": {
+      "properties": {
+        "cwd": {
+          "description": "Repository path relative to workspace (default: workspace root).",
+          "type": "string"
+        }
+      },
       "type": "object"
     }
   },

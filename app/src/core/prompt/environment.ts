@@ -36,7 +36,13 @@ export function insideGitRepo(dir: string): boolean {
 
 export function detectShell(env: Record<string, string | undefined> = process.env): string {
   const raw = env.SHELL;
-  return typeof raw === "string" && raw !== "" ? path.basename(raw) : "unknown";
+  if (typeof raw === "string" && raw !== "") return path.basename(raw);
+  if (typeof env.POWERSHELL_DISTRIBUTION_CHANNEL === "string" && env.POWERSHELL_DISTRIBUTION_CHANNEL !== "") {
+    return "pwsh";
+  }
+  const comspec = env.COMSPEC ?? env.ComSpec;
+  if (typeof comspec === "string" && comspec !== "") return path.win32.basename(comspec);
+  return "unknown";
 }
 
 export function renderEnvironment(info: EnvironmentInfo): string {

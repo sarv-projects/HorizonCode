@@ -90,10 +90,11 @@ export function recordToLedgerLine(record: EffectRecord, at: string, verdict?: E
 export function loadEffectLedger(workspace: string): {
   records: EffectRecord[];
   verdicts: Map<string, EffectReconcileVerdict | undefined>;
+  timestamps: Map<string, string>;
 } {
   const file = effectsLedgerPath(workspace);
   const raw = readJsonl(file);
-  const byId = new Map<string, { record: EffectRecord; verdict?: EffectReconcileVerdict }>();
+  const byId = new Map<string, { record: EffectRecord; verdict?: EffectReconcileVerdict; at?: string }>();
   for (const row of raw) {
     if (row.v !== 1 || typeof row.effectId !== "string") continue;
     const line = row as unknown as EffectLedgerLine;
@@ -101,15 +102,18 @@ export function loadEffectLedger(workspace: string): {
     byId.set(line.effectId, {
       record: lineToRecord(line),
       verdict: line.verdict === "settled" || line.verdict === "unknown" ? line.verdict : undefined,
+      at: typeof line.at === "string" ? line.at : undefined,
     });
   }
   const records: EffectRecord[] = [];
   const verdicts = new Map<string, EffectReconcileVerdict | undefined>();
+  const timestamps = new Map<string, string>();
   for (const [id, entry] of byId) {
     records.push(entry.record);
     verdicts.set(id, entry.verdict);
+    if (entry.at !== undefined) timestamps.set(id, entry.at);
   }
-  return { records, verdicts };
+  return { records, verdicts, timestamps };
 }
 
 export interface EffectHostLedger {

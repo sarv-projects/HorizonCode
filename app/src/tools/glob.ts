@@ -7,11 +7,12 @@ import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { kernelStateDir } from "../core/owned-spawn";
 import { relPath, resolveRealTarget } from "./helpers";
 import { gitIgnoredPaths } from "./ignore";
+import { SOURCE_SKIP_DIRS } from "../core/source-skip";
 
 const MAX_RESULTS = 300;
 const MAX_COLLECT = 5000;
 const MAX_SCANNED = 50_000;
-const SKIP_DIRS = new Set(["node_modules", ".git", "target", "dist", ".hz", ".hzcode"]);
+const SKIP_DIRS = SOURCE_SKIP_DIRS;
 
 /** True when any path segment is a directory we never descend into. */
 function skipPath(rel: string): boolean {

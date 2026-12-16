@@ -24,6 +24,7 @@ import { codemodeTool } from "./codemode";
 import { debugTool } from "./debug";
 import { editTool } from "./edit";
 import { gitBlameTool, gitDiffTool, gitLogTool, gitStatusTool } from "./git-read";
+import { jjDiffTool, jjLogTool, jjStatusTool } from "./jj-read";
 import { globTool } from "./glob";
 import { grepTool } from "./grep";
 import { interactiveExecTool } from "./interactive-exec";
@@ -36,6 +37,7 @@ import { presentTool } from "./present";
 import { previewTool } from "./preview";
 import { readTool } from "./read";
 import { repoMapTool } from "./repo-map";
+import { codeNavigateTool } from "./code-navigate";
 import { shellBgTool } from "./shell-bg";
 import { shellTool } from "./shell";
 import { todoTool, todoWriteTool } from "./todo";
@@ -46,6 +48,8 @@ import { webSearchTool } from "./web-search";
 import { writeTool } from "./write";
 import { ctxInspectTool } from "./ctx-inspect";
 import { historySnipPreviewTool } from "./history-snip-preview";
+import { sessionSearchTool } from "./session-search";
+import { sessionReadTool } from "./session-read";
 import { codeModeVmTool } from "./code-mode-vm";
 import { diffToolLoadout, type ToolLoadoutDelta } from "../core/tool-loadout-delta";
 
@@ -57,6 +61,7 @@ export const tools: Tool[] = [
   grepTool,
   globTool,
   repoMapTool,
+  codeNavigateTool,
   presentTool,
   askUserTool,
   shellTool,
@@ -65,6 +70,9 @@ export const tools: Tool[] = [
   gitDiffTool,
   gitLogTool,
   gitBlameTool,
+  jjStatusTool,
+  jjDiffTool,
+  jjLogTool,
   todoTool,
   todoWriteTool,
   agentTool,
@@ -89,6 +97,8 @@ export const tools: Tool[] = [
   webSearchTool,
   ctxInspectTool,
   historySnipPreviewTool,
+  sessionSearchTool,
+  sessionReadTool,
   codeModeVmTool,
 ];
 

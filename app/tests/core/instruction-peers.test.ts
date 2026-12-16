@@ -6,11 +6,12 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Provider, ProviderEvent, ProviderRequest } from "../../src/contracts";
 import {
+  findRepoRoot,
   instructionPrompt,
   LAZY_TOTAL_CAP,
   LazyInstructions,
@@ -381,4 +382,47 @@ describe("lazy injection across turns and budget", () => {
       store.close();
     }
   }, 60000);
+});
+
+/* ------------------- ruling 1400: override + jj root marker ---------------- */
+
+describe("AGENTS.override.md and .jj root (ruling 1400)", () => {
+  test("AGENTS.override.md replaces AGENTS.md in the same directory", () => {
+    const { root, ws, home } = repo();
+    file(root, "AGENTS.md", "root-agents");
+    file(root, "AGENTS.override.md", "root-override");
+    const { blocks } = loadInstructionBlocks(ws, { home });
+    expect(blocks.map((b) => b.text)).toEqual(["root-override"]);
+    expect(blocks[0]?.kind).toBe("agents-override");
+  });
+
+  test("without an override file AGENTS.md is unchanged", () => {
+    const { root, ws, home } = repo();
+    file(root, "AGENTS.md", "root-agents");
+    const { blocks } = loadInstructionBlocks(ws, { home });
+    expect(blocks.map((b) => b.text)).toEqual(["root-agents"]);
+    expect(blocks[0]?.kind).toBe("agents");
+  });
+
+  test("a nested override wins over the nested AGENTS.md only (root still applies)", () => {
+    const { root, ws, home } = repo();
+    file(root, "AGENTS.md", "root-agents");
+    file(ws, "AGENTS.md", "nested-agents");
+    file(ws, "AGENTS.override.md", "nested-override");
+    const { blocks } = loadInstructionBlocks(ws, { home });
+    expect(blocks.map((b) => b.text)).toEqual(["root-agents", "nested-override"]);
+  });
+
+  test("findRepoRoot stops at a .jj directory (Jujutsu-only checkout)", () => {
+    const base = mkdtempSync(path.join(tmpdir(), "hz-jj-"));
+    const root = path.join(base, "repo");
+    const ws = path.join(root, "pkg", "app");
+    mkdirSync(path.join(root, ".jj"), { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    try {
+      expect(findRepoRoot(ws)).toBe(root);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });

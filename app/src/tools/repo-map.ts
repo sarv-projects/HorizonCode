@@ -54,6 +54,8 @@ import {
 } from "./repo-map-cochanges";
 import { kernelStateDir } from "../core/owned-spawn";
 import { loadConfig } from "../core/config";
+import { sha256Hex } from "../core/canon";
+import { SOURCE_SKIP_DIRS } from "../core/source-skip";
 
 export const DEFAULT_MAX_TOKENS = 4_000;
 export const HARD_MAX_TOKENS = 16_000;
@@ -84,19 +86,9 @@ export function identShapeMultiplier(ident: string): number {
   return 1;
 }
 
-/** Directory names never walked. `.hz` (canonical) and `.hzcode` (legacy) hold runtime state, not source. */
-const SKIP_DIRS = new Set([
-  "node_modules",
-  ".git",
-  "target",
-  "dist",
-  ".hz",
-  ".hzcode",
-  "__pycache__",
-  ".venv",
-  "venv",
-  "coverage",
-]);
+/** Directory names never walked (ruling **1400**): the shared source-walk set.
+ * `.hz` (canonical) and `.hzcode` (legacy) hold runtime state, not source. */
+const SKIP_DIRS = SOURCE_SKIP_DIRS;
 
 const IDENT_RE = /[A-Za-z_$][\w$]*/g;
 
@@ -208,6 +200,65 @@ export function extractDefs(text: string, ext: string): string[] {
 /** Lexical def surface (exported vs local flags) for repo_map-adjacent callers (e.g. Eng Brain critic). */
 export function lexicalSymbolSurface(text: string, ext: string): { defs: string[]; exported: boolean[] } {
   return extractDefsWithFlags(text, ext);
+}
+
+export interface DefinitionSite {
+  name: string;
+  /** 1-based line of the declared name. */
+  line: number;
+  exported: boolean;
+}
+
+/** Start offsets of every line, for offset -> line lookups. */
+function lineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) starts.push(i + 1);
+  return starts;
+}
+
+function lineOf(starts: number[], offset: number): number {
+  let lo = 0;
+  let hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if ((starts[mid] as number) <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo + 1;
+}
+
+/**
+ * Line-numbered definition sites for one file (ruling **1400**, steal: the
+ * handed-over workspace's `navigate_symbol` return shape). Uses the same
+ * per-language patterns as `extractDefs`, so a site is a declaration the map
+ * would render — a lexical declaration finder, not a tree-sitter binder.
+ */
+export function definitionSites(text: string, ext: string): DefinitionSite[] {
+  const patterns = DEF_PATTERNS[LANGUAGE_OF[ext] ?? "generic"];
+  if (patterns === undefined) return [];
+  const starts = lineStarts(text);
+  const seen = new Set<string>();
+  const out: DefinitionSite[] = [];
+  for (const [exported, group] of [
+    [true, patterns.exported],
+    [false, patterns.local],
+  ] as const) {
+    for (const pattern of group) {
+      const re = new RegExp(pattern.source, pattern.flags);
+      for (const match of text.matchAll(re)) {
+        const name = match[1];
+        if (name === undefined) continue;
+        const offset = (match.index ?? 0) + match[0].indexOf(name);
+        const line = lineOf(starts, offset);
+        const key = `${name}:${line}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ name, line, exported });
+      }
+    }
+  }
+  out.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return out;
 }
 
 /** Whole-identifier occurrence counts for one file's text. */
@@ -344,6 +395,33 @@ export function repoMapCacheStats(): { size: number; max: number; hits: number; 
   };
 }
 
+/**
+ * Ruling **1400** — graph/rank memo. The scan memo above stops re-reading
+ * source, but the edge build and 30 PageRank sweeps still ran on every call
+ * (measured: 3.6 s warm on this repo). A rank result is a pure function of the
+ * per-file facts (rel + size:mtime stamp), the focus set, mentioned idents and
+ * the optional co-change bonuses, so the same fingerprint may reuse it. Small
+ * LRU: normal sessions alternate at most a focus/no-focus pair.
+ */
+const RANK_CACHE_MAX = 4;
+const rankCache = new Map<string, Map<string, number>>();
+
+function rankCacheGet(key: string): Map<string, number> | undefined {
+  const hit = rankCache.get(key);
+  if (hit === undefined) return undefined;
+  rankCache.delete(key);
+  rankCache.set(key, hit);
+  return hit;
+}
+
+function rankCacheSet(key: string, ranks: Map<string, number>): void {
+  rankCache.set(key, ranks);
+  while (rankCache.size > RANK_CACHE_MAX) {
+    const oldest = rankCache.keys().next().value as string;
+    rankCache.delete(oldest);
+  }
+}
+
 /** Empty the process-wide scan cache and zero its counters, the persistent
  * index's counters included (tests: cold-start a measurement). The index file
  * on disk is untouched. */
@@ -351,6 +429,7 @@ export function resetRepoMapCache(): void {
   repoFileScanCache.clear();
   repoFileScanCache.hits = 0;
   repoFileScanCache.misses = 0;
+  rankCache.clear();
   resetRepoMapIndexStats();
 }
 
@@ -359,6 +438,12 @@ export function resetRepoMapCache(): void {
  * of to-file weights; `personalization` holds non-negative weights (files not
  * present share the remainder evenly). Pure and deterministic: ties resolve
  * on the input order, so callers sort first.
+ *
+ * Ruling **1400** — typed-array kernel. The Map-of-Maps walk did 30 sweeps of
+ * ~885k edge lookups on this repo (measured 2.5 s of the 3.6 s warm build).
+ * The adjacency is compiled once into flat arrays; every accumulation keeps
+ * the Map insertion order, so the floating-point sums (and therefore the
+ * rendered bytes) are identical to the Map implementation.
  */
 export function rankFiles(
   files: string[],
@@ -368,56 +453,87 @@ export function rankFiles(
   const n = files.length;
   const ranks = new Map<string, number>();
   if (n === 0) return ranks;
-  const teleport = new Map<string, number>();
+
+  const at = new Map<string, number>();
+  for (let i = 0; i < n; i++) at.set(files[i] as string, i);
+
+  const teleport = new Float64Array(n);
   let teleportTotal = 0;
-  for (const file of files) {
-    const w = personalization?.get(file) ?? 0;
-    teleport.set(file, w);
+  for (let i = 0; i < n; i++) {
+    const w = personalization?.get(files[i] as string) ?? 0;
+    teleport[i] = w;
     teleportTotal += w;
   }
   if (teleportTotal <= 0) {
-    for (const file of files) teleport.set(file, 1 / n);
+    teleport.fill(1 / n);
   } else {
     // Files beyond the named focus share a small remaining mass so the walk
     // still escapes dangling nodes.
-    for (const file of files) {
-      teleport.set(file, 0.9 * (teleport.get(file) ?? 0) / teleportTotal + 0.1 / n);
+    for (let i = 0; i < n; i++) teleport[i] = (0.9 * (teleport[i] as number)) / teleportTotal + 0.1 / n;
+  }
+
+  const outWeight = new Float64Array(n);
+  const targets: Int32Array[] = new Array(n);
+  const weights: Float64Array[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const outgoing = edges.get(files[i] as string);
+    if (outgoing === undefined || outgoing.size === 0) {
+      outWeight[i] = 0;
+      targets[i] = new Int32Array(0);
+      weights[i] = new Float64Array(0);
+      continue;
     }
-  }
-
-  const outWeight = new Map<string, number>();
-  for (const file of files) {
     let total = 0;
-    for (const w of (edges.get(file) ?? new Map()).values()) total += w;
-    outWeight.set(file, total);
+    for (const w of outgoing.values()) total += w;
+    outWeight[i] = total;
+    const tg = new Int32Array(outgoing.size);
+    const wt = new Float64Array(outgoing.size);
+    let k = 0;
+    for (const [to, w] of outgoing) {
+      // A target outside `files` never reaches the result (the old Map
+      // implementation accumulated it in a scratch map that was never read).
+      const j = at.get(to);
+      if (j === undefined) continue;
+      tg[k] = j;
+      wt[k] = w;
+      k++;
+    }
+    targets[i] = k === tg.length ? tg : tg.slice(0, k);
+    weights[i] = k === wt.length ? wt : wt.slice(0, k);
   }
 
-  for (const file of files) ranks.set(file, 1 / n);
+  let rank = new Float64Array(n).fill(1 / n);
   for (let iter = 0; iter < ITERATIONS; iter++) {
-    const next = new Map<string, number>();
-    for (const file of files) next.set(file, (1 - DAMPING) * (teleport.get(file) ?? 0));
+    const next = new Float64Array(n);
+    for (let i = 0; i < n; i++) next[i] = (1 - DAMPING) * (teleport[i] as number);
     let danglingMass = 0;
-    for (const file of files) {
-      const out = outWeight.get(file) ?? 0;
-      const rank = ranks.get(file) ?? 0;
+    for (let i = 0; i < n; i++) {
+      const out = outWeight[i] as number;
+      const r = rank[i] as number;
       if (out <= 0) {
-        danglingMass += rank;
+        danglingMass += r;
         continue;
       }
-      for (const [to, w] of edges.get(file) ?? []) {
-        next.set(to, (next.get(to) ?? 0) + DAMPING * rank * (w / out));
+      const tg = targets[i] as Int32Array;
+      const wt = weights[i] as Float64Array;
+      // Same association order as the Map implementation:
+      // (DAMPING * rank) * (w / out), so the bits match.
+      const base = DAMPING * r;
+      for (let k = 0; k < tg.length; k++) {
+        const j = tg[k] as number;
+        next[j] = (next[j] as number) + base * ((wt[k] as number) / out);
       }
     }
     // Dangling mass redistributes by the teleport distribution.
     if (danglingMass > 0) {
-      for (const file of files) next.set(file, (next.get(file) ?? 0) + DAMPING * danglingMass * (teleport.get(file) ?? 0));
+      const spill = DAMPING * danglingMass;
+      for (let i = 0; i < n; i++) next[i] = (next[i] as number) + spill * (teleport[i] as number);
     }
-    ranks.clear();
-    for (const file of files) ranks.set(file, next.get(file) ?? 0);
+    rank = next;
   }
+  for (let i = 0; i < n; i++) ranks.set(files[i] as string, rank[i] as number);
   return ranks;
 }
-
 /** Render the top-`count` ranked files as the map body. Monotonic in count. */
 export function renderMap(ranked: RankedFile[], count: number): string {
   const lines: string[] = [];
@@ -567,6 +683,8 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult | { empty: tru
   /** This walk's per-file entries, keyed by displayed rel path. */
   const walked = new Map<string, RepoMapFileEntry>();
   const seen = new Set<string>();
+  /** rel -> size:mtime stamp for every included file (rank-cache fingerprint). */
+  const stamps = new Map<string, string>();
   let walkComplete = true;
   let reused = 0;
   let parsed = 0;
@@ -598,6 +716,7 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult | { empty: tru
         const stat = fileStat(abs);
         if (stat === undefined) continue;
         const stamp = `${stat.size}:${stat.mtimeMs}`;
+        stamps.set(rel, stamp);
         const memo = repoFileScanCache.get(abs, stamp);
         if (memo !== undefined) {
           reused++;
@@ -654,65 +773,81 @@ export function buildRepoMap(opts: RepoMapOptions): RepoMapResult | { empty: tru
 
   if (infos.length === 0) return { empty: true };
 
-  // Def files per ident (ruling **1271**: edges feed EVERY definer, aider
-  // MultiDiGraph-style, instead of first-definer-wins only).
-  const defFiles = new Map<string, string[]>();
-  for (const info of infos) {
-    for (const def of info.defs) {
-      const list = defFiles.get(def) ?? [];
-      list.push(info.rel);
-      defFiles.set(def, list);
-    }
+  // Ruling **1400**: the rank memo key — every input rankFiles consumes.
+  const rankParts: string[] = [`root:${opts.root}`, `tests:${opts.includeTests === true ? 1 : 0}`];
+  for (const info of infos) rankParts.push(`${info.rel}\u0000${stamps.get(info.rel) ?? ""}`);
+  rankParts.sort();
+  rankParts.push(`focus:${[...focusSet].sort().join("\u0001")}`);
+  rankParts.push(`mentioned:${[...(opts.mentionedIdents ?? [])].sort().join("\u0001")}`);
+  if (opts.cochangeBonuses !== undefined && opts.cochangeBonuses.size > 0) {
+    const co = [...opts.cochangeBonuses.entries()].sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : 0)).map(([k, v]) => `${k}=${v}`);
+    rankParts.push(`cochange:${co.join("\u0001")}`);
   }
-
-  const focusIdents = new Set<string>();
-  for (const info of infos) if (focusSet.has(info.rel)) for (const def of info.defs) focusIdents.add(def);
-  const mentionedIdents = new Set(opts.mentionedIdents ?? []);
-
-  const allFiles = infos.map((i) => i.rel);
-  const edges = new Map<string, Map<string, number>>();
-  const addEdge = (from: string, to: string, weight: number): void => {
-    const outgoing = edges.get(from) ?? new Map<string, number>();
-    outgoing.set(to, (outgoing.get(to) ?? 0) + weight);
-    edges.set(from, outgoing);
-  };
-  for (const from of infos) {
-    const fromMultiplier = focusSet.has(from.rel) ? FOCUS_EDGE_MULTIPLIER : 1;
-    for (const [ident, count] of from.tokenCounts) {
-      const definers = defFiles.get(ident);
-      if (definers === undefined) continue;
-      const shape =
-        identShapeMultiplier(ident) *
-        (definers.length > MANY_DEFINERS_THRESHOLD ? MANY_DEFINERS_MULTIPLIER : 1) *
-        (mentionedIdents.has(ident) ? MENTIONED_IDENT_MULTIPLIER : 1);
-      const base = Math.sqrt(count) * (1 + (focusIdents.has(ident) ? FOCUS_IDENT_MULTIPLIER : 0)) * fromMultiplier * shape;
-      for (const to of definers) {
-        if (to === from.rel) continue;
-        addEdge(from.rel, to, base);
+  const rankKey = sha256Hex(rankParts.join("\n"));
+  let ranks = rankCacheGet(rankKey);
+  if (ranks === undefined) {
+    // Def files per ident (ruling **1271**: edges feed EVERY definer, aider
+    // MultiDiGraph-style, instead of first-definer-wins only).
+    const defFiles = new Map<string, string[]>();
+    for (const info of infos) {
+      for (const def of info.defs) {
+        const list = defFiles.get(def) ?? [];
+        list.push(info.rel);
+        defFiles.set(def, list);
       }
     }
-  }
 
-  // EXPERIMENTAL (HZ_REPO_COCHANGE=1): add the bounded git co-change bonus to
-  // both directions of each pair. With the flag off (or no bonuses) this block
-  // never runs, so the lexical edges above are byte-identical to before.
-  if (cochangesEnabled() && opts.cochangeBonuses !== undefined && opts.cochangeBonuses.size > 0) {
-    const known = new Set(allFiles);
-    for (const [key, bonus] of opts.cochangeBonuses) {
-      const sep = key.indexOf("\u0000");
-      if (sep <= 0) continue;
-      const a = key.slice(0, sep);
-      const b = key.slice(sep + 1);
-      if (a === b || !known.has(a) || !known.has(b)) continue;
-      addEdge(a, b, bonus);
-      addEdge(b, a, bonus);
+    const focusIdents = new Set<string>();
+    for (const info of infos) if (focusSet.has(info.rel)) for (const def of info.defs) focusIdents.add(def);
+    const mentionedIdents = new Set(opts.mentionedIdents ?? []);
+
+    const allFiles = infos.map((i) => i.rel);
+    const edges = new Map<string, Map<string, number>>();
+    const addEdge = (from: string, to: string, weight: number): void => {
+      const outgoing = edges.get(from) ?? new Map<string, number>();
+      outgoing.set(to, (outgoing.get(to) ?? 0) + weight);
+      edges.set(from, outgoing);
+    };
+    for (const from of infos) {
+      const fromMultiplier = focusSet.has(from.rel) ? FOCUS_EDGE_MULTIPLIER : 1;
+      for (const [ident, count] of from.tokenCounts) {
+        const definers = defFiles.get(ident);
+        if (definers === undefined) continue;
+        const shape =
+          identShapeMultiplier(ident) *
+          (definers.length > MANY_DEFINERS_THRESHOLD ? MANY_DEFINERS_MULTIPLIER : 1) *
+          (mentionedIdents.has(ident) ? MENTIONED_IDENT_MULTIPLIER : 1);
+        const base = Math.sqrt(count) * (1 + (focusIdents.has(ident) ? FOCUS_IDENT_MULTIPLIER : 0)) * fromMultiplier * shape;
+        for (const to of definers) {
+          if (to === from.rel) continue;
+          addEdge(from.rel, to, base);
+        }
+      }
     }
+
+    // EXPERIMENTAL (HZ_REPO_COCHANGE=1): add the bounded git co-change bonus to
+    // both directions of each pair. With the flag off (or no bonuses) this block
+    // never runs, so the lexical edges above are byte-identical to before.
+    if (cochangesEnabled() && opts.cochangeBonuses !== undefined && opts.cochangeBonuses.size > 0) {
+      const known = new Set(allFiles);
+      for (const [key, bonus] of opts.cochangeBonuses) {
+        const sep = key.indexOf("\u0000");
+        if (sep <= 0) continue;
+        const a = key.slice(0, sep);
+        const b = key.slice(sep + 1);
+        if (a === b || !known.has(a) || !known.has(b)) continue;
+        addEdge(a, b, bonus);
+        addEdge(b, a, bonus);
+      }
+    }
+
+    const personalization = new Map<string, number>();
+    for (const file of focusSet) if (allFiles.includes(file)) personalization.set(file, 1);
+
+    ranks = rankFiles(allFiles, edges, personalization.size > 0 ? personalization : undefined);
+
+    rankCacheSet(rankKey, ranks);
   }
-
-  const personalization = new Map<string, number>();
-  for (const file of focusSet) if (allFiles.includes(file)) personalization.set(file, 1);
-
-  const ranks = rankFiles(allFiles, edges, personalization.size > 0 ? personalization : undefined);
   const ranked: RankedFile[] = infos
     .map((info) => ({ rel: info.rel, defs: info.defs, rank: ranks.get(info.rel) ?? 0 }))
     .sort((a, b) => (b.rank !== a.rank ? b.rank - a.rank : a.rel < b.rel ? -1 : 1));

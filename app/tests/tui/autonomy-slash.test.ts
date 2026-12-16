@@ -31,10 +31,9 @@ describe("autonomy slash helpers", () => {
     expect(resolveAutonomySelection("plan-only")).toEqual({ ok: true, mode: "plan", via: "preset" });
   });
 
-  test("resolve refuses bypass names", () => {
-    const r = resolveAutonomySelection("yolo");
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.message).toContain("no bypass");
+  test("resolve maps bypass aliases to bypass-permissions", () => {
+    expect(resolveAutonomySelection("yolo")).toEqual({ ok: true, mode: "bypass-permissions", via: "mode" });
+    expect(resolveAutonomySelection("bypass-permissions")).toEqual({ ok: true, mode: "bypass-permissions", via: "mode" });
   });
 
   test("runAutonomyCommand prints scrollback ladder when empty", () => {

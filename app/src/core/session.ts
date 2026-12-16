@@ -26,7 +26,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import * as path from "node:path";
-import type { ChatContentPart, ChatMsg, ToolCall } from "../contracts";
+import type { ChatContentPart, ChatMsg, SessionToolAccess, SessionToolSummary, ToolCall } from "../contracts";
 import { contentForStorage, contentFromStorage } from "./chat-content";
 import { newId, nowIso } from "../contracts";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
@@ -34,7 +34,12 @@ import { withFileLockSync } from "./file-lock";
 import { sessionDbPath } from "./paths";
 import { migrateSessionDb } from "./session-migrate";
 import { parsePermissionMode, type PermissionMode } from "./permission-mode";
-import { upsertSessionSearch } from "./session-search";
+import {
+  reindexSessionSearch,
+  removeSessionSearch,
+  searchSessions as ftsSearchSessions,
+  upsertSessionSearch,
+} from "./session-search";
 
 export interface SessionInfo {
   id: string;
@@ -702,6 +707,64 @@ export class SessionStore {
       .join("\n");
   }
 
+  /**
+   * Searchable conversation text (user + assistant turns) for the workspace FTS5
+   * sidecar. Each message is capped so huge pasted blobs do not bloat the index.
+   */
+  searchableText(sessionId: string, maxPerMessage = 4_000): string {
+    const rows = this.db
+      .query(
+        "SELECT role, content FROM messages WHERE session_id = ? AND role IN ('user', 'assistant') ORDER BY rowid ASC",
+      )
+      .all(sessionId) as Array<{ role: string; content: string | null }>;
+    return rows
+      .map((r) => {
+        const text = (r.content ?? "").trim();
+        if (text.length === 0) return "";
+        return text.length > maxPerMessage ? text.slice(0, maxPerMessage) : text;
+      })
+      .filter((t) => t.length > 0)
+      .join("\n");
+  }
+
+  /** Resolve a session by exact ID or unambiguous ID prefix (min 4 chars). */
+  resolveSession(idOrPrefix: string): { session?: SessionInfo; ambiguous?: string[] } {
+    const q = idOrPrefix.trim();
+    if (q === "") return {};
+    const exact = this.getSession(q);
+    if (exact) return { session: exact };
+    if (q.length < 4) return {};
+    const rows = this.db
+      .query(`SELECT ${SESSION_COLS} FROM sessions WHERE id LIKE ? ORDER BY updated DESC LIMIT 5`)
+      .all(`${q}%`) as SessionRow[];
+    if (rows.length === 1) return { session: rowToInfo(rows[0]!) };
+    if (rows.length > 1) return { ambiguous: rows.map((r) => r.id) };
+    return {};
+  }
+
+  /** Delete a session and its messages/admissions/lease from this workspace DB + FTS sidecar. */
+  deleteSession(sessionId: string): boolean {
+    this.assertReconcileBarrierClear("deleteSession");
+    const existing = this.getSession(sessionId);
+    if (!existing) return false;
+    const deleted = this.withBunMutationFence(() => {
+      const tx = this.db.transaction(() => {
+        this.db.run("DELETE FROM messages WHERE session_id = ?", [sessionId]);
+        this.db.run("DELETE FROM admissions WHERE session_id = ?", [sessionId]);
+        this.db.run("DELETE FROM session_owners WHERE session_id = ?", [sessionId]);
+        this.db.run("DELETE FROM sessions WHERE id = ?", [sessionId]);
+      });
+      tx();
+      return true;
+    });
+    try {
+      removeSessionSearch(this.workspace, sessionId);
+    } catch {
+      /* sidecar is a cache */
+    }
+    return deleted;
+  }
+
   /** First line of the most recent user message (resume list preview; docs/12 F8). */
   lastUserPromptPreview(sessionId: string, max = 120): string {
     const row = this.db
@@ -728,7 +791,7 @@ export class SessionStore {
         sessionId: info.id,
         title: info.title,
         updated: info.updated,
-        content: this.userPromptText(sessionId),
+        content: this.searchableText(sessionId),
       });
     } catch {
       /* sidecar is a cache */
@@ -958,6 +1021,59 @@ export {
   type ProjectorManifest,
   type SessionLifecycleView,
 };
+
+/**
+ * Create a workspace-scoped SessionToolAccess view backed by an already-open
+ * SessionStore (avoids opening duplicate SQLite handles during tool execution).
+ */
+export function createSessionToolAccess(
+  store: SessionStore,
+  workspace: string,
+  inWindowMessageCount?: () => number,
+): SessionToolAccess {
+  const toSummary = (info: SessionInfo, snippet?: string): SessionToolSummary => ({
+    id: info.id,
+    title: info.title,
+    created: info.created,
+    updated: info.updated,
+    messageCount: store.messageCount(info.id),
+    ...(snippet ? { snippet } : {}),
+  });
+  return {
+    getSession: (idOrPrefix) => {
+      const res = store.resolveSession(idOrPrefix);
+      return {
+        ...(res.session ? { session: toSummary(res.session) } : {}),
+        ...(res.ambiguous ? { ambiguous: res.ambiguous } : {}),
+      };
+    },
+    listSessions: (limit = 20) =>
+      store.listSessions(limit).map((s) => toSummary(s, store.lastUserPromptPreview(s.id) || undefined)),
+    searchSessions: (query, limit = 20) => {
+      const q = query.trim();
+      if (q === "") {
+        return store.listSessions(limit).map((s) => toSummary(s, store.lastUserPromptPreview(s.id) || undefined));
+      }
+      const mapHits = (): SessionToolSummary[] => {
+        const hits = ftsSearchSessions(workspace, q, limit);
+        const out: SessionToolSummary[] = [];
+        for (const hit of hits) {
+          const info = store.getSession(hit.sessionId);
+          if (info) out.push(toSummary(info, hit.snippet || undefined));
+        }
+        return out;
+      };
+      let out = mapHits();
+      if (out.length === 0) {
+        reindexSessionSearch(workspace, store.listSessions(500), (id) => store.searchableText(id));
+        out = mapHits();
+      }
+      return out;
+    },
+    history: (sessionId) => store.history(sessionId),
+    ...(inWindowMessageCount ? { inWindowMessageCount } : {}),
+  };
+}
 
 /**
  * Scan recent NDJSON records in reverse order (newest-first).

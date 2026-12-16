@@ -1,0 +1,42 @@
+---
+title: Headless Mode & CI Automation
+description: Run HorizonCode non-interactively in scripts, pre-commit checks, and CI pipelines.
+---
+
+HorizonCode can run completely headlessly without launching the interactive TUI, making it suitable for CI checks, automated code reviews, batch refactors, and scripted audits.
+
+## One-Shot Headless Runs
+
+Pass `-p` (or `--print`) with a prompt to execute a single task and exit when complete:
+
+```bash
+bun run app/src/main.ts -p "Audit app/src/ for unhandled promise rejections and summarize findings"
+```
+
+You can also pipe input via stdin:
+
+```bash
+git diff origin/main...HEAD | bun run app/src/main.ts -p "Review this diff for security issues"
+```
+
+## Useful Flags for Automation
+
+| Flag | Purpose |
+| --- | --- |
+| `-p, --print <prompt>` | Run non-interactively and print the final response to stdout. |
+| `--mode <mode>` | Set permission mode (`plan` for read-only CI audits, `accept-edits` for automated fixes). |
+| `--mock` | Use the deterministic mock provider for smoke-testing pipelines without API spend. |
+| `--show-prompts` | Print the assembled system prompt and exit (useful for verifying instruction files and skills). |
+| `--cwd <path>` | Target a specific workspace directory. |
+
+## Recommended CI Pattern: Read-Only Audit
+
+In GitHub Actions or local hooks, start with `--mode plan` so the agent can read files, run `grep`/`ast_search`/`git_diff`, and produce a report without mutating the repository:
+
+```bash
+bun run app/src/main.ts \
+  --mode plan \
+  -p "Check the uncommitted diff for regressions, missing tests, or policy violations."
+```
+
+When you want automated fixes in an isolated branch or container, switch to `--mode accept-edits` and run your test suite afterward to verify the patch before committing.

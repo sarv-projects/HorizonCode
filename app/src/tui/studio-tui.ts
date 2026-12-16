@@ -660,6 +660,7 @@ export async function runStudioTui(
     sessions?: () => readonly { id: string; title?: string; updatedAt?: string }[];
     searchSessions?: (q: string, limit?: number) => readonly { id: string; title?: string; updatedAt?: string }[];
     switchSession?: (id: string) => unknown;
+    deleteSession?: (id: string) => { deleted: boolean; switchedTo?: string };
     forkSession?: () => Promise<{ id: string }>;
     renameSession?: (title: string) => string;
     stagedChanges?: () => readonly { path: string }[];
@@ -872,7 +873,7 @@ export async function runStudioTui(
       }
       if (verb === "/mode") {
         if (!arg) {
-          state.messages.push({ role: "notice", text: `mode: ${rt.permissionMode ?? (state.planMode ? "plan" : "default")} (use default|plan|accept-edits|read-only)` });
+          state.messages.push({ role: "notice", text: `mode: ${rt.permissionMode ?? (state.planMode ? "plan" : "default")} (use default|plan|accept-edits|read-only|bypass-permissions)` });
         } else {
           rt.setPermissionMode?.(arg);
           state.planMode = arg === "plan";
@@ -978,6 +979,28 @@ export async function runStudioTui(
         return;
       }
       if (verb === "/sessions") {
+        if (/^delete\s+\S+/i.test(arg.trim())) {
+          const target = arg.trim().replace(/^delete\s+/i, "").trim();
+          if (typeof rt.deleteSession === "function") {
+            try {
+              const out = rt.deleteSession(target);
+              state.messages.push({
+                role: "notice",
+                text: out.deleted
+                  ? out.switchedTo
+                    ? `deleted session ${target} (switched → ${out.switchedTo.slice(0, 8)})`
+                    : `deleted session ${target}`
+                  : `no session matched ${target}`,
+              });
+            } catch (err) {
+              state.messages.push({ role: "notice", text: err instanceof Error ? err.message : String(err) });
+            }
+          } else {
+            state.messages.push({ role: "notice", text: "deleteSession not supported by this runtime" });
+          }
+          paint();
+          return;
+        }
         const all = rt.searchSessions ? rt.searchSessions(arg, 25) : rt.sessions ? rt.sessions() : [];
         const sorted = sortSessionsWithPins(all, loadSessionPreferences().pinned);
         if (arg && sorted.some((s) => s.id === arg || s.id.startsWith(arg))) {

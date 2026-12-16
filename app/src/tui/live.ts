@@ -43,10 +43,14 @@ export function liveEnabled(stream: { isTTY?: boolean } | undefined = process.st
   }
 }
 
-/** True when the locale advertises UTF-8 (braille spinner is safe). */
+/** True when the locale or terminal advertises UTF-8 (braille spinner is safe). */
 export function unicodeLocale(env: Record<string, string | undefined> = process.env): boolean {
   const value = env.LC_ALL || env.LC_CTYPE || env.LANG || "";
-  return /utf-?8/i.test(value);
+  if (/utf-?8/i.test(value)) return true;
+  if (typeof env.WT_SESSION === "string" && env.WT_SESSION !== "") return true;
+  const termProg = env.TERM_PROGRAM ?? "";
+  if (/^(vscode|wezterm|alacritty|kitty|ghostty|iterm\.app|hyper)$/i.test(termProg)) return true;
+  return false;
 }
 
 /* ------------------------------ formatting ------------------------------ */
@@ -178,6 +182,12 @@ export function toolVerb(name: string | undefined, args?: unknown): string {
       return "Asking language server";
     case "todo":
       return "Updating todos";
+    case "session_search":
+      return arg ? `Searching sessions for ${truncate(arg, 32)}` : "Searching sessions";
+    case "session_read":
+      return "Reading session";
+    case "ctx_inspect":
+      return "Inspecting context";
     case "code_mode": {
       const rec = args !== null && typeof args === "object" ? (args as Record<string, unknown>) : undefined;
       const posture =

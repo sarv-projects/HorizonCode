@@ -99,6 +99,8 @@ function typedRetryEnabled(): boolean {
 const DEFAULT_ATTEMPTS = 4;
 const DEFAULT_BASE_DELAY_MS = 500;
 const DEFAULT_MAX_DELAY_MS = 20_000;
+const RATE_LIMIT_BASE_DELAY_MS = 4_000;
+const RATE_LIMIT_MAX_DELAY_MS = 30_000;
 
 /** The default attempt count, exported so a notice can name it honestly. */
 export const DEFAULT_RETRY_ATTEMPTS = DEFAULT_ATTEMPTS;
@@ -320,10 +322,20 @@ export async function fetchWithRetry(
           }
           waitMs = Math.min(decided, maxDelayMs);
         } else {
+          const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
+          const isRateLimit = response.status === 429;
+          const effBase =
+            isRateLimit && policy.baseDelayMs === undefined && retryAfterMs === null
+              ? RATE_LIMIT_BASE_DELAY_MS
+              : baseDelayMs;
+          const effMax =
+            isRateLimit && policy.maxDelayMs === undefined
+              ? Math.max(maxDelayMs, RATE_LIMIT_MAX_DELAY_MS)
+              : maxDelayMs;
           waitMs = backoffDelay(attempt, {
-            baseDelayMs,
-            maxDelayMs,
-            retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
+            baseDelayMs: effBase,
+            maxDelayMs: effMax,
+            retryAfterMs,
           });
         }
         policy.onRetry?.({ attempt, status: response.status, delayMs: waitMs });

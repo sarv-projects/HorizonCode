@@ -66,11 +66,14 @@ export interface InstructionOptions {
   locale?: string;
 }
 
-/** Walk up from `dir` to the first directory holding `.git`; `dir` itself when there is none. */
+/** Walk up from `dir` to the first directory holding `.git` or `.jj`; `dir`
+ * itself when there is none (ruling **1400**: Jujutsu colocated and bare-ish
+ * workspaces mark the root with `.jj`, and a jj-only checkout otherwise falls
+ * back to cwd, losing nested instruction files). */
 export function findRepoRoot(dir: string): string {
   let current = path.resolve(dir);
   for (;;) {
-    if (existsSync(path.join(current, ".git"))) return current;
+    if (existsSync(path.join(current, ".git")) || existsSync(path.join(current, ".jj"))) return current;
     const parent = path.dirname(current);
     if (parent === current) return path.resolve(dir);
     current = parent;
@@ -110,6 +113,7 @@ function cutToCap(text: string, maxBytes: number): { text: string; truncated: bo
 
 export type InstructionKind =
   | "agents"
+  | "agents-override"
   | "claude"
   | "gemini"
   | "conventions"
@@ -122,6 +126,7 @@ export type InstructionKind =
 /** Human label per kind, shown in the attribution line of every block. */
 export const INSTRUCTION_KIND_LABEL: Readonly<Record<InstructionKind, string>> = {
   agents: "AGENTS.md",
+  "agents-override": "AGENTS.override.md",
   claude: "CLAUDE.md",
   gemini: "GEMINI.md",
   conventions: "CONVENTIONS.md",
@@ -165,9 +170,18 @@ function isFile(file: string): boolean {
   }
 }
 
+/** The AGENTS candidate for one directory: `AGENTS.override.md` REPLACES
+ * `AGENTS.md` when present (ruling **1400**, Codex precedence), rather than
+ * stacking a second copy — only one project doc applies per directory. */
+function agentsCandidate(dir: string): Candidate {
+  const override = path.join(dir, "AGENTS.override.md");
+  if (existsSync(override)) return { file: override, kind: "agents-override" };
+  return { file: path.join(dir, "AGENTS.md"), kind: "agents" };
+}
+
 function peerCandidates(dir: string, isRoot: boolean): Candidate[] {
   const out: Candidate[] = [
-    { file: path.join(dir, "AGENTS.md"), kind: "agents" },
+    agentsCandidate(dir),
     { file: path.join(dir, "CLAUDE.md"), kind: "claude" },
     { file: path.join(dir, "GEMINI.md"), kind: "gemini" },
     { file: path.join(dir, "CONVENTIONS.md"), kind: "conventions" },
@@ -218,10 +232,7 @@ export function loadInstructionBlocks(workspace: string, opts: InstructionOption
   if (home !== "") {
     const udir = userInstructionDir(home);
     stages.push({
-      cands: [
-        { file: path.join(udir, "AGENTS.md"), kind: "agents" },
-        { file: path.join(udir, "CLAUDE.md"), kind: "claude" },
-      ],
+      cands: [agentsCandidate(udir), { file: path.join(udir, "CLAUDE.md"), kind: "claude" }],
       within: udir,
     });
   }

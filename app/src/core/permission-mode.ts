@@ -38,9 +38,15 @@ import { realpathish } from "./paths";
 import { isSensitiveRel } from "./sensitive-paths";
 export { isSensitiveRel } from "./sensitive-paths";
 
-export type PermissionMode = "default" | "plan" | "accept-edits" | "read-only";
+export type PermissionMode = "default" | "plan" | "accept-edits" | "read-only" | "bypass-permissions";
 
-export const PERMISSION_MODES: readonly PermissionMode[] = ["default", "plan", "accept-edits", "read-only"];
+export const PERMISSION_MODES: readonly PermissionMode[] = [
+  "default",
+  "plan",
+  "accept-edits",
+  "read-only",
+  "bypass-permissions",
+];
 
 /** Narrower posture wins (docs/12 S-46 fork meet); lower = less write capability. */
 const PERMISSION_MODE_NARROWNESS: Record<PermissionMode, number> = {
@@ -48,6 +54,7 @@ const PERMISSION_MODE_NARROWNESS: Record<PermissionMode, number> = {
   plan: 1,
   default: 2,
   "accept-edits": 3,
+  "bypass-permissions": 4,
 };
 
 /** Lattice meet for fork: child posture is never wider than parent or the active mode. */
@@ -60,34 +67,34 @@ export function meetPermissionMode(
   return PERMISSION_MODE_NARROWNESS[a] <= PERMISSION_MODE_NARROWNESS[b] ? a : b;
 }
 
-/** Names that mean "skip the approvals"; refused on purpose (see the header). */
+/** Names/aliases that map to `bypass-permissions` (auto-approves asks while kernel hard denies remain enforced). */
 const BYPASS_NAMES: readonly string[] = ["yolo", "bypass", "bypasspermissions", "bypass-permissions", "dangerously-skip-permissions"];
 
 export function isPermissionMode(value: unknown): value is PermissionMode {
   return typeof value === "string" && (PERMISSION_MODES as readonly string[]).includes(value);
 }
 
-/** Parse a mode name (case-insensitive; `acceptEdits` and `readonly` spellings accepted). */
+/** Parse a mode name (case-insensitive; `acceptEdits`, `readonly`, `yolo`, `bypass`, `bypassPermissions` accepted). */
 export function parsePermissionMode(value: unknown): PermissionMode | undefined {
   if (typeof value !== "string") return undefined;
   const name = value.trim().toLowerCase().replace(/_/g, "-");
   if (name === "acceptedits") return "accept-edits";
   if (name === "readonly") return "read-only";
+  if (BYPASS_NAMES.includes(name)) return "bypass-permissions";
   return isPermissionMode(name) ? name : undefined;
 }
 
-/** True when `value` names a bypass-style mode this build intentionally does not have. */
+/** True when `value` names a bypass-style permission mode alias. */
 export function isBypassName(value: unknown): boolean {
-  return typeof value === "string" && BYPASS_NAMES.includes(value.trim().toLowerCase());
+  return typeof value === "string" && BYPASS_NAMES.includes(value.trim().toLowerCase().replace(/_/g, "-"));
 }
 
-/** The one explanation printed whenever a bypass mode is asked for. */
+/** Warning text explaining the posture of `bypass-permissions`. */
 export const BYPASS_REFUSAL =
-  "there is no bypass/yolo permission mode: it would also answer net.fetch, spawn, MCP and shell asks, leaving only the kernel deny list. Use accept-edits for in-workspace edits";
+  "bypass-permissions: WARNING — all guard asks (writes, edits, shell, network, spawn, MCP) are auto-approved; only kernel hard deny rules and guardian enforce still block";
 
-/** The text for an unknown/bypass mode name, naming the valid ones. */
+/** The text for an unknown mode name, naming the valid ones. */
 export function permissionModeError(value: unknown): string {
-  if (isBypassName(value)) return BYPASS_REFUSAL;
   return `unknown permission mode ${JSON.stringify(String(value ?? ""))}; use one of ${PERMISSION_MODES.join(", ")}`;
 }
 
@@ -130,7 +137,9 @@ export function modeAutoApproves(
   workspace: string,
   inside: (target: string, workspace: string) => boolean,
 ): boolean {
-  if (mode !== "accept-edits" || action === undefined) return false;
+  if (action === undefined) return false;
+  if (mode === "bypass-permissions") return true;
+  if (mode !== "accept-edits") return false;
   return acceptEditsWriteAutoApproves(action, workspace, inside);
 }
 
@@ -143,6 +152,8 @@ export function modeBadge(mode: PermissionMode): string {
       return "ACCEPT-EDITS";
     case "read-only":
       return "READ-ONLY";
+    case "bypass-permissions":
+      return "BYPASS-PERMISSIONS";
     default:
       return "";
   }
@@ -157,6 +168,8 @@ export function describeMode(mode: PermissionMode): string {
       return "accept-edits: in-workspace write/edit asks are answered yes (not CI/hook/manifest/shell-rc files); shell and everything else ask as usual";
     case "read-only":
       return "read-only: every write, shell command and MCP tool call is refused";
+    case "bypass-permissions":
+      return "bypass-permissions: WARNING — all guard asks (writes, edits, shell, network, spawn, MCP) are auto-approved; only kernel hard deny rules and guardian enforce still block";
     default:
       return "default: the guard decides, you answer asks";
   }

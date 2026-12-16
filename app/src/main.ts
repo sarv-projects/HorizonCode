@@ -154,6 +154,7 @@ const HELP = [
   "  --workspace <path>   folder to work in (default: the current folder)",
   "  --provider <name>    provider override (e.g. openai, anthropic, gemini, ollama, mock)",
   "  --model <name>       model to use           --continue   resume the last session",
+  "  --resume [id]        resume the last session, or a specific session by ID/prefix (--session <id>)",
   "  --restore [path]     resume the conversation from a Markdown transcript (default: <state>/transcripts/<session>.md)",
   "  --list-models [sub]  list known model ids (optional substring filter)",
   "  --show-prompts       dump the rendered provider request and exit (no API)",
@@ -163,7 +164,8 @@ const HELP = [
   "  --mock               offline demo, no key   --version    print the version",
   "  -p, --print [text]   one non-interactive turn, print the answer (prompt from stdin if no text)",
   "  --output-format <f>  with -p: text (default) | json | stream-json",
-  "  --permission-mode <m>  default | plan | accept-edits | read-only (no bypass mode; /mode in chat)",
+  "  --permission-mode <m>  default | plan | accept-edits | read-only | bypass-permissions (/mode in chat)",
+  "  --dangerously-skip-permissions  alias for --permission-mode bypass-permissions (kernel hard denies stay enforced)",
   "  --allow-untrusted    explicit dev opt-in: keep write/execution tools when the Rust kernel is absent or unverified (default: read-only)",
   "  --max-steps <n>      cap model steps per turn (0 = unlimited)",
   "  --max-tokens <n>     cap tokens per turn    --max-wall-ms <n>  cap wall clock per turn",
@@ -176,6 +178,8 @@ export interface CliOptions {
   provider?: string;
   model?: string;
   continueSession: boolean;
+  /** Optional explicit session ID or prefix passed via `--resume <id>` / `--session <id>`. */
+  sessionId?: string;
   mock: boolean;
   help: boolean;
   version: boolean;
@@ -206,7 +210,10 @@ export interface CliOptions {
 function cliConfig(workspace: string, opts: CliOptions): ReturnType<typeof loadConfig> {
   const env: Record<string, string | undefined> = { ...process.env };
   if (opts.provider !== undefined) env.HZ_PROVIDER = opts.provider;
-  if (opts.mock) env.HZ_PROVIDER = "mock";
+  if (opts.mock) {
+    env.HZ_PROVIDER = "mock";
+    if (opts.model === undefined) delete env.HZ_MODEL;
+  }
   if (opts.model !== undefined) env.HZ_MODEL = opts.model;
   const home = typeof env.HOME === "string" && env.HOME !== "" ? env.HOME : os.homedir();
   return augmentConfigWithTrustedWorkspace(loadConfig(env, defaultConfigPath(home), workspace), workspace, env, home, () => {});
@@ -267,9 +274,30 @@ export function parseArgs(argv: string[]): CliOptions {
         opts.version = true;
         break;
       case "--continue":
-      case "--resume":
         opts.continueSession = true;
         break;
+      case "--resume": {
+        opts.continueSession = true;
+        if (inline !== undefined && inline.trim() !== "") {
+          opts.sessionId = inline.trim();
+        } else {
+          const next = argv[i + 1];
+          if (next !== undefined && !String(next).startsWith("-") && /^[0-9a-f-]{4,}$/i.test(String(next))) {
+            i += 1;
+            opts.sessionId = String(next);
+          }
+        }
+        break;
+      }
+      case "--session": {
+        const val = inline ?? argv[++i];
+        if (!val || String(val).startsWith("-")) {
+          throw new Error("--session requires a session id or prefix");
+        }
+        opts.sessionId = String(val).trim();
+        opts.continueSession = true;
+        break;
+      }
       case "--restore": {
         // Optional path: bare flag → default state transcript; next token if
         // it is not another flag. Distinct from --continue/--resume (which
@@ -313,6 +341,9 @@ export function parseArgs(argv: string[]): CliOptions {
         else opts.errors.push(`--permission-mode: ${permissionModeError(value)}`);
         break;
       }
+      case "--dangerously-skip-permissions":
+        opts.permissionMode = "bypass-permissions";
+        break;
       case "--allow-untrusted":
         opts.allowUntrusted = true;
         break;
@@ -2433,6 +2464,9 @@ export async function main(): Promise<number> {
   if (opts.provider !== undefined && opts.provider.trim() !== "") {
     process.env.HZ_PROVIDER = opts.provider.trim();
   }
+  if (opts.mock && opts.model === undefined) {
+    delete process.env.HZ_MODEL;
+  }
 
   let runtime: Runtime;
   try {
@@ -2440,6 +2474,7 @@ export async function main(): Promise<number> {
       workspace,
       model: opts.model,
       continueSession: opts.continueSession,
+      sessionId: opts.sessionId,
       restoreFromTranscript: opts.restoreFromTranscript,
       mock: opts.mock,
       budget: opts.budget,

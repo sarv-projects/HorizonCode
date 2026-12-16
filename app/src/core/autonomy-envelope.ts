@@ -241,6 +241,7 @@ export function permissionModeAutoApproves(
   workspace: string,
   inside: (target: string, workspace: string) => boolean,
 ): boolean {
+  if (mode === "bypass-permissions" && action !== undefined) return true;
   if (tier === "pilot-autonomous" || tier === "unattended") return false;
   if (mode !== "accept-edits" || action === undefined) return false;
   if (action.kind !== "fs.write") return false;

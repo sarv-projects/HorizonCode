@@ -269,6 +269,7 @@ export type RuntimeWithExtras = Runtime & {
   /** Session fork hooks (optional like the rest). */
   forkSession?: (at?: number) => Promise<SessionInfo>;
   switchSession?: (sessionId: string) => unknown;
+  deleteSession?: (sessionId: string) => { deleted: boolean; switchedTo?: string };
   sessions?: () => ReadonlyArray<SessionInfo>;
   searchSessions?: (
     query: string,
@@ -926,6 +927,36 @@ export async function runForkCommand(
       }
       for (const line of buildSessionTree(rt.sessions(), runtime.sessionId)) renderer.line(line);
       return true;
+    }
+    if (/^delete\s+\S+/i.test(query)) {
+      const target = query.replace(/^delete\s+/i, "").trim();
+      if (typeof rt.deleteSession !== "function") {
+        notSupported(renderer, "deleteSession", "sessions delete");
+        return true;
+      }
+      try {
+        const res = rt.deleteSession(target);
+        if (!res.deleted) renderer.notice(`no session matched ${JSON.stringify(target)}`);
+        else
+          renderer.notice(
+            res.switchedTo
+              ? `deleted session ${target} (switched → ${res.switchedTo})`
+              : `deleted session ${target}`,
+          );
+      } catch (err) {
+        renderer.notice(err instanceof Error ? err.message : String(err));
+      }
+      return true;
+    }
+    if (query !== "" && typeof rt.switchSession === "function" && typeof rt.sessions === "function") {
+      const all = rt.sessions();
+      const idMatches = all.filter((s) => s.id === query || (query.length >= 4 && s.id.startsWith(query)));
+      if (idMatches.length === 1) {
+        const hit = idMatches[0]!;
+        rt.switchSession(hit.id);
+        renderer.notice(`switched session → ${hit.id} (${hit.title || "untitled"})`);
+        return true;
+      }
     }
     if (query !== "" && typeof rt.searchSessions === "function") {
       const hits = rt.searchSessions(query);
@@ -2466,6 +2497,21 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
             runInteractiveSessionPicker({
               sessions: rows,
               currentSessionId: runtime.sessionId,
+              onDelete:
+                typeof rt.deleteSession === "function"
+                  ? (id: string) => {
+                      const out = rt.deleteSession!(id);
+                      if (out.deleted) {
+                        renderer.notice(
+                          out.switchedTo
+                            ? `deleted session ${id.slice(0, 8)} (switched → ${out.switchedTo.slice(0, 8)})`
+                            : `deleted session ${id.slice(0, 8)}`,
+                        );
+                        live?.showIdle();
+                      }
+                      return out.deleted;
+                    }
+                  : undefined,
             }),
           );
           if (res.action === "switch" && res.sessionId && res.sessionId !== runtime.sessionId) {
@@ -2703,15 +2749,23 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
   if (pasteOn) process.stdout.write(PASTE_ON);
   const submitGuard = createDeferredSubmitGuard({ immediate: !pasteOn });
   const queuedSubmitLines: string[] = [];
+  let stdinClosed = false;
+  const maybeFinishOnEof = (): void => {
+    if (stdinClosed && !exiting && !busy && queuedSubmitLines.length === 0 && turnQueue.length === 0) {
+      finish(0);
+    }
+  };
   const submitOrQueueLine = (line: string): void => {
     const drainNext = () => {
       if (queuedSubmitLines.length > 0 && !exiting) {
         const next = queuedSubmitLines.shift()!;
         setTimeout(() => submitOrQueueLine(next), 0);
+        return;
       }
+      maybeFinishOnEof();
     };
     if (!submitGuard.request(() => handleUserLine(line).finally(drainNext))) {
-      if (busy) {
+      if (busy && process.stdin.isTTY) {
         void handleUserLine(line);
       } else {
         queuedSubmitLines.push(line);
@@ -3152,7 +3206,10 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     process.stdin.on("keypress", onReceiptShortcutKey);
   }
 
-  rl.on("close", () => finish(0));
+  rl.on("close", () => {
+    stdinClosed = true;
+    maybeFinishOnEof();
+  });
 
   // A non-default permission mode is never silent at startup.
   const startMode = readPermissionMode(runtime);

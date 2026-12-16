@@ -9,7 +9,7 @@ import { EventTypes, type Receipt } from "../contracts";
 import type { EffectHost, EffectRecord, EffectStep } from "./effect-host";
 import { enrichEffectFromLogs } from "./effect-reconcile-attach";
 import { loadEffectLedger } from "./effect-ledger";
-import { sessionEventsPath, receiptsPath } from "./session-kernel-reconcile";
+import { sessionEventsPath, receiptsPath, sessionStartTimestampMs } from "./session-kernel-reconcile";
 import { existsSync, readFileSync } from "node:fs";
 import { postimageReplayActive, probePostimageReplay } from "./effect-postimage-replay";
 
@@ -149,13 +149,21 @@ export function probeEffectEvidence(
   workspace: string,
   opts?: { sessionId?: string; effectHost?: Pick<EffectHost, "getRecord" | "listEffectIds"> },
 ): EffectEvidenceGateReport {
-  const { verdicts, records } = loadEffectLedger(workspace);
+  const { verdicts, records, timestamps } = loadEffectLedger(workspace);
   const host = opts?.effectHost;
-  const ids = new Set<string>();
-  for (const r of records) ids.add(r.effectId);
-  if (host) for (const id of host.listEffectIds()) ids.add(id);
-
   const sessionId = opts?.sessionId;
+  const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
+  const hostIds = new Set<string>(host ? host.listEffectIds() : []);
+  const ids = new Set<string>(hostIds);
+  for (const r of records) {
+    if (!hostIds.has(r.effectId) && sessionStartMs !== undefined) {
+      const at = timestamps.get(r.effectId);
+      const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;
+      if (Number.isFinite(rowMs) && rowMs < sessionStartMs - 1_000) continue;
+    }
+    ids.add(r.effectId);
+  }
+
   const toolByEffect = toolByEffectFromReceipts(workspace);
   const merged = new Map<string, EffectEvidenceFailure>();
 

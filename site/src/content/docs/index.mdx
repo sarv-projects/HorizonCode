@@ -1,0 +1,63 @@
+---
+title: HorizonCode
+description: Terminal-first AI coding agent with a sandboxed Rust kernel guard, permission modes, workspace-scoped sessions, MCP, Code Mode, and ACP.
+template: splash
+hero:
+  tagline: Explore, edit, run, and verify code directly in your terminal — backed by a sandboxed Rust kernel guard and auditable receipts.
+  actions:
+    - text: Get Started
+      link: /HorizonCode/getting-started/quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: Overview
+      link: /HorizonCode/getting-started/overview/
+      variant: secondary
+    - text: View on GitHub
+      link: https://github.com/sarv-projects/HorizonCode
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+<div class="hz-terminal">
+<span class="hz-cyan">◆ HorizonCode</span> <span class="hz-dim">· terminal coding agent</span>
+  <span class="hz-dim">model</span>     minimaxai/minimax-m3.1-flash <span class="hz-dim">· provider</span> nvidia
+  <span class="hz-dim">workspace</span> ~/projects/my-app
+  <span class="hz-dim">kernel</span>    <span class="hz-green">trusted</span>
+  <span class="hz-dim">tip</span>       /mode accept-edits auto-approves workspace edits
+
+<span class="hz-cyan">❯</span> Explain where authentication is enforced and add rate limiting tests
+<span class="hz-dim">◆ Read src/auth/middleware.ts (142 lines) · 0.1s</span>
+<span class="hz-dim">◆ Edit tests/auth/rate-limit.test.ts</span> <span class="hz-green">+38</span><span class="hz-dim">/-0 · effect a94f21c0 · r#4</span>
+<span class="hz-green">✓</span> All 19 tests pass.
+
+<span class="hz-dim">ACT · minimaxai/minimax-m3.1-flash · nvidia · ◑ 8% · ⑂ main</span>
+</div>
+
+## Built for real repositories
+
+<CardGrid stagger>
+  <Card title="Rust Kernel Guard & Receipts" icon="approve-check">
+    Every sensitive write, shell command, and MCP call is evaluated through a sandboxed kernel guard with hard-deny rails, one-key approvals, and verifiable receipts.
+  </Card>
+  <Card title="5 Permission Modes" icon="setting">
+    Switch live between <code>default</code>, <code>plan</code> (staged diffs), <code>accept-edits</code>, <code>read-only</code>, and <code>bypass-permissions</code> with <code>/mode</code>.
+  </Card>
+  <Card title="Multi-Provider & Live /model" icon="rocket">
+    Connect OpenAI, Anthropic, Google Gemini, NVIDIA NIM, OpenRouter, Groq, Bedrock, Azure, or local Ollama — and hot-swap models mid-session without restarting.
+  </Card>
+  <Card title="Workspace Sessions & Lookback" icon="open-book">
+    SQLite + full-text-indexed sessions per folder with <code>/sessions</code>, <code>--resume &lt;id&gt;</code>, and <code>session_search</code> / <code>session_read</code> even across compacted turns.
+  </Card>
+  <Card title="Subagents, MCP & Code Mode" icon="puzzle">
+    Delegate to <code>explore</code> / <code>plan</code> / <code>code</code> / <code>review</code> subagents, attach MCP servers, or chain tools inside an isolated Bun JS sandbox.
+  </Card>
+  <Card title="Terminal, Headless & IDE (ACP)" icon="laptop">
+    Run interactively in scrollback, <code>--fullscreen</code>, or <code>--studio</code>, automate CI with <code>-p --output-format stream-json</code>, or connect Zed/JetBrains/VS Code via <code>hzcode acp</code>.
+  </Card>
+</CardGrid>
+
+<p class="hz-llms-note">
+  AI-native docs: fetch the full index at <a href="/HorizonCode/llms.txt"><code>/llms.txt</code></a>, the complete corpus at <a href="/HorizonCode/llms-full.txt"><code>/llms-full.txt</code></a>, or append <code>.md</code> to any documentation URL.
+</p>

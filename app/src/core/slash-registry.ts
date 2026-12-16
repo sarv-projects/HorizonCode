@@ -34,7 +34,7 @@ export const BUILTIN_SLASH_REGISTRY: readonly SlashCommandRow[] = [
   {
     name: "mode",
     usage: "/mode [name]",
-    description: "show or set the permission mode: default, plan, accept-edits, read-only",
+    description: "show or set the permission mode: default, plan, accept-edits, read-only, bypass-permissions",
   },
   {
     name: "autonomy",

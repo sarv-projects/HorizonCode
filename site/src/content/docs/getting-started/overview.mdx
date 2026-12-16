@@ -1,0 +1,34 @@
+---
+title: Overview
+description: What HorizonCode (hzcode) is, its four surfaces, and when to use each mode.
+---
+
+**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, navigates, edits, executes, and verifies code directly inside your repository while routing sensitive host effects through a sandboxed Rust kernel guard.
+
+## Four surfaces, one runtime
+
+| Surface | Command | Best for |
+|---|---|---|
+| **Scrollback TUI** *(default)* | `hzcode` | Everyday coding—copyable, pipe-safe scrollback with streaming Markdown, folded read-only tool runs, and one-key approval cards |
+| **Fullscreen / Studio TUI** | `hzcode --fullscreen` or `hzcode --studio` | Alt-screen layout with persistent status/latch banners and modal pickers |
+| **Headless / CI scripting** | `hzcode -p "prompt"` | Single-turn automation, shell pipelines, and JSON/NDJSON streams (`--output-format json\|stream-json`) |
+| **Editor & RPC protocols** | `hzcode acp` or `hzcode serve` | Driving HorizonCode from Zed, JetBrains, VS Code, Neovim (ACP v2) or custom NDJSON JSON-RPC clients |
+
+## What I want to do → Best option
+
+| Goal | Command or workflow |
+|---|---|
+| Try HorizonCode offline with no API key | `hzcode --mock` |
+| Connect a provider API key safely | `/connect` in chat, or `hzcode login` |
+| Review diffs before touching the working tree | `/plan` (or `--permission-mode plan`), then `/changes`, `/apply`, or `/discard` |
+| Auto-approve workspace file edits | `/mode accept-edits` |
+| Run fully autonomously (keeping kernel hard denies) | `--permission-mode bypass-permissions` (or `--dangerously-skip-permissions`) |
+| Resume a previous conversation in this folder | `hzcode --continue`, `hzcode --resume <id>`, or `/sessions` |
+| Isolate a risky task on its own branch/folder | `hzcode --worktree <name>` |
+| Share a session replay with a teammate | `hzcode share [sessionId]` (offline HTML) or `hzcode web` (local viewer) |
+| Verify receipts and audit tool effects | `hzcode session verify <id>` or `hzcode receipt show <id>` |
+
+## Next steps
+
+- Follow the [Quickstart](/HorizonCode/getting-started/quickstart/) to launch your first session.
+- Read [Permission Modes](/HorizonCode/core-concepts/permission-modes/) and [Kernel Guard & Receipts](/HorizonCode/security/kernel-and-receipts/) to understand how safety boundaries work.

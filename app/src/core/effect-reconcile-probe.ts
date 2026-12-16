@@ -26,6 +26,7 @@ import { EffectHost } from "./effect-host";
 import { enrichEffectFromLogs } from "./effect-reconcile-attach";
 import { effectReconcileParamsFromRecord } from "./effect-kernel-reconcile";
 import { loadEffectLedger } from "./effect-ledger";
+import { sessionStartTimestampMs } from "./session-kernel-reconcile";
 import {
   enrichProbeMismatchesWithIo,
   probeGitStatusPorcelain,
@@ -103,6 +104,18 @@ export function sessionReconcileVerdict(record: EffectRecord): EffectReconcileVe
 export function kernelReconcileVerdictForRecord(record: EffectRecord): EffectReconcileVerdict | undefined {
   const params = effectReconcileParamsFromRecord(record);
   if (!params) return undefined;
+  const observe = record.steps.find((s) => s.phase === "observe");
+  if (
+    observe?.refusedBeforeExecution === true &&
+    !record.steps.some((s) => s.phase === "allow") &&
+    observe.receiptId !== undefined &&
+    observe.receiptSeq !== undefined &&
+    observe.resultDigestEvidenceStable !== false &&
+    observe.postimageMissingAtObserve !== true &&
+    observe.postimageObservationStable !== false
+  ) {
+    return "settled";
+  }
   return kernelReconcileVerdictFromParams(params);
 }
 
@@ -141,14 +154,22 @@ export function probeEffectReconcile(
   workspace: string,
   opts?: { sessionId?: string; effectHost?: Pick<EffectHost, "getRecord" | "listEffectIds"> },
 ): EffectReconcileProbeReport {
-  const { verdicts, records } = loadEffectLedger(workspace);
+  const { verdicts, records, timestamps } = loadEffectLedger(workspace);
   const host = opts?.effectHost;
-  const ids = new Set<string>();
-  for (const r of records) ids.add(r.effectId);
-  if (host) for (const id of host.listEffectIds()) ids.add(id);
+  const sessionId = opts?.sessionId;
+  const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
+  const hostIds = new Set<string>(host ? host.listEffectIds() : []);
+  const ids = new Set<string>(hostIds);
+  for (const r of records) {
+    if (!hostIds.has(r.effectId) && sessionStartMs !== undefined) {
+      const at = timestamps.get(r.effectId);
+      const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;
+      if (Number.isFinite(rowMs) && rowMs < sessionStartMs - 1_000) continue;
+    }
+    ids.add(r.effectId);
+  }
 
   const rows: EffectReconcileProbeRow[] = [];
-  const sessionId = opts?.sessionId;
 
   const recordById = new Map<string, EffectRecord>();
   for (const effectId of [...ids].sort((a, b) => a.localeCompare(b))) {

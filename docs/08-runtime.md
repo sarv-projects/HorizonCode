@@ -1,5 +1,7 @@
 # 08 — Runtime: Controller, agent loop, fleets, budgets, learning
 
+> **2026-12-15 implementation sync (rulings 1401–1402):** The live agent loop (`app/src/core/loop.ts`) now runs pre-guard schema-driven tool-input repair (`repairToolInput` + `prependToolRepairNote` from `tool-input-repair.ts`, strictly before kernel guard/receipt admission) and live `AgentLoopMonitor` instrumentation (`loop-monitor.ts`: TTFT, decode tok/s, prototype-safe per-tool latency, escalating `[3, 5, 8]` repeat-tool guard, and `[loop-monitor]` status summary before `turn.done`). Wave 1 also added model-family reasoning timeouts (`providers/timeout.ts`), expanded provider error/media-limit taxonomy (`providers/failure-codes.ts`), and the per-session doorbell `SessionRunCoordinator` (`session-run-coordinator.ts`). See `docs/28-implementation-status.md` §3 rulings **1401–1402**.
+
 **Document status:** DESIGNED (see §11), *as a specification of the full orchestration plane*. **Implementation status (final audit, 2026-11-06):** a v0.1 slice of the loop exists — `app/src/core/loop.ts` (stream → guard → approve → tool → receipt → events), sessions over SQLite, per-session event streams, subagent delegation through the `agent` tool (child session, nested loop, base-seven tools), and code mode / preview — with evidence in `docs/28-implementation-status.md`; the planner/executor, teams, scheduler and budgets described below remain design, and every module path below marks an artifact to be built (paths under `app/` that exist are the exception and are named in `docs/28`).
 
 ---

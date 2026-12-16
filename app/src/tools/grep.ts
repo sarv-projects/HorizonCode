@@ -9,6 +9,8 @@ import { kernelStateDir, spawnOwned } from "../core/owned-spawn";
 import { realpathish } from "../core/paths";
 import { isBinary, relPath, resolveRealTarget, scrubEnv } from "./helpers";
 import { gitIgnoredPaths } from "./ignore";
+import { SOURCE_SKIP_DIRS } from "../core/source-skip";
+import { detectHzNatives, runNativeGrep } from "../core/native-bridge";
 
 const MAX_RESULTS = 200;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -19,16 +21,11 @@ const MAX_CANDIDATES = 50_000;
 // NF-071 spawn ledger, the session database), never source: searching them would
 // both waste results and let the ledger self-match a query — the same exclusion
 // repo_map applies.
-const SKIP_DIRS = new Set(["node_modules", ".git", "target", "dist", ".hz", ".hzcode"]);
-/** Directory names never searched, excluded from the walk and from ripgrep. */
-const RG_EXCLUDES = [
-  "!**/node_modules/**",
-  "!**/.git/**",
-  "!**/target/**",
-  "!**/dist/**",
-  "!**/.hz/**",
-  "!**/.hzcode/**",
-];
+const SKIP_DIRS = SOURCE_SKIP_DIRS;
+/** Directory names never searched, excluded from the walk and from ripgrep.
+ * Derived from the same set so the JS fallback and the ripgrep path cannot
+ * diverge (ruling **1400**). */
+const RG_EXCLUDES = [...SOURCE_SKIP_DIRS].map((dir) => `!**/${dir}/**`);
 
 function fail(error: string): ToolResult {
   return { ok: false, output: "", error };
@@ -326,6 +323,22 @@ export const grepTool: Tool = {
             .filter((_, i) => !ignored.has(absPaths[i] as string))
             .slice(0, MAX_RESULTS)
             .map((m) => `${relPath(ctx.cwd, path.resolve(root, m.path))}:${m.line}:${m.text}`);
+        }
+      }
+      if (results === null && process.env.HZ_NATIVES_ENABLE === "1" && !ctx.signal.aborted) {
+        const nativeBin = detectHzNatives(ctx.workspace);
+        if (nativeBin) {
+          const nativeRes = await runNativeGrep({
+            root,
+            pattern,
+            glob: globFilter,
+            maxResults: MAX_RESULTS,
+            stateDir,
+            exe: nativeBin,
+          });
+          if (nativeRes) {
+            results = nativeRes.matches.map((m) => `${relPath(ctx.cwd, path.resolve(root, m.file)).replace(/\\/g, "/")}:${m.line}: ${m.text}`);
+          }
         }
       }
       if (results === null) {

@@ -108,6 +108,133 @@ export function importersOfSymbol(
   return rec.importers.filter((p) => !skip.has(p));
 }
 
+/** Exported symbols defined in `filePath` (sorted, deterministic). */
+export function exportsOfFile(graph: ExportedSymbolGraph, filePath: string): string[] {
+  const out: string[] = [];
+  for (const [name, rec] of Object.entries(graph.symbols)) {
+    if (rec.definePaths.includes(filePath)) out.push(name);
+  }
+  return out.sort();
+}
+
+export type FileSymbolReference = {
+  symbol: string;
+  definePaths: string[];
+};
+
+/** Exported symbols from other files that `filePath` lexically references. */
+export function referencesOfFile(graph: ExportedSymbolGraph, filePath: string): FileSymbolReference[] {
+  const out: FileSymbolReference[] = [];
+  for (const [name, rec] of Object.entries(graph.symbols)) {
+    if (rec.importers.includes(filePath) && !rec.definePaths.includes(filePath)) {
+      out.push({ symbol: name, definePaths: [...rec.definePaths] });
+    }
+  }
+  return out.sort((a, b) => a.symbol.localeCompare(b.symbol));
+}
+
+export type SymbolSearchHit = {
+  symbol: string;
+  definePaths: string[];
+  importers: string[];
+  score: number;
+};
+
+/** Ranked symbol search (exact > prefix > substring, tie-broken by importer fan-in). */
+export function searchSymbols(
+  graph: ExportedSymbolGraph,
+  query: string,
+  limit = 20,
+): SymbolSearchHit[] {
+  const q = query.trim();
+  if (q === "") return [];
+  const qLower = q.toLowerCase();
+  const hits: SymbolSearchHit[] = [];
+  for (const [symbol, rec] of Object.entries(graph.symbols)) {
+    const sLower = symbol.toLowerCase();
+    let base = 0;
+    if (symbol === q) base = 100;
+    else if (sLower === qLower) base = 90;
+    else if (symbol.startsWith(q)) base = 70;
+    else if (sLower.startsWith(qLower)) base = 60;
+    else if (sLower.includes(qLower)) base = 40;
+    else continue;
+    const fanBoost = Math.min(20, rec.importers.length);
+    hits.push({
+      symbol,
+      definePaths: [...rec.definePaths],
+      importers: [...rec.importers],
+      score: base + fanBoost,
+    });
+  }
+  hits.sort((a, b) => b.score - a.score || a.symbol.localeCompare(b.symbol));
+  return hits.slice(0, Math.max(1, limit));
+}
+
+export type SymbolBlastRadius = {
+  symbol: string;
+  definePaths: string[];
+  directImporters: string[];
+  transitiveFiles: string[];
+  totalFiles: number;
+};
+
+/**
+ * Compute bounded transitive blast radius of editing an exported symbol by
+ * walking defining files -> importers -> symbols exported by those importers.
+ */
+export function symbolBlastRadius(
+  graph: ExportedSymbolGraph,
+  symbol: string,
+  maxDepth = 3,
+): SymbolBlastRadius {
+  const rec = graph.symbols[symbol];
+  if (rec === undefined) {
+    return { symbol, definePaths: [], directImporters: [], transitiveFiles: [], totalFiles: 0 };
+  }
+  const depthLimit = Math.max(1, Math.min(maxDepth, 8));
+  const defineSet = new Set(rec.definePaths);
+  const directImporters = rec.importers.filter((p) => !defineSet.has(p));
+  const visited = new Set<string>([...rec.definePaths, ...directImporters]);
+  const transitive = new Set<string>();
+
+  const exportsByFile = new Map<string, string[]>();
+  for (const [symName, symRec] of Object.entries(graph.symbols)) {
+    for (const defPath of symRec.definePaths) {
+      const list = exportsByFile.get(defPath) ?? [];
+      list.push(symName);
+      exportsByFile.set(defPath, list);
+    }
+  }
+
+  let frontier = [...directImporters];
+  for (let depth = 1; depth < depthLimit && frontier.length > 0; depth++) {
+    const next: string[] = [];
+    for (const file of frontier) {
+      for (const symName of exportsByFile.get(file) ?? []) {
+        const symRec = graph.symbols[symName];
+        if (!symRec) continue;
+        for (const imp of symRec.importers) {
+          if (visited.has(imp)) continue;
+          visited.add(imp);
+          transitive.add(imp);
+          next.push(imp);
+        }
+      }
+    }
+    frontier = next;
+  }
+
+  const transitiveFiles = [...transitive].sort();
+  return {
+    symbol,
+    definePaths: [...rec.definePaths],
+    directImporters: [...directImporters].sort(),
+    transitiveFiles,
+    totalFiles: directImporters.length + transitiveFiles.length,
+  };
+}
+
 /** Render a bounded symbol-graph slice for tool output. */
 export function renderSymbolGraphSection(
   graph: ExportedSymbolGraph,

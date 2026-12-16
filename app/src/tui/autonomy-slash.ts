@@ -55,9 +55,6 @@ export function resolveAutonomySelection(arg: string): AutonomySelection {
   if (trimmed === "") {
     return { ok: false, message: `usage: /autonomy <preset-id> or /mode ${PERMISSION_MODES.join("|")}` };
   }
-  if (isBypassName(trimmed)) {
-    return { ok: false, message: BYPASS_REFUSAL };
-  }
   const fromMode = parsePermissionMode(trimmed);
   if (fromMode !== undefined) {
     return { ok: true, mode: fromMode, via: "mode" };

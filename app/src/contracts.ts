@@ -624,6 +624,27 @@ export interface ToolContext {
   postEditDiagnosticsNotice?: PostEditDiagnosticsNotice;
   /** Optional structured user-input path (`ask_user`); absent = approve fallback. */
   askUser?: AskUserHandler;
+  /** Optional workspace-scoped session access for `session_search`, `session_read`, and `ctx_inspect`. */
+  sessionAccess?: SessionToolAccess;
+}
+
+/** Workspace-scoped session summary surfaced to bounded lookback tools. */
+export interface SessionToolSummary {
+  id: string;
+  title: string;
+  created: string;
+  updated: string;
+  messageCount: number;
+  snippet?: string;
+}
+
+/** Read-only workspace-scoped session access injected into ToolContext by the loop. */
+export interface SessionToolAccess {
+  getSession(idOrPrefix: string): { session?: SessionToolSummary; ambiguous?: string[] };
+  listSessions(limit?: number): SessionToolSummary[];
+  searchSessions(query: string, limit?: number): SessionToolSummary[];
+  history(sessionId: string): ChatMsg[];
+  inWindowMessageCount?(): number;
 }
 
 /** Minimal kernel surface for spawn sandbox routing (avoids a contracts → core import). */
@@ -1081,7 +1102,7 @@ export interface RuntimeOptions {
    * auto-answer an ask; there is no bypass value. Absent = the user config's
    * `permissionMode`, else `default`.
    */
-  permissionMode?: "default" | "plan" | "accept-edits" | "read-only";
+  permissionMode?: "default" | "plan" | "accept-edits" | "read-only" | "bypass-permissions";
   /**
    * Explicit dev opt-in (ADDITIVE): when the Rust kernel is absent or its pin
    * check failed, the runtime defaults to READ-ONLY because guard decisions are

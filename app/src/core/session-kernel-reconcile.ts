@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { EventTypes } from "../contracts";
 import { kernelStateDir } from "./paths";
@@ -85,22 +85,63 @@ function effectIdFromEvents(events: Record<string, unknown>[], callId: string): 
   return undefined;
 }
 
+/** Earliest valid event timestamp (ms) recorded for a session stream, if any. */
+export function sessionStartTimestampMs(workspace: string, sessionId: string): number | undefined {
+  const events = readJsonl(sessionEventsPath(workspace, sessionId));
+  let earliest: number | undefined;
+  for (const ev of events) {
+    if (typeof ev.ts !== "string") continue;
+    const ms = Date.parse(ev.ts);
+    if (Number.isFinite(ms) && (earliest === undefined || ms < earliest)) earliest = ms;
+  }
+  return earliest;
+}
+
 /** Best-effort pairing: effectId, receipt payload callId, else tool name + order. */
 export function reconcileSessionKernel(workspace: string, sessionId: string): ReconcileReport {
   const events = readJsonl(sessionEventsPath(workspace, sessionId));
   const receipts = readJsonl(receiptsPath(workspace));
 
+  let sessionStartMs: number | undefined;
+  const sessionEffectIds = new Set<string>();
   const calls: SessionToolCallRef[] = [];
   for (const ev of events) {
-    if (ev.type !== EventTypes.toolCall) continue;
+    if (typeof ev.ts === "string") {
+      const ms = Date.parse(ev.ts);
+      if (Number.isFinite(ms) && (sessionStartMs === undefined || ms < sessionStartMs)) sessionStartMs = ms;
+    }
     const payload = (ev.payload ?? {}) as Record<string, unknown>;
+    const payloadEffectId = asString(payload.effectId);
+    if (payloadEffectId) sessionEffectIds.add(payloadEffectId);
+    if (ev.type !== EventTypes.toolCall) continue;
     const callId = asString(payload.id) ?? asString(payload.callId) ?? "";
     const tool = asString(payload.name) ?? asString(payload.tool) ?? "unknown";
-    const effectId = asString(payload.effectId) ?? effectIdFromEvents(events, callId);
+    const effectId = payloadEffectId ?? effectIdFromEvents(events, callId);
+    if (effectId) sessionEffectIds.add(effectId);
     calls.push({ callId, tool, seq: typeof ev.seq === "number" ? ev.seq : 0, effectId });
   }
 
-  const receiptRefs: ReceiptRef[] = receipts.map((r) => ({
+  // Internal kernel/harness state-file effects (`action: "effect.execute"`,
+  // e.g. harness-gitignore, journal-write, spawn-ledger, checkpoint-append,
+  // postmortem, transcript-sync) are never LLM `tool.call` events and must
+  // not be treated as unpaired tool receipts.
+  // Also scope workspace-wide `receipts.jsonl` to this session: ignore receipts
+  // tagged for another session or timestamped before this session started
+  // (unless explicitly referenced by this session's event stream).
+  const toolReceipts = receipts.filter((r) => {
+    if (r.action === "effect.execute") return false;
+    const rSession = asString(r.sessionId);
+    if (rSession !== undefined && rSession !== sessionId) return false;
+    const rEffectId = asString(r.effectId);
+    if (rEffectId !== undefined && sessionEffectIds.has(rEffectId)) return true;
+    if (sessionStartMs !== undefined && typeof r.ts === "string") {
+      const rMs = Date.parse(r.ts);
+      if (Number.isFinite(rMs) && rMs < sessionStartMs - 1_000) return false;
+    }
+    return true;
+  });
+
+  const receiptRefs: ReceiptRef[] = toolReceipts.map((r) => ({
     id: typeof r.id === "string" ? r.id : "",
     seq: typeof r.seq === "number" ? r.seq : 0,
     tool: typeof r.tool === "string" ? r.tool : "unknown",
@@ -187,15 +228,34 @@ export function formatUnpairedSessionKernelNotice(report: ReconcileReport): stri
   return bits.join(" · ");
 }
 
+const noticeCache = new Map<string, { key: string; notice: string | undefined }>();
+
+function fileSig(file: string): string {
+  try {
+    const st = statSync(file);
+    return `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return "missing";
+  }
+}
+
 /**
  * Best-effort reconcile scan for live turns. Returns a notice string when
- * unpaired, otherwise undefined. Never throws.
+ * unpaired, otherwise undefined. Never throws. Memoized by file size+mtime
+ * so repeated checks within a turn do not re-parse unchanged JSONL logs.
  */
 export function sessionKernelReconcileNotice(workspace: string, sessionId: string): string | undefined {
   try {
+    const cacheId = `${workspace}\0${sessionId}`;
+    const key = `${fileSig(sessionEventsPath(workspace, sessionId))}|${fileSig(receiptsPath(workspace))}`;
+    const cached = noticeCache.get(cacheId);
+    if (cached !== undefined && cached.key === key) return cached.notice;
     const report = reconcileSessionKernel(workspace, sessionId);
     const msg = formatUnpairedSessionKernelNotice(report);
-    return msg === "" ? undefined : msg;
+    const notice = msg === "" ? undefined : msg;
+    if (noticeCache.size > 64) noticeCache.clear();
+    noticeCache.set(cacheId, { key, notice });
+    return notice;
   } catch {
     return undefined;
   }

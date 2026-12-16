@@ -25,6 +25,7 @@ import { kernelStateDir, spawnOwned } from "../core/owned-spawn";
 import { realpathish } from "../core/paths";
 import { langFromPath, scanPattern } from "./ast-match";
 import { isBinary, relPath, resolveRealTarget, scrubEnv } from "./helpers";
+import { SOURCE_SKIP_DIRS } from "../core/source-skip";
 
 const MAX_RESULTS = 200;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -32,7 +33,7 @@ const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_CANDIDATES = 50_000;
 // Same runtime-state and vendored exclusions grep.ts applies: `.hz`/`.hzcode`
 // hold kernel files and ledgers, never source.
-const SKIP_DIRS = new Set(["node_modules", ".git", "target", "dist", ".hz", ".hzcode"]);
+const SKIP_DIRS = SOURCE_SKIP_DIRS;
 
 /** Bounds on the external ast-grep child (mutable so tests can shrink them). */
 export const externalLimits = { timeoutMs: 30_000, maxBytes: 8 * 1024 * 1024 };

@@ -63,7 +63,7 @@ export function cardDuration(ms: number): string {
 export function shortPath(p: string, max = 40, ellipsis = "\u2026"): string {
   const s = sanitizeText(p).replace(/\s+/g, " ");
   if (visibleWidth(s) <= max) return s;
-  const parts = s.split("/").filter((x) => x !== "");
+  const parts = s.split(/[\\/]/).filter((x) => x !== "");
   const base = parts[parts.length - 1] ?? s;
   const tail = parts.length >= 2 ? `${parts[parts.length - 2]}/${base}` : base;
   const short = `${ellipsis}/${tail}`;
@@ -128,6 +128,11 @@ export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   "git_log",
   "git_blame",
   "shell_bg",
+  "session_search",
+  "session_read",
+  "ctx_inspect",
+  "memory_search",
+  "tool_search",
 ]);
 /** Tools whose header is printed at start (they can block on approval or run long). */
 export const HEADER_FIRST_TOOLS: ReadonlySet<string> = new Set(["shell", "shell_session", "write", "edit", "ast_edit", "apply_patch", "agent"]);

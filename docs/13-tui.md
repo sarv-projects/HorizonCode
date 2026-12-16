@@ -1,4 +1,6 @@
 # 13 — Terminal UI (`hzcode tui`)
+> **2026-12-15 implementation sync (rulings 1401–1402):** `app/src/tui/hunk-review.ts` now tracks per-hunk `agent` / `external` / `mixed` attribution (`[agent]`, `[ext]`, `[mix]` badges and `acceptAgentHunksOnly` filter for selective apply), and the live turn loop emits `[loop-monitor]` telemetry (`turns`, `steps`, `tools`, `err`, `llm`, `tool`, `avgTtft`, `decode tok/s`) on the status channel before `turn.done` (verified live in both headless and interactive TUI runs on Windows).
+
 > **Permission modes (`docs/28` ruling 58).** `/mode [default|plan|accept-edits|read-only]` shows or sets the mode; a non-default mode puts a bold yellow badge (`PLAN`, `ACCEPT-EDITS`, `READ-ONLY`) before the prompt and prints one notice at chat start. `/mode yolo` is refused with the reason.
 
 > **Print mode (`docs/28` ruling 57).** `hzcode -p` never opens the chat bar or an approval prompt, even on a TTY; stdout carries only the chosen format (`text`, `json`, `stream-json`), notices and errors go to stderr.

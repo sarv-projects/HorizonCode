@@ -26,6 +26,39 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_TOTAL_TIMEOUT_MS = 300_000;
 export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
+/**
+ * Extended defaults for reasoning/queued model families (ADAPT opencode
+ * `provider.ts`): Gemini while thinking before large tool calls and DeepSeek
+ * / o-series / R1 models while queued or reasoning can stay silent for minutes.
+ */
+export const LONG_HEADER_TIMEOUT_MS = 600_000;
+export const LONG_IDLE_TIMEOUT_MS = 900_000;
+export const LONG_TOTAL_TIMEOUT_MS = 1_200_000;
+
+const LONG_REASONING_FAMILIES = [
+  "gemini",
+  "deepseek",
+  "o1",
+  "o3",
+  "o4",
+  "qwq",
+  "r1",
+] as const;
+
+/** True when `modelFamily` names a reasoning/queued model family that needs extended header/chunk budgets. */
+export function isLongReasoningModelFamily(modelFamily?: string): boolean {
+  if (typeof modelFamily !== "string") return false;
+  const normalized = modelFamily.trim().toLowerCase();
+  if (normalized === "") return false;
+  // Strip optional provider prefix (e.g. "deepseek-ai/deepseek-r1" or "google/gemini-2.5-pro").
+  const base = normalized.includes("/") ? normalized.slice(normalized.lastIndexOf("/") + 1) : normalized;
+  return (
+    LONG_REASONING_FAMILIES.some((prefix) => base.startsWith(prefix)) ||
+    base.includes("thinking") ||
+    base.includes("-r1")
+  );
+}
+
 export const REQUEST_TIMEOUT_ENV = "HZ_PROVIDER_TIMEOUT_MS";
 export const TOTAL_TIMEOUT_ENV = "HZ_PROVIDER_TOTAL_TIMEOUT_MS";
 export const IDLE_TIMEOUT_ENV = "HZ_PROVIDER_IDLE_TIMEOUT_MS";
@@ -40,6 +73,8 @@ export interface ProviderTimeoutOptions {
   totalMs?: number;
   /** Longest silence tolerated between stream chunks. */
   idleMs?: number;
+  /** Optional model id/family (e.g. "deepseek-r1", "gemini-2.5-pro") for reasoning-aware defaults. */
+  modelFamily?: string;
 }
 
 export interface ResolvedProviderTimeouts {
@@ -92,16 +127,37 @@ export function resolveProviderTimeouts(
   options: ProviderTimeoutOptions = {},
   env: NodeJS.ProcessEnv = process.env,
 ): ResolvedProviderTimeouts {
+  const longFamily = isLongReasoningModelFamily(options.modelFamily);
   return {
-    requestMs: resolveOne(options.requestMs, REQUEST_TIMEOUT_ENV, DEFAULT_REQUEST_TIMEOUT_MS, env),
-    totalMs: resolveOne(options.totalMs, TOTAL_TIMEOUT_ENV, DEFAULT_TOTAL_TIMEOUT_MS, env),
-    idleMs: resolveOne(options.idleMs, IDLE_TIMEOUT_ENV, DEFAULT_IDLE_TIMEOUT_MS, env),
+    requestMs: resolveOne(
+      options.requestMs,
+      REQUEST_TIMEOUT_ENV,
+      longFamily ? LONG_HEADER_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS,
+      env,
+    ),
+    totalMs: resolveOne(
+      options.totalMs,
+      TOTAL_TIMEOUT_ENV,
+      longFamily ? LONG_TOTAL_TIMEOUT_MS : DEFAULT_TOTAL_TIMEOUT_MS,
+      env,
+    ),
+    idleMs: resolveOne(
+      options.idleMs,
+      IDLE_TIMEOUT_ENV,
+      longFamily ? LONG_IDLE_TIMEOUT_MS : DEFAULT_IDLE_TIMEOUT_MS,
+      env,
+    ),
   };
 }
 
 /** Just the idle budget, for stream readers that take no other options. */
-export function resolveIdleTimeoutMs(idleMs?: number, env: NodeJS.ProcessEnv = process.env): number {
-  return resolveOne(idleMs, IDLE_TIMEOUT_ENV, DEFAULT_IDLE_TIMEOUT_MS, env);
+export function resolveIdleTimeoutMs(
+  idleMs?: number,
+  env: NodeJS.ProcessEnv = process.env,
+  modelFamily?: string,
+): number {
+  const fallback = isLongReasoningModelFamily(modelFamily) ? LONG_IDLE_TIMEOUT_MS : DEFAULT_IDLE_TIMEOUT_MS;
+  return resolveOne(idleMs, IDLE_TIMEOUT_ENV, fallback, env);
 }
 
 /**

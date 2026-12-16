@@ -1,4 +1,5 @@
 
+**Rulings 1400–1402 (2026-12-15):** **44** statically registered tools (`app/tests/fixtures/tool-schemas.json`) including lexical `code_navigate` (`tools/code-navigate.ts`) and deferred read-only Jujutsu tools `jj_status`/`jj_diff`/`jj_log` (`tools/jj-read.ts`); `symbol-graph.ts` queries (`exportsOfFile`/`referencesOfFile`/`searchSymbols`/`symbolBlastRadius`); Code Mode TS erasure (`Bun.Transpiler`), empty-output notice, output schemas, and revisioned catalog snapshots (`codemode-stubs.ts` + `codemode.ts`); split drop/cold-start MCP backoff + 30-day listing cache (`mcp/resilience.ts`); AX-tree diff CDP (`tools/browser-cdp.ts`). Never shell-net `enforced`.
 **Ruling 1229 (2026-12-11):** code_mode real-Landlock framed IPC via OwnerLog (stdin poll). Never shell-net `enforced`.
 # 09 — Tools: declarations, registry, pipeline and the full catalog
 > **Permission modes (`docs/28` ruling 58).** `read-only` refuses every `fs.write`, `shell.exec` and `mcp.invoke` admission (so `write`, `edit`, `apply_patch`, `undo`, `shell`, `shell_session`, `preview`); `accept-edits` answers an in-workspace `fs.write` ask. Tool code is unchanged: the mode acts in the shared guard gate. The one-shot `shell` refuses invisible Unicode in its command before admission, so no approval prompt is raised for it (ruling 66).
@@ -45,7 +46,7 @@
 
 > **Agent presets (stage 3, `docs/28` ruling 56).** The shipped `agent` tool takes an optional `profile`. A preset picks a subset of the parent's tools (read-only for explore, plan and review; `code` holds more than the generic child; ruling 61); the child still gets no parent leases (R-tools-32) and every effect re-enters guard and approval. `SubagentSpecV1` grants, fleets and `readOnlyProfile()` stay DESIGNED.
 >
-> Status: **DESIGNED** (see §12) as a specification of the full catalog - **94 tools in 91 entries** (§4.1–§4.8; §4.9's 92 rows because the `artifact_*` family spans two rows), a count this document owns and §11.2's coverage test verifies. **Implementation status (2026-11-26):** **40** tools are statically registered in `app/src/tools/index.ts` (the 28 below plus `ask_user`, `shell_bg`, `git_status`, `git_diff`, `git_log`, `git_blame`, `best_of_n`, `web_fetch`, `web_search`, `ctx_inspect`, `history_snip_preview`, `code_mode_vm`): `read write edit undo grep glob repo_map present shell todo todo_write agent code_mode preview apply_patch shell_session lsp lint debug memory_search memory_remember memory_forget handoff_create handoff_resume handoff_search tool_search ast_search ast_edit` (several are `exposure: deferred` until `tool_search`). The remaining catalog names are still DESIGNED / `[planned]`. Upstream sources and deferral reasons are in the Provenance section at the end of this document.
+> Status: **DESIGNED** (see §12) as a specification of the full catalog - **94 tools in 91 entries** (§4.1–§4.8; §4.9's 92 rows because the `artifact_*` family spans two rows), a count this document owns and §11.2's coverage test verifies. **Implementation status (2026-12-15):** **41** tools are statically registered in `app/src/tools/index.ts` (the 28 below plus `ask_user`, `shell_bg`, `git_status`, `git_diff`, `git_log`, `git_blame`, `best_of_n`, `web_fetch`, `web_search`, `ctx_inspect`, `history_snip_preview`, `code_mode_vm`): `read write edit undo grep glob repo_map code_navigate present shell todo todo_write agent code_mode preview apply_patch shell_session lsp lint debug memory_search memory_remember memory_forget handoff_create handoff_resume handoff_search tool_search ast_search ast_edit` (several are `exposure: deferred` until `tool_search`). The remaining catalog names are still DESIGNED / `[planned]`. Upstream sources and deferral reasons are in the Provenance section at the end of this document.
 >
 > **Implementation note (refresh 2026-11-17).** The catalog below stays a specification. Shipped registered tools include the list above; `lint`/`present`/`todo_write`/memory_*/handoff_* landed after the older “18 registered” banner. **PARTIAL:** multi-dialect `toolconv` beyond `apply_patch` routing; DAP `debug`. `multi_edit` still NOT STARTED. Hashline anchors: opt-in `edit` mode (ruling 64).
 >
@@ -528,6 +529,13 @@ Every tool listed in `../README.md` §3.2 is enumerated below. Each entry states
 - **Fails.** `SnapshotNotFound`; `HumanEditsPresent` unless `confirmToken` is supplied (a rewind that would discard human work never proceeds implicitly); `PartialRestore` is impossible by construction — a failed rewind restores the safety snapshot and reports `rolledBack: true`.
 
 ### 4.2 Search & navigation
+
+#### `code_navigate` — shipped reduced lexical navigation (ruling 1400)
+- **Purpose.** Find declaration sites or word-boundary references for one symbol across the workspace.
+- **Input.** `symbol: string`, `op?: 'definition'|'references'` (default `definition`), `glob?: string`.
+- **Output.** Bounded `path:line: source` hits; at most 50 definitions / 200 reference lines, with a lexical/not-LSP footer when hits are returned.
+- **Capability.** `files.read`; shared read-only tool; one root admission per call. Dependency/artifact directories are skipped with the common source-walk policy.
+- **Honesty.** This is a lexical scan using `repo_map`'s declaration patterns plus identifier word boundaries, not LSP, AST binding, or an index. Strings/comments and dynamic dispatch can produce false positives or misses.
 
 #### `glob` — `builtin.glob`
 - **Purpose.** Find paths by pattern (ignore-aware, parallel walker `hz_walker`).

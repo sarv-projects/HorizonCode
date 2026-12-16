@@ -32,32 +32,85 @@ export type AcpResponse =
   | { jsonrpc: "2.0"; id: AcpJsonRpcId; result: unknown }
   | { jsonrpc: "2.0"; id: AcpJsonRpcId | null; error: { code: number; message: string; data?: unknown } };
 
+export type AcpSessionMode = "default" | "plan" | "accept-edits" | "read-only";
+
+export type AcpUpdatePayload =
+  | {
+      sessionUpdate: "agent_message_chunk";
+      messageId: string;
+      content: { type: "text"; text: string };
+    }
+  | {
+      sessionUpdate: "agent_thought_chunk";
+      messageId: string;
+      content: { type: "text"; text: string };
+    }
+  | {
+      sessionUpdate: "tool_call";
+      toolCallId: string;
+      title: string;
+      kind?: string;
+      status: "pending" | "in_progress" | "completed" | "failed";
+      rawInput?: unknown;
+    }
+  | {
+      sessionUpdate: "tool_call_update";
+      toolCallId: string;
+      status: "in_progress" | "completed" | "failed";
+      rawOutput?: unknown;
+    }
+  | {
+      sessionUpdate: "plan";
+      entries: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>;
+    };
+
 export type AcpSessionUpdateNotification = {
   jsonrpc: "2.0";
   method: "session/update";
   params: {
     sessionId: string;
-    update: {
-      sessionUpdate: "agent_message_chunk";
-      messageId: string;
-      content: { type: "text"; text: string };
-    };
+    update: AcpUpdatePayload;
   };
+};
+
+export type AcpPermissionRequest = {
+  sessionId: string;
+  toolCallId: string;
+  title: string;
+  kind?: string;
+  options: Array<{ optionId: string; name: string; kind: "allow_once" | "allow_always" | "reject_once" }>;
+};
+
+export type AcpPermissionResponse = {
+  outcome: "selected" | "cancelled";
+  optionId?: string;
 };
 
 export type AcpPromptHandler = (input: {
   sessionId: string;
   cwd: string;
+  mode?: AcpSessionMode;
   prompt: string;
   signal?: AbortSignal;
   /** Stream assistant text to the IDE via `session/update` (required baseline for ACP). */
   onAgentMessageChunk?: (text: string) => void;
+  /** Stream reasoning/thought text via `session/update` (`agent_thought_chunk`). */
+  onThoughtChunk?: (text: string) => void;
+  /** Emit tool-call lifecycle updates via `session/update`. */
+  onToolCall?: (call: { toolCallId: string; title: string; kind?: string; status?: "pending" | "in_progress" | "completed" | "failed"; rawInput?: unknown }) => void;
+  onToolCallUpdate?: (update: { toolCallId: string; status: "in_progress" | "completed" | "failed"; rawOutput?: unknown }) => void;
+  /** Emit plan progress updates via `session/update`. */
+  onPlanUpdate?: (entries: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>) => void;
+  /** Request interactive permission from the connected ACP client/host. */
+  requestPermission?: (req: Omit<AcpPermissionRequest, "sessionId">) => Promise<AcpPermissionResponse>;
 }) => Promise<{ stopReason: "end_turn" | "cancelled" | "max_tokens" | "error"; text: string }>;
 
 export type AcpSession = {
   sessionId: string;
   cwd: string;
   createdAt: string;
+  mode?: AcpSessionMode;
+  parentSessionId?: string;
 };
 
 const ERR_INVALID_REQUEST = -32600;
@@ -78,19 +131,23 @@ function newSessionId(): string {
 export type AcpAgentOptions = {
   promptHandler?: AcpPromptHandler;
   agentInfo?: { name: string; title: string; version: string };
-  /** Product stdio bridge writes JSON-RPC notifications to stdout. */
+  /** Product stdio/HTTP bridge writes JSON-RPC notifications to clients. */
   onNotification?: (notification: AcpSessionUpdateNotification) => void;
   sessionLoader?: (sessionId: string) => Promise<AcpSession | undefined> | AcpSession | undefined;
   toolDispatcher?: (sessionId: string, toolName: string, args: Record<string, unknown>) => Promise<unknown>;
+  /** Optional interactive permission handler for `session/request_permission` elicitation. */
+  permissionHandler?: (req: AcpPermissionRequest) => Promise<AcpPermissionResponse>;
 };
 
 export const ACP_AGENT_CAPABILITIES_HONEST = {
-  /** Baseline text `session/prompt` only; richer blocks omitted until implemented. */
+  /** Baseline text `session/prompt`; richer capabilities stay additive without breaking ruling 642 contract. */
   promptCapabilities: {},
 } as const;
 
+const VALID_MODES = new Set<AcpSessionMode>(["default", "plan", "accept-edits", "read-only"]);
+
 /**
- * In-memory ACP agent. One connection / one agent instance.
+ * In-memory ACP agent. Supports single-connection stdio or multi-client HTTP+SSE via `acp-server.ts`.
  * Call `handleMessage` with parsed JSON-RPC request objects.
  */
 export class AcpAgent {
@@ -103,6 +160,7 @@ export class AcpAgent {
   private readonly onNotification?: (notification: AcpSessionUpdateNotification) => void;
   private readonly sessionLoader?: (sessionId: string) => Promise<AcpSession | undefined> | AcpSession | undefined;
   private readonly toolDispatcher?: (sessionId: string, toolName: string, args: Record<string, unknown>) => Promise<unknown>;
+  private readonly permissionHandler?: (req: AcpPermissionRequest) => Promise<AcpPermissionResponse>;
 
   constructor(opts: AcpAgentOptions = {}) {
     this.promptHandler =
@@ -119,21 +177,23 @@ export class AcpAgent {
     this.onNotification = opts.onNotification;
     this.sessionLoader = opts.sessionLoader;
     this.toolDispatcher = opts.toolDispatcher;
+    this.permissionHandler = opts.permissionHandler;
+  }
+
+  private emitUpdate(sessionId: string, update: AcpUpdatePayload): void {
+    this.onNotification?.({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId, update },
+    });
   }
 
   private emitAgentMessageChunk(sessionId: string, messageId: string, text: string): boolean {
     if (text === "") return false;
-    this.onNotification?.({
-      jsonrpc: "2.0",
-      method: "session/update",
-      params: {
-        sessionId,
-        update: {
-          sessionUpdate: "agent_message_chunk",
-          messageId,
-          content: { type: "text", text },
-        },
-      },
+    this.emitUpdate(sessionId, {
+      sessionUpdate: "agent_message_chunk",
+      messageId,
+      content: { type: "text", text },
     });
     return true;
   }
@@ -195,6 +255,12 @@ export class AcpAgent {
         return await this.sessionInvokeTool(id, params);
       case "session/list":
         return this.sessionList(id);
+      case "session/set_mode":
+        return this.sessionSetMode(id, params);
+      case "session/get_mode":
+        return this.sessionGetMode(id, params);
+      case "session/fork":
+        return this.sessionFork(id, params);
       case "session/close":
         return this.sessionClose(id, params);
       case "session/prompt":
@@ -381,8 +447,88 @@ export class AcpAgent {
       sessionId: s.sessionId,
       cwd: s.cwd,
       createdAt: s.createdAt,
+      mode: s.mode ?? "default",
+      ...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
     }));
     return { jsonrpc: "2.0", id, result: { sessions } };
+  }
+
+  private sessionSetMode(id: AcpJsonRpcId, params: unknown): AcpResponse {
+    if (!isRecord(params) || typeof params.sessionId !== "string" || typeof params.mode !== "string") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: ERR_INVALID_PARAMS, message: "session/set_mode requires sessionId and mode" },
+      };
+    }
+    const session = this.sessions.get(params.sessionId);
+    if (!session) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: ERR_SESSION_NOT_FOUND, message: `unknown session ${params.sessionId}` },
+      };
+    }
+    if (!VALID_MODES.has(params.mode as AcpSessionMode)) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: ERR_INVALID_PARAMS, message: `unsupported mode: ${params.mode}` },
+      };
+    }
+    session.mode = params.mode as AcpSessionMode;
+    return { jsonrpc: "2.0", id, result: { sessionId: session.sessionId, mode: session.mode } };
+  }
+
+  private sessionGetMode(id: AcpJsonRpcId, params: unknown): AcpResponse {
+    if (!isRecord(params) || typeof params.sessionId !== "string") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: ERR_INVALID_PARAMS, message: "session/get_mode requires sessionId" },
+      };
+    }
+    const session = this.sessions.get(params.sessionId);
+    if (!session) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: ERR_SESSION_NOT_FOUND, message: `unknown session ${params.sessionId}` },
+      };
+    }
+    return { jsonrpc: "2.0", id, result: { sessionId: session.sessionId, mode: session.mode ?? "default" } };
+  }
+
+  private sessionFork(id: AcpJsonRpcId, params: unknown): AcpResponse {
+    if (!isRecord(params) || typeof params.sessionId !== "string") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: ERR_INVALID_PARAMS, message: "session/fork requires sessionId" },
+      };
+    }
+    const parent = this.sessions.get(params.sessionId);
+    if (!parent) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: ERR_SESSION_NOT_FOUND, message: `unknown session ${params.sessionId}` },
+      };
+    }
+    const childId = newSessionId();
+    const child: AcpSession = {
+      sessionId: childId,
+      cwd: parent.cwd,
+      createdAt: new Date().toISOString(),
+      mode: parent.mode ?? "default",
+      parentSessionId: parent.sessionId,
+    };
+    this.sessions.set(childId, child);
+    const parentServers = this.sessionMcpServers.get(parent.sessionId);
+    if (parentServers) {
+      this.sessionMcpServers.set(childId, [...parentServers]);
+    }
+    return { jsonrpc: "2.0", id, result: { sessionId: childId, parentSessionId: parent.sessionId, mode: child.mode } };
   }
 
   private sessionClose(id: AcpJsonRpcId, params: unknown): AcpResponse {
@@ -464,14 +610,59 @@ export class AcpAgent {
         streamedChunk = true;
       }
     };
+    const onThoughtChunk = (text: string) => {
+      if (text !== "") {
+        this.emitUpdate(session.sessionId, {
+          sessionUpdate: "agent_thought_chunk",
+          messageId,
+          content: { type: "text", text },
+        });
+      }
+    };
+    const onToolCall = (call: { toolCallId: string; title: string; kind?: string; status?: "pending" | "in_progress" | "completed" | "failed"; rawInput?: unknown }) => {
+      this.emitUpdate(session.sessionId, {
+        sessionUpdate: "tool_call",
+        toolCallId: call.toolCallId,
+        title: call.title,
+        kind: call.kind,
+        status: call.status ?? "in_progress",
+        rawInput: call.rawInput,
+      });
+    };
+    const onToolCallUpdate = (upd: { toolCallId: string; status: "in_progress" | "completed" | "failed"; rawOutput?: unknown }) => {
+      this.emitUpdate(session.sessionId, {
+        sessionUpdate: "tool_call_update",
+        toolCallId: upd.toolCallId,
+        status: upd.status,
+        rawOutput: upd.rawOutput,
+      });
+    };
+    const onPlanUpdate = (entries: Array<{ content: string; status: "pending" | "in_progress" | "completed" }>) => {
+      this.emitUpdate(session.sessionId, {
+        sessionUpdate: "plan",
+        entries,
+      });
+    };
+    const requestPermission = async (req: Omit<AcpPermissionRequest, "sessionId">): Promise<AcpPermissionResponse> => {
+      if (!this.permissionHandler) {
+        return { outcome: "cancelled" };
+      }
+      return await this.permissionHandler({ ...req, sessionId: session.sessionId });
+    };
     let outcome: Awaited<ReturnType<AcpPromptHandler>>;
     try {
       outcome = await this.promptHandler({
         sessionId: session.sessionId,
         cwd: session.cwd,
+        mode: session.mode ?? "default",
         prompt: promptText,
         signal: controller.signal,
         onAgentMessageChunk,
+        onThoughtChunk,
+        onToolCall,
+        onToolCallUpdate,
+        onPlanUpdate,
+        requestPermission,
       });
     } catch (err) {
       if (controller.signal.aborted) {

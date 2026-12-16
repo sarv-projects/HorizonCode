@@ -95,6 +95,7 @@ import { materializeMcpServerTree, materializeMcpServerTreeGuarded } from "./cod
 import { workspaceStateDir } from "../core/paths";
 import { scrubEnv } from "./helpers";
 import { astSearchTool } from "./ast-search";
+import { codeNavigateTool } from "./code-navigate";
 import { editTool } from "./edit";
 import { globTool } from "./glob";
 import { grepTool } from "./grep";
@@ -105,7 +106,12 @@ import { shellTool } from "./shell";
 import { todoTool } from "./todo";
 import { writeTool } from "./write";
 import { ptcLimitTerminationMessage, ptcSubCallAllowance } from "./codemode-ptc";
-import { codemodeTypedStubsEnabled, renderCodemodeCompactStubs } from "./codemode-stubs";
+import {
+  CODEMODE_REPL_EMPTY_NOTICE,
+  codemodeTypedStubsEnabled,
+  eraseTypeScriptForCodemode,
+  renderCodemodeCompactStubs,
+} from "./codemode-stubs";
 import type { ToolSpec } from "../contracts";
 
 /** Ruling 1209: ambient Bun mkdir for kv/MCP materialize only when EffectHost is off. */
@@ -317,11 +323,12 @@ const BASE_TOOLS = new Map<string, Tool>([
   ["todo", todoTool],
   ["repo_map", repoMapTool],
   ["ast_search", astSearchTool],
+  ["code_navigate", codeNavigateTool],
   ["lsp", lspTool],
 ]);
 
 /** Read-only tools added beyond the base seven (ruling 670). */
-export const CODEMODE_READONLY_EXTRAS = ["repo_map", "ast_search", "lsp"] as const;
+export const CODEMODE_READONLY_EXTRAS = ["repo_map", "ast_search", "code_navigate", "lsp"] as const;
 
 /** Tool names reachable from a code_mode program (sorted). Includes registered MCP tools. */
 export function codemodeAllowedToolNames(): string[] {
@@ -630,9 +637,8 @@ function stubSpecsFromBaseTools(): ToolSpec[] {
 
 function codemodeDescription(): string {
   const base =
-    "Run a JavaScript program in an isolated Bun subprocess to chain tool calls, filter large outputs, and " +
-    "compute. Use `await tools.call(name, args)` to call tools; `await tools.kv.set/get` for state; " +
-    "console.log is collected; `return` a value to get it back.";
+    "Run JavaScript in an isolated Bun subprocess for chained tool calls, filtering, and computation. " +
+    "`tools.call(name,args)` invokes tools; `tools.kv` stores state; console.log is collected; return a value.";
   if (!codemodeTypedStubsEnabled()) return base;
   // Compact signatures only — full .d.ts must not bloat every-turn tool schemas (≤1024).
   const stubs = renderCodemodeCompactStubs(stubSpecsFromBaseTools());
@@ -661,8 +667,9 @@ export const codemodeTool: Tool = {
   concurrencyClass: "exclusive",
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
-    const code = typeof args.code === "string" ? args.code : "";
-    if (code.trim() === "") return { ok: false, output: "", error: "code is required" };
+    const rawCode = typeof args.code === "string" ? args.code : "";
+    if (rawCode.trim() === "") return { ok: false, output: "", error: "code is required" };
+    const code = eraseTypeScriptForCodemode(rawCode);
     if (ctx.signal.aborted) return { ok: false, output: "code_mode aborted", error: "aborted" };
     const timeoutMs = clampTimeout(args.timeout_ms);
     const subCallAllowance = ptcSubCallAllowance(timeoutMs);
@@ -1194,7 +1201,10 @@ export const codemodeTool: Tool = {
         }
         if (message.done === true) {
           const ms = Date.now() - started;
-          const resultText = truncate(safeJson(message.result), RESULT_CAP);
+          const resultText =
+            logs.length === 0 && message.result === undefined
+              ? CODEMODE_REPL_EMPTY_NOTICE
+              : truncate(safeJson(message.result), RESULT_CAP);
           const logText = logs.length > 0 ? `\n--- logs ---\n${truncate(logs.join("\n"), LOG_CAP)}` : "";
           const netNote = networkHonesty !== undefined ? `\n${networkHonesty}` : "";
           const summary = `code_mode: ${calls} tool call(s) in ${ms}ms`;

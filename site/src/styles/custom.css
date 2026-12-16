@@ -1,0 +1,41 @@
+:root {
+  --sl-color-accent-low: #0c2d3e;
+  --sl-color-accent: #38bdf8;
+  --sl-color-accent-high: #bae6fd;
+  --sl-font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  --sl-color-accent-low: #e0f2fe;
+  --sl-color-accent: #0284c7;
+  --sl-color-accent-high: #0c4a6e;
+}
+
+.hz-terminal {
+  background: #0b101b;
+  color: #e2e8f0;
+  border: 1px solid #1e293b;
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+  font-family: var(--sl-font-mono);
+  font-size: 0.85rem;
+  line-height: 1.55;
+  overflow-x: auto;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+}
+
+.hz-terminal .hz-dim {
+  color: #64748b;
+}
+
+.hz-terminal .hz-cyan {
+  color: #38bdf8;
+}
+
+.hz-terminal .hz-green {
+  color: #4ade80;
+}
+
+.hz-terminal .hz-amber {
+  color: #fbbf24;
+}

@@ -1,0 +1,203 @@
+/**
+ * acp-server.ts — Multi-client ACP v2 server (HTTP JSON-RPC + SSE fan-out +
+ * stdio NDJSON transport) built on `AcpAgent`.
+ *
+ * Allows multiple IDE/CLI/web clients (Zed, VS Code, JetBrains, Neovim, local
+ * tools) to share sessions, issue JSON-RPC requests (`POST /acp/rpc`), and
+ * receive live `session/update` SSE streams (`GET /acp/events?sessionId=...`)
+ * over loopback with constant-time bearer token authentication.
+ */
+
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { AcpAgent, parseAcpLine, type AcpAgentOptions, type AcpSessionUpdateNotification } from "./acp-agent";
+
+export type AcpServerOptions = AcpAgentOptions & {
+  host?: string;
+  port?: number;
+  authToken?: string;
+};
+
+export type RunningAcpServer = {
+  agent: AcpAgent;
+  url: string;
+  port: number;
+  authToken: string;
+  subscriberCount: (sessionId?: string) => number;
+  close: () => void;
+};
+
+type SseSubscriber = {
+  sessionId: string | null; // null = wildcard (all sessions)
+  send: (chunk: string) => void;
+  close: () => void;
+};
+
+function constantTimeTokenMatch(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/**
+ * Start a multi-client ACP v2 HTTP + SSE server on loopback (`127.0.0.1`).
+ *
+ * Endpoints:
+ *   GET  /acp/health                    -> { ok: true, protocolVersion: 2, sessions }
+ *   POST /acp/rpc                       -> JSON-RPC 2.0 request/response (Bearer auth)
+ *   GET  /acp/events[?sessionId=<id>]   -> text/event-stream of `session/update` (Bearer auth)
+ */
+export function startAcpServer(opts: AcpServerOptions = {}): RunningAcpServer {
+  const host = opts.host ?? "127.0.0.1";
+  const requestedPort = opts.port ?? 0;
+  const authToken = opts.authToken ?? randomBytes(24).toString("hex");
+  const subscribers = new Set<SseSubscriber>();
+
+  const broadcast = (notification: AcpSessionUpdateNotification) => {
+    opts.onNotification?.(notification);
+    const sid = notification.params.sessionId;
+    const payload = `event: session/update\ndata: ${JSON.stringify(notification)}\n\n`;
+    for (const sub of subscribers) {
+      if (sub.sessionId === null || sub.sessionId === sid) {
+        try {
+          sub.send(payload);
+        } catch {
+          subscribers.delete(sub);
+        }
+      }
+    }
+  };
+
+  const agent = new AcpAgent({
+    ...opts,
+    onNotification: broadcast,
+  });
+
+  const checkAuth = (req: Request, url: URL): boolean => {
+    const header = req.headers.get("authorization") ?? "";
+    const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    const queryTok = url.searchParams.get("token") ?? "";
+    const candidate = bearer || queryTok;
+    return candidate !== "" && constantTimeTokenMatch(candidate, authToken);
+  };
+
+  const server = Bun.serve({
+    hostname: host,
+    port: requestedPort,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/acp/health" && req.method === "GET") {
+        return Response.json({
+          ok: true,
+          protocolVersion: 2,
+          sessions: agent.sessionIds().length,
+          subscribers: subscribers.size,
+        });
+      }
+
+      if (!checkAuth(req, url)) {
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+
+      if (url.pathname === "/acp/rpc" && req.method === "POST") {
+        let body: unknown;
+        try {
+          body = await req.json();
+        } catch {
+          return Response.json(
+            { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } },
+            { status: 400 },
+          );
+        }
+        const reply = await agent.handleMessage(body);
+        if (reply === null) {
+          return new Response(null, { status: 204 });
+        }
+        return Response.json(reply);
+      }
+
+      if (url.pathname === "/acp/events" && req.method === "GET") {
+        const sessionId = url.searchParams.get("sessionId");
+        const encoder = new TextEncoder();
+        let subRef: SseSubscriber | null = null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const sub: SseSubscriber = {
+              sessionId: sessionId && sessionId.trim() !== "" ? sessionId.trim() : null,
+              send(chunk: string) {
+                controller.enqueue(encoder.encode(chunk));
+              },
+              close() {
+                try {
+                  controller.close();
+                } catch {
+                  // already closed
+                }
+              },
+            };
+            subRef = sub;
+            subscribers.add(sub);
+            controller.enqueue(encoder.encode(`event: ready\ndata: ${JSON.stringify({ ok: true, sessionId: sub.sessionId })}\n\n`));
+          },
+          cancel() {
+            if (subRef) subscribers.delete(subRef);
+          },
+        });
+
+        return new Response(stream, {
+          headers: {
+            "content-type": "text/event-stream; charset=utf-8",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          },
+        });
+      }
+
+      return Response.json({ error: "not found" }, { status: 404 });
+    },
+  });
+
+  return {
+    agent,
+    url: `http://${host}:${server.port}`,
+    port: server.port ?? requestedPort,
+    authToken,
+    subscriberCount(sessionId?: string) {
+      if (!sessionId) return subscribers.size;
+      let count = 0;
+      for (const s of subscribers) {
+        if (s.sessionId === null || s.sessionId === sessionId) count++;
+      }
+      return count;
+    },
+    close() {
+      for (const sub of subscribers) sub.close();
+      subscribers.clear();
+      server.stop(true);
+    },
+  };
+}
+
+/**
+ * Serve ACP v2 over NDJSON stdio (single-client IDE hosts like Zed / Neovim).
+ */
+export async function serveAcpStdio(
+  agent: AcpAgent,
+  input: AsyncIterable<string>,
+  writeLine: (line: string) => void,
+): Promise<void> {
+  for await (const rawLine of input) {
+    let parsed: unknown | null;
+    try {
+      parsed = parseAcpLine(rawLine);
+    } catch {
+      writeLine(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }));
+      continue;
+    }
+    if (parsed === null) continue;
+    const reply = await agent.handleMessage(parsed);
+    if (reply !== null) {
+      writeLine(JSON.stringify(reply));
+    }
+  }
+}

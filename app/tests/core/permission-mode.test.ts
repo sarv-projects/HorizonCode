@@ -243,16 +243,21 @@ describe("policy functions", () => {
     expect(modeAutoApproves("accept-edits", fsw(path.join(workspace, "link", "f.txt")), workspace, pathInsideWorkspace)).toBe(false);
   });
 
-  test("parse accepts names and spellings; bypass names are refused", () => {
+  test("parse accepts names and spellings including bypass-permissions aliases", () => {
     expect(parsePermissionMode("accept-edits")).toBe("accept-edits");
     expect(parsePermissionMode("acceptEdits")).toBe("accept-edits");
     expect(parsePermissionMode("READ-ONLY")).toBe("read-only");
     expect(parsePermissionMode("plan")).toBe("plan");
-    expect(parsePermissionMode("yolo")).toBeUndefined();
-    expect(parsePermissionMode("bypassPermissions")).toBeUndefined();
+    expect(parsePermissionMode("bypass-permissions")).toBe("bypass-permissions");
+    expect(parsePermissionMode("yolo")).toBe("bypass-permissions");
+    expect(parsePermissionMode("bypass")).toBe("bypass-permissions");
+    expect(parsePermissionMode("bypassPermissions")).toBe("bypass-permissions");
+    expect(parsePermissionMode("dangerously-skip-permissions")).toBe("bypass-permissions");
     expect(isBypassName("yolo")).toBe(true);
     expect(isBypassName("bypass")).toBe(true);
     expect(isBypassName("read-only")).toBe(false);
+    expect(modeAutoApproves("bypass-permissions", { kind: "shell.exec", target: "bun test" }, workspace, pathInsideWorkspace)).toBe(true);
+    expect(modeAutoApproves("bypass-permissions", { kind: "net.fetch", target: "https://example.com" }, workspace, pathInsideWorkspace)).toBe(true);
   });
 });
 
@@ -263,12 +268,15 @@ describe("config default is user-file only", () => {
     expect(loadConfig({}, file).permissionMode).toBe("read-only");
   });
 
-  test("a bypass value in config is ignored and named", () => {
+  test("bypass-permissions alias in user config resolves to bypass-permissions; unknown mode is rejected", () => {
     const file = path.join(home, "config.json");
     writeFileSync(file, JSON.stringify({ permissionMode: "yolo" }));
     const cfg = loadConfig({}, file);
-    expect(cfg.permissionMode).toBeUndefined();
-    expect(cfg.permissionModeRejected).toContain("bypass");
+    expect(cfg.permissionMode).toBe("bypass-permissions");
+    writeFileSync(file, JSON.stringify({ permissionMode: "not-a-mode" }));
+    const bad = loadConfig({}, file);
+    expect(bad.permissionMode).toBeUndefined();
+    expect(bad.permissionModeRejected).toContain("unknown permission mode");
   });
 
   test("a workspace file is never read for the mode", () => {
@@ -291,7 +299,9 @@ describe("runtime mode state", () => {
       rt.setPermissionMode("accept-edits");
       expect(rt.permissionMode()).toBe("accept-edits");
       expect(rt.planMode()).toBe(false);
-      expect(() => rt.setPermissionMode("yolo" as PermissionMode)).toThrow();
+      rt.setPermissionMode("bypass-permissions");
+      expect(rt.permissionMode()).toBe("bypass-permissions");
+      expect(() => rt.setPermissionMode("bogus" as PermissionMode)).toThrow();
     } finally {
       await rt.close();
     }

@@ -2107,7 +2107,7 @@ export const CONFIG_KEYS: Record<string, { type: string; description: string; en
   permissionMode: {
     type: "string",
     description: "Starting permission mode.",
-    enum: ["default", "plan", "accept-edits", "read-only"],
+    enum: ["default", "plan", "accept-edits", "read-only", "bypass-permissions"],
   },
   autonomy: {
     type: "string",

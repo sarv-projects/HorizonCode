@@ -24,7 +24,7 @@ import {
 import { filterModelOptions, moveModelIndex, updateModelQuery, type ModelNavState } from "./model-picker-nav";
 import { loadModelPreferences, recordRecentModel, toggleFavoriteModel } from "./model-preferences";
 import { runAuthWizard } from "./onboarding-wizard";
-import { bold, cyan, dim, green, sanitizeDisplay, yellow } from "./style";
+import { bold, cyan, dim, green, sanitizeDisplay, terminalWidth, truncate, yellow } from "./style";
 
 export interface CuratedModelOption {
   provider: string;
@@ -265,11 +265,17 @@ function runArrowModelPicker(
       }
       if (state.index >= filtered.length) state.index = 0;
       const scopeTag = showAll ? yellow("[all providers]") : green("[connected only]");
-      const lines = [
+      const width = Math.max(40, terminalWidth() - 1);
+      const header =
         bold(cyan("◆ Select Model")) +
-          ` ${scopeTag}` +
-          dim(`  (${filtered.length}/${pool.length} · ↑/↓ move · type to search · Tab scope · Ctrl+A connect · Ctrl+F fav · Esc cancel)`),
-        `  current: ${bold(sanitizeDisplay(currentModel))} ${dim(`(${sanitizeDisplay(currentProvider)})`)}   search: ${state.query === "" ? dim("(type to filter)") : cyan(sanitizeDisplay(state.query))}`,
+        ` ${scopeTag}` +
+        dim(`  (${filtered.length}/${pool.length} · ↑/↓ · type · Tab scope · Ctrl+A connect · Ctrl+F fav · Esc)`);
+      const lines = [
+        truncate(header, width),
+        truncate(
+          `  current: ${bold(sanitizeDisplay(currentModel))} ${dim(`(${sanitizeDisplay(currentProvider)})`)}   search: ${state.query === "" ? dim("(type to filter)") : cyan(sanitizeDisplay(state.query))}`,
+          width,
+        ),
         "",
       ];
       const pageSize = 14;
@@ -285,8 +291,15 @@ function runArrowModelPicker(
         const fav = favorites.has(m.id) ? yellow(" ★") : "";
         const think = m.supportsThinking ? cyan(" [thinking]") : "";
         const rail = isSel ? cyan("┃") : dim("┃");
-        const rowBody = `${badge}  ${sanitizeDisplay(m.name)}${fav} ${dim(`(${sanitizeDisplay(m.providerName)}) ${sanitizeDisplay(m.id)}`)}${think}`;
-        lines.push(isSel ? `${rail} \u001b[7m ${sanitizeDisplay(m.name)} (${sanitizeDisplay(m.providerName)}) \u001b[27m  ${badge}${fav}${think}` : `${rail} ${rowBody}`);
+        const cleanName = sanitizeDisplay(m.name);
+        const cleanProvider = sanitizeDisplay(m.providerName);
+        const hasProviderTag = cleanName.toLowerCase().includes(`(${cleanProvider.toLowerCase()})`);
+        const providerTag = hasProviderTag ? "" : ` (${cleanProvider})`;
+        const cleanId = sanitizeDisplay(m.id);
+        const row = isSel
+          ? `${rail} ${badge}  \u001b[7m ${cleanName}${providerTag} \u001b[27m${fav} ${dim(cleanId)}${think}`
+          : `${rail} ${badge}  ${cleanName}${fav} ${dim(`${providerTag.trim()}${providerTag ? " " : ""}${cleanId}`)}${think}`;
+        lines.push(truncate(row, width));
       }
       if (start + shown.length < filtered.length) lines.push(dim(`┃  … +${filtered.length - (start + shown.length)} more`));
       if (filtered.length === 0) {

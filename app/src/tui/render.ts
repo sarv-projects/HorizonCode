@@ -626,9 +626,12 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
         }
         break;
       }
-      case "notice":
+      case "notice": {
+        const verbose = process.env.HZ_DEBUG === "1" || process.env.HZ_VERBOSE_NOTICES === "1";
+        if (rich && !verbose && isVerboseDiagnosticNotice(ev.message)) break;
         emit(dim("\u00b7 " + sanitizeDisplay(ev.message)), dim);
         break;
+      }
       case "effect.unknown":
         if (screenReaderMode()) {
           ensureLineStart();
@@ -682,4 +685,20 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
     atLineStart: () => atStart,
     ...(rich ? { liveLines, lastThinking: () => thinkLast } : {}),
   };
+}
+
+/**
+ * Internal spine/env/telemetry notices that clutter interactive chat output.
+ * Shown when `HZ_DEBUG=1` or `HZ_VERBOSE_NOTICES=1` (or in non-rich/test mode);
+ * hidden by default in rich TTY chat so the conversation stays readable.
+ */
+export function isVerboseDiagnosticNotice(message: string): boolean {
+  const m = message.trim();
+  if (/^\[(effect-host-kernel|r170|r172|guard|guard\.g1\.wire|mcp|loop-monitor)\]\s/i.test(m)) return true;
+  if (/^\[effect-reconcile-block\]\s+HZ_EFFECT_RECONCILE_BLOCK=\S+\s+\(runtime:/i.test(m)) return true;
+  if (/^guard G1 wire:/i.test(m)) return true;
+  if (/^thinking effort:/i.test(m)) return true;
+  if (/^provider quirks:/i.test(m)) return true;
+  if (/^markdown transcript:\s+writing to /i.test(m)) return true;
+  return false;
 }

@@ -420,7 +420,10 @@ export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
     },
     flushPartial() {
       if (fence || table.length > 0 || pending === "") return "";
-      if (shown === 0 && BLOCK_START.test(pending)) return "";
+      // Hold whitespace-only or leading-indent-only pending text until the first
+      // non-space token arrives, so `  ` before `- ` doesn't flush early and break
+      // bullet/numbered/heading detection on the next chunk.
+      if (shown === 0 && (pending.trim() === "" || BLOCK_START.test(pending) || /^\s*[-*+]$/.test(pending))) return "";
       // ADDITIVE heal mode: show the whole remaining prose tail with unclosed
       // inline markers closed, so a mid-stream `*ital` renders as *ital*. The
       // closers are display-only — `end()` re-renders from raw `pending`.

@@ -270,7 +270,7 @@ const REQUIRE_MUTATION_TOOLS = new Set([
 const REQUIRE_LOCAL_ONLY_TOOLS = new Set([
   "read", "grep", "glob", "repo_map", "ast_search", "memory_search",
   "handoff_search", "tool_search", "git_status", "git_diff", "git_log", "git_blame",
-  "ctx_inspect", "history_snip_preview", "verified_open",
+  "ctx_inspect", "history_snip_preview", "session_search", "session_read", "verified_open",
 ]);
 
 export const EFFECT_HOST_KERNEL_REQUIRE_NOTICE =

@@ -36,26 +36,49 @@ export function summarizeProviderFailureCodes(): string {
 
 /** Broader context-overflow phrases (ADAPT opencode `provider-error.ts` patterns). */
 const CTX_WINDOW =
-  /context.?window|maximum.?context|prompt(?: is)? too.?long|input.?too.?long|too.?many.?tokens|max(?:imum)?_?(?:prompt|context)_?tokens|exceeds (?:the )?(?:model'?s )?maximum context length|input token count.*exceeds the maximum|number of input tokens exceeds maximum length|tokens in request more than max tokens allowed|maximum context length is \d+ tokens|reduce the length of the messages|context_length_exceeded|model_context_window_exceeded/i;
+  /context.?window|maximum.?context|prompt(?: is)? too.?long|prompt (?:exceeds max length|超长)|input.?too.?long|input(?: \(\d+ tokens\))? is longer than the model'?s context length|too.?many.?tokens|max(?:imum)?_?(?:prompt|context)_?tokens|exceeds (?:the )?(?:model'?s )?maximum context length|input token count.*exceeds the maximum|input tokens exceeds? the model'?s? context limit|exceeded this model context window limit|number of input tokens exceeds maximum length|tokens in request more than max tokens allowed|maximum context length is \d+ tokens|requested input length \d+ exceeds maximum input length|exceeds (?:the )?maximum allowed input length|exceeds the available context size|greater than the context length|`inputs` tokens \+ `max_new_tokens` must be <= \d+|too large for the model'?s configured input limit|too large for model with \d+ maximum context length|token limit exceeded|reduce the length of the messages|context_length_exceeded|model_context_window_exceeded/i;
 /** Explicit provider error codes that mean context overflow regardless of phrasing. */
 const CTX_CODES = /context_length_exceeded|model_context_window_exceeded|request_too_large|request entity too large/i;
 /**
- * Throttle / account-cap phrasing must never be read as context overflow. A
- * 429 body saying "too many tokens processed" is a rate limit, not something
- * compaction can fix (opencode classifier exclusions).
+ * Throttle / account-cap / byte-size cap phrasing must never be read as token
+ * context overflow. A 429 body saying "too many tokens processed" is a rate
+ * limit, and a 64 MiB HTTP 413 body cap is payload-too-large — compaction cannot
+ * fix either (opencode `provider-error.ts` exclusions).
  */
 const CTX_EXCLUSIONS =
-  /rate.?limit|too.?many.?requests|throttl|too.?many.?tokens(?: per day)?,? please wait|max[_ ]tokens must be less than/i;
+  /rate.?limit|too.?many.?requests|throttl|too.?many.?tokens(?: per day)?,? please wait|max[_ ]tokens must be less than|\brequest size exceeds the limit of\b|\brequest bodies must be at most\b/i;
+
+const PAYLOAD_TOO_LARGE =
+  /\bdecoded body exceeds \d+ bytes\b|\brequest bodies must be at most \d+(?:\.\d+)?\s*(?:b|bytes|kb|kib|mb|mib|gb|gib)\b|\bmessage size \(\d+ bytes\) exceeds [\d.]+\s*mb limit\b|\brequest size exceeds the limit of\b|\bexceeds the body size limit\b|\buse a smaller request size\b/i;
+
+const MEDIA_LIMIT =
+  /\btoo_many_(?:images|videos|pdfs|audios)\b|\btoo many (?:images?|pdfs?|videos?|audios?|media files?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?))|\btoo much media\b|\b(?:image|pdf|video|audio) count exceeds (?:the )?(?:max(?:imum)?|limit)\b/i;
+
+const AUTH_MSG =
+  /\b(?:authentication_error|permission_error|permission_denied|api_key_invalid)\b/i;
+
 const QUOTA =
-  /quota.?exceeded|insufficient.?(?:quota|credits?)|billing|credit.?balance|usage.?limit/i;
+  /quota.?exceeded|insufficient.?(?:quota|credits?)|billing(?:_error)?|credit.?balance|creditlimitexceeded|usage.?limit|usage_not_included|budgetlimiterror|gousagelimiterror|freeusagelimiterror|freelimitgoactiveerror/i;
 const ACCOUNT_QUOTA = /account.?(?:quota|limit)|organization.?(?:quota|limit)/i;
-const OVERLOAD = /overloaded|capacity|temporarily.?unavailable|high.?demand/i;
+const OVERLOAD = /overloaded(?:_error)?|capacity|temporarily.?unavailable|high.?demand/i;
+
+/** True when the provider rejected request byte size rather than token context length. */
+export function isPayloadTooLargeMessage(body: string): boolean {
+  return PAYLOAD_TOO_LARGE.test(body);
+}
+
+/** True when the provider rejected the number of attached images/PDFs/videos/audios. */
+export function isMediaLimitMessage(body: string): boolean {
+  return MEDIA_LIMIT.test(body);
+}
 
 function scanMessage(body: string): ProviderFailureCode | undefined {
   const t = body.length > 4000 ? body.slice(0, 4000) : body;
   if (ACCOUNT_QUOTA.test(t)) return "ACCOUNT_QUOTA";
+  if (MEDIA_LIMIT.test(t)) return "IMAGE_OFFLOAD_REQUIRED";
   if (!CTX_EXCLUSIONS.test(t) && (CTX_WINDOW.test(t) || CTX_CODES.test(t))) return "CONTEXT_WINDOW_EXCEEDED";
   if (QUOTA.test(t)) return "QUOTA";
+  if (AUTH_MSG.test(t)) return "AUTH";
   if (OVERLOAD.test(t)) return "OVERLOADED";
   return undefined;
 }

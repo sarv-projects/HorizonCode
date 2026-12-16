@@ -575,3 +575,52 @@ describe("aider weight steals (1271)", () => {
     }
   });
 });
+
+/* ----------------------- ruling 1400: source-walk skip ---------------------- */
+
+describe("source-walk skip set (ruling 1400)", () => {
+  test("dependency and artifact directories are never mapped", () => {
+    const ws = makeWorkspace({
+      "src/keep.ts": "export function keep() {\n  return 1;\n}\n",
+      "vendor/lib.ts": "export function vendored() {\n  return 2;\n}\n",
+      "build/gen.ts": "export function generated() {\n  return 3;\n}\n",
+      "deps/x.ts": "export function dep() {\n  return 4;\n}\n",
+      "site-packages/y.ts": "export function site() {\n  return 5;\n}\n",
+      "node_modules/pkg/z.ts": "export function pkg() {\n  return 6;\n}\n",
+      ".next/cache.ts": "export function cache() {\n  return 7;\n}\n",
+    });
+    resetRepoMapCache();
+    try {
+      const result = buildRepoMap({ root: ws, cwd: ws, maxTokens: 16_000 });
+      if ("empty" in result) throw new Error("unexpected empty");
+      expect(result.map).toMatch(/src[\\/]keep\.ts:/);
+      for (const skipped of ["vendor", "build", "deps", "site-packages", "node_modules", ".next"]) {
+        expect(result.map).not.toContain(skipped + "\\");
+        expect(result.map).not.toContain(skipped + "/");
+      }
+      expect(result.filesIncluded).toBe(1);
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test("the rank memo is invalidated by a content change (size/mtime stamp)", () => {
+    const ws = makeWorkspace({ "src/a.ts": "export function alpha() {\n  return 1;\n}\n" });
+    resetRepoMapCache();
+    try {
+      const first = buildRepoMap({ root: ws, cwd: ws, maxTokens: 16_000 });
+      if ("empty" in first) throw new Error("unexpected empty");
+      expect(first.map).toContain("alpha");
+
+      // Same-size rewrite can keep the millisecond stamp; force a distinct mtime.
+      writeFixture(ws, "src/a.ts", "export function alphaRenamedLonger() {\n  return 42;\n}\n");
+      utimesSync(path.join(ws, "src/a.ts"), new Date(), new Date(Date.now() + 5_000));
+      const second = buildRepoMap({ root: ws, cwd: ws, maxTokens: 16_000 });
+      if ("empty" in second) throw new Error("unexpected empty");
+      expect(second.map).toContain("alphaRenamedLonger");
+      expect(second.map).not.toContain("\u22ee alpha\n");
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+});

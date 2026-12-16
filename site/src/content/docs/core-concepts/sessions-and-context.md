@@ -1,0 +1,51 @@
+---
+title: Sessions & Context
+description: Workspace-scoped SQLite sessions, /sessions picker, --resume, and in-session lookback.
+---
+
+Every workspace maintains its own isolated session database (`.hz/state/`), indexed with SQLite full-text search (FTS) across both user prompts and assistant replies.
+
+## Resuming and switching sessions
+
+```bash
+# Resume the most recent session in this workspace
+hzcode --continue
+hzcode --resume
+
+# Resume a specific session by full ID or unique prefix
+hzcode --resume 6680235b
+hzcode --session 6680235b
+
+# Restore conversation history from a Markdown transcript
+hzcode --restore [path]
+```
+
+Inside chat, use `/sessions`:
+
+- `/sessions` — opens the interactive session picker (↑/↓ to browse, `Enter` to switch, `Ctrl+D` to delete a session cleanly from SQLite + FTS).
+- `/sessions <id-prefix>` — switches directly to a matching session in the current workspace.
+- `/sessions delete <id-prefix>` — deletes a session by ID or prefix.
+
+## Searching past sessions & compacted turns
+
+HorizonCode exposes two workspace-scoped tools to the model (and respects the current folder boundary so sessions from other repositories never leak):
+
+- **`session_search`** — Full-text searches past sessions in the current workspace, or searches earlier turns of the **current** session (`currentSessionOnly: true`) after context compaction.
+- **`session_read`** — Reads a bounded slice of messages (`offset` / `limit` / `maxChars`) from a specific session ID, keeping retrieved history safely within the active context window.
+- **`ctx_inspect`** — Inspects current context window usage, compaction state, and available lookback history.
+
+## Session CLI utilities
+
+```bash
+# List sessions in the current workspace
+hzcode session list
+
+# Fork a session at a specific message index
+hzcode session fork <id> --at 12
+
+# Export a portable .hzs archive
+hzcode session export <id> -o session.hzs
+
+# Verify receipt chain and reconcile state (exits 3 on failure)
+hzcode session verify <id>
+```

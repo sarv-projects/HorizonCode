@@ -36,6 +36,18 @@ export const ctxInspectTool: Tool = {
     }
     if (topic === "" || topic === "session") {
       lines.push(`session: ${ctx.sessionId}`);
+      const info = ctx.sessionAccess?.getSession(ctx.sessionId).session;
+      if (info) {
+        lines.push(`sessionTitle: ${info.title || "(untitled)"}`);
+        lines.push(`totalMessages: ${info.messageCount}`);
+        const inWindow = ctx.sessionAccess?.inWindowMessageCount?.();
+        if (typeof inWindow === "number") {
+          lines.push(`inWindowMessages: ${inWindow}`);
+          if (info.messageCount > inWindow) {
+            lines.push(`compactedMessages: ${info.messageCount - inWindow} (use session_search / session_read to inspect)`);
+          }
+        }
+      }
     }
     if (topic === "" || topic === "tokens") {
       lines.push(`contextWindowTokens: ${ctx.contextWindowTokens ?? "unknown"}`);

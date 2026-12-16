@@ -2,14 +2,19 @@
 
 > **Taking over?** [`AGENTS.md`](AGENTS.md) → [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md). Build: [`docs/33-handoff.md`](docs/33-handoff.md). LICENSE deferred.
 >
-> ## Live (2026-12-12) — P0 spine reduce through ruling **1399**
+> ## Live (2026-12-15) — Superset Digest Waves 1–5 through ruling **1402**
 >
-> **Goal: NOT COMPLETE.** Authoritative rulings through **1264** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
+> **Goal: NOT COMPLETE.** Authoritative rulings through **1402** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
 >
-> ### Done this stretch (summary — see `docs/28` §3 for evidence)
-> - **P0-1 residuals:** ambient Bun refuse/skip sweep (**1167–1209**+), code_mode OwnerLog detach/framed/write-chain/Landlock (**1223–1229**), MCP catalog retention + subscribe honesty pins (**1230**/**1239**/**1240**/**1246**/**1250**), SessionStore/ConPTY/jsonl/ledger ≠ OwnerLog pins (**1228**/**1249**/**1252**/**1253**/**1254**), Windows shell_session piped honesty (**1210**/**1212**).
-> - **P0-2 residuals:** reduced `tee`/`tee -a`/`tee -i` in-kernel + postimage + stdin ferry (**1232–1238**/**1247**); stream-only allowlist expansions (**1242–1245**/**1248**/**1251**/**1255–1257**); process killers ArbitraryFs (**1258**); prior reduced FS shapes (**997**/**1000**+).
-> - **P0-3 residuals:** reduced-shell UNKNOWN observe-settle evidence (incl. tee forms **1234**/**1237**/**1238**/**1247**); Bun R170 fences (**1001–1010**+); identity/parent/leaf pins (**999–1067**+). Not a full kernel R170 barrier.
+> ### Done this stretch (2026-12-15 — Waves 1–5, rulings **1400–1402**)
+> - **Ruling 1400 (source-walk, `.jj` root, `AGENTS.override.md`, `code_navigate`, typed-array PageRank):** Shared `SOURCE_SKIP_DIRS`, `.jj` repo-root detection, directory-replacing `AGENTS.override.md`, compiled typed-array `repo_map` PageRank (~0.18–0.33 s warm on Windows), and lexical `code_navigate` tool.
+> - **Ruling 1401 (Superset Digest Waves 1–4, zero runtime deps, single `hz-kernel` authority plane):**
+>   - *Wave 1:* model-family reasoning timeouts (`providers/timeout.ts`), expanded provider error/media-limit taxonomy (`providers/failure-codes.ts`), schema-driven tool-input repair (`tool-input-repair.ts`), per-session doorbell coordinator (`session-run-coordinator.ts`).
+>   - *Wave 2:* split drop/cold-start MCP backoff + 30-day canonical listing cache (`mcp/resilience.ts`), Code Mode output schemas for code-intel/git/jj tools, `Bun.Transpiler` TS erasure, empty-output notice, and revisioned catalog admission (`codemode-stubs.ts`).
+>   - *Wave 3:* symbol-graph queries (`exportsOfFile`/`referencesOfFile`/`searchSymbols`/`symbolBlastRadius` in `symbol-graph.ts`), deferred read-only Jujutsu tools (`jj_status`, `jj_diff`, `jj_log` in `jj-read.ts`), and `agent`/`external`/`mixed` hunk attribution (`hunk-review.ts`).
+>   - *Wave 4:* Accessibility-Tree snapshot + diff-only CDP reads (`browser-cdp.ts`) and DeepSeek-harness-inspired `AgentLoopMonitor` (TTFT, decode tok/s, prototype-safe tool latency, escalating `[3,5,8]` repeat-tool guard in `loop-monitor.ts`).
+> - **Ruling 1402 (Wave 5 live runtime wiring & live monitored verification):** Wired `repairToolInput` + `prependToolRepairNote` into `loop.ts` (`runToolCall` before kernel guard/receipt), wired `AgentLoopMonitor` into `runTurn` (live `[loop-monitor]` telemetry before `turn.done`), wired `eraseTypeScriptForCodemode` + `CODEMODE_REPL_EMPTY_NOTICE` into `codemode.ts`, and updated `.env` defaults (`HZ_PROVIDER=nvidia`, `HZ_MODEL=minimaxai/minimax-m3.1-flash`). Measured on Windows (`DESKTOP-SARV`, Bun 1.3.14): **610** TS source files, **878** TS test files, **52** Rust source files, **44** registered tools; `bun run typecheck` 0 errors; **81/81** Wave 1–5 + regression tests pass (836 assertions); `hzcode doctor` 41 ok / 35 warn / 0 fail; live headless (`[loop-monitor] turns=1 steps=2 tools=2(err=0) llm=9973ms tool=5447ms avgTtft=1724ms decode=45.1tok/s`) and interactive TUI (`[loop-monitor] turns=1 steps=2 tools=1(err=0) llm=8833ms tool=1361ms avgTtft=1780ms decode=25.6tok/s`) runs verified against NVIDIA NIM with trusted `hz-kernel.exe`.
+> - **Prior P0 spine reduce (rulings 997–1399):** ambient Bun refuse/skip sweep (**1167–1209**+), `code_mode` OwnerLog detach/framed/write-chain/Landlock (**1223–1229**), MCP catalog retention + subscribe honesty pins (**1230**/**1239**/**1240**/**1246**/**1250**), reduced `tee`/`sponge` in-kernel + postimage + stdin ferry (**1232–1259**), kernel routes for memory/journal/checkpoint/transcript/blob/KV/spend/postmortem/sqlite.exec/CDP/user-config (**1357–1399**).
 >
 > ### Not done (hard bars still OPEN)
 > - **P0-1** Universal EffectHost — SessionStore SQLite OwnerLog; real Windows ConPTY OwnerLog; full MCP live push subscribe; hooks.json OwnerLog execute; remaining ambient spine writers.
@@ -18,7 +23,7 @@
 > - **P0-4** Product routed egress — never advertise shell-net **`enforced`**.
 > - Wave-0: full R172 human issuer; G1 untrusted-path residuals; H-29 Windows detach; H-31 TOCTOU. LICENSE deferred.
 >
-> Progress: [`docs/GOAL-PROGRESS.md`](docs/GOAL-PROGRESS.md). Queue: [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md) §Z. Inventory: [`docs/STOP-OF-DAY-2026-11-20.md`](docs/STOP-OF-DAY-2026-11-20.md).
+> Progress: [`docs/GOAL-PROGRESS.md`](docs/GOAL-PROGRESS.md). Queue: [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md) §Z. Inventory: [`docs/STOP-OF-DAY-2026-12-15.md`](docs/STOP-OF-DAY-2026-12-15.md) (prior: [`docs/STOP-OF-DAY-2026-11-20.md`](docs/STOP-OF-DAY-2026-11-20.md)).
 >
 > **Owner live-spend grant (2026-11-20):** unlimited usage; run live residuals and fix errors in place.
 
@@ -37,7 +42,7 @@
 
 ## 1. What HorizonCode is (30-second primer)
 
-A **chat-first AI coding agent** for the terminal: a human runs `hzcode`, types natural language into a chat bar, and the agent works in their repo. **40** statically registered tools (`app/src/tools/index.ts`; historical 2026-11-10 primer listed 18-20): the base seven + `undo`, `repo_map`, `agent`, `code_mode`, `preview`, `apply_patch`, `shell_session`, `lsp`, deferred `debug`, deferred `memory_search`, `tool_search`, `ast_search`, `ast_edit`. Deferred tools (`preview`, `debug`, `memory_search`, …) appear only after `tool_search` (see `docs/09` §2.4.1).
+A **chat-first AI coding agent** for the terminal: a human runs `hzcode`, types natural language into a chat bar, and the agent works in their repo. **44** statically registered tools (`app/src/tools/index.ts`; historical 2026-11-10 primer listed 18–20, 2026-11-26 listed 40): the base seven + `undo`, `repo_map`, `agent`, `code_mode`, `preview`, `apply_patch`, `shell_session`, `lsp`, `code_navigate`, deferred `jj_status`/`jj_diff`/`jj_log`, deferred `debug`, deferred `memory_search`, `tool_search`, `ast_search`, `ast_edit`, and more. Deferred tools (`preview`, `debug`, `memory_search`, `jj_*`, …) appear only after `tool_search` (see `docs/09` §2.4.1).
 
 Two-language trust stack:
 

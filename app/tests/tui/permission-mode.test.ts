@@ -19,19 +19,24 @@ afterAll(() => {
 const run = (args: string[], input = "") => runApp(appSpec(["--workspace", pool.make(), "--mock", ...args]), input);
 
 describe("--permission-mode", () => {
-  test("a bypass name is refused with the reason, exit 2", async () => {
-    for (const name of ["yolo", "bypass", "bypassPermissions"]) {
-      const r = await run(["--permission-mode", name, "-p", "hi"]);
-      expect(r.code).toBe(2);
-      expect(r.stderr).toContain("no bypass/yolo permission mode");
-      expect(r.stdout).toBe("");
+  test("bypass-permissions and aliases run with a loud warning on stderr", async () => {
+    for (const args of [
+      ["--permission-mode", "bypass-permissions", "-p", "hi"],
+      ["--permission-mode", "yolo", "-p", "hi"],
+      ["--dangerously-skip-permissions", "-p", "hi"],
+    ]) {
+      const r = await run(args);
+      expect(r.code).toBe(0);
+      expect(r.stderr).toContain("permission mode bypass-permissions");
+      expect(r.stderr).toContain("WARNING");
+      expect(r.stdout.trim().length).toBeGreaterThan(0);
     }
   }, 30_000);
 
   test("an unknown name exits 2 and lists the valid ones", async () => {
     const r = await run(["--permission-mode", "nope", "-p", "hi"]);
     expect(r.code).toBe(2);
-    expect(r.stderr).toContain("default, plan, accept-edits, read-only");
+    expect(r.stderr).toContain("default, plan, accept-edits, read-only, bypass-permissions");
   }, 30_000);
 
   test("-p with accept-edits runs, keeps stdout clean, and says the mode on stderr", async () => {
@@ -77,11 +82,11 @@ describe("/mode and the badge", () => {
     expect(h.mode()).toBe("accept-edits");
   });
 
-  test("/mode yolo is refused and the mode is unchanged", () => {
+  test("/mode yolo resolves to bypass-permissions with warning", () => {
     const h = setup("default");
-    expect(runModeCommand("yolo", h.runtime, h.renderer)).toBe("default");
-    expect(h.mode()).toBe("default");
-    expect(h.text()).toContain("no bypass/yolo");
+    expect(runModeCommand("yolo", h.runtime, h.renderer)).toBe("bypass-permissions");
+    expect(h.mode()).toBe("bypass-permissions");
+    expect(h.text()).toContain("WARNING");
   });
 
   test("a runtime without the hook gets a typed not-supported line", () => {
@@ -94,6 +99,7 @@ describe("/mode and the badge", () => {
   test("the prompt carries a loud badge for every non-default mode", () => {
     expect(strip(planPrompt(false, "accept-edits"))).toBe("ACCEPT-EDITS \u276f ");
     expect(strip(planPrompt(false, "read-only"))).toBe("READ-ONLY \u276f ");
+    expect(strip(planPrompt(false, "bypass-permissions"))).toBe("BYPASS-PERMISSIONS \u276f ");
     expect(strip(planPrompt(true, "accept-edits"))).toBe("PLAN \u276f ");
     expect(strip(planPrompt(false, "default"))).toBe("\u276f ");
   });

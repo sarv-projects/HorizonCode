@@ -85,6 +85,105 @@ export const CODEMODE_OUTPUT_SCHEMAS: Readonly<Record<string, StubSchema>> = {
       error: { type: "string" },
     },
   },
+  repo_map: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Ranked symbol map of repository files" },
+      error: { type: "string" },
+    },
+  },
+  code_navigate: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Symbol definition, references, or outline" },
+      error: { type: "string" },
+    },
+  },
+  ast_search: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "AST-matched code spans" },
+      error: { type: "string" },
+    },
+  },
+  lsp: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "LSP diagnostics, hover, definition, or references" },
+      error: { type: "string" },
+    },
+  },
+  git_status: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Porcelain git working tree status" },
+      error: { type: "string" },
+    },
+  },
+  git_diff: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Unified git diff output" },
+      error: { type: "string" },
+    },
+  },
+  git_log: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Commit history lines" },
+      error: { type: "string" },
+    },
+  },
+  git_blame: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Line-by-line git blame attribution" },
+      error: { type: "string" },
+    },
+  },
+  jj_status: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Jujutsu working-copy status" },
+      error: { type: "string" },
+    },
+  },
+  jj_diff: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Jujutsu diff output" },
+      error: { type: "string" },
+    },
+  },
+  jj_log: {
+    type: "object",
+    required: ["ok", "output"],
+    properties: {
+      ok: { type: "boolean" },
+      output: { type: "string", description: "Jujutsu revision graph log" },
+      error: { type: "string" },
+    },
+  },
 };
 
 const DEFAULT_OUTPUT: StubSchema = {
@@ -286,3 +385,98 @@ export function codemodeTypedStubsEnabled(
   if (raw === undefined || raw === "") return true;
   return raw === "1" || raw === "true" || raw === "yes";
 }
+
+/**
+ * Feedback notice returned when a Code Mode snippet produces neither console
+ * output nor a non-undefined return value (digested from OpenCode codemode/repl.ts).
+ */
+export const CODEMODE_REPL_EMPTY_NOTICE =
+  "(no output — print with console.log(...) or return a value from your Code Mode snippet)";
+
+/**
+ * Erase TypeScript syntax (type annotations, interfaces, `as` casts) from a
+ * Code Mode snippet so JS-only sandboxes execute TS cleanly without extra deps.
+ */
+export function eraseTypeScriptForCodemode(source: string): string {
+  const trimmed = source.trim();
+  if (trimmed === "") return source;
+  try {
+    if (typeof Bun !== "undefined" && typeof Bun.Transpiler === "function") {
+      const transpiler = new Bun.Transpiler({ loader: "ts" });
+      return transpiler.transformSync(source);
+    }
+  } catch {
+    // Fall through to returning original source so syntax errors surface cleanly.
+  }
+  return source;
+}
+
+export type CodemodeCatalogDiff = {
+  added: string[];
+  removed: string[];
+  changed: boolean;
+};
+
+export type CodemodeCatalogSnapshot = {
+  revision: number;
+  digest: string;
+  toolNames: readonly string[];
+  stubs: Readonly<Record<string, CodemodeStub>>;
+  hasTool(name: string): boolean;
+  diff(previous: CodemodeCatalogSnapshot | null | undefined): CodemodeCatalogDiff;
+};
+
+function fnv1aHex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * Build a revisioned, canonicalized Code Mode tool catalog snapshot
+ * (digested from Codex `tool_catalog.rs` catalog admission model).
+ */
+export function createCodemodeCatalogSnapshot(
+  specs: readonly ToolSpecWithExamples[],
+  revision = 1,
+): CodemodeCatalogSnapshot {
+  const sorted = [...specs].sort((a, b) => a.name.localeCompare(b.name));
+  const stubs: Record<string, CodemodeStub> = {};
+  const toolNames: string[] = [];
+  const digestParts: string[] = [];
+  for (const spec of sorted) {
+    if (stubs[spec.name]) continue;
+    const stub = buildCodemodeStub(spec);
+    stubs[spec.name] = stub;
+    toolNames.push(spec.name);
+    digestParts.push(`${spec.name}:${stub.dts}`);
+  }
+  const digest = fnv1aHex(digestParts.join("\n"));
+  const nameSet = new Set(toolNames);
+  return {
+    revision,
+    digest,
+    toolNames,
+    stubs,
+    hasTool(name: string): boolean {
+      return nameSet.has(name);
+    },
+    diff(previous: CodemodeCatalogSnapshot | null | undefined): CodemodeCatalogDiff {
+      if (!previous) {
+        return { added: [...toolNames], removed: [], changed: toolNames.length > 0 };
+      }
+      const prevSet = new Set(previous.toolNames);
+      const added = toolNames.filter((n) => !prevSet.has(n));
+      const removed = previous.toolNames.filter((n) => !nameSet.has(n));
+      return {
+        added,
+        removed,
+        changed: added.length > 0 || removed.length > 0 || previous.digest !== digest,
+      };
+    },
+  };
+}
+

@@ -27,6 +27,7 @@ import { countHookSpawns, type HookPoint, type HooksConfig } from "./hooks";
 import {
   formatUnpairedSessionKernelNotice,
   reconcileSessionKernel,
+  sessionStartTimestampMs,
 } from "./session-kernel-reconcile";
 
 export type EffectReconcileBlockMode = "off" | "session" | "resource";
@@ -57,6 +58,8 @@ const RECONCILE_READ_ONLY_TOOLS = new Set([
   "git_blame",
   "ctx_inspect",
   "history_snip_preview",
+  "session_search",
+  "session_read",
   "verified_open",
 ]);
 
@@ -239,10 +242,16 @@ export function reconcileBlockResourcePaths(
       addFromRecord(host.getRecord(effectId));
     }
   }
-  const { verdicts } = loadEffectLedger(workspace);
+  const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
+  const { verdicts, timestamps } = loadEffectLedger(workspace);
   for (const row of records) {
     if (counted.has(row.effectId)) continue;
     if (verdicts.get(row.effectId) !== "unknown") continue;
+    if (sessionStartMs !== undefined) {
+      const at = timestamps.get(row.effectId);
+      const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;
+      if (Number.isFinite(rowMs) && rowMs < sessionStartMs - 1_000) continue;
+    }
     addFromRecord(row);
   }
   return [...paths].sort((a, b) => a.localeCompare(b));
@@ -276,7 +285,7 @@ export function reconcileBlockResourceDependencies(
   sessionId: string,
   host?: ReconcileBlockHostPeek,
 ): ReconcileBlockResourceDependency[] {
-  const { records } = loadEffectLedger(workspace);
+  const { records, verdicts, timestamps } = loadEffectLedger(workspace);
   const deps: ReconcileBlockResourceDependency[] = [];
   const seen = new Set<string>();
 
@@ -300,10 +309,15 @@ export function reconcileBlockResourceDependencies(
       addDependency(deps, seen, key, effectId, "open UNKNOWN (session reconcile)");
     }
   }
-  const { verdicts } = loadEffectLedger(workspace);
+  const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
   for (const row of records) {
     if (counted.has(row.effectId)) continue;
     if (verdicts.get(row.effectId) !== "unknown") continue;
+    if (sessionStartMs !== undefined) {
+      const at = timestamps.get(row.effectId);
+      const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;
+      if (Number.isFinite(rowMs) && rowMs < sessionStartMs - 1_000) continue;
+    }
     const key = resourceKeyFromEffectRecord(row);
     addDependency(deps, seen, key, row.effectId, "open UNKNOWN (durable ledger)");
   }
@@ -346,6 +360,7 @@ export function __latchEffectReconcileBlockForTests(
 function openUnknownEffectCount(
   host: Pick<EffectHost, "getRecord" | "listEffectIds" | "reconcileEffect"> | undefined,
   workspace: string,
+  sessionId?: string,
 ): number {
   const counted = new Set<string>();
   let n = 0;
@@ -357,10 +372,17 @@ function openUnknownEffectCount(
       }
     }
   }
-  const { verdicts, records } = loadEffectLedger(workspace);
+  const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
+  const { verdicts, records, timestamps } = loadEffectLedger(workspace);
   for (const row of records) {
     if (counted.has(row.effectId)) continue;
-    if (verdicts.get(row.effectId) === "unknown") n += 1;
+    if (verdicts.get(row.effectId) !== "unknown") continue;
+    if (sessionStartMs !== undefined) {
+      const at = timestamps.get(row.effectId);
+      const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;
+      if (Number.isFinite(rowMs) && rowMs < sessionStartMs - 1_000) continue;
+    }
+    n += 1;
   }
   return n;
 }
@@ -380,7 +402,7 @@ export function assessEffectReconcileBlock(
     effectHost: host ? { getRecord: (id) => host.getRecord(id), listEffectIds: () => host.listEffectIds() } : undefined,
   });
   const unpaired = formatUnpairedSessionKernelNotice(reconcileSessionKernel(workspace, sessionId));
-  const unknownCount = openUnknownEffectCount(host, workspace);
+  const unknownCount = openUnknownEffectCount(host, workspace, sessionId);
 
   const bits: string[] = [];
   if (probe.mismatches.length > 0) {

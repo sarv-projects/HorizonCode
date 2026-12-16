@@ -320,6 +320,8 @@ export interface HzRuntime extends Runtime {
   forkSession?(at?: number): Promise<SessionInfo>;
   /** Move this runtime onto an existing session of this workspace (resume). */
   switchSession?(sessionId: string): HzRuntime;
+  /** Delete a session from this workspace's DB + FTS sidecar (switches away if active). */
+  deleteSession?(sessionId: string): { deleted: boolean; switchedTo?: string };
   /** T-12: retitle the current session; returns the stored title. */
   renameSession?(title: string): string;
   /** Wave 0: set session goal statement (emits hz.goal.updated). */
@@ -1626,10 +1628,29 @@ class HzRuntimeImpl implements HzRuntime {
     let out = mapHits();
     if (out.length === 0) {
       // Heal a missing/stale sidecar once (Grok bootstrap idea, sync and cheap).
-      reindexSessionSearch(this.workspace, this.store.listSessions(500), (id) => this.store.userPromptText(id));
+      reindexSessionSearch(this.workspace, this.store.listSessions(500), (id) => this.store.searchableText(id));
       out = mapHits();
     }
     return out;
+  }
+
+  deleteSession(sessionId: string): { deleted: boolean; switchedTo?: string } {
+    const resolved = this.store.resolveSession(sessionId);
+    if (resolved.ambiguous && resolved.ambiguous.length > 1) {
+      throw new Error(`ambiguous session prefix ${sessionId}: ${resolved.ambiguous.join(", ")}`);
+    }
+    const target = resolved.session;
+    if (!target) return { deleted: false };
+    let switchedTo: string | undefined;
+    if (target.id === this.session.id) {
+      const others = this.store.listSessions(50).filter((s) => s.id !== target.id);
+      const replacement =
+        others[0] ?? this.store.createSession("New chat", { permissionMode: this.permissionMode() });
+      this.switchSession(replacement.id);
+      switchedTo = replacement.id;
+    }
+    const deleted = this.store.deleteSession(target.id);
+    return { deleted, ...(switchedTo ? { switchedTo } : {}) };
   }
 
   private pruneLeases(): void {
@@ -2629,11 +2650,15 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   let session: SessionInfo | null = null;
   const wantId = typeof opts?.sessionId === "string" && opts.sessionId !== "" ? opts.sessionId : undefined;
   if (wantId !== undefined) {
-    // Resume-by-id: open exactly the requested session. Fail closed if it is
-    // not in this workspace rather than silently retargeting to another one, so
-    // `session.list`'s per-id addressing is honest and a wrong id is a clean
-    // error, never a surprise write to a different session's transcript.
-    session = store.getSession(wantId);
+    // Resume-by-id (or unambiguous prefix): open exactly the requested session.
+    // Fail closed if missing or ambiguous rather than silently retargeting.
+    const resolved = store.resolveSession(wantId);
+    if (resolved.ambiguous && resolved.ambiguous.length > 1) {
+      store.close();
+      await kernel.close().catch(() => undefined);
+      throw new Error(`ambiguous session prefix ${wantId}: matches ${resolved.ambiguous.join(", ")}`);
+    }
+    session = resolved.session ?? null;
     if (!session) {
       store.close();
       await kernel.close().catch(() => undefined);

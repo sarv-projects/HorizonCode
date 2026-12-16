@@ -68,6 +68,8 @@ import {
 import { memoryDbPath, memoryDbPathForBank, memorySearchReadTargets } from "./memory/store";
 import { previewQuirks } from "./providers/quirks";
 import { enrichUsageCost, estimateStepCostUsd, usageCostEventFields } from "./usage-cost";
+import { createAgentLoopMonitor } from "./loop-monitor";
+import { prependToolRepairNote, repairToolInput, type RepairJsonSchema } from "./tool-input-repair";
 import { checkUsageInvariant, formatUsageInvariantNotice } from "./providers/usage-invariant";
 import { defaultConfigPath, loadConfig } from "./config";
 import { homedir } from "node:os";
@@ -330,7 +332,7 @@ import { searchRequestUrl } from "../tools/web-search";
 import { deterministicClassifier, guardianLine, guardianModeFromEnv, proposedFromGuardAction, reviewAction } from "./guardian";
 import { blobSpillEnabled, putBlobForWorkspace, putBlobGuarded } from "./blobs";
 import { realpathish, spillDir as workspaceSpillDir, workspaceStateDir } from "./paths";
-import type { SessionStore } from "./session";
+import { createSessionToolAccess, type SessionStore } from "./session";
 import { drainFormattedWithRows, formatInterjection, formatSystemInterruptSteer, type InterjectionBuffer } from "./interjection";
 import { interjectionLiveSteeringQueue, LiveSteeringChannel } from "./live-steering";
 import { cooperativeStop, type ToolRun } from "./cooperative-stop";
@@ -981,6 +983,8 @@ export const SESSION_STATE_TOOLS: readonly string[] = [
   "ask_user",
   "ctx_inspect",
   "history_snip_preview",
+  "session_search",
+  "session_read",
   "code_mode_vm",
 ] as const;
 
@@ -2805,6 +2809,11 @@ async function collectAssistant(
     anchorMessageCount?: number;
     /** Phase 2B: 12-signal prompt cache break forensics tracker. */
     cacheForensics?: PromptCacheForensics;
+    /** Wave 5 (ruling 1402): first-token callback for AgentLoopMonitor TTFT/decode tracking. */
+    onFirstToken?: () => void;
+    /** Wave 7: turn-frozen environment baseline so systemHash stays stable across steps within a turn. */
+    turnEnvBaseline?: EnvironmentInfo;
+    turnEnvResolved?: boolean;
   },
 ): Promise<AssistantTurn> {
   // Research §1.6: toolSpecs is session-aware — a Deferred tool this session has
@@ -2840,10 +2849,12 @@ async function collectAssistant(
     planMode: deps.planMode === true,
   };
   // Codex incremental environment deltas: capture the first turn once for this
-  // runtime, then send only changed fields on later dispatches.
+  // runtime, then send only changed fields on later turns. Within a single
+  // turn, `rails.turnEnvResolved` keeps the environment block byte-stable
+  // across tool-calling steps so `systemHash` never breaks KV prompt caching.
   const envSlot = deps.promptEnvironmentSlot;
-  let envBaseline = envSlot?.current;
-  if (envSlot !== undefined) {
+  let envBaseline = rails?.turnEnvResolved === true ? rails.turnEnvBaseline : envSlot?.current;
+  if (rails?.turnEnvResolved !== true && envSlot !== undefined) {
     envSlot.turns = (envSlot.turns ?? 0) + 1;
     const refresh = environmentRefreshDue(envSlot.turns, process.env);
     if (envBaseline === undefined || refresh) {
@@ -2978,6 +2989,7 @@ async function collectAssistant(
   try {
     for await (const event of deps.provider.stream(request)) {
       if (event.type === "text") {
+        if (event.text !== "") rails?.onFirstToken?.();
         turn.text += event.text;
         textChunks += 1;
         textBytes += event.text.length;
@@ -2985,6 +2997,7 @@ async function collectAssistant(
       } else if (event.type === "thinking") {
         // Display only for the transcript; accumulate for C-10 thinking-loop stalls.
         if (typeof event.text === "string" && event.text !== "") {
+          rails?.onFirstToken?.();
           let chunk = event.text;
           if (thinkingBudget !== undefined) {
             const budgetRes = thinkingBudget.add(chunk);
@@ -4313,6 +4326,7 @@ async function executeTool(
           })
         : undefined,
     askUser: deps.askUser,
+    sessionAccess: createSessionToolAccess(deps.store, deps.workspace),
   };
 
   try {
@@ -4379,6 +4393,7 @@ async function issueToolReceipt(
   kernelRouteObserve?: KernelExecutePostimageObserve,
   childEffectIds?: readonly string[],
   staged?: boolean,
+  refusedBeforeExecution?: boolean,
 ): Promise<{ receiptId: string; receiptSeq: number } | undefined> {
   try {
     const postimageMissing = assessPostimageMissingAtObserve(call.name, parsed.args, deps.workspace, result.ok);
@@ -4455,6 +4470,7 @@ async function issueToolReceipt(
       postimageObservationStable: postimage?.observationStable,
       resultDigestEvidenceStable,
       postimageMissingAtObserve: postimageMissing.missing,
+      ...(refusedBeforeExecution === true ? { refusedBeforeExecution: true } : {}),
       resourceKey: postimage?.path ?? postimageMissing.path,
     });
     await logEvent(
@@ -4568,7 +4584,44 @@ async function runToolCall(
   attemptsAfterFailure?: (formatError: boolean) => number,
   speculation?: TurnSpeculationLane,
 ): Promise<ToolCallOutcome> {
-  const parsed = parseCall(call);
+  let parsed = parseCall(call);
+  let repairNote: string | undefined;
+  if (parsed.error === undefined && call.toolInputError === undefined) {
+    const activeNames = new Set(
+      toolSpecs(deps.sessionId)
+        .filter((s) => deps.toolFilter === undefined || deps.toolFilter(s.name))
+        .map((s) => s.name),
+    );
+    const directTool = getTool(call.name);
+    if (directTool !== undefined && (deps.toolFilter === undefined || deps.toolFilter(call.name))) {
+      activeNames.add(call.name);
+    }
+    const aliasPass = repairToolInput({
+      tool: call.name,
+      input: parsed.args,
+      availableTools: activeNames,
+    });
+    const targetTool = getTool(aliasPass.tool);
+    const repaired = repairToolInput({
+      tool: aliasPass.tool,
+      input: aliasPass.input,
+      schema: targetTool?.parameters as RepairJsonSchema | undefined,
+      availableTools: activeNames,
+    });
+    if (aliasPass.aliased) {
+      call = { ...call, name: aliasPass.tool };
+      repairNote = aliasPass.note;
+    }
+    if (repaired.repaired || aliasPass.repaired) {
+      const mergedChanges = [...(parsed.repairs ?? []), ...aliasPass.changes, ...repaired.changes];
+      parsed = {
+        ...parsed,
+        args: repaired.input,
+        repaired: true,
+        ...(mergedChanges.length > 0 ? { repairs: mergedChanges } : {}),
+      };
+    }
+  }
   // First-admission reconciliation must run BEFORE the current effect begins
   // and before its tool.call event is logged. Otherwise it sees this call's
   // not-yet-issued receipt as an old orphan and latches a healthy session.
@@ -4809,7 +4862,7 @@ async function runToolCall(
   // A truncation repair closed a cut-off blob for a read-only tool: say so to
   // the model, since the card flag is not visible to it (ruling 74).
   const truncationNote = parsed.truncated === true ? `\n${TRUNCATED_ARGS_NOTE}` : "";
-  const content = toolMessageContent(result, plan.text) + truncationNote + attemptsNote;
+  const content = prependToolRepairNote(toolMessageContent(result, plan.text) + truncationNote + attemptsNote, repairNote);
   if (lazy !== undefined && result.ok && LAZY_TRIGGER_TOOLS.has(call.name)) {
     for (const touched of touchedPaths(call.name, parsed.args)) {
       for (const fragment of lazy.discover(touched)) {
@@ -4896,6 +4949,7 @@ async function runToolCall(
       executed.kernelRouteObserve,
       executed.childEffectIds,
       executed.staged,
+      executed.expected === true && !result.ok && executed.staged !== true,
     );
     emit(deps.callbacks, {
       type: "tool.card",
@@ -4940,6 +4994,7 @@ async function runToolCall(
     executed.kernelRouteObserve,
     executed.childEffectIds,
     executed.staged,
+    executed.expected === true && !result.ok && executed.staged !== true,
   );
 
   emit(deps.callbacks, {
@@ -5321,6 +5376,34 @@ export async function runTurn(
     const mistakes = new MistakeTracker();
     const repeatTool = new RepeatToolGuard();
     repeatTool.clear();
+    const loopMonitor = createAgentLoopMonitor();
+    let monitorStepOpen = false;
+    // Wave 7: freeze the initial budget countdown line for the turn so
+    // `req.system` stays byte-identical across steps (no mid-turn `systemHash`
+    // KV cache break); when budget gets low (<=2 steps or <=30s), the existing
+    // `budgetExhaustionInterruptNudge` nudges the model to wrap up.
+    let frozenBudgetLine: string | undefined;
+    // Wave 7: resolve incremental environment delta ONCE per user turn so every
+    // tool-calling step inside `for (;;)` keeps a byte-identical system prefix
+    // (eliminating mid-turn `systemHash` KV prompt cache breaks).
+    const turnEnvSlot = deps.promptEnvironmentSlot;
+    let turnEnvBaseline = turnEnvSlot?.current;
+    if (turnEnvSlot !== undefined) {
+      turnEnvSlot.turns = (turnEnvSlot.turns ?? 0) + 1;
+      const refresh = environmentRefreshDue(turnEnvSlot.turns, process.env);
+      if (turnEnvBaseline === undefined || refresh) {
+        const turnSpecs = toolSpecs(deps.sessionId).filter(
+          (spec) => deps.toolFilter === undefined || deps.toolFilter(spec.name),
+        );
+        const turnKernelMode = (deps.kernel as { mode?: unknown } | undefined)?.mode;
+        turnEnvSlot.current = makeEnvironmentInfo(deps.workspace, new Date(), {
+          tools: turnSpecs.map((spec) => spec.name),
+          kernelMode: typeof turnKernelMode === "string" ? turnKernelMode : "untrusted",
+          planMode: deps.planMode === true,
+        });
+      }
+      if (refresh) turnEnvBaseline = undefined;
+    }
 
     if (process.env.HZ_REEXECUTE_UNPAIRED_TOOL_TAIL === "1") {
       const tail = unpairedToolCallTail(deps.store.history(deps.sessionId));
@@ -5336,6 +5419,10 @@ export async function runTurn(
     }
 
     for (;;) {
+      if (monitorStepOpen) {
+        loopMonitor.onStepEnd(1, calls);
+        monitorStepOpen = false;
+      }
       // The single sentinel: budgets are checked before every dispatch, under
       // one convention — 0 (or absent) is unlimited. Wall clock is never reset.
       if (deps.signal.aborted) {
@@ -5357,6 +5444,8 @@ export async function runTurn(
         break;
       }
       calls += 1;
+      loopMonitor.onStepStart(1, calls);
+      monitorStepOpen = true;
 
       // C-10 / 491: budget-exhaustion class — one soft nudge when the ledger
       // reports the run nearly out (≤2 steps or ≤30s wall), before the hard
@@ -5611,7 +5700,7 @@ export async function runTurn(
       try {
         turn = await collectAssistant(deps, faults, history, speculationLane, {
           pinned,
-          budgetLine: budgetCountdownLine(ledger.countdown()),
+          budgetLine: (frozenBudgetLine ??= budgetCountdownLine(ledger.countdown())),
           corrective: combinedCorrective === "" ? undefined : combinedCorrective,
           anchorBase,
           anchorUsage,
@@ -5627,6 +5716,9 @@ export async function runTurn(
           ...(tokenFitCompaction ? { tokenFitCompaction: true } : {}),
           ...(llmCompactionActive ? { llmCompactionActive: true } : {}),
           ...(finalStepReached ? { toolChoice: "none" as const, finalStepPrompt: MAX_STEPS_FINAL_PROMPT } : {}),
+          onFirstToken: () => loopMonitor.onFirstToken(1, calls),
+          turnEnvBaseline,
+          turnEnvResolved: true,
         });
       } catch (err) {
         if (spendLedger !== undefined && spendReservationId !== undefined) {
@@ -5643,6 +5735,7 @@ export async function runTurn(
         }
         throw err;
       }
+      loopMonitor.onAssistantMessage(1, calls, turn.usage?.outputTokens ?? null);
       if (speculationLane !== undefined && turn.toolCalls.length > 0) {
         await speculationLane.finalize(turn.toolCalls, deps.workspace);
       }
@@ -6114,6 +6207,8 @@ export async function runTurn(
           },
         };
         activeToolRuns.add(runHandle);
+        loopMonitor.onToolCall(call.id, call.name, parseCall(call).args);
+        let monitorRecorded = false;
         try {
           const callDeps =
             callSignal !== undefined && callSignal !== deps.signal
@@ -6134,6 +6229,8 @@ export async function runTurn(
             },
             speculationLane,
           );
+          loopMonitor.onToolResult(call.id, outcome.ok);
+          monitorRecorded = true;
           answeredCallIds.add(call.id);
           appendedTokens += outcome.tokens;
           if (outcome.fingerprint !== "") {
@@ -6155,6 +6252,7 @@ export async function runTurn(
             ...(streamingOk ? {} : { error: `${call.name} failed` }),
           };
         } finally {
+          if (!monitorRecorded) loopMonitor.onToolResult(call.id, false);
           activeToolRuns.delete(runHandle);
           resolveSettle();
         }
@@ -6465,6 +6563,13 @@ export async function runTurn(
       }
 
       if (drainInterjectionsAtSafePoint(deps, faults)) continue;
+    }
+    if (monitorStepOpen) {
+      loopMonitor.onStepEnd(1, calls);
+      monitorStepOpen = false;
+    }
+    if (loopMonitor.snapshot().steps > 0) {
+      emit(deps.callbacks, { type: "notice", message: loopMonitor.formatStatusLine() });
     }
     // H1 step.end (turn.end): the dispatch loop has left by its single exit
     // path; fire once, before the turn.done emission below. Observation-only
