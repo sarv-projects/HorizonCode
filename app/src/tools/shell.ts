@@ -1,5 +1,6 @@
 /** `shell` — run one bash command in the workspace. */
 
+import { existsSync } from "node:fs";
 import * as path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
@@ -588,6 +589,24 @@ function spillRawBeforeCap(ctx: ToolContext, modelText: string, raw: string, min
   return modelText;
 }
 
+const WIN_GIT_BASH_CANDIDATES = [
+  "C:\\Program Files\\Git\\bin\\bash.exe",
+  "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+  "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+  "C:\\Program Files (x86)\\Git\\usr\\bin\\bash.exe",
+];
+
+function resolveShellArgv(command: string): string[] {
+  if (process.platform !== "win32") return ["bash", "-lc", command];
+  const envBash = process.env.GIT_BASH_PATH;
+  if (envBash && existsSync(envBash)) return [envBash, "-lc", command];
+  for (const candidate of WIN_GIT_BASH_CANDIDATES) {
+    if (existsSync(candidate)) return [candidate, "-lc", command];
+  }
+  const comspec = process.env.COMSPEC || "cmd.exe";
+  return [comspec, "/d", "/s", "/c", command];
+}
+
 export const shellTool: Tool = {
   guardAction(args) {
     const cmd = typeof args.command === "string" ? args.command : typeof args.cmd === "string" ? args.cmd : "";
@@ -689,14 +708,15 @@ export const shellTool: Tool = {
         // but no owner-death supervisor — its whole lifecycle (timeout kill,
         // abort, drain grace) is handled below, on this process's turn.
         proc = (
-          await getExecutionCapability().spawnOwned(["bash", "-lc", command], {
+          await getExecutionCapability().spawnOwned(resolveShellArgv(command), {
             stateDir: kernelStateDir(ctx.workspace),
             label: "shell",
             cwd: dir,
             env: scrubEnv(),
             stdio: { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-            // Own process group: `kill` below then reaches the whole tree, not just bash.
-            detached: true,
+            // Own process group on POSIX so `kill` reaches the whole tree; on Windows,
+            // `detached: true` drops piped stdout/stderr under Bun.spawn.
+            detached: process.platform !== "win32",
             longLived: false,
             // The worktree bootstrap is the one controlled command that must
             // create a sibling outside the workspace fence; it is still guard-

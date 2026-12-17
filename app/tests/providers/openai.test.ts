@@ -220,7 +220,7 @@ describe("openai tool calls", () => {
 
     await withServer(() => sseResponse(body), async (server) => {
       const result = await collect(providerFor(server));
-      expect(result.events).toEqual([{ type: "text", text: "partial" }, { type: "error", message: "upstream went away" }]);
+      expect(result.events).toEqual([{ type: "text", text: "partial" }, { type: "error", message: "upstream went away", code: "UNKNOWN" }]);
     });
   });
 });

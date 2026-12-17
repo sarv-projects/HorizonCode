@@ -200,11 +200,11 @@ describe("capability and git", () => {
   test("branch from .git/HEAD", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "hz-live-"));
     try {
-      expect(readGitBranch(path.join(dir, "nope"))).toBeUndefined();
+      expect(readGitBranch(path.join(dir, "nope"), { stopAt: dir })).toBeUndefined();
       mkdirSync(path.join(dir, ".git"));
       writeFileSync(path.join(dir, ".git", "HEAD"), "ref: refs/heads/feat/x\n");
       mkdirSync(path.join(dir, "sub"));
-      expect(readGitBranch(path.join(dir, "sub"))).toBe("feat/x");
+      expect(readGitBranch(path.join(dir, "sub"), { stopAt: dir })).toBe("feat/x");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

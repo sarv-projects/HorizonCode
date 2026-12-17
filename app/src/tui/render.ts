@@ -343,34 +343,94 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
       return;
     }
     flushFold();
-    if (name === "todo" && status === "ok") {
-      const itemsRaw = (call.args as { items?: unknown } | undefined)?.items;
-      if (Array.isArray(itemsRaw) && itemsRaw.length > 0) {
-        const openCount = itemsRaw.filter((it) => {
-          const st = String((it as { status?: unknown })?.status ?? "").toLowerCase();
-          return st !== "done" && st !== "completed" && st !== "cancelled";
-        }).length;
+    if ((name === "todo" || name === "todo_write") && status === "ok") {
+      type TodoItem = { label: string; status: "done" | "in_progress" | "pending" };
+      const parsed: TodoItem[] = [];
+      const parseChecklistText = (rawText: string): void => {
+        for (const rawLine of rawText.split(/\r?\n/)) {
+          const m = /^\s*(?:[-*]\s+|\d+\.\s+)?\[([ xX~✓✗-])\]\s*(?:t\d+\s+)?(.+?)\s*$/.exec(rawLine);
+          if (!m) continue;
+          const mark = m[1]!;
+          const label = sanitizeText(m[2]!).trim();
+          if (!label) continue;
+          const st: TodoItem["status"] =
+            mark === "x" || mark === "X" || mark === "✓"
+              ? "done"
+              : mark === "~"
+                ? "in_progress"
+                : "pending";
+          parsed.push({ label, status: st });
+        }
+      };
+      const output = typeof ev.detail?.output === "string" ? ev.detail.output : "";
+      if (output) parseChecklistText(output);
+      if (parsed.length === 0 && typeof ev.summary === "string" && ev.summary !== "") {
+        parseChecklistText(ev.summary);
+      }
+      if (parsed.length === 0) {
+        const rec = (call.args ?? {}) as { items?: unknown; todos?: unknown; text?: unknown; title?: unknown; content?: unknown; status?: unknown; action?: unknown };
+        const itemsRaw = Array.isArray(rec.items) ? rec.items : Array.isArray(rec.todos) ? rec.todos : undefined;
+        if (itemsRaw && itemsRaw.length > 0) {
+          for (const raw of itemsRaw) {
+            const item = raw as { title?: unknown; text?: unknown; content?: unknown; status?: unknown; done?: unknown };
+            const label = sanitizeText(String(item.title ?? item.text ?? item.content ?? "")).trim();
+            if (!label) continue;
+            const rawSt = String(item.status ?? (item.done === true ? "done" : "pending")).toLowerCase();
+            const st: TodoItem["status"] =
+              rawSt === "done" || rawSt === "completed"
+                ? "done"
+                : rawSt === "in_progress" || rawSt === "active" || rawSt === "running"
+                  ? "in_progress"
+                  : "pending";
+            parsed.push({ label, status: st });
+          }
+        } else if (typeof rec.text === "string" || typeof rec.title === "string" || typeof rec.content === "string") {
+          const label = sanitizeText(String(rec.title ?? rec.text ?? rec.content ?? "")).trim();
+          if (label) {
+            const action = String(rec.action ?? "").toLowerCase();
+            const rawSt = String(rec.status ?? (action === "done" ? "done" : "pending")).toLowerCase();
+            const st: TodoItem["status"] =
+              rawSt === "done" || rawSt === "completed"
+                ? "done"
+                : rawSt === "in_progress" || rawSt === "active" || rawSt === "running"
+                  ? "in_progress"
+                  : "pending";
+            parsed.push({ label, status: st });
+          }
+        }
+      }
+      if (parsed.length > 0) {
+        const openCount = parsed.filter((it) => it.status !== "done").length;
         const header =
           bold("To-do") +
-          " " +
-          dim(openCount > 0 ? `Working on ${itemsRaw.length} to-do${itemsRaw.length === 1 ? "" : "s"}` : `Completed ${itemsRaw.length} to-do${itemsRaw.length === 1 ? "" : "s"}`);
+          dim(openCount > 0 ? ` \u00b7 Working on ${openCount} to-do${openCount === 1 ? "" : "s"}` : " \u00b7 All done");
         const todoLines = [header];
-        for (const raw of itemsRaw.slice(0, 12)) {
-          const item = raw as { title?: unknown; text?: unknown; content?: unknown; status?: unknown };
-          const label = sanitizeText(String(item.title ?? item.text ?? item.content ?? "")).trim();
-          if (!label) continue;
-          const st = String(item.status ?? "pending").toLowerCase();
-          if (st === "done" || st === "completed") {
-            todoLines.push("  " + green("\u2713") + " " + dim(label));
-          } else if (st === "in_progress" || st === "active" || st === "running") {
-            todoLines.push("  " + yellow("\u25d0") + " " + yellow(label));
+        const MAX_SHOWN = 12;
+        for (const item of parsed.slice(0, MAX_SHOWN)) {
+          if (item.status === "done") {
+            todoLines.push("  " + green("\u2713") + " " + dim(item.label));
+          } else if (item.status === "in_progress") {
+            todoLines.push("  " + yellow("\u25d0") + " " + item.label);
           } else {
-            todoLines.push("  " + dim("\u25cb " + label));
+            todoLines.push("  " + dim("\u25cb " + item.label));
           }
+        }
+        if (parsed.length > MAX_SHOWN) {
+          todoLines.push("  " + dim(`\u2026 +${parsed.length - MAX_SHOWN} more`));
         }
         writeLines(todoLines);
         return;
       }
+      const fallbackText = firstLine(output || ev.summary, 60);
+      if (/^no todos\.?$/i.test(fallbackText)) {
+        writeLines([bold("To-do") + dim(" \u00b7 All done")]);
+        return;
+      }
+      if (fallbackText !== "") {
+        writeLines([bold("To-do") + dim(` \u00b7 ${fallbackText}`)]);
+        return;
+      }
+      return;
     }
     if (name === "shell" || name === "shell_session") {
       if (ev.detail?.output !== undefined) writeLines(shellOutputLines(ev.detail.output, style));
@@ -656,6 +716,9 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
         break;
       }
       case "notice": {
+        const verboseReconcile =
+          process.env.HZ_STATUS_VERBOSE === "1" || process.env.HZ_VERBOSE_RECONCILE === "1";
+        if (!verboseReconcile && isUnpairedToolLedgerNotice(ev.message)) break;
         const verbose = process.env.HZ_DEBUG === "1" || process.env.HZ_VERBOSE_NOTICES === "1";
         if (rich && !verbose && isVerboseDiagnosticNotice(ev.message)) break;
         emit(dim("\u00b7 " + sanitizeDisplay(ev.message)), dim);
@@ -704,6 +767,9 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
       emit(text);
     },
     notice: (message: string) => {
+      const verboseReconcile =
+        process.env.HZ_STATUS_VERBOSE === "1" || process.env.HZ_VERBOSE_RECONCILE === "1";
+      if (!verboseReconcile && isUnpairedToolLedgerNotice(message)) return;
       settle();
       emit(dim("\u00b7 " + sanitizeDisplay(message)), dim);
     },
@@ -717,14 +783,22 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
 }
 
 /**
+ * Per-tool-call session↔kernel unpaired tool ledger diagnostic notice.
+ * Gated behind `HZ_STATUS_VERBOSE=1` or `HZ_VERBOSE_RECONCILE=1`.
+ */
+export function isUnpairedToolLedgerNotice(message: string): boolean {
+  return /^session[\u2194<>\-]{1,3}kernel reconcile:\s*unpaired tool ledger/i.test(message.trim());
+}
+
+/**
  * Internal spine/env/telemetry notices that clutter interactive chat output.
  * Shown when `HZ_DEBUG=1` or `HZ_VERBOSE_NOTICES=1` (or in non-rich/test mode);
  * hidden by default in rich TTY chat so the conversation stays readable.
  */
 export function isVerboseDiagnosticNotice(message: string): boolean {
   const m = message.trim();
-  if (/^\[(effect-host-kernel|r170|r172|guard|guard\.g1\.wire|mcp|loop-monitor)\]\s/i.test(m)) return true;
-  if (/^\[effect-reconcile-block\]\s+HZ_EFFECT_RECONCILE_BLOCK=\S+\s+\(runtime:/i.test(m)) return true;
+  if (/^\[(effect-host-kernel|r170|r172|guard|guard\.g1\.wire|mcp|loop-monitor|effect-reconcile-block)\]\s/i.test(m)) return true;
+  if (/^(status bar:\s*BLOCK\b|effect reconcile block:\s*LATCHED\b|clear:\s*\/unknown release\b)/i.test(m)) return true;
   if (/^guard G1 wire:/i.test(m)) return true;
   if (/^thinking effort:/i.test(m)) return true;
   if (/^provider quirks:/i.test(m)) return true;

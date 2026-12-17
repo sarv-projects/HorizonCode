@@ -27,7 +27,7 @@ describe("approval-key-prompt", () => {
     const chunks: string[] = [];
     refreshApprovalCardAboveCursor((c) => chunks.push(c), approvalCardScreenRows(2), ["line1", "line2"]);
     const joined = chunks.join("");
-    expect(joined).toContain("\x1b[3A");
+    expect(joined).toContain("\x1b[3A\r\x1b[J");
     expect(joined).toContain("line1");
     expect(joined).toContain("line2");
   });

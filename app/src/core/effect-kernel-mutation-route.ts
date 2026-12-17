@@ -453,7 +453,7 @@ export async function tryKernelWriteRoute(
   sessionId: string,
   effectId: string,
   args: Record<string, unknown>,
-  opts?: { skipJournal?: boolean },
+  opts?: { skipJournal?: boolean; admittedByLoop?: boolean },
 ): Promise<KernelMutationRouteOutcome | undefined> {
   const rel = specPathInWorkspace(workspace, String(args.path));
   if (rel === undefined) return undefined;
@@ -476,9 +476,23 @@ export async function tryKernelWriteRoute(
         result: { ok: false, output: message, error: message },
       };
     }
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (opts?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("fs.write", resolved, 60_000, sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "fs.write",
+        target: resolved,
+        expiresAt: permit.expiry,
+      };
+    }
     const result = await kernel.executeEffect({
       effectId,
       sandboxRoot: workspace,
+      ...(opts?.admittedByLoop ? { sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
       dispatch: {
         kind: "fs.write",
         spec: {
@@ -511,14 +525,17 @@ export async function tryKernelWriteRoute(
       );
       if (!recorded) journalRecordFailed = true;
     }
-    return outcomeFromExecuteResult(
-      result,
-      kernelFsMutationSuccessOutput("write", rel, result.contentDigest),
-      `${KERNEL_ROUTE_TAG} kernel fs.write ${result.verdict}${
-        result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
-      }`,
-      { journalSkipped, journalRecordFailed },
-    );
+    return {
+      ...outcomeFromExecuteResult(
+        result,
+        kernelFsMutationSuccessOutput("write", rel, result.contentDigest),
+        `${KERNEL_ROUTE_TAG} kernel fs.write ${result.verdict}${
+          result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
+        }`,
+        { journalSkipped, journalRecordFailed },
+      ),
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
   } catch (error) {
     return refusedKernelRoute(error, false);
   }
@@ -530,6 +547,7 @@ export async function tryKernelEditRoute(
   sessionId: string,
   effectId: string,
   args: Record<string, unknown>,
+  opts?: { admittedByLoop?: boolean },
 ): Promise<KernelMutationRouteOutcome | undefined> {
   const rel = specPathInWorkspace(workspace, String(args.path));
   if (rel === undefined) return undefined;
@@ -546,9 +564,23 @@ export async function tryKernelEditRoute(
         result: { ok: false, output: msg, error: msg },
       };
     }
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (opts?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("fs.write", resolved, 60_000, sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "fs.write",
+        target: resolved,
+        expiresAt: permit.expiry,
+      };
+    }
     const result = await kernel.executeEffect({
       effectId,
       sandboxRoot: workspace,
+      ...(opts?.admittedByLoop ? { sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
       dispatch: {
         kind: "fs.edit",
         spec: {
@@ -575,14 +607,17 @@ export async function tryKernelEditRoute(
       );
       if (!recorded) journalRecordFailed = true;
     }
-    return outcomeFromExecuteResult(
-      result,
-      kernelFsMutationSuccessOutput("edit", rel, result.contentDigest),
-      `${KERNEL_ROUTE_TAG} kernel fs.edit ${result.verdict}${
-        result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
-      }`,
-      { journalSkipped: false, journalRecordFailed },
-    );
+    return {
+      ...outcomeFromExecuteResult(
+        result,
+        kernelFsMutationSuccessOutput("edit", rel, result.contentDigest),
+        `${KERNEL_ROUTE_TAG} kernel fs.edit ${result.verdict}${
+          result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
+        }`,
+        { journalSkipped: false, journalRecordFailed },
+      ),
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
   } catch (error) {
     return refusedKernelRoute(error, false);
   }
@@ -672,6 +707,7 @@ export async function tryKernelRenameRoute(
   sessionId: string,
   effectId: string,
   args: Record<string, unknown>,
+  opts?: { admittedByLoop?: boolean },
 ): Promise<KernelMutationRouteOutcome | undefined> {
   const fromRel = specPathInWorkspace(workspace, String(args.from));
   const toRel = specPathInWorkspace(workspace, String(args.to));
@@ -693,9 +729,23 @@ export async function tryKernelRenameRoute(
         result: { ok: false, output: msg, error: msg },
       };
     }
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (opts?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("fs.write", toResolved, 60_000, sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "fs.write",
+        target: toResolved,
+        expiresAt: permit.expiry,
+      };
+    }
     const result = await kernel.executeEffect({
       effectId,
       sandboxRoot: workspace,
+      ...(opts?.admittedByLoop ? { sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
       dispatch: {
         kind: "fs.rename",
         spec: {
@@ -729,14 +779,17 @@ export async function tryKernelRenameRoute(
       );
       if (!destRecorded || !srcRecorded) journalRecordFailed = true;
     }
-    return outcomeFromExecuteResult(
-      result,
-      kernelFsMutationSuccessOutput("rename", toRel, result.contentDigest, fromRel),
-      `${KERNEL_ROUTE_TAG} kernel fs.rename ${result.verdict}${
-        result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
-      }`,
-      { journalSkipped: false, journalRecordFailed },
-    );
+    return {
+      ...outcomeFromExecuteResult(
+        result,
+        kernelFsMutationSuccessOutput("rename", toRel, result.contentDigest, fromRel),
+        `${KERNEL_ROUTE_TAG} kernel fs.rename ${result.verdict}${
+          result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
+        }`,
+        { journalSkipped: false, journalRecordFailed },
+      ),
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
   } catch (error) {
     return refusedKernelRoute(error, false);
   }
@@ -748,7 +801,7 @@ export async function tryKernelDeleteRoute(
   sessionId: string,
   effectId: string,
   args: Record<string, unknown>,
-  opts?: { skipJournal?: boolean },
+  opts?: { skipJournal?: boolean; admittedByLoop?: boolean },
 ): Promise<KernelMutationRouteOutcome | undefined> {
   const rel = specPathInWorkspace(workspace, String(args.path));
   if (rel === undefined) return undefined;
@@ -765,9 +818,23 @@ export async function tryKernelDeleteRoute(
         result: { ok: false, output: msg, error: msg },
       };
     }
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (opts?.admittedByLoop && kernel.mode === "trusted") {
+      const permit = await kernel.makeLease("fs.write", resolved, 60_000, sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "fs.write",
+        target: resolved,
+        expiresAt: permit.expiry,
+      };
+    }
     const result = await kernel.executeEffect({
       effectId,
       sandboxRoot: workspace,
+      ...(opts?.admittedByLoop ? { sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
       dispatch: {
         kind: "fs.delete",
         spec: {
@@ -793,14 +860,17 @@ export async function tryKernelDeleteRoute(
       );
       if (!recorded) journalRecordFailed = true;
     }
-    return outcomeFromExecuteResult(
-      result,
-      kernelFsMutationSuccessOutput("delete", rel, result.contentDigest),
-      `${KERNEL_ROUTE_TAG} kernel fs.delete ${result.verdict}${
-        result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
-      }`,
-      { journalSkipped, journalRecordFailed },
-    );
+    return {
+      ...outcomeFromExecuteResult(
+        result,
+        kernelFsMutationSuccessOutput("delete", rel, result.contentDigest),
+        `${KERNEL_ROUTE_TAG} kernel fs.delete ${result.verdict}${
+          result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
+        }`,
+        { journalSkipped, journalRecordFailed },
+      ),
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
   } catch (error) {
     return refusedKernelRoute(error, false);
   }
@@ -1149,6 +1219,7 @@ async function tryKernelFsBatchWriteRoute(
   sessionId: string,
   effectId: string,
   plan: ExactBatchPlan,
+  opts?: { admittedByLoop?: boolean },
 ): Promise<KernelMutationRouteOutcome> {
   const { writes, renames, deletes } = plan;
   try {
@@ -1248,9 +1319,24 @@ async function tryKernelFsBatchWriteRoute(
         expectedPreimageDigest: del.expectedPreimageDigest,
       });
     }
+    let approvedLeaseId: string | undefined;
+    let issuedLease: KernelMutationRouteOutcome["issuedLease"];
+    if (opts?.admittedByLoop && kernel.mode === "trusted") {
+      const target = path.resolve(workspace);
+      const permit = await kernel.makeLease("fs.write", target, 60_000, sessionId);
+      approvedLeaseId = permit.leaseId;
+      issuedLease = {
+        leaseId: permit.leaseId,
+        kind: "fs.write",
+        target,
+        expiresAt: permit.expiry,
+      };
+    }
     const result = await kernel.executeEffect({
       effectId,
       sandboxRoot: workspace,
+      ...(opts?.admittedByLoop ? { sessionId } : {}),
+      ...(approvedLeaseId ? { leaseId: approvedLeaseId } : {}),
       dispatch: {
         kind: "fs.batch",
         spec: { ops: batchOps },
@@ -1315,14 +1401,17 @@ async function tryKernelFsBatchWriteRoute(
     ].join(", ");
     const opCount = writes.length + renames.length + deletes.length;
     const okOutput = `${KERNEL_ROUTE_TAG} apply_patch ${opCount} op(s) via kernel fs.batch (${pathsJoined})`;
-    return outcomeFromExecuteResult(
-      result,
-      okOutput,
-      `${KERNEL_ROUTE_TAG} kernel fs.batch ${result.verdict}${
-        result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
-      }`,
-      { journalSkipped: false, journalRecordFailed },
-    );
+    return {
+      ...outcomeFromExecuteResult(
+        result,
+        okOutput,
+        `${KERNEL_ROUTE_TAG} kernel fs.batch ${result.verdict}${
+          result.postimageObservationStable === false ? " (postimage observation unstable)" : ""
+        }`,
+        { journalSkipped: false, journalRecordFailed },
+      ),
+      ...(issuedLease !== undefined ? { issuedLease } : {}),
+    };
   } catch (error) {
     return refusedKernelRoute(error, false);
   }
@@ -1361,7 +1450,9 @@ export async function tryKernelApplyPatchRoute(
     }
     const batch = await projectMultiFileExactBatchPlan(workspace, args);
     if (batch) {
-      return tryKernelFsBatchWriteRoute(kernel, workspace, sessionId, effectId, batch);
+      return tryKernelFsBatchWriteRoute(kernel, workspace, sessionId, effectId, batch, {
+        admittedByLoop: opts?.admittedByLoop,
+      });
     }
     const message =
       `${KERNEL_ROUTE_TAG} HZ_PRECONDITION_FAILED: multi-operation apply_patch requires an atomic kernel batch; ` +
@@ -1409,8 +1500,10 @@ export async function tryKernelApplyPatchRoute(
             ? await tryKernelRenameRoute(kernel, workspace, sessionId, effectId, {
                 from: proj.from,
                 to: proj.to,
-              })
-            : await tryKernelDeleteRoute(kernel, workspace, sessionId, effectId, { path: proj.path });
+              }, { admittedByLoop: opts?.admittedByLoop })
+            : await tryKernelDeleteRoute(kernel, workspace, sessionId, effectId, { path: proj.path }, {
+                admittedByLoop: opts?.admittedByLoop,
+              });
     if (outcome === undefined) {
       const msg = `${KERNEL_ROUTE_TAG} apply_patch kernel route unavailable for ${kernelProjectionPath(proj)} (fail-closed after ${step}/${projections.length} op(s))`;
       return {

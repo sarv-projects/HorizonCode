@@ -1156,7 +1156,7 @@ async function executeVerifiedSelection(args: Record<string, unknown>, ctx: Tool
 export const editTool: Tool = {
   guardAction(args, workspace) {
     const p = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
-    return p ? { kind: "fs.write", target: p.startsWith("/") ? p : `${workspace}/${p}` } : undefined;
+    return p ? { kind: "fs.write", target: path.resolve(workspace, p) } : undefined;
   },
 
   name: "edit",

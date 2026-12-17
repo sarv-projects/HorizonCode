@@ -82,7 +82,7 @@ export function refreshApprovalCardAboveCursor(
 ): void {
   if (screenRows <= 0 || lines.length === 0) return;
   let frame = "\x1b[?2026h\x1b[?25l";
-  frame += `\x1b[${screenRows}A`;
+  frame += `\x1b[${screenRows}A\r\x1b[J`;
   for (const line of lines) {
     frame += `\x1b[2K\r${line}\n`;
   }

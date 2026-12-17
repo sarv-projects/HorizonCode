@@ -357,7 +357,7 @@ export async function runStagedApprovalPrompt(
       tool: req.tool,
       principalMode,
       principalKeyFingerprint,
-      width: Math.min(terminalWidth(), 100),
+      width: Math.min(Math.max(24, terminalWidth() - 1), 100),
       unicode: ui.unicode,
       canAlways,
       grantTtlMinutes,
@@ -405,7 +405,7 @@ export async function runStagedApprovalPrompt(
     r.write("\n" + lines.join("\n") + "\n");
     const keyPrompt: ApprovalKeyPrompt = {
       lines,
-      screenRows: approvalCardScreenRows(lines.length),
+      screenRows: approvalCardScreenRows(lines, terminalWidth()),
       ...(grantLookup !== undefined
         ? {
             onTick: () =>
@@ -538,7 +538,7 @@ export async function runStagedApprovalPrompt(
         grantLookup !== undefined
           ? {
               lines,
-              screenRows: approvalCardScreenRows(lines.length),
+              screenRows: approvalCardScreenRows(lines, terminalWidth()),
               onTick: () => buildApprovalCard(),
             }
           : lines;

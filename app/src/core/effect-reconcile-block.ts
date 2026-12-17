@@ -237,7 +237,7 @@ export function reconcileBlockResourcePaths(
   const counted = new Set<string>();
   if (host) {
     for (const effectId of host.listEffectIds()) {
-      if (host.reconcileEffect(effectId) !== "unknown") continue;
+      if (host.reconcileEffect?.(effectId) !== "unknown") continue;
       counted.add(effectId);
       addFromRecord(host.getRecord(effectId));
     }

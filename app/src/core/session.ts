@@ -508,7 +508,16 @@ export async function executeSessionStoreStatements(
         sessionDbDigestCache.delete(dbPath);
         throw new Error(`[effect-host-kernel] session-store kernel write not settled (${result.verdict})`);
       }
-      sessionDbDigestCache.delete(dbPath);
+      if (typeof result.contentDigest === "string" && result.contentDigest !== "") {
+        try {
+          const st = statSync(dbPath);
+          sessionDbDigestCache.set(dbPath, { size: st.size, mtimeMs: st.mtimeMs, digest: result.contentDigest });
+        } catch {
+          sessionDbDigestCache.delete(dbPath);
+        }
+      } else {
+        sessionDbDigestCache.delete(dbPath);
+      }
     }
     try {
       chmodSqliteFiles(dbPath);
@@ -858,9 +867,12 @@ export class SessionStore {
       const rows = this.db.query(sql).all(cap) as SessionRow[];
       return rows.map(rowToInfo);
     }
+    const pendingSql = excludeSub
+      ? `SELECT ${SESSION_COLS} FROM sessions WHERE title NOT LIKE 'subagent: %' ORDER BY updated DESC, rowid DESC LIMIT ?`
+      : `SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT ?`;
     const dbRows = this.db
-      .query(`SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT ?`)
-      .all(cap + this.pendingDeleted.size + this.pendingSessions.size + (excludeSub ? 50 : 0)) as SessionRow[];
+      .query(pendingSql)
+      .all(cap + this.pendingDeleted.size + this.pendingSessions.size) as SessionRow[];
     const merged = new Map<string, SessionInfo>();
     for (const row of dbRows) {
       if (this.pendingDeleted.has(row.id)) continue;

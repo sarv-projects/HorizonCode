@@ -1859,6 +1859,46 @@ fn authorize_direct_effect(
                 resolved.to_string_lossy().into_owned(),
             ));
         }
+    } else if kind == "sqlite.exec" {
+        let root = params
+            .get("sandboxRoot")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: effect.execute sandboxRoot required for authorization"
+                    .to_string()
+            })?;
+        let root = Path::new(root);
+        let spec = params
+            .get("dispatch")
+            .and_then(|v| v.get("spec"))
+            .ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: sqlite.exec authorization requires spec".to_string()
+            })?;
+        let raw = spec
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                "HZ_PRECONDITION_FAILED: mutation authorization missing path".to_string()
+            })?;
+        let path = Path::new(raw);
+        let candidate = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        if !crate::guard::path_contained_in(root, &candidate) {
+            return Err(
+                "HZ_PRECONDITION_FAILED: Guard mutation target path outside sandboxRoot".into(),
+            );
+        }
+        let resolved = crate::guard::lexical_resolve(&candidate)
+            .ok_or_else(|| "HZ_PRECONDITION_FAILED: Guard target cannot resolve".to_string())?;
+        targets.push((
+            "sqlite.exec".to_string(),
+            resolved.to_string_lossy().into_owned(),
+        ));
     } else {
         let root = params
             .get("sandboxRoot")

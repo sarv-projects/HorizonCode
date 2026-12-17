@@ -3360,8 +3360,65 @@ fn sqlite_json_value(v: &Value) -> Result<rusqlite::types::Value, String> {
     })
 }
 
+/// Strip leading SQL whitespace and `-- ...` / `/* ... */` comments so a
+/// statement's leading keyword cannot be hidden behind comments.
+fn strip_sql_leading_trivia(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("--") {
+            match rest.find('\n') {
+                Some(idx) => s = &rest[idx + 1..],
+                None => return "",
+            }
+            continue;
+        }
+        if let Some(rest) = s.strip_prefix("/*") {
+            match rest.find("*/") {
+                Some(idx) => s = &rest[idx + 2..],
+                None => return "",
+            }
+            continue;
+        }
+        return s;
+    }
+}
+
+fn next_sql_keyword(s: &str) -> (&str, &str) {
+    let trimmed = strip_sql_leading_trivia(s);
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(trimmed.len());
+    (&trimmed[..end], &trimmed[end..])
+}
+
+/// Defense-in-depth check rejecting `ATTACH` and `DETACH` statements (including
+/// comment-prefixed or `EXPLAIN [QUERY PLAN]`-prefixed forms) before SQLite
+/// prepares them; `SQLITE_LIMIT_ATTACHED = 0` enforces the same boundary in C.
+fn is_sqlite_attach_or_detach(sql: &str) -> bool {
+    let (first, mut rest) = next_sql_keyword(sql);
+    if first.eq_ignore_ascii_case("attach") || first.eq_ignore_ascii_case("detach") {
+        return true;
+    }
+    if first.eq_ignore_ascii_case("explain") {
+        let (second, after_second) = next_sql_keyword(rest);
+        if second.eq_ignore_ascii_case("query") {
+            let (third, after_third) = next_sql_keyword(after_second);
+            if third.eq_ignore_ascii_case("plan") {
+                rest = after_third;
+            } else {
+                rest = after_second;
+            }
+        }
+        let (stmt_kw, _) = next_sql_keyword(rest);
+        if stmt_kw.eq_ignore_ascii_case("attach") || stmt_kw.eq_ignore_ascii_case("detach") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Parse + validate `spec.statements` for sqlite.exec: single statements
-/// only (one optional trailing `;`), bounded counts.
+/// only (one optional trailing `;`), bounded counts, and no ATTACH/DETACH.
 fn parse_sqlite_statements(params: &Value) -> Result<Vec<(String, Vec<rusqlite::types::Value>)>, String> {
     let spec = dispatch_spec(params)?;
     let arr = spec
@@ -3385,6 +3442,11 @@ fn parse_sqlite_statements(params: &Value) -> Result<Vec<(String, Vec<rusqlite::
         if body.contains(';') {
             return Err(format!(
                 "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statements[{i}] must be a single statement"
+            ));
+        }
+        if is_sqlite_attach_or_detach(body) {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statements[{i}] ATTACH/DETACH is forbidden"
             ));
         }
         let raw_params = stmt.get("params").cloned().unwrap_or(Value::Array(vec![]));
@@ -3443,6 +3505,7 @@ fn execute_sqlite_exec(
     let mut conn = rusqlite::Connection::open(&resolved).map_err(|e| {
         format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec cannot open database: {e}")
     })?;
+    conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
     conn.execute_batch("PRAGMA busy_timeout = 5000;").map_err(|e| {
         format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec pragma failed: {e}")
     })?;
@@ -3479,6 +3542,70 @@ fn execute_sqlite_exec(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod sqlite_security_tests {
+    use super::*;
+
+    #[test]
+    fn parse_sqlite_statements_rejects_attach_and_detach_variants() {
+        for bad_sql in [
+            "ATTACH DATABASE '/tmp/escape.db' AS pwn",
+            "attach '/tmp/escape.db' as pwn;",
+            "/* comment */ ATTACH DATABASE 'x.db' AS pwn",
+            "-- line comment\nATTACH DATABASE 'x.db' AS pwn",
+            "EXPLAIN ATTACH DATABASE 'x.db' AS pwn",
+            "EXPLAIN QUERY PLAN ATTACH DATABASE 'x.db' AS pwn",
+            "DETACH DATABASE main",
+            "/* c */ detach pwn",
+        ] {
+            let params = json!({
+                "dispatch": {
+                    "kind": "sqlite.exec",
+                    "spec": {
+                        "path": "app.db",
+                        "statements": [{ "sql": bad_sql }]
+                    }
+                }
+            });
+            let err = parse_sqlite_statements(&params)
+                .expect_err(&format!("expected ATTACH/DETACH rejection for {bad_sql:?}"));
+            assert!(err.contains("ATTACH/DETACH"), "unexpected err for {bad_sql:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn parse_sqlite_statements_allows_benign_sql_containing_attach_word() {
+        let params = json!({
+            "dispatch": {
+                "kind": "sqlite.exec",
+                "spec": {
+                    "path": "app.db",
+                    "statements": [
+                        { "sql": "CREATE TABLE attachments (id INTEGER PRIMARY KEY, label TEXT)" },
+                        { "sql": "INSERT INTO attachments (label) VALUES ('attach file')" }
+                    ]
+                }
+            }
+        });
+        let stmts = parse_sqlite_statements(&params).expect("benign SQL must parse");
+        assert_eq!(stmts.len(), 2);
+    }
+
+    #[test]
+    fn sqlite_limit_attached_zero_blocks_attach_in_engine() {
+        let conn = rusqlite::Connection::open_in_memory().expect("open in-memory db");
+        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
+        let err = conn
+            .execute_batch("ATTACH DATABASE ':memory:' AS extra;")
+            .expect_err("SQLITE_LIMIT_ATTACHED=0 must reject ATTACH DATABASE");
+        assert!(
+            err.to_string().to_ascii_lowercase().contains("too many attached"),
+            "unexpected sqlite error: {err}"
+        );
+    }
+}
+
 fn execute_fs_write(
     params: &Value,
     ledger: &mut HermeticEffectLedger,
@@ -3631,7 +3758,13 @@ pub fn parse_git_commit_files(params: &Value) -> Result<Vec<(String, Option<Stri
 
 fn run_git(root: &Path, index_file: Option<&Path>, args: &[&str]) -> Result<String, String> {
     let mut cmd = Command::new("git");
-    cmd.args(args)
+    cmd.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+    ])
+        .args(args)
         .current_dir(root)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -3763,7 +3896,11 @@ fn execute_git_commit(
         let mut add_args: Vec<&str> = vec!["add", "--"];
         add_args.extend(rel_paths.iter().map(String::as_str));
         run_git(root, Some(&tmp_index), &add_args)?;
-        run_git(root, Some(&tmp_index), &["commit", "-q", "-m", &message])?;
+        run_git(
+            root,
+            Some(&tmp_index),
+            &["commit", "--no-verify", "-q", "-m", &message],
+        )?;
         let head = run_git(root, None, &["rev-parse", "HEAD"])?;
         Ok(head.trim().to_string())
     })();

@@ -100,12 +100,12 @@ export function sandboxHookWriteDenyRoPaths(workspace: string, stateDir: string,
 function mergeRoPaths(existing: string | undefined, extra: string[]): string {
   const set = new Set<string>();
   if (typeof existing === "string" && existing.trim() !== "") {
-    for (const part of existing.split(":")) {
+    for (const part of existing.split(path.delimiter)) {
       if (part.trim() !== "") set.add(part);
     }
   }
   for (const p of extra) set.add(p);
-  return [...set].join(":");
+  return [...set].join(path.delimiter);
 }
 
 /**
@@ -471,8 +471,6 @@ async function appendLedgerRow(stateDir: string, entry: SpawnLedgerEntry): Promi
     await appendSpawnLedgerRowGuarded(spawnLedgerRoute.kernel, spawnLedgerRoute.workspace, stateDir, entry);
     return;
   }
-  // Ruling 1205: under EffectHost-on skip ambient Bun spawn-ledger append (best-effort).
-  if (effectHostKernelMode(process.env) !== "off") return;
   const file = spawnLedgerPath(stateDir);
   await ensureStateDir(stateDir);
   // One append of one line: whole lines only, so a crash cannot interleave the

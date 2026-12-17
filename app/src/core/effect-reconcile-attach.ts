@@ -226,11 +226,9 @@ export function refreshEffectHostFromDurableLedger(
   const snapshot = loadEffectLedger(workspace);
   const crossSession = process.env.HZ_EFFECT_CROSS_SESSION_HYDRATE === "1";
   const hasSessionFilter = !crossSession && typeof sessionId === "string" && sessionId.trim() !== "";
-  const sessionHasEvents = hasSessionFilter && existsSync(sessionEventsPath(workspace, sessionId!));
   for (const disk of snapshot.records) {
     if (hasSessionFilter) {
-      if (disk.sessionId !== undefined && disk.sessionId !== sessionId) continue;
-      if (disk.sessionId === undefined && !sessionHasEvents) continue;
+      if (disk.sessionId !== sessionId) continue;
     }
     const memory = host.getRecord(disk.effectId);
     if (!memory) {

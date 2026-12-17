@@ -58,6 +58,8 @@ describe("effect-reconcile-probe-io (ruling 290)", () => {
       host.persistRecord(id, "unknown");
       const report = probeEffectReconcile(ws, {
         effectHost: { listEffectIds: () => host.listEffectIds(), getRecord: (eid) => host.getRecord(eid) },
+        vcsRunner: () => ({ ok: true, stdout: "", stderr: "" }),
+        terminalRunner: () => ({ ok: true, exitCode: 0, stdout: "", stderr: "" }),
       });
       expect(report.mismatches.length).toBeGreaterThan(0);
       expect(report.ioHints?.length).toBe(1);

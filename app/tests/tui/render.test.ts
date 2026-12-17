@@ -158,3 +158,67 @@ describe("nested subagent events and turn.diff (S1 P2/P3)", () => {
     expect(c.text()).toBe("");
   });
 });
+
+describe("Fix Track F: TUI signal-to-noise & To-do checklist card", () => {
+  test("unpaired tool ledger notice is suppressed by default and shown when HZ_VERBOSE_RECONCILE=1 or HZ_STATUS_VERBOSE=1", () => {
+    const prevStatus = process.env.HZ_STATUS_VERBOSE;
+    const prevRec = process.env.HZ_VERBOSE_RECONCILE;
+    delete process.env.HZ_STATUS_VERBOSE;
+    delete process.env.HZ_VERBOSE_RECONCILE;
+    const msg = "session\u2194kernel reconcile: unpaired tool ledger \u00b7 1 receipt(s) without tool.call: todo#88";
+    try {
+      const c1 = captured();
+      c1.renderer.handle({ type: "notice", message: msg });
+      expect(c1.text()).toBe("");
+
+      process.env.HZ_VERBOSE_RECONCILE = "1";
+      const c2 = captured();
+      c2.renderer.handle({ type: "notice", message: msg });
+      expect(c2.text()).toContain("unpaired tool ledger");
+
+      delete process.env.HZ_VERBOSE_RECONCILE;
+      process.env.HZ_STATUS_VERBOSE = "1";
+      const c3 = captured();
+      c3.renderer.handle({ type: "notice", message: msg });
+      expect(c3.text()).toContain("unpaired tool ledger");
+    } finally {
+      if (prevStatus === undefined) delete process.env.HZ_STATUS_VERBOSE;
+      else process.env.HZ_STATUS_VERBOSE = prevStatus;
+      if (prevRec === undefined) delete process.env.HZ_VERBOSE_RECONCILE;
+      else process.env.HZ_VERBOSE_RECONCILE = prevRec;
+    }
+  });
+
+  test("rich todo card renders Cursor-style checklist without redundant Ran todo line", () => {
+    const chunks: string[] = [];
+    const r = createRenderer({ rich: true, level: 0, unicode: true, wrap: false, out: (s) => chunks.push(s) });
+    r.handle({ type: "tool.card", callId: "t1", name: "todo", args: { action: "list" }, status: "running" });
+    r.handle({
+      type: "tool.card",
+      callId: "t1",
+      name: "todo",
+      args: { action: "list" },
+      status: "ok",
+      detail: { output: "[x] t1 Done task\n[~] t2 Active task\n[ ] t3 Pending task" },
+    });
+    const out = chunks.join("");
+    expect(out).toContain("To-do \u00b7 Working on 2 to-dos");
+    expect(out).toContain("  \u2713 Done task");
+    expect(out).toContain("  \u25d0 Active task");
+    expect(out).toContain("  \u25cb Pending task");
+    expect(out).not.toContain("Ran todo");
+
+    chunks.length = 0;
+    r.handle({
+      type: "tool.card",
+      callId: "t2",
+      name: "todo",
+      args: { action: "done" },
+      status: "ok",
+      detail: { output: "[x] t1 Done task\n[x] t2 Active task" },
+    });
+    const doneOut = chunks.join("");
+    expect(doneOut).toContain("To-do \u00b7 All done");
+    expect(doneOut).not.toContain("Ran todo");
+  });
+});

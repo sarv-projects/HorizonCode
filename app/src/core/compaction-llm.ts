@@ -227,9 +227,10 @@ export async function resolveLlmCompactionSummariser(
   historyLimit: number,
   hold?: CompactionHoldBuffer,
   breaker?: CompactionBreaker,
+  chunkSize?: number,
 ): Promise<ElidedSummariser | undefined> {
   if (!llmCompactionEnabled(deps)) return undefined;
-  const elided = elidedPrefixForCompaction(rawHistory, historyLimit);
+  const elided = elidedPrefixForCompaction(rawHistory, historyLimit, chunkSize);
   if (!elided) return undefined;
   if (hold?.wouldSwap(elided)) return undefined;
   const llm = await tryLlmSemanticCompaction(deps, elided, rawHistory.length, historyLimit, process.env, breaker);

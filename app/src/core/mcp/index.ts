@@ -1378,6 +1378,10 @@ export class McpManager {
     for (const record of records) {
       record.state = "stopped";
       if (record.client !== undefined) stops.push(record.client.stop());
+      if (record.statelessClient !== undefined) {
+        record.statelessClient.close();
+        record.statelessClient = undefined;
+      }
       // 996: disconnect any kernel-persisted MCP stdio session for this server.
       if (
         hooks?.kernel !== undefined &&

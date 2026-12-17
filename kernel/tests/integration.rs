@@ -777,7 +777,7 @@ fn tampered_owner_chain_refuses_inspection_and_mutation() {
         "effectId": "tamper-first", "sandboxRoot": sandbox.path(),
         "dispatch": { "kind": "fs.write", "spec": { "path": "x", "text": "FIRST" } }
     }));
-    let owner_log = state.path().join("events").join("owner__effects.jsonl");
+    let owner_log = state.path().join("events").join("owner%3Aeffects.jsonl");
     let original = fs::read_to_string(&owner_log).unwrap();
     fs::write(&owner_log, original.replace("owner.prepare", "owner.prepareX")).unwrap();
     drop(a); // release CB-6 supervisor lease before successor owner
@@ -5971,3 +5971,157 @@ fn owner_fs_batch_refuses_unknown_op_before_prepare() {
     assert_eq!(k.ok("effect.owner.status", json!({}))["events"], 0);
     assert_eq!(fs::read(sandbox.path().join("a.txt")).unwrap(), b"x");
 }
+
+#[test]
+fn sqlite_exec_routes_to_sqlite_exec_guard_kind_not_fs_write() {
+    let state = TempDir::new("sqlite-guard-routing-state");
+    let ws = TempDir::new("sqlite-guard-routing-ws");
+
+    // Default policy allows fs.write in workspace, but sqlite.exec has no
+    // default allow rule and must require sqlite.exec authorization (ask).
+    let mut kernel = Kernel::start(state.path());
+    let default_asked = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "sqlite-default-ask",
+            "sandboxRoot": ws.path(),
+            "dispatch": {
+                "kind": "sqlite.exec",
+                "spec": {
+                    "path": "app.db",
+                    "statements": [{ "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY)" }]
+                }
+            }
+        }),
+    );
+    assert!(default_asked.contains("Guard"), "{default_asked}");
+    assert!(default_asked.contains("ask"), "{default_asked}");
+    assert!(!ws.path().join("app.db").exists());
+    assert_eq!(kernel.ok("effect.owner.status", json!({}))["events"], 0);
+
+    // Explicitly allowing fs.write alone must still NOT authorize sqlite.exec.
+    fs::write(
+        state.path().join("policy.json"),
+        serde_json::to_string(&json!([
+            { "kind": "fs.write", "scope": "workspace", "decision": "allow" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let fs_write_only = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "sqlite-fs-write-only",
+            "sandboxRoot": ws.path(),
+            "dispatch": {
+                "kind": "sqlite.exec",
+                "spec": {
+                    "path": "app.db",
+                    "statements": [{ "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY)" }]
+                }
+            }
+        }),
+    );
+    assert!(fs_write_only.contains("Guard"), "{fs_write_only}");
+    assert!(fs_write_only.contains("ask"), "{fs_write_only}");
+    assert!(!ws.path().join("app.db").exists());
+
+    // Explicit sqlite.exec deny rule must deny even when fs.write is allowed.
+    fs::write(
+        state.path().join("policy.json"),
+        serde_json::to_string(&json!([
+            { "kind": "fs.write", "scope": "workspace", "decision": "allow" },
+            { "kind": "sqlite.exec", "scope": "workspace", "decision": "deny" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let denied = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "sqlite-denied",
+            "sandboxRoot": ws.path(),
+            "dispatch": {
+                "kind": "sqlite.exec",
+                "spec": {
+                    "path": "app.db",
+                    "statements": [{ "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY)" }]
+                }
+            }
+        }),
+    );
+    assert!(denied.contains("Guard"), "{denied}");
+    assert!(denied.contains("deny"), "{denied}");
+    assert!(!ws.path().join("app.db").exists());
+
+    // Explicit sqlite.exec allow rule authorizes execution and settles.
+    fs::write(
+        state.path().join("policy.json"),
+        serde_json::to_string(&json!([
+            { "kind": "sqlite.exec", "scope": "workspace", "decision": "allow" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let settled = kernel.ok(
+        "effect.execute",
+        json!({
+            "effectId": "sqlite-allowed",
+            "sandboxRoot": ws.path(),
+            "dispatch": {
+                "kind": "sqlite.exec",
+                "spec": {
+                    "path": "app.db",
+                    "statements": [
+                        { "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)" },
+                        { "sql": "INSERT INTO items (name) VALUES (?)", "params": ["alpha"] }
+                    ]
+                }
+            }
+        }),
+    );
+    assert_eq!(settled["verdict"], "settled", "{settled}");
+    assert_eq!(settled["ownerLogSettled"], true, "{settled}");
+    assert!(ws.path().join("app.db").is_file());
+}
+
+#[test]
+fn sqlite_exec_denies_attach_database_escape() {
+    let state = TempDir::new("sqlite-attach-deny-state");
+    let ws = TempDir::new("sqlite-attach-deny-ws");
+    let outside = TempDir::new("sqlite-attach-deny-outside");
+    let escaped_db = outside.path().join("pwn.db");
+    let escaped_sql_path = escaped_db.to_string_lossy().replace('\'', "''");
+
+    fs::write(
+        state.path().join("policy.json"),
+        serde_json::to_string(&json!([
+            { "kind": "sqlite.exec", "scope": "workspace", "decision": "allow" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut kernel = Kernel::start(state.path());
+
+    let attach_err = kernel.err(
+        "effect.execute",
+        json!({
+            "effectId": "sqlite-attach-escape",
+            "sandboxRoot": ws.path(),
+            "dispatch": {
+                "kind": "sqlite.exec",
+                "spec": {
+                    "path": "app.db",
+                    "statements": [
+                        { "sql": format!("ATTACH DATABASE '{}' AS pwn", escaped_sql_path) }
+                    ]
+                }
+            }
+        }),
+    );
+    assert!(attach_err.contains("HZ_PRECONDITION_FAILED"), "{attach_err}");
+    assert!(attach_err.contains("ATTACH/DETACH"), "{attach_err}");
+    assert!(!escaped_db.exists(), "ATTACH DATABASE must not create file outside sandboxRoot");
+    assert!(!ws.path().join("app.db").exists());
+}
+

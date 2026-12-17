@@ -37,7 +37,7 @@ import {
   type CuratedModelOption,
 } from "./interactive-model-picker";
 import { createLeaderKeybindMachine } from "./leader-keybind";
-import { readGitBranch, SPINNER_UNICODE, SYNC_BEGIN, SYNC_END } from "./live";
+import { readGitBranch, SPINNER_UNICODE, SYNC_BEGIN, SYNC_END, syncEnabled } from "./live";
 import { loadModelPreferences, recordRecentModel, toggleFavoriteModel } from "./model-preferences";
 import { type WizardProviderOption } from "./onboarding-wizard";
 import { createPromptStash } from "./prompt-stash";
@@ -503,7 +503,10 @@ export function renderStudioFrame(
       const slice = providers.slice(start, start + maxItems);
       slice.forEach((p, i) => {
         const isSel = start + i === sel;
-        const hasKey = p.id === "ollama" || Boolean(env[p.envVar]?.trim()) || avail.has(p.id);
+        const hasKey =
+          p.id === "ollama"
+            ? Boolean(env.OLLAMA_HOST?.trim()) || avail.has("ollama")
+            : Boolean(env[p.envVar]?.trim()) || avail.has(p.id);
         const rightTag = hasKey ? `$${p.envVar}` : "";
         const rowW = mInner - 2;
         if (isSel) {
@@ -628,7 +631,8 @@ export function renderStudioFrame(
     putAt(my + mH - 2, mx + 3, `${BG_MODAL}${footerHints}`);
   }
 
-  return SYNC_BEGIN + "\x1b[H" + grid.join("\n") + overlays.join("") + SYNC_END;
+  const body = "\x1b[H" + grid.join("\n") + overlays.join("");
+  return syncEnabled(env) ? SYNC_BEGIN + body + SYNC_END : body;
 }
 
 /* -------------------------- interactive runner -------------------------- */
@@ -704,7 +708,8 @@ export async function runStudioTui(
     const cols = stdout.columns || 120;
     const rows = stdout.rows || 36;
     const frame = renderStudioFrame(state, cols, rows);
-    stdout.write(frame.startsWith("\x1b[?2026h") ? frame : `\x1b[?2026h${frame}\x1b[?2026l`);
+    const useSync = syncEnabled();
+    stdout.write(!useSync || frame.startsWith(SYNC_BEGIN) ? frame : `${SYNC_BEGIN}${frame}${SYNC_END}`);
   };
 
   let pendingApproval: { resolve: (answer: KeyAnswer) => void } | undefined;
@@ -777,12 +782,21 @@ export async function runStudioTui(
     try {
       const res = await runtime.send(text, {
         onEvent: (ev) => {
-          const e = ev as { type: string; text?: string; name?: string; message?: string };
-          if (e.type === "text" && typeof e.text === "string") {
+          const e = ev as { type: string; text?: string; name?: string; status?: string; message?: string };
+          if (e.type === "assistant.delta" && typeof e.text === "string") {
             assistantMsg.text += e.text;
             paint();
-          } else if (e.type === "tool.start") {
-            state.busyLabel = `Running ${e.name ?? "tool"}…`;
+          } else if (e.type === "assistant.done") {
+            if (assistantMsg.text === "" && typeof e.text === "string" && e.text.trim() !== "") {
+              assistantMsg.text = e.text;
+            }
+            state.busyLabel = "Composing…";
+            paint();
+          } else if (e.type === "tool.card") {
+            const toolName = e.name ?? "tool";
+            state.busyLabel = !e.status || e.status === "running"
+              ? `Running ${toolName}…`
+              : `${toolName} (${e.status})`;
             paint();
           } else if (e.type === "error") {
             assistantMsg.text += `\n[error] ${e.message ?? "unknown error"}`;
@@ -826,7 +840,7 @@ export async function runStudioTui(
       } catch {
         /* ignore */
       }
-      stdout.write("\x1b[?2026l\x1b[?25h\x1b[?1049l");
+      stdout.write(`${syncEnabled() ? SYNC_END : ""}\x1b[?25h\x1b[?1049l`);
       resolve(code);
     };
 
@@ -1459,6 +1473,12 @@ export async function runStudioTui(
           return;
         }
         if (key.name === "return" || key.name === "enter") {
+          if (state.input.trim() === "/") {
+            state.input = "";
+            state.slashIndex = 0;
+            paint();
+            return;
+          }
           const picked = slashHits[Math.min(state.slashIndex, slashHits.length - 1)];
           state.input = "";
           state.slashIndex = 0;

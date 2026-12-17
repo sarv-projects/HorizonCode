@@ -523,7 +523,20 @@ export function composeStatusBar(info: StatusInfo, width: number): string {
 }
 
 /** Branch name from `.git/HEAD` (no subprocess); undefined outside a repo. */
-export function readGitBranch(dir: string): string | undefined {
+export function readGitBranch(
+  dir: string,
+  opts?: { stopAt?: string; env?: Record<string, string | undefined> },
+): string | undefined {
+  const norm = (p: string): string => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  const stopDir = opts?.stopAt ? norm(opts.stopAt) : undefined;
+  const ceilingRaw = (opts?.env ?? process.env).GIT_CEILING_DIRECTORIES ?? "";
+  const ceilings = new Set(
+    ceilingRaw
+      .split(path.delimiter)
+      .map((s) => s.trim())
+      .filter((s) => s !== "")
+      .map(norm),
+  );
   let cur = path.resolve(dir);
   for (let i = 0; i < 40; i++) {
     try {
@@ -547,8 +560,9 @@ export function readGitBranch(dir: string): string | undefined {
     } catch {
       /* no .git file either */
     }
+    if (stopDir !== undefined && norm(cur) === stopDir) break;
     const parent = path.dirname(cur);
-    if (parent === cur) break;
+    if (parent === cur || ceilings.has(norm(parent))) break;
     cur = parent;
   }
   return undefined;

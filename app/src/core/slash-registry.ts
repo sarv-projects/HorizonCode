@@ -1,5 +1,5 @@
-﻿/**
- * slash-registry.ts â€” built-in slash command metadata (docs/33 Â§5.19 partial).
+/**
+ * slash-registry.ts — built-in slash command metadata (docs/33 §5.19 partial).
  *
  * Single source for `/help`, Tab completion (`BUILTIN_COMMANDS`), and custom-command shadowing.
  */

@@ -31,11 +31,13 @@ import {
   enrichProbeMismatchesWithIo,
   probeGitStatusPorcelain,
   type EffectReconcileProbeIoHint,
+  type GitPorcelainRunner,
   type VcsProbeSnapshot,
 } from "./effect-reconcile-probe-io";
 import {
   formatTerminalProbeSummary,
   probeWorkspaceTerminalReadOnly,
+  type TerminalProbeRunner,
   type TerminalProbeSnapshot,
 } from "./effect-reconcile-probe-terminal";
 
@@ -152,7 +154,12 @@ function collectMismatches(rows: readonly EffectReconcileProbeRow[]): EffectReco
  */
 export function probeEffectReconcile(
   workspace: string,
-  opts?: { sessionId?: string; effectHost?: Pick<EffectHost, "getRecord" | "listEffectIds"> },
+  opts?: {
+    sessionId?: string;
+    effectHost?: Pick<EffectHost, "getRecord" | "listEffectIds">;
+    vcsRunner?: GitPorcelainRunner;
+    terminalRunner?: TerminalProbeRunner;
+  },
 ): EffectReconcileProbeReport {
   const { verdicts, records, timestamps } = loadEffectLedger(workspace);
   const host = opts?.effectHost;
@@ -210,8 +217,11 @@ export function probeEffectReconcile(
       return recordById.get(id) ?? fromHost ?? fromLedger;
     });
     if (ioHints.length === 0) ioHints = undefined;
-    vcsSnapshot = probeGitStatusPorcelain(workspace);
-    terminalSnapshot = probeWorkspaceTerminalReadOnly(workspace);
+    vcsSnapshot = probeGitStatusPorcelain(workspace, opts?.vcsRunner ? { run: opts.vcsRunner } : undefined);
+    terminalSnapshot = probeWorkspaceTerminalReadOnly(
+      workspace,
+      opts?.terminalRunner ? { run: opts.terminalRunner } : undefined,
+    );
   }
 
   return {

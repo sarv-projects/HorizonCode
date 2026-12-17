@@ -5259,7 +5259,7 @@ export async function runTurn(
     // change as applied (the rail survives trims; history does not).
     const planLine =
       deps.planMode === true
-        ? "PLAN MODE is ON (the user's setting): write and edit calls are STAGED, not applied — the user reviews them with /changes and applies with /apply; shell, undo, preview, agent and code_mode calls are refused while planning."
+        ? "PLAN MODE is ON (the user's setting): write and edit calls are STAGED, not applied — the user reviews them with /changes and applies with /apply; shell, undo, preview, mutating agent (read-only subagents `explore`, `review`, and `never` are allowed), and code_mode calls are refused while planning."
         : undefined;
     // Hooks are config-backed and loaded ONCE per run (absent config = zero
     // cost, zero spawns). A malformed config is a fail-closed refusal state
@@ -5571,7 +5571,8 @@ export async function runTurn(
             });
           }
         } else {
-          const pendingElided = elidedPrefixForCompaction(effectiveHistory, historyLimit);
+          const compactionChunkSize = Math.max(1, Math.floor(historyLimit / 4));
+          const pendingElided = elidedPrefixForCompaction(effectiveHistory, historyLimit, compactionChunkSize);
           const willAttemptLlm = pendingElided !== null && !compactionHold?.wouldSwap(pendingElided);
           try {
             elidedSummariser = await resolveLlmCompactionSummariser(
@@ -5580,6 +5581,7 @@ export async function runTurn(
               historyLimit,
               compactionHold,
               compactionBreaker,
+              compactionChunkSize,
             );
             if (willAttemptLlm) {
               if (elidedSummariser !== undefined) {
@@ -6552,7 +6554,8 @@ export async function runTurn(
       }
 
       if (compactionHold) {
-        const elided = elidedPrefixForCompaction(deps.store.history(deps.sessionId), historyLimit);
+        const holdChunkSize = Math.max(1, Math.floor(historyLimit / 4));
+        const elided = elidedPrefixForCompaction(deps.store.history(deps.sessionId), historyLimit, holdChunkSize);
         if (elided !== null) {
           const total = deps.store.history(deps.sessionId).length;
           compactionHold.prepareHold(elided, total, historyLimit);

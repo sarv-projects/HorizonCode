@@ -45,14 +45,23 @@ export function formatReconcileBlockBarrierNotice(view: EffectReconcileBlockLatc
 export function formatReconcileBlockScrollbackNoticeLines(view: EffectReconcileBlockLatchView): string[] {
   if (view.mode === "off") return [];
   if (view.latched) {
-    const scope = view.mode === "resource" && (view.blockedPaths?.length ?? 0) > 0
-      ? `${view.blockedPaths!.length} path(s)`
-      : "mutating tools";
-    return [`${scope} paused pending reconciliation (${view.reason ?? "unsettled effect"}) — run /unknown reconcile`];
+    const label = view.mode === "resource" ? "BLOCK resource" : "BLOCK mutate";
+    const paths =
+      view.mode === "resource" && (view.blockedPaths?.length ?? 0) > 0
+        ? ` [${view.blockedPaths!.slice(0, 3).join(", ")}${view.blockedPaths!.length > 3 ? ` +${view.blockedPaths!.length - 3}` : ""}]`
+        : "";
+    return [
+      `${label}: mutating tools blocked${paths} (${view.reason ?? "reconcile pending"}) — run /unknown reconcile`,
+    ];
   }
   if (view.observePendingActive) {
-    const count = view.observePendingDependencies?.length ?? 0;
-    return [`waiting for ${count || 1} in-flight effect(s) to settle before overlapping writes`];
+    const deps = view.observePendingDependencies ?? [];
+    const sample = deps
+      .slice(0, 2)
+      .map((d) => d.resourcePath)
+      .join(", ");
+    const suffix = sample ? ` (${sample}${deps.length > 2 ? ` +${deps.length - 2}` : ""})` : "";
+    return [`BLOCK observe: observe-pending barrier (${deps.length || 1} in-flight effect(s))${suffix}`];
   }
   return [];
 }

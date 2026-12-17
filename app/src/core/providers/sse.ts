@@ -11,6 +11,7 @@
  * turn. A caller that needs no guard passes `idleTimeoutMs: 0`.
  */
 
+import { maskSecrets } from "../compaction";
 import { readWithIdleTimeout, resolveIdleTimeoutMs } from "./timeout";
 
 export interface SseMessage {
@@ -101,7 +102,7 @@ export async function* readSse(
 }
 
 export function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  return maskSecrets(err instanceof Error ? err.message : String(err));
 }
 
 /** Abort shows up in a few shapes depending on where the stream was cut. */

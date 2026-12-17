@@ -198,6 +198,7 @@ export function connectedPickerModels(
       const catProv = catalog.providers[pid];
       if (!entry || !catProv) continue;
       for (const [modelId, meta] of Object.entries(catProv.models)) {
+        if (meta.status === "deprecated") continue;
         const key = `${pid}\0${modelId.toLowerCase()}`;
         if (seen.has(key)) continue;
         seen.add(key);

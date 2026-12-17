@@ -249,7 +249,7 @@ async function* consumeOllamaStream(
       continue;
     }
     if (chunk.error) {
-      const errText = truncate(String(chunk.error), 400);
+      const errText = truncate(maskSecrets(String(chunk.error)), 400);
       yield { type: "error", message: `ollama stream error: ${errText}`, code: classifyProviderFailure(0, errText) };
       outcome.terminal = true;
       return;

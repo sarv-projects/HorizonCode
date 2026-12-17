@@ -168,7 +168,9 @@
         "default",
         "plan",
         "accept-edits",
-        "read-only"
+        "full-auto",
+        "read-only",
+        "bypass-permissions"
       ]
     },
     "autonomy": {
@@ -253,6 +255,8 @@
         "openai",
         "anthropic",
         "google",
+        "bedrock",
+        "azure",
         "ollama",
         "mock",
         "openai-compatible"

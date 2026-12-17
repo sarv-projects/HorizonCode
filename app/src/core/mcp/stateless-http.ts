@@ -192,6 +192,8 @@ export class McpStatelessHttpClient implements McpToolCaller {
   private readonly extraHeaders: Record<string, string>;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly inFlight = new Set<AbortController>();
+  private closed = false;
   private nextId = 1;
 
   constructor(opts: McpStatelessHttpClientOptions) {
@@ -207,6 +209,20 @@ export class McpStatelessHttpClient implements McpToolCaller {
     this.extraHeaders = opts.headers ? { ...opts.headers } : {};
     this.timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_STATELESS_TIMEOUT_MS;
     this.fetchImpl = opts.fetchImpl ?? fetch;
+  }
+
+  /** Cancel all in-flight HTTP requests without marking the client permanently closed. */
+  abort(): void {
+    for (const controller of this.inFlight) {
+      controller.abort();
+    }
+    this.inFlight.clear();
+  }
+
+  /** Close the stateless client and abort any in-flight HTTP requests. */
+  close(): void {
+    this.closed = true;
+    this.abort();
   }
 
   async listTools(opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<StatelessListToolsResult> {
@@ -241,13 +257,14 @@ export class McpStatelessHttpClient implements McpToolCaller {
     name: string | undefined,
     opts: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<{ result: unknown; responseHeaders: Headers }> {
-    if (opts.signal?.aborted) {
+    if (this.closed || opts.signal?.aborted) {
       throw new McpAbortedError(this.serverId, `${method}: aborted`);
     }
     const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : this.timeoutMs;
     const controller = new AbortController();
     let timedOut = false;
 
+    this.inFlight.add(controller);
     const onParentAbort = (): void => controller.abort();
     if (opts.signal) {
       opts.signal.addEventListener("abort", onParentAbort, { once: true });
@@ -307,7 +324,7 @@ export class McpStatelessHttpClient implements McpToolCaller {
       if (timedOut) {
         throw new McpTimeoutError(this.serverId, `${method}: no response within ${timeoutMs}ms`);
       }
-      if (opts.signal?.aborted) {
+      if (this.closed || opts.signal?.aborted || controller.signal.aborted) {
         throw new McpAbortedError(this.serverId, `${method}: aborted`);
       }
       throw new McpTransportError(
@@ -315,6 +332,7 @@ export class McpStatelessHttpClient implements McpToolCaller {
         `${method}: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
+      this.inFlight.delete(controller);
       clearTimeout(timer);
       if (opts.signal) {
         opts.signal.removeEventListener("abort", onParentAbort);

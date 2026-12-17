@@ -431,7 +431,7 @@ async function* streamAnthropic(
         case "message_stop":
           break;
         case "error": {
-          const text = typeof event.error?.message === "string" ? event.error.message : "anthropic stream error";
+          const text = maskSecrets(typeof event.error?.message === "string" ? event.error.message : "anthropic stream error");
           const code = classifyProviderFailure(0, text);
           yield { type: "error", message: text, code };
           return;

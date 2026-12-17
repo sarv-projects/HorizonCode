@@ -98,12 +98,33 @@ export function permissionPresentationForRequest(
   req: ApprovalRequest,
   workspace?: string,
 ): PermissionPresentation {
-  const kind = canonicalKind(req.kind ?? "other");
-  const isShell = kind === "shell";
+  const rawKind = (req.kind ?? "other").trim();
+  const kind = canonicalKind(rawKind || "other");
+  const isSpawn = rawKind === "spawn";
+  const isShell = !isSpawn && kind === "shell";
   const target = (req.detail ?? "").trim();
   const shown = relPath(target, workspace);
 
   const multi = req.resources;
+  if (isSpawn) {
+    const isSubagent =
+      req.tool === "agent" ||
+      /\b(subagent|agent)\b/i.test(req.title ?? "") ||
+      /\b(subagent|agent)\b/i.test(target);
+    return sanitizePresentation(
+      withActionResource(
+        {
+          icon: "\u2699",
+          title: isSubagent ? "Subagent" : "Process spawn",
+          lines: target ? [target] : req.title ? [req.title] : [],
+        },
+        "spawn",
+        target,
+        multi,
+      ),
+      false,
+    );
+  }
   if (isShell) {
     const command = target;
     const analysis = command ? analyzeShellCompound(command) : { ok: false as const, reason: "empty" };

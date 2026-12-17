@@ -310,12 +310,15 @@ async function* streamOpenAiCompatibleInner(
       } catch {
         /* ignore */
       }
+      const authHeaderName = settings.authorizationHeaderName ?? "authorization";
       const nextAuth = settings.getAuthorization?.() ?? settings.authorization;
-      if (nextAuth && nextAuth.trim() !== "") headers.authorization = nextAuth;
-      else delete headers.authorization;
+      if (nextAuth && nextAuth.trim() !== "") headers[authHeaderName] = nextAuth;
+      else delete headers[authHeaderName];
       try {
         response = await fetchWithRetry(
-          openAiChatCompletionsUrl(baseUrl),
+          settings.chatCompletionsUrl !== undefined
+            ? settings.chatCompletionsUrl(wire.model)
+            : openAiChatCompletionsUrl(baseUrl),
           {
             method: "POST",
             headers,
@@ -388,7 +391,7 @@ async function* streamOpenAiCompatibleInner(
       const event = parseJsonObject(message.data);
       if (event === undefined) continue;
       if (event.error) {
-        const text = typeof event.error.message === "string" ? event.error.message : `${name} stream error`;
+        const text = maskSecrets(typeof event.error.message === "string" ? event.error.message : `${name} stream error`);
         yield { type: "error", message: text, code: classifyProviderFailure(0, text) };
         return;
       }

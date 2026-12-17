@@ -103,3 +103,7 @@ cd site && bun install && bun run build
 ```
 
 For contributor architecture contracts and subsystem specifications, see [`developer-docs/README.md`](./developer-docs/README.md).
+
+## License & Notice
+
+Distribution and license terms are currently unset (all rights reserved unless otherwise specified). See [`NOTICE`](./NOTICE) and [`docs/LICENSE-STATUS.md`](./docs/LICENSE-STATUS.md) for current licensing status and third-party notices.

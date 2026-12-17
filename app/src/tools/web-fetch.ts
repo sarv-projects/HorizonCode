@@ -276,46 +276,53 @@ export function htmlToMarkdown(html: string): string {
     .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, "")
     .replace(/<(?:nav|footer)\b[^>]*>[\s\S]*?<\/(?:nav|footer)>/gi, "")
     .replace(/<!--[\s\S]*?-->/g, "");
+  const codeBlocks: string[] = [];
+  const stashCode = (rendered: string): string => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(rendered);
+    return `\u0000HZCODE${idx}\u0000`;
+  };
   s = s.replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, code: string) => {
     const clean = decodeHtmlEntities(code.replace(/<[^>]+>/g, "")).trim();
-    return `\n\n\`\`\`\n${clean}\n\`\`\`\n\n`;
+    return `\n\n${stashCode(`\`\`\`\n${clean}\n\`\`\``)}\n\n`;
   });
   s = s.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, code: string) => {
     const clean = decodeHtmlEntities(code.replace(/<[^>]+>/g, "")).trim();
-    return clean ? `\`${clean}\`` : "";
+    return clean ? stashCode(`\`${clean}\``) : "";
   });
   for (let level = 1; level <= 6; level += 1) {
     const re = new RegExp(`<h${level}\\b[^>]*>([\\s\\S]*?)<\\/h${level}>`, "gi");
     const hashes = "#".repeat(level);
     s = s.replace(re, (_m, inner: string) => {
-      const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+      const text = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
       return text ? `\n\n${hashes} ${text}\n\n` : "\n";
     });
   }
   s = s.replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
-    const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    const text = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
     const cleanHref = href.trim();
     if (!text) return "";
     if (/^(?:https?:\/\/|\/|#)/i.test(cleanHref)) return `[${text}](${cleanHref})`;
     return text;
   });
   s = s.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => {
-    const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    const text = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
     return text ? `\n- ${text}` : "";
   });
   s = s.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_m, inner: string) => {
-    const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    const text = inner.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
     return text ? `\n\n> ${text}\n\n` : "";
   });
   s = s.replace(/<br\s*\/?>/gi, "\n");
   s = s.replace(/<\/(p|div|tr|section|article|main)>/gi, "\n\n");
   s = s.replace(/<[^>]+>/g, " ");
   s = decodeHtmlEntities(s);
-  return s
+  s = s
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+  return s.replace(/\u0000HZCODE(\d+)\u0000/g, (_m, i: string) => codeBlocks[Number(i)] ?? "");
 }
 
 export async function readBodyCapped(

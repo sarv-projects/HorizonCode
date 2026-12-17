@@ -699,9 +699,6 @@ export async function runEvalCli(
       `wrote approval: ${writeApprovalPath} (casesContentHash ${approval.casesContentHash}${splitNote})`,
     );
   }
-  } finally {
-    await evalKernel?.close().catch(() => undefined);
-  }
 
   // G-8 additive post-run feed: after the normal run (and its result file) is
   // complete, feed the run's own result file into the SAME ratchet decision as
@@ -730,6 +727,9 @@ export async function runEvalCli(
       io.err(`ratchet-auto refused: ${err instanceof Error ? err.message : String(err)}`);
       return 2;
     }
+  }
+  } finally {
+    await evalKernel?.close().catch(() => undefined);
   }
 
   return passed === run.results.length && run.aggregate.suiteFailures.length === 0 ? 0 : 1;

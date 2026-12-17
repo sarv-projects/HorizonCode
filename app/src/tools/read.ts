@@ -2,6 +2,7 @@
 
 import { open, realpath } from "node:fs/promises";
 import { constants as fsConstants, existsSync } from "node:fs";
+import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { ARTIFACT_MAX_BYTES, isArtifactUri, isContained, parseArtifactUri, resolveArtifactPath } from "../core/artifact-uri";
 import { blobBodyPath } from "../core/blobs";
@@ -232,7 +233,7 @@ async function readOnePath(
 export const readTool: Tool = {
   guardAction(args, workspace) {
     const p = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
-    return p ? { kind: "fs.read", target: p.startsWith("/") ? p : `${workspace}/${p}` } : undefined;
+    return p ? { kind: "fs.read", target: path.resolve(workspace, p) } : undefined;
   },
 
   name: "read",

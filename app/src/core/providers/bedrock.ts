@@ -384,10 +384,14 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
           let usage: { inputTokens?: number; outputTokens?: number } = {};
           const reader = response.body.getReader();
           let buffer = new Uint8Array(0);
+          let streamCompleted = false;
           try {
             for (;;) {
               const { done, value } = await readWithIdleTimeout(reader, timeouts.idleMs);
-              if (done) break;
+              if (done) {
+                streamCompleted = true;
+                break;
+              }
               const merged = new Uint8Array(buffer.length + value.length);
               merged.set(buffer);
               merged.set(value, buffer.length);
@@ -486,6 +490,19 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
           code: "TRANSIENT",
         };
         return;
+      } finally {
+        if (!streamCompleted) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* ignore */
+          }
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          /* ignore */
+        }
       }
       if (!sawMessageStop) {
         yield { type: "error", message: `${name}: Bedrock Converse stream ended without messageStop`, code: "UNKNOWN" };

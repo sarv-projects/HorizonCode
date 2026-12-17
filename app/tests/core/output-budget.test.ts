@@ -182,7 +182,14 @@ describe("the loop caps tool output and shores up the spill", () => {
     const provider = scriptedProvider(
       [
         [
-          { type: "tool_call", id: "call_1", name: "shell", arguments: JSON.stringify({ command: "yes x | head -c 20000" }) },
+          {
+            type: "tool_call",
+            id: "call_1",
+            name: "shell",
+            arguments: JSON.stringify({
+              command: `"${process.execPath}" -e "process.stdout.write('x\\n'.repeat(10050))"`,
+            }),
+          },
           { type: "done", stopReason: "tool_use" },
         ],
         [{ type: "done", stopReason: "end" }],
@@ -237,7 +244,7 @@ describe("the loop caps tool output and shores up the spill", () => {
             id: "call_1",
             name: "shell",
             arguments: JSON.stringify({
-              command: "seq 1 8000",
+              command: `"${process.execPath}" -e "for(let i=1;i<=8000;i++)process.stdout.write(i+'\\n')"`,
               outputOffset: off,
             }),
           },

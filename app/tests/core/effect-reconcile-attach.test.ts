@@ -241,6 +241,14 @@ describe("effect reconcile on attach", () => {
       const fresh = new EffectHost();
       reconcileEffectsOnAttach(ws, "s-brand-new", fresh);
       expect(fresh.listEffectIds()).toEqual([]);
+
+      // Even after the session writes its first event, legacy sessionless rows must not leak in.
+      const evFile = sessionEventsPath(ws, "s-brand-new");
+      mkdirSync(path.dirname(evFile), { recursive: true });
+      writeFileSync(evFile, JSON.stringify({ type: "hz.session.started", payload: {} }) + "\n");
+      const afterFirstEvent = new EffectHost();
+      reconcileEffectsOnAttach(ws, "s-brand-new", afterFirstEvent);
+      expect(afterFirstEvent.listEffectIds()).toEqual([]);
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }

@@ -347,7 +347,7 @@ async function* streamGoogle(
         continue;
       }
       if (event.error) {
-        const text = typeof event.error.message === "string" ? event.error.message : "google stream error";
+        const text = maskSecrets(typeof event.error.message === "string" ? event.error.message : "google stream error");
         yield { type: "error", message: text, code: classifyProviderFailure(0, text) };
         return;
       }

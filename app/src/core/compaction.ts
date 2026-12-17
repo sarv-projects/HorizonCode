@@ -700,9 +700,12 @@ export function compactHistory(messages: ChatMsg[], options: CompactionOptions):
   const first = window[0] as ChatMsg;
   // Merge rather than prepend: one user turn, so user/assistant alternation is
   // preserved and the pinned block is the first thing every request carries.
+  const prefix = `${renderPinnedBlock(pinned)}${COMPACTION_SEPARATOR}${summary}${COMPACTION_SEPARATOR}`;
   const merged: ChatMsg = {
     ...first,
-    content: `${renderPinnedBlock(pinned)}${COMPACTION_SEPARATOR}${summary}${COMPACTION_SEPARATOR}${first.content ?? ""}`,
+    content: Array.isArray(first.content)
+      ? [{ type: "text", text: prefix }, ...first.content]
+      : `${prefix}${first.content ?? ""}`,
   };
   const history = [merged, ...window.slice(1)];
 

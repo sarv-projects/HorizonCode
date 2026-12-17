@@ -12,7 +12,13 @@ import {
 
 let workspace = "";
 afterEach(() => {
-  if (workspace) rmSync(workspace, { recursive: true, force: true });
+  if (workspace) {
+    try {
+      rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      /* Windows temp dir handle may linger briefly */
+    }
+  }
   workspace = "";
 });
 
@@ -97,5 +103,24 @@ describe("permission presentation", () => {
     });
     expect(p.icon).toBe("\u26a0");
     expect(p.lines).toEqual(["line one", "line two"]);
+  });
+
+  test("spawn approval displays Subagent for agent tool and Process spawn otherwise", () => {
+    const sub = permissionPresentationForRequest({
+      kind: "spawn",
+      title: "spawn subagent",
+      detail: "explore: inspect src/tui",
+      tool: "agent",
+    });
+    expect(sub.title).toBe("Subagent");
+    expect(sub.title).not.toContain("Shell");
+
+    const proc = permissionPresentationForRequest({
+      kind: "spawn",
+      title: "spawn worker",
+      detail: "node worker.js",
+    });
+    expect(proc.title).toBe("Process spawn");
+    expect(proc.title).not.toContain("Shell");
   });
 });
