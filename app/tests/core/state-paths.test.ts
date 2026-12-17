@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { defaultConfigPath, loadConfig } from "../../src/core/config";
 import { KernelClient } from "../../src/core/kernel";
+import { sanitizeStreamName } from "../../src/core/kernel-receipts";
 import {
   historyFilePath,
   isLegacyWorkspace,
@@ -106,7 +107,7 @@ describe("workspace state paths", () => {
       await client.close();
     }
     expect(existsSync(canonical.kernel)).toBe(true);
-    expect(existsSync(path.join(canonical.kernel, "events", "state-paths__test.jsonl"))).toBe(true);
+    expect(existsSync(path.join(canonical.kernel, "events", `${sanitizeStreamName("state-paths:test")}.jsonl`))).toBe(true);
     expect(existsSync(legacyPaths(workspace).root)).toBe(false);
 
     // The session store creates its database under the same canonical tree.
@@ -146,7 +147,7 @@ describe("workspace state paths", () => {
       store.close();
     }
 
-    expect(existsSync(path.join(legacy.kernel, "events", "state-paths__test.jsonl"))).toBe(true);
+    expect(existsSync(path.join(legacy.kernel, "events", `${sanitizeStreamName("state-paths:test")}.jsonl`))).toBe(true);
     expect(existsSync(legacy.db)).toBe(true);
     // The canonical tree is never created beside a legacy one.
     expect(existsSync(path.join(workspace, ".hz"))).toBe(false);
@@ -179,7 +180,7 @@ describe("workspace state paths", () => {
     }
 
     // Legacy state grew in place; the canonical tree did not gain a state/ tree.
-    expect(existsSync(path.join(legacy.kernel, "events", "state-paths__test.jsonl"))).toBe(true);
+    expect(existsSync(path.join(legacy.kernel, "events", `${sanitizeStreamName("state-paths:test")}.jsonl`))).toBe(true);
     expect(existsSync(legacy.db)).toBe(true);
     expect(existsSync(canonical.state)).toBe(false);
     expect(existsSync(path.join(canonical.root, "keep.txt"))).toBe(true);

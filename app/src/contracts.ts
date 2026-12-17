@@ -34,7 +34,7 @@
  *   events/<stream-sanitized>.jsonl   append-only chained event streams
  *   receipts.jsonl                    append-only chained receipts
  *   policy.json                       optional policy override (see DEFAULT_POLICY)
- * Stream name "session:abc" -> file "session__abc.jsonl" (':' -> "__").
+ * Stream name "session:abc" -> file "session%3Aabc.jsonl" (injective percent-encoding, e.g. ":" -> "%3A"; see kernel/src/eventlog.rs & kernel-receipts.ts).
  *
  * Kernel protocol: NDJSON over stdio. One request per line:
  *   {"id": <number>, "method": "<name>", "params": {..}}   ->
@@ -1098,9 +1098,12 @@ export interface RuntimeOptions {
   budget?: RunBudget;
   /**
    * Starting permission mode (ADDITIVE, docs/28): default | plan | accept-edits
-   * | read-only. A policy layer above the kernel guard that can only narrow or
-   * auto-answer an ask; there is no bypass value. Absent = the user config's
-   * `permissionMode`, else `default`.
+   * | full-auto | read-only | bypass-permissions. A policy layer above the
+   * kernel guard: `full-auto` grants bounded in-workspace autonomy (writes and
+   * scoped shell auto-answered), while `bypass-permissions` auto-answers ask
+   * prompts broadly; kernel hard-deny rules and guardian enforce remain
+   * non-bypassable in every mode. Absent = the user config's `permissionMode`,
+   * else `default`.
    */
   permissionMode?: "default" | "plan" | "accept-edits" | "full-auto" | "read-only" | "bypass-permissions";
   /**

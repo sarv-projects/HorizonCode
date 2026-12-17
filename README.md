@@ -4,7 +4,7 @@
 
 **The terminal coding agent built for speed and control.**
 
-Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 44 native tools, AST/LSP code intelligence, scoped subagents, and verifiable receipts.
+Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 46 native tools, AST/LSP code intelligence, scoped subagents, and verifiable receipts.
 
 [Website & Docs](https://sarv-projects.github.io/HorizonCode/) · [Quickstart](#quickstart) · [Developer Docs](./developer-docs/README.md) · [`llms.txt`](https://sarv-projects.github.io/HorizonCode/llms.txt)
 
@@ -24,7 +24,7 @@ Explore, edit, run, and verify code directly in your terminal — backed by a co
 
 ## Quickstart
 
-**Requirements:** [Bun](https://bun.sh) (`1.2+`) and [Rust](https://rustup.rs) (`1.92+`).
+**Requirements:** [Bun](https://bun.sh) (`1.3+`) and [Rust](https://rustup.rs) (`1.92+`).
 
 ```bash
 git clone https://github.com/sarv-projects/HorizonCode.git

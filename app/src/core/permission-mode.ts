@@ -133,7 +133,7 @@ export function acceptEditsWriteAutoApproves(
 
 /** Commands that must stay guarded even under `full-auto` Bounded Autonomy. */
 const FULL_AUTO_GUARDED_SHELL_RE =
-  /(?:\brm\s+-[^\s]*r[^\s]*f|\brm\s+-[^\s]*f[^\s]*r|\bdel\s+[^|;&]*\/[sfq]|\berase\s+[^|;&]*\/[sfq]|\b(?:rmdir|rd)\s+[^|;&]*\/s|\b(?:Remove-Item|ri)\b[^|;&]*-(?:Recurse|Force)|\bformat\s+[a-z]:|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bsudo\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|\bcurl\b[^|]*\|\s*(?:sh|bash)|\bwget\b[^|]*\|\s*(?:sh|bash)|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^|]*\|\s*(?:iex|Invoke-Expression)\b)/i;
+  /(?:\brm\s+-[^\s]*r[^\s]*f|\brm\s+-[^\s]*f[^\s]*r|\brm\b[^|;&]*(?:(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive)\b[^|;&]*(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b|(?:-[a-zA-Z]*f[a-zA-Z]*|--force)\b[^|;&]*(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive)\b)|\bdel\s+[^|;&]*\/[sfq]|\berase\s+[^|;&]*\/[sfq]|\b(?:rmdir|rd)\s+[^|;&]*\/s|\b(?:Remove-Item|ri)\b[^|;&]*-(?:r(?:ecurse)?|f(?:orce)?)\b|\b(?:Clear-Content|clc)\b|\bformat\s+[a-z]:|\bdiskpart\b|\breg\s+delete\b|\bcipher\s+[^|;&]*\/w\b|\bcmd(?:\.exe)?\b[^|;&]*\/c\b|\b(?:powershell|pwsh)(?:\.exe)?\b[^|;&]*-(?:enc(?:odedcommand)?|e|ec)\b|\b(?:iex|Invoke-Expression)\b|\b(?:irm|Invoke-RestMethod)\b|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bsudo\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|\b(?:curl|wget|iwr|irm|Invoke-WebRequest|Invoke-RestMethod)\b[^|]*\|\s*(?:sh|bash|zsh|pwsh|powershell|python3?|node|bun|iex|Invoke-Expression)\b)/i;
 
 /** In-workspace non-sensitive writes and non-destructive local shell commands for `full-auto`. */
 export function fullAutoApproves(

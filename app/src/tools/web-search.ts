@@ -13,7 +13,13 @@
 
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
-import { checkDnsNotPrivate, isBlockedPrivateHost, readBodyCapped, stripHtmlToText } from "./web-fetch";
+import {
+  checkDnsNotPrivatePinned,
+  isBlockedPrivateHost,
+  pinnedHttpsFetch,
+  readBodyCapped,
+  stripHtmlToText,
+} from "./web-fetch";
 import { truncate } from "./helpers";
 import { assessWebSearchBackend, webSearchBackendEnabled, type WebSearchBackend } from "./web-search-posture";
 
@@ -374,14 +380,18 @@ export const webSearchTool: Tool = {
       let res: Response;
       let hops = 0;
       for (;;) {
-        const dnsErr = await checkDnsNotPrivate(currentUrl, { customFetchInjected: usingCustomHttp });
-        if (dnsErr !== null) return fail(dnsErr);
-        res = await httpFetch(currentUrl, {
+        const dnsCheck = await checkDnsNotPrivatePinned(currentUrl, { customFetchInjected: usingCustomHttp });
+        if (dnsCheck.error !== null) return fail(dnsCheck.error);
+        const fetchInit: RequestInit = {
           method: "GET",
           redirect: "manual",
           signal: controller.signal,
           headers: currentHeaders,
-        });
+        };
+        res =
+          !usingCustomHttp && dnsCheck.pinned !== undefined
+            ? await pinnedHttpsFetch(currentUrl, fetchInit, dnsCheck.pinned)
+            : await httpFetch(currentUrl, fetchInit);
         if (!REDIRECT_STATUSES.has(res.status)) break;
         const location = res.headers.get("location");
         if (!location) break;

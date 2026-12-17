@@ -14,6 +14,7 @@ import { createScriptedProvider } from "../../src/core/providers/scripted";
 import { createServer } from "../../src/core/server";
 import { exposureOf, tools } from "../../src/tools";
 import { describeTools, exitLine } from "../../src/tui/interactive";
+import { rustKernelPath } from "./helpers";
 
 const MAIN = path.resolve(import.meta.dir, "../../src/main.ts");
 const dirs: string[] = [];
@@ -130,28 +131,40 @@ describe("P1: hzcode serve answers each line while stdin stays open", () => {
 });
 
 describe("P4: server.hello reports a real kernelMode before any session", () => {
-  test("untrusted when HZ_KERNEL_BIN points nowhere, trusted when it points at a file", async () => {
+  test("hello is untrusted until a live runtime confirms the pinned kernel", async () => {
     const saved = process.env.HZ_KERNEL_BIN;
     try {
-      for (const [bin, want] of [
-        ["/nonexistent/hz-kernel", "untrusted"],
-        [process.execPath, "trusted"],
-      ] as const) {
-        process.env.HZ_KERNEL_BIN = bin;
-        const lines: string[] = [];
-        const server = createServer({
-          workspace: tempDir("hz-s1-hello-"),
-          input: (async function* () {
-            yield JSON.stringify({ id: 1, method: "server.hello" }) + "\n";
-          })(),
-          output: (l) => void lines.push(l),
-          mock: true,
-        });
-        await server.start();
-        await server.stop();
-        const reply = JSON.parse(lines[0] ?? "{}") as { result: { kernelMode: string } };
-        expect(reply.result.kernelMode).toBe(want);
-      }
+      process.env.HZ_KERNEL_BIN = "/nonexistent/hz-kernel";
+      const missing: string[] = [];
+      const missingServer = createServer({
+        workspace: tempDir("hz-s1-hello-"),
+        input: (async function* () {
+          yield JSON.stringify({ id: 1, method: "server.hello" }) + "\n";
+        })(),
+        output: (l) => void missing.push(l),
+        mock: true,
+      });
+      await missingServer.start();
+      await missingServer.stop();
+      expect(JSON.parse(missing[0] ?? "{}").result.kernelMode).toBe("untrusted");
+
+      process.env.HZ_KERNEL_BIN = rustKernelPath;
+      const lines: string[] = [];
+      const server = createServer({
+        workspace: tempDir("hz-s1-hello-"),
+        input: (async function* () {
+          yield JSON.stringify({ id: 1, method: "server.hello" }) + "\n";
+          yield JSON.stringify({ id: 2, method: "session.create" }) + "\n";
+          yield JSON.stringify({ id: 3, method: "server.hello" }) + "\n";
+        })(),
+        output: (l) => void lines.push(l),
+        mock: true,
+      });
+      await server.start();
+      await server.stop();
+      const byId = new Map(lines.map((l) => JSON.parse(l) as { id: number; result: { kernelMode?: string } }).map((m) => [m.id, m]));
+      expect(byId.get(1)?.result.kernelMode).toBe("untrusted");
+      expect(byId.get(3)?.result.kernelMode).toBe("trusted");
     } finally {
       if (saved === undefined) delete process.env.HZ_KERNEL_BIN;
       else process.env.HZ_KERNEL_BIN = saved;

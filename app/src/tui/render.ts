@@ -9,7 +9,7 @@
 
 import type { RuntimeEvent, ToolCardDetail } from "../contracts";
 import {
-  FOLD_MIN, HEADER_FIRST_TOOLS, READ_ONLY_TOOLS, foldLine, formatToolEffectLinkage, resultLine, shellFooter, shellHeader, shellOutputLines,
+  FOLD_MIN, HEADER_FIRST_TOOLS, READ_ONLY_TOOLS, foldLines, formatToolEffectLinkage, resultLine, shellFooter, shellHeader, shellOutputLines,
   subagentGroupLines, subagentLine, toolCardLines, type CardStyle, type GroupRow,
 } from "./cards";
 import { richDiff } from "./diff";
@@ -269,13 +269,18 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
     write(lines.join("\n") + "\n");
   };
 
-  /** Commit the buffered read-only run: one folded line when long, else each card. */
+  /** Commit the buffered read-only run: folded header + concrete targets when long, else each card. */
   const flushFold = (): void => {
     if (fold.length === 0) return;
     const items = fold;
     fold = [];
     if (items.length >= FOLD_MIN) {
-      writeLines([foldLine(items.map((i) => ({ name: i.name, durationMs: i.ms })), cardStyle())]);
+      writeLines(
+        foldLines(
+          items.map((i) => ({ name: i.name, durationMs: i.ms, args: i.args, detail: i.detail })),
+          cardStyle(),
+        ),
+      );
       return;
     }
     for (const it of items) writeLines(it.lines);
@@ -530,7 +535,7 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
     const rows: GroupRow[] = subs.map((x) => ({
       state: x.state,
       label: subLabel(x),
-      activity: x.state === "running" ? x.activity : undefined,
+      activity: x.state === "running" ? (x.activity || undefined) : undefined,
       ms: (x.endedAt ?? t) - x.at,
     }));
     const spin = pulseGlyph(spinnerFrame(tick, style.unicode), tick * 3, style.level);

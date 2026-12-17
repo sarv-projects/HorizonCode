@@ -492,7 +492,7 @@ pub fn head_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.head", path.display()))
 }
 
-/// Persist the anchor after each append (write + rename, so it is never torn).
+/// Persist the anchor after each append (write + sync_data + rename, so it is durable and never torn).
 pub fn write_head(path: &Path, seq: u64, hash: &str) -> Result<(), String> {
     let head = head_path(path);
     let tmp = PathBuf::from(format!("{}.tmp", head.display()));
@@ -500,6 +500,10 @@ pub fn write_head(path: &Path, seq: u64, hash: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot serialize anchor: {}", e))?;
     permm::write_new(&tmp, format!("{}\n", body).as_bytes())
         .map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
+    // permm::write_new already calls sync_data(); belt-and-braces ensure tmp is synced before rename.
+    if let Ok(f) = fs::File::open(&tmp) {
+        let _ = f.sync_data();
+    }
     fs::rename(&tmp, &head).map_err(|e| format!("cannot move {}: {}", head.display(), e))
 }
 

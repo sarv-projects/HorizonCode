@@ -1,3 +1,5 @@
+require "digest"
+
 class Hzcode < Formula
   desc "HorizonCode — trust-kernel terminal coding agent with cryptographic receipts"
   homepage "https://github.com/sarv-projects/HorizonCode"
@@ -10,12 +12,18 @@ class Hzcode < Formula
 
   def install
     cd "kernel" do
-      system "cargo", "build", "--release", "--locked", "--bin", "hz-kernel", "--bin", "hz-sandbox-exec"
+      system "cargo", "build", "--release", "--locked",
+             "--bin", "hz-kernel", "--bin", "hz-sandbox-exec", "--bin", "hz-pty-daemon"
     end
+    kernel_bin = buildpath/"kernel/target/release/hz-kernel"
+    kernel_sha256 = Digest::SHA256.file(kernel_bin).hexdigest
+    (buildpath/"kernel/kernel.sha256.darwin").write("#{kernel_sha256}  hz-kernel\n")
+
     libexec.install "app", "kernel", "bin"
     bin.install_symlink libexec/"bin/hzcode"
     bin.install_symlink libexec/"kernel/target/release/hz-kernel"
     bin.install_symlink libexec/"kernel/target/release/hz-sandbox-exec"
+    bin.install_symlink libexec/"kernel/target/release/hz-pty-daemon"
   end
 
   test do

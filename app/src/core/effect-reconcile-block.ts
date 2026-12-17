@@ -246,6 +246,7 @@ export function reconcileBlockResourcePaths(
   const { verdicts, timestamps } = loadEffectLedger(workspace);
   for (const row of records) {
     if (counted.has(row.effectId)) continue;
+    if (sessionId && row.sessionId !== undefined && row.sessionId !== sessionId) continue;
     if (verdicts.get(row.effectId) !== "unknown") continue;
     if (sessionStartMs !== undefined) {
       const at = timestamps.get(row.effectId);
@@ -312,6 +313,7 @@ export function reconcileBlockResourceDependencies(
   const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
   for (const row of records) {
     if (counted.has(row.effectId)) continue;
+    if (sessionId && row.sessionId !== undefined && row.sessionId !== sessionId) continue;
     if (verdicts.get(row.effectId) !== "unknown") continue;
     if (sessionStartMs !== undefined) {
       const at = timestamps.get(row.effectId);

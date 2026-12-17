@@ -869,13 +869,17 @@ impl Kernel {
                     .effect_hermetic
                     .lock()
                     .map_err(|_| "effect.execute: hermetic ledger lock poisoned".to_string())?;
-                effect_owner::execute(
+                // Route home.write under scope "outside" rather than "workspace" so
+                // home config writes never silently inherit `fs.write @ workspace` allow.
+                let guard_scope = if is_home_write { "outside" } else { "workspace" };
+                effect_owner::execute_with_scope(
                     &self.events,
                     &self.receipts,
                     self.guard.state_dir(),
                     params,
                     &self.guard,
                     &mut ledger,
+                    guard_scope,
                 )
             }
 

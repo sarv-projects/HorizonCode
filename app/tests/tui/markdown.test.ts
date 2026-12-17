@@ -199,4 +199,11 @@ describe("table renderer", () => {
     expect(lines[1]).toBe("\u2502 a  \u2502 b \u2502");
     expect(lines[3]).toBe("\u2502 xx \u2502 y \u2502");
   });
+  test("supports left, center, and right column alignments with box-drawing borders", () => {
+    const rows = ["| Left | Center | Right |", "|:---|:---:|---:|", "| a | b | 1 |"];
+    const lines = renderTable(rows, 80, ctx(0)).map(strip);
+    expect(lines[0]).toBe("\u250c\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u252c\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2510");
+    expect(lines[3]).toBe("\u2502 a    \u2502   b    \u2502     1 \u2502");
+    expect(lines[4]).toBe("\u2514\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2534\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2518");
+  });
 });

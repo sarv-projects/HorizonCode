@@ -91,17 +91,26 @@ export function kernelPinManifestCandidates(repoRoot: string, platform: string =
   ];
 }
 
+function isBunRuntimeExecPath(execPath: string = process.execPath): boolean {
+  const base = path.basename(execPath).toLowerCase();
+  return base === "bun" || base === "bun.exe";
+}
+
 /** The repository-owned kernel digest manifest: the platform file when present, else the shared one. */
 export function kernelPinManifestPath(repoRoot: string = kernelRepoRoot(), platform: string = process.platform): string {
   const candidates = kernelPinManifestCandidates(repoRoot, platform);
   const found = candidates.find((candidate) => existsSync(candidate));
   if (found !== undefined) return found;
-  const execDir = path.dirname(process.execPath);
-  const siblingCandidates = [
-    path.join(execDir, `kernel.sha256.${platform}`),
-    path.join(execDir, "kernel.sha256"),
-  ];
-  return siblingCandidates.find((candidate) => existsSync(candidate)) ?? candidates[candidates.length - 1]!;
+  if (!isBunRuntimeExecPath()) {
+    const execDir = path.dirname(process.execPath);
+    const siblingCandidates = [
+      path.join(execDir, `kernel.sha256.${platform}`),
+      path.join(execDir, "kernel.sha256"),
+    ];
+    const sibling = siblingCandidates.find((candidate) => existsSync(candidate));
+    if (sibling !== undefined) return sibling;
+  }
+  return candidates[candidates.length - 1]!;
 }
 
 /** sha256 of a file as lowercase hex. Throws when the file cannot be read. */

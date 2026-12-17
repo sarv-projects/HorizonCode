@@ -28,6 +28,7 @@ import {
   parseAgentProfile,
 } from "./agent-config-modals";
 import { createApprovalUi, installApprovalHandler, type ApprovalUi } from "./approval";
+import { installAskUserHandler } from "./ask-user";
 import type { KeyAnswer } from "./approval-card";
 import type { ApprovalKeyPrompt } from "./approval-key-prompt";
 import {
@@ -43,7 +44,7 @@ import { type WizardProviderOption } from "./onboarding-wizard";
 import { createPromptStash } from "./prompt-stash";
 import { createRenderer } from "./render";
 import { loadSessionPreferences, sortSessionsWithPins } from "./session-preferences";
-import { sanitizeText, setThemeMode, strip, themeMode, visibleWidth, wrapText, type ThemeMode } from "./style";
+import { detectTheme, sanitizeText, setThemeMode, strip, themeMode, visibleWidth, wrapText, type ThemeMode } from "./style";
 import {
   applyReasoningEffort,
   currentReasoningEffort,
@@ -53,22 +54,113 @@ import {
 
 /* ----------------------- HorizonCode truecolor palette ----------------------- */
 
-const RESET = "\x1b[0m";
-const BOLD = "\x1b[1m";
-const BG_CANVAS = "\x1b[48;2;11;13;16m";
-const BG_SURFACE = "\x1b[48;2;24;27;32m";
-const BG_CODE = "\x1b[48;2;20;24;30m";
-const BG_MODAL = "\x1b[48;2;22;25;31m";
-const BG_SEL = "\x1b[48;2;20;184;166m"; // HorizonCode signature teal selection
-const FG_SEL = "\x1b[38;2;10;14;16m\x1b[1m";
-const FG_TEXT = "\x1b[38;2;232;236;242m";
-const FG_MUTED = "\x1b[38;2;134;142;156m";
-const FG_DIM = "\x1b[38;2;86;94;108m";
-const FG_BORDER = "\x1b[38;2;52;58;70m";
-const FG_TEAL = "\x1b[38;2;45;212;191m";
-const FG_GREEN = "\x1b[38;2;74;222;128m";
-const FG_AMBER = "\x1b[38;2;245;158;11m";
-const FG_CODE = "\x1b[38;2;94;234;212m";
+export interface StudioPalette {
+  RESET: string;
+  BOLD: string;
+  BG_CANVAS: string;
+  BG_SURFACE: string;
+  BG_CODE: string;
+  BG_MODAL: string;
+  BG_SEL: string;
+  FG_SEL: string;
+  FG_TEXT: string;
+  FG_MUTED: string;
+  FG_DIM: string;
+  FG_BORDER: string;
+  FG_TEAL: string;
+  FG_GREEN: string;
+  FG_AMBER: string;
+  FG_CODE: string;
+}
+
+const DARK_PALETTE: StudioPalette = {
+  RESET: "\x1b[0m",
+  BOLD: "\x1b[1m",
+  BG_CANVAS: "\x1b[48;2;11;13;16m",
+  BG_SURFACE: "\x1b[48;2;24;27;32m",
+  BG_CODE: "\x1b[48;2;20;24;30m",
+  BG_MODAL: "\x1b[48;2;22;25;31m",
+  BG_SEL: "\x1b[48;2;20;184;166m", // HorizonCode signature teal selection
+  FG_SEL: "\x1b[38;2;10;14;16m\x1b[1m",
+  FG_TEXT: "\x1b[38;2;232;236;242m",
+  FG_MUTED: "\x1b[38;2;134;142;156m",
+  FG_DIM: "\x1b[38;2;86;94;108m",
+  FG_BORDER: "\x1b[38;2;52;58;70m",
+  FG_TEAL: "\x1b[38;2;45;212;191m",
+  FG_GREEN: "\x1b[38;2;74;222;128m",
+  FG_AMBER: "\x1b[38;2;245;158;11m",
+  FG_CODE: "\x1b[38;2;94;234;212m",
+};
+
+const LIGHT_PALETTE: StudioPalette = {
+  RESET: "\x1b[0m",
+  BOLD: "\x1b[1m",
+  BG_CANVAS: "\x1b[48;2;248;250;252m",
+  BG_SURFACE: "\x1b[48;2;235;240;246m",
+  BG_CODE: "\x1b[48;2;226;232;240m",
+  BG_MODAL: "\x1b[48;2;241;245;249m",
+  BG_SEL: "\x1b[48;2;13;148;136m",
+  FG_SEL: "\x1b[38;2;255;255;255m\x1b[1m",
+  FG_TEXT: "\x1b[38;2;15;23;42m",
+  FG_MUTED: "\x1b[38;2;71;85;105m",
+  FG_DIM: "\x1b[38;2;100;116;139m",
+  FG_BORDER: "\x1b[38;2;148;163;184m",
+  FG_TEAL: "\x1b[38;2;13;148;136m",
+  FG_GREEN: "\x1b[38;2;22;163;74m",
+  FG_AMBER: "\x1b[38;2;180;83;9m",
+  FG_CODE: "\x1b[38;2;15;118;110m",
+};
+
+const MONO_PALETTE: StudioPalette = {
+  RESET: "\x1b[0m",
+  BOLD: "\x1b[1m",
+  BG_CANVAS: "",
+  BG_SURFACE: "",
+  BG_CODE: "",
+  BG_MODAL: "",
+  BG_SEL: "\x1b[7m",
+  FG_SEL: "\x1b[1m",
+  FG_TEXT: "",
+  FG_MUTED: "\x1b[2m",
+  FG_DIM: "\x1b[2m",
+  FG_BORDER: "\x1b[2m",
+  FG_TEAL: "",
+  FG_GREEN: "",
+  FG_AMBER: "",
+  FG_CODE: "\x1b[1m",
+};
+
+const NO_COLOR_PALETTE: StudioPalette = {
+  RESET: "",
+  BOLD: "",
+  BG_CANVAS: "",
+  BG_SURFACE: "",
+  BG_CODE: "",
+  BG_MODAL: "",
+  BG_SEL: "",
+  FG_SEL: "",
+  FG_TEXT: "",
+  FG_MUTED: "",
+  FG_DIM: "",
+  FG_BORDER: "",
+  FG_TEAL: "",
+  FG_GREEN: "",
+  FG_AMBER: "",
+  FG_CODE: "",
+};
+
+/** Resolve active Studio TUI palette respecting `NO_COLOR`, `TERM=dumb`, and `themeMode()`. */
+export function studioPalette(env: NodeJS.ProcessEnv = process.env): StudioPalette {
+  const noColor =
+    (typeof env.NO_COLOR === "string" && env.NO_COLOR !== "") ||
+    env.TERM === "dumb" ||
+    env.TERM === "unknown";
+  if (noColor) return NO_COLOR_PALETTE;
+  const mode = themeMode();
+  if (mode === "mono") return MONO_PALETTE;
+  const resolved = mode === "dark" || mode === "light" ? mode : detectTheme(env);
+  return resolved === "light" ? LIGHT_PALETTE : DARK_PALETTE;
+}
 
 /* ------------------------------ view state ------------------------------ */
 
@@ -81,7 +173,8 @@ export type StudioModal =
   | { kind: "none" }
   | { kind: "connect"; query: string; index: number; enteringKeyFor?: WizardProviderOption; keyBuf?: string }
   | { kind: "model"; query: string; index: number; favorites: Set<string>; recent: string[]; showAll?: boolean }
-  | { kind: "approval"; title: string; lines: string[]; canAlways: boolean };
+  | { kind: "approval"; title: string; lines: string[]; canAlways: boolean }
+  | { kind: "question"; title: string; lines: string[]; input: string };
 
 export interface StudioState {
   readonly version: string;
@@ -119,10 +212,11 @@ function padRight(text: string, width: number): string {
   return vis >= width ? text : text + " ".repeat(width - vis);
 }
 
-function shortWorkspace(ws: string, branch?: string): string {
+export function shortWorkspace(ws: string, branch?: string): string {
   const clean = ws.replace(/\\/g, "/");
+  const prefix = clean.startsWith("/") ? "/" : "";
   const parts = clean.split("/").filter(Boolean);
-  const tail = parts.length > 4 ? `/${parts.slice(0, 2).join("/")}/…/${parts.slice(-2).join("/")}` : clean;
+  const tail = parts.length > 4 ? `${prefix}${parts.slice(0, 2).join("/")}/…/${parts.slice(-2).join("/")}` : clean;
   return branch ? `${tail} · ${branch}` : tail;
 }
 
@@ -130,7 +224,13 @@ function shortWorkspace(ws: string, branch?: string): string {
  * Render inline Markdown (`**bold**`, `` `code` ``) cleanly into ANSI sequences
  * with zero raw `**` or backticks leaking to the screen.
  */
-export function renderInlineMarkdown(line: string, baseBg = BG_CANVAS): string {
+export function renderInlineMarkdown(
+  line: string,
+  baseBg?: string,
+  pal: StudioPalette = studioPalette(),
+): string {
+  const { RESET, BOLD, BG_CANVAS, BG_CODE, FG_TEXT, FG_CODE } = pal;
+  const bg = baseBg ?? BG_CANVAS;
   let out = "";
   let i = 0;
   while (i < line.length) {
@@ -139,7 +239,7 @@ export function renderInlineMarkdown(line: string, baseBg = BG_CANVAS): string {
       const end = line.indexOf("`", i + 1);
       if (end > i + 1) {
         const code = line.slice(i + 1, end);
-        out += `${BG_CODE}${FG_CODE} ${code} ${RESET}${baseBg}${FG_TEXT}`;
+        out += `${BG_CODE}${FG_CODE} ${code} ${RESET}${bg}${FG_TEXT}`;
         i = end + 1;
         continue;
       }
@@ -149,7 +249,7 @@ export function renderInlineMarkdown(line: string, baseBg = BG_CANVAS): string {
       const end = line.indexOf("**", i + 2);
       if (end > i + 2) {
         const inner = line.slice(i + 2, end);
-        out += `${BOLD}${FG_TEXT}${inner}${RESET}${baseBg}${FG_TEXT}`;
+        out += `${BOLD}${FG_TEXT}${inner}${RESET}${bg}${FG_TEXT}`;
         i = end + 2;
         continue;
       }
@@ -164,7 +264,8 @@ export function renderInlineMarkdown(line: string, baseBg = BG_CANVAS): string {
  * Render multi-line Markdown (headings, bullets, fenced code blocks, inline bold/code)
  * wrapped cleanly to `width` columns.
  */
-export function renderMarkdownBlock(raw: string, width: number): string[] {
+export function renderMarkdownBlock(raw: string, width: number, pal: StudioPalette = studioPalette()): string[] {
+  const { RESET, BOLD, BG_CANVAS, BG_CODE, FG_TEXT, FG_DIM, FG_TEAL, FG_CODE } = pal;
   const out: string[] = [];
   const safeW = Math.max(20, width);
   let inCode = false;
@@ -212,13 +313,13 @@ export function renderMarkdownBlock(raw: string, width: number): string[] {
       const bodyWrapped = wrapText(sanitizeText(bulletMatch[2]!), Math.max(12, safeW - indent.length - 3));
       bodyWrapped.forEach((wl, idx) => {
         const lead = idx === 0 ? `${indent}${FG_TEAL}• ${FG_TEXT}` : `${indent}  ${FG_TEXT}`;
-        out.push(`${BG_CANVAS}${lead}${renderInlineMarkdown(wl, BG_CANVAS)}${RESET}`);
+        out.push(`${BG_CANVAS}${lead}${renderInlineMarkdown(wl, BG_CANVAS, pal)}${RESET}`);
       });
       continue;
     }
     // Normal paragraph
     for (const wl of wrapText(sanitizeText(srcLine), safeW)) {
-      out.push(`${BG_CANVAS}${FG_TEXT}${renderInlineMarkdown(wl, BG_CANVAS)}${RESET}`);
+      out.push(`${BG_CANVAS}${FG_TEXT}${renderInlineMarkdown(wl, BG_CANVAS, pal)}${RESET}`);
     }
   }
   return out;
@@ -288,7 +389,12 @@ export function getModelModalOptions(
   return list;
 }
 
-function buildTranscriptLines(state: StudioState, contentW: number): string[] {
+function buildTranscriptLines(
+  state: StudioState,
+  contentW: number,
+  pal: StudioPalette = studioPalette(),
+): string[] {
+  const { RESET, BOLD, BG_CANVAS, BG_SURFACE, BG_CODE, FG_TEXT, FG_MUTED, FG_DIM, FG_TEAL, FG_GREEN, FG_CODE } = pal;
   const transcriptLines: string[] = [];
   if (state.messages.length === 0) {
     transcriptLines.push("");
@@ -313,7 +419,7 @@ function buildTranscriptLines(state: StudioState, contentW: number): string[] {
       }
       transcriptLines.push("");
     } else {
-      transcriptLines.push(...renderMarkdownBlock(msg.text, contentW));
+      transcriptLines.push(...renderMarkdownBlock(msg.text, contentW, pal));
       transcriptLines.push("");
     }
   }
@@ -347,6 +453,23 @@ export function renderStudioFrame(
   rows: number,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
+  const pal = studioPalette(env);
+  const {
+    RESET,
+    BOLD,
+    BG_CANVAS,
+    BG_SURFACE,
+    BG_MODAL,
+    BG_SEL,
+    FG_SEL,
+    FG_TEXT,
+    FG_MUTED,
+    FG_DIM,
+    FG_BORDER,
+    FG_TEAL,
+    FG_GREEN,
+    FG_AMBER,
+  } = pal;
   const W = Math.max(44, Math.floor(cols));
   const H = Math.max(14, Math.floor(rows));
   const grid: string[] = Array.from({ length: H }, () => `${BG_CANVAS}${" ".repeat(W)}${RESET}`);
@@ -424,7 +547,7 @@ export function renderStudioFrame(
   // --- Main Conversation Canvas (rows 3 .. composerTop - 1) ---
   const viewTop = 3;
   const viewH = Math.max(1, composerTop - viewTop - 1);
-  const transcriptLines = buildTranscriptLines(state, contentW);
+  const transcriptLines = buildTranscriptLines(state, contentW, pal);
 
   const maxScroll = Math.max(0, transcriptLines.length - viewH);
   const offset = Math.min(maxScroll, Math.max(0, state.scrollOffset));
@@ -555,7 +678,7 @@ export function renderStudioFrame(
         : `${FG_TEXT}${fitPlain(state.modal.query, mInner - 6)}${BG_SEL} ${BG_MODAL}`;
     putAt(my + 3, mx + 3, `${BG_MODAL}${searchStr}`);
 
-    const avail = new Set<string>(detectAvailableProviders(env));
+    const avail = new Set<string>([...detectAvailableProviders(env), ...detectConfiguredPresets(env)]);
     const maxItems = Math.max(1, mH - 8);
     const sel = Math.min(Math.max(0, state.modal.index), Math.max(0, models.length - 1));
     const start = sel >= maxItems ? sel - maxItems + 1 : 0;
@@ -629,6 +752,43 @@ export function renderStudioFrame(
       ? `${FG_GREEN}${BOLD}y ${FG_DIM}approve once   ${FG_TEAL}${BOLD}a ${FG_DIM}always (session)   ${FG_AMBER}${BOLD}n ${FG_DIM}deny`
       : `${FG_GREEN}${BOLD}y ${FG_DIM}approve once   ${FG_AMBER}${BOLD}n ${FG_DIM}deny`;
     putAt(my + mH - 2, mx + 3, `${BG_MODAL}${footerHints}`);
+  }
+
+  // --- Centered Rounded Modal: Ask User (Clarification) ---
+  if (state.modal.kind === "question") {
+    const mW = Math.min(78, Math.max(48, W - 8));
+    const mInner = mW - 2;
+    const bodyW = Math.max(20, mInner - 4);
+    const wrappedBody: string[] = [];
+    for (const line of state.modal.lines) {
+      for (const wl of wrapText(sanitizeText(line), bodyW)) {
+        wrappedBody.push(wl);
+      }
+    }
+    const maxBodyRows = Math.max(2, H - 12);
+    const visibleBody = wrappedBody.slice(0, maxBodyRows);
+    const mH = Math.min(H - 4, 8 + Math.max(1, visibleBody.length));
+    const mx = Math.max(0, Math.floor((W - mW) / 2));
+    const my = Math.max(1, Math.floor((H - mH) / 2));
+
+    putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+    for (let r = 1; r < mH - 1; r += 1) {
+      putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+    }
+    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+
+    const titleLeft = `${FG_TEAL}${BOLD}? ${fitPlain(state.modal.title, mInner - 16)}`;
+    const titleRight = `${FG_DIM}esc cancel`;
+    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 10);
+    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
+
+    visibleBody.forEach((line, i) => {
+      putAt(my + 3 + i, mx + 3, `${BG_MODAL}${FG_TEXT}${fitPlain(line, bodyW)}`);
+    });
+
+    const inputShown = fitPlain(state.modal.input, Math.max(8, bodyW - 4));
+    putAt(my + mH - 4, mx + 3, `${BG_MODAL}${FG_TEAL}→ ${FG_TEXT}${inputShown}${BG_SEL} ${BG_MODAL}`);
+    putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_TEXT}enter ${FG_DIM}submit   ${FG_TEXT}esc ${FG_DIM}cancel`);
   }
 
   const body = "\x1b[H" + grid.join("\n") + overlays.join("");
@@ -713,11 +873,23 @@ export async function runStudioTui(
   };
 
   let pendingApproval: { resolve: (answer: KeyAnswer) => void } | undefined;
+  let pendingQuestion: { resolve: (answer: string) => void } | undefined;
+  let clarifyBuffer = "";
 
   const resolvePendingApproval = (answer: KeyAnswer): void => {
     const pending = pendingApproval;
     pendingApproval = undefined;
     if (state.modal.kind === "approval") {
+      state.modal = { kind: "none" };
+    }
+    paint();
+    pending?.resolve(answer);
+  };
+
+  const resolvePendingQuestion = (answer: string): void => {
+    const pending = pendingQuestion;
+    pendingQuestion = undefined;
+    if (state.modal.kind === "question") {
       state.modal = { kind: "none" };
     }
     paint();
@@ -739,10 +911,41 @@ export async function runStudioTui(
       paint();
     });
 
+  const openQuestionModal = (lines: string[], signal?: AbortSignal): Promise<string> =>
+    new Promise<string>((resolveAnswer) => {
+      if (pendingQuestion) {
+        pendingQuestion.resolve("");
+      }
+      if (signal?.aborted) {
+        resolveAnswer("");
+        return;
+      }
+      const onAbort = (): void => resolvePendingQuestion("");
+      signal?.addEventListener("abort", onAbort, { once: true });
+      pendingQuestion = {
+        resolve: (ans: string) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolveAnswer(ans);
+        },
+      };
+      state.modal = {
+        kind: "question",
+        title: "Clarification Requested",
+        lines: lines.length > 0 ? lines : ["Enter your response:"],
+        input: "",
+      };
+      paint();
+    });
+
   const approvalUi = opts.approvalUi ?? createApprovalUi(true);
   approvalUi.interactive = true;
   approvalUi.runtime = runtime;
-  approvalUi.renderer = createRenderer({ wrap: false, out: () => {} });
+  approvalUi.renderer = createRenderer({
+    wrap: false,
+    out: (chunk: string) => {
+      clarifyBuffer += chunk;
+    },
+  });
   approvalUi.askKey = (prompt: ApprovalKeyPrompt): Promise<KeyAnswer> => {
     const rawLines: readonly string[] = Array.isArray(prompt)
       ? prompt
@@ -750,9 +953,21 @@ export async function runStudioTui(
     const clean = rawLines.map((l) => sanitizeText(strip(l))).filter((l) => l.trim() !== "");
     return openApprovalModal(clean, true);
   };
-  approvalUi.ask = async (question: string): Promise<string> =>
-    openApprovalModal([sanitizeText(strip(question)) || "Approve requested tool action?"], true);
+  approvalUi.ask = async (question: string, askOpts?: { signal?: AbortSignal }): Promise<string> => {
+    const buffered = clarifyBuffer;
+    clarifyBuffer = "";
+    const fromBuffer = buffered
+      .split(/\r?\n/)
+      .map((l) => sanitizeText(strip(l)).replace(/^[┌┐└┘│─\s]+|[┌┐└┘│─\s]+$/g, "").trim())
+      .filter((l) => l !== "" && l !== "Clarification Requested");
+    const lines =
+      fromBuffer.length > 0
+        ? fromBuffer
+        : [sanitizeText(strip(question)).trim() || "Enter your response:"];
+    return openQuestionModal(lines, askOpts?.signal);
+  };
   installApprovalHandler(approvalUi);
+  installAskUserHandler(approvalUi);
 
   const openModelModal = (): void => {
     const prefs = loadModelPreferences();
@@ -794,9 +1009,17 @@ export async function runStudioTui(
             paint();
           } else if (e.type === "tool.card") {
             const toolName = e.name ?? "tool";
-            state.busyLabel = !e.status || e.status === "running"
-              ? `Running ${toolName}…`
-              : `${toolName} (${e.status})`;
+            if (toolName === "agent") {
+              state.busyLabel = !e.status || e.status === "running"
+                ? "Running subagent…"
+                : e.status === "ok"
+                  ? "✓ Done"
+                  : `Subagent (${e.status})`;
+            } else {
+              state.busyLabel = !e.status || e.status === "running"
+                ? `Running ${toolName}…`
+                : `${toolName} (${e.status})`;
+            }
             paint();
           } else if (e.type === "error") {
             assistantMsg.text += `\n[error] ${e.message ?? "unknown error"}`;
@@ -830,6 +1053,11 @@ export async function runStudioTui(
         const pending = pendingApproval;
         pendingApproval = undefined;
         pending.resolve("n");
+      }
+      if (pendingQuestion) {
+        const pending = pendingQuestion;
+        pendingQuestion = undefined;
+        pending.resolve("");
       }
       process.removeListener("SIGINT", onSigInt);
       process.removeListener("SIGTERM", onSigTerm);
@@ -1178,6 +1406,10 @@ export async function runStudioTui(
           resolvePendingApproval("n");
           return;
         }
+        if (state.modal.kind === "question") {
+          resolvePendingQuestion("");
+          return;
+        }
         if (state.modal.kind !== "none") {
           state.modal = { kind: "none" };
           paint();
@@ -1192,6 +1424,28 @@ export async function runStudioTui(
           return;
         }
         return exit(0);
+      }
+
+      if (state.modal.kind === "question") {
+        const qm = state.modal;
+        if (key.name === "escape") {
+          resolvePendingQuestion("");
+          return;
+        }
+        if (key.name === "return" || key.name === "enter") {
+          resolvePendingQuestion(qm.input);
+          return;
+        }
+        if (key.name === "backspace") {
+          qm.input = qm.input.slice(0, -1);
+          paint();
+          return;
+        }
+        if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
+          qm.input += key.sequence;
+          paint();
+        }
+        return;
       }
 
       if (state.modal.kind === "approval") {

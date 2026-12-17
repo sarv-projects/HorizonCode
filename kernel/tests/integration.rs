@@ -6083,6 +6083,37 @@ fn sqlite_exec_routes_to_sqlite_exec_guard_kind_not_fs_write() {
     assert_eq!(settled["verdict"], "settled", "{settled}");
     assert_eq!(settled["ownerLogSettled"], true, "{settled}");
     assert!(ws.path().join("app.db").is_file());
+
+    // Product stores under `.hz/state/*.db` follow the workspace fs.write allow
+    // when no sqlite.exec rule exists. An explicit sqlite.exec deny still wins.
+    let product = TempDir::new("sqlite-product-state");
+    let product_state = product.path().join(".hz").join("state");
+    fs::create_dir_all(&product_state).unwrap();
+    fs::write(
+        state.path().join("policy.json"),
+        serde_json::to_string(&json!([
+            { "kind": "fs.write", "scope": "workspace", "decision": "allow" },
+            { "kind": "fs.read", "scope": "workspace", "decision": "allow" }
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let product_ok = kernel.ok(
+        "effect.execute",
+        json!({
+            "effectId": "sqlite-product-db",
+            "sandboxRoot": product.path(),
+            "dispatch": {
+                "kind": "sqlite.exec",
+                "spec": {
+                    "path": ".hz/state/hzcode.db",
+                    "statements": [{ "sql": "CREATE TABLE items (id INTEGER PRIMARY KEY)" }]
+                }
+            }
+        }),
+    );
+    assert_eq!(product_ok["verdict"], "settled", "{product_ok}");
+    assert!(product_state.join("hzcode.db").is_file());
 }
 
 #[test]

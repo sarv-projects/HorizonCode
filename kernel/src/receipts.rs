@@ -253,6 +253,37 @@ impl Receipts {
                 verified.broken_at,
             ));
         }
+        if let Some(key) = &self.issuer_key {
+            if let Err(seq) = verify_issuer_stamps(&lines, key) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: owner receipt linkage: invalid issuerStamp at seq {seq}"
+                ));
+            }
+        }
+        if std::env::var("HZ_R172_REQUIRE_KEYED").ok().as_deref() == Some("1") {
+            let v2_seq = lines.iter().enumerate().find_map(|(index, line)| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .filter(|v| v.get("schemaVersion").and_then(Value::as_u64) == Some(2))
+                    .map(|_| (index + 1) as u64)
+            });
+            if let Some(v2_seq) = v2_seq {
+                match &self.issuer_key {
+                    None => {
+                        return Err(format!(
+                            "HZ_PRECONDITION_FAILED: owner receipt linkage: HZ_R172_REQUIRE_KEYED=1 requires issuer key for v2 receipt at seq {v2_seq}"
+                        ));
+                    }
+                    Some(key) => {
+                        if let Err(seq) = verify_strict_v2_issuer_stamps(&lines, key) {
+                            return Err(format!(
+                                "HZ_PRECONDITION_FAILED: owner receipt linkage: missing or invalid v2 issuerStamp at seq {seq}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         lines
             .iter()
             .map(|line| {

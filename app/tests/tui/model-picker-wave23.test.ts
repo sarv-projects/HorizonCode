@@ -36,7 +36,8 @@ describe("Wave 23 interactive fuzzy /model picker & provider auto-connect", () =
     const groq = CURATED_MODELS.find((m) => m.wizardProviderId === "groq")!;
     const ollama = CURATED_MODELS.find((m) => m.provider === "ollama")!;
 
-    expect(isModelProviderConfigured(ollama, new Set(), {})).toBe(true);
+    expect(isModelProviderConfigured(ollama, new Set(), {})).toBe(false);
+    expect(isModelProviderConfigured(ollama, new Set(), { OLLAMA_HOST: "http://127.0.0.1:11434" })).toBe(true);
     expect(isModelProviderConfigured(nvidia, new Set(), {})).toBe(false);
     expect(isModelProviderConfigured(nvidia, new Set(["nvidia"]), { NVIDIA_API_KEY: "nvapi-test" })).toBe(true);
     expect(isModelProviderConfigured(groq, new Set(["openai"]), { OPENAI_API_KEY: "sk-test" })).toBe(false);

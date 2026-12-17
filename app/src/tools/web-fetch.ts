@@ -103,7 +103,7 @@ export async function checkDnsNotPrivatePinned(
   }
 }
 
-function pinnedHttpsFetch(
+export function pinnedHttpsFetch(
   url: string,
   init: RequestInit,
   pinned: { address: string; family: number },

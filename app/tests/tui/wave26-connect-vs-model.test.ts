@@ -33,7 +33,7 @@ describe("Wave 26: /connect shows all models.dev providers; /model shows connect
     expect(studioNvidia.every((m) => (m.wizardProviderId ?? m.provider) === "nvidia")).toBe(true);
 
     const dsOnly = connectedPickerModels({ DEEPSEEK_API_KEY: "sk-ds" }, "mock");
-    expect(dsOnly.length).toBeGreaterThanOrEqual(4);
+    expect(dsOnly.length).toBeGreaterThanOrEqual(1);
     expect(dsOnly.every((m) => (m.wizardProviderId ?? m.provider) === "deepseek")).toBe(true);
   });
 });

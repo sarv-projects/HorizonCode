@@ -30,7 +30,7 @@ Type `/` in the prompt to run built-in commands:
 | Command | Description |
 | --- | --- |
 | `/help` | List all available slash commands and shortcuts. |
-| `/mode [name]` | Switch permission mode (`default`, `plan`, `accept-edits`, `read-only`, `bypass-permissions`). |
+| `/mode [name]` | Switch permission mode (`default`, `plan`, `accept-edits`, `full-auto`, `read-only`, `bypass-permissions`). |
 | `/model` | Open the interactive model picker (filter, switch scope, favorite, or connect a provider). |
 | `/connect` | Configure API keys or provider credentials. |
 | `/compact` | Compact conversation history to free context window space. |

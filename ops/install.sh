@@ -17,14 +17,22 @@ if [[ -x "$ROOT/dist/hzcode" ]]; then
       fi
     done
   done
-  for pin in "kernel.sha256.$PLATFORM" "kernel.sha256"; do
-    for src in "$ROOT/dist/$pin" "$ROOT/kernel/$pin" "$ROOT/$pin"; do
+  PIN_COPIED=0
+  for src in "$ROOT/dist/kernel.sha256.$PLATFORM" "$ROOT/kernel/kernel.sha256.$PLATFORM" "$ROOT/kernel.sha256.$PLATFORM"; do
+    if [[ -f "$src" ]]; then
+      cp "$src" "$PREFIX/kernel.sha256.$PLATFORM"
+      PIN_COPIED=1
+      break
+    fi
+  done
+  if [[ "$PIN_COPIED" -eq 0 && "$PLATFORM" == "linux" ]]; then
+    for src in "$ROOT/dist/kernel.sha256" "$ROOT/kernel/kernel.sha256" "$ROOT/kernel.sha256"; do
       if [[ -f "$src" ]]; then
-        cp "$src" "$PREFIX/$pin"
+        cp "$src" "$PREFIX/kernel.sha256"
         break
       fi
     done
-  done
+  fi
 else
   ln -sf "$ROOT/bin/hzcode" "$PREFIX/hzcode"
   chmod +x "$PREFIX/hzcode"

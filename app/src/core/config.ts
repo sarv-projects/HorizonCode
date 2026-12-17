@@ -1674,7 +1674,7 @@ export function loadConfig(
     unknownEnvId ??
     unknownFileId ??
     detected ??
-    "mock";
+    "openai";
   const providerSource: HzConfig["sources"]["provider"] = envProvider || envRegistered || envCatalogProvider
     ? "env"
     : fileProvider || fileRegistered || fileCatalogProvider
@@ -1745,7 +1745,15 @@ export function loadConfig(
   const builtinModel =
     selectedEntry || selectedCatalogProvider ? "" : builtinDefaultModel(provider as ProviderName, catalog);
   const model =
-    envModel ?? fileModel ?? registryModel ?? catalogModelDefault ?? builtinModel ?? builtinDefaultModel("mock", catalog);
+    envModel ??
+    fileModel ??
+    registryModel ??
+    catalogModelDefault ??
+    builtinModel ??
+    builtinDefaultModel(
+      provider in DEFAULT_MODELS ? (provider as ProviderName) : "openai",
+      catalog,
+    );
 
   if (selectedCatalogProvider && resolved && model !== "") {
     const modelRecord = selectedCatalogProvider.models[model];

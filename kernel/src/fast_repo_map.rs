@@ -237,9 +237,8 @@ pub fn run_repo_map(
         }
         total_symbols += syms.len();
         for imp in &imps {
-            let stem = imp.rsplit('/').next().unwrap_or(imp).trim_end_matches(".ts").trim_end_matches(".js");
-            if !stem.is_empty() {
-                *in_degree.entry(stem.to_string()).or_insert(0) += 1;
+            if let Some(key) = normalize_import_key(&rel, imp) {
+                *in_degree.entry(key).or_insert(0) += 1;
             }
         }
         entries.push((rel.clone(), syms, imps));
@@ -248,11 +247,17 @@ pub fn run_repo_map(
     let mut ranked: Vec<Value> = entries
         .into_iter()
         .map(|(path, symbols, imports)| {
-            let stem = Path::new(&path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("");
-            let rank = *in_degree.get(stem).unwrap_or(&0) + symbols.len();
+            let full_key = normalize_file_key(&path);
+            let mut deg = *in_degree.get(&full_key).unwrap_or(&0);
+            if let Some(dir_key) = full_key.strip_suffix("/index") {
+                deg += *in_degree.get(dir_key).unwrap_or(&0);
+            }
+            if let Some(parent_stem) = parent_stem_key(&full_key) {
+                if parent_stem != full_key {
+                    deg += *in_degree.get(&parent_stem).unwrap_or(&0);
+                }
+            }
+            let rank = deg + symbols.len();
             json!({
                 "path": path,
                 "rank": rank,
@@ -274,6 +279,72 @@ pub fn run_repo_map(
         "symbolCount": total_symbols,
         "files": ranked,
     }))
+}
+
+fn strip_code_ext(s: &str) -> &str {
+    for ext in [
+        ".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs", ".mts", ".cts", ".rs", ".py", ".go",
+    ] {
+        if let Some(stripped) = s.strip_suffix(ext) {
+            return stripped;
+        }
+    }
+    s
+}
+
+fn normalize_file_key(rel: &str) -> String {
+    let norm = rel.replace('\\', "/");
+    let trimmed = norm.trim_start_matches("./").trim_start_matches('/');
+    strip_code_ext(trimmed).to_string()
+}
+
+fn parent_stem_key(normalized_key: &str) -> Option<String> {
+    let mut parts = normalized_key.rsplit('/');
+    let stem = parts.next()?;
+    let parent = parts.next()?;
+    if stem.is_empty() || parent.is_empty() {
+        return None;
+    }
+    Some(format!("{parent}/{stem}"))
+}
+
+fn normalize_import_key(importer_rel: &str, imp: &str) -> Option<String> {
+    let raw = imp.trim().replace('\\', "/");
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("./") || raw.starts_with("../") {
+        let importer_norm = importer_rel.replace('\\', "/");
+        let mut stack: Vec<&str> = importer_norm
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.split('/').filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default();
+        for seg in raw.split('/') {
+            match seg {
+                "" | "." => {}
+                ".." => {
+                    stack.pop();
+                }
+                other => stack.push(other),
+            }
+        }
+        let joined = stack.join("/");
+        let key = strip_code_ext(&joined).to_string();
+        return (!key.is_empty()).then_some(key);
+    }
+    let cleaned = raw
+        .trim_start_matches("@/")
+        .trim_start_matches("~/")
+        .replace("::", "/");
+    let stripped = strip_code_ext(cleaned.trim_matches('/'));
+    if stripped.is_empty() {
+        return None;
+    }
+    if let Some(ps) = parent_stem_key(stripped) {
+        Some(ps)
+    } else {
+        Some(stripped.to_string())
+    }
 }
 
 #[cfg(test)]

@@ -20,22 +20,41 @@ export async function runInteractiveCommandPalette(
     stdin?: NodeJS.ReadableStream;
     stdout?: NodeJS.WritableStream;
     extras?: PaletteExtras;
+    initialFilter?: string;
   } = {}
 ): Promise<string | null> {
   const stdin = opts.stdin ?? process.stdin;
   const stdout = opts.stdout ?? process.stdout;
   const write = (s: string) => stdout.write(s);
 
-  const rows: SlashCommandRow[] = [...BUILTIN_SLASH_REGISTRY];
+  const allRows: SlashCommandRow[] = [...BUILTIN_SLASH_REGISTRY];
   for (const name of customNames) {
-    if (!rows.some((r) => r.name === name)) {
-      rows.push({ name, usage: `/${name}`, description: "Custom command" });
+    if (!allRows.some((r) => r.name === name)) {
+      allRows.push({ name, usage: `/${name}`, description: "Custom command" });
     }
   }
 
-  write("\n" + bold(cyan("◆ HorizonCode Command Palette")) + " · Select or search a command\n\n");
+  const filterRaw = (opts.initialFilter ?? "").trim().replace(/^\/+/, "").toLowerCase();
+  let rows: SlashCommandRow[] = allRows;
+  if (filterRaw !== "") {
+    const prefixHits = allRows.filter(
+      (r) =>
+        r.name.toLowerCase().startsWith(filterRaw) ||
+        (r.aliases ?? []).some((a) => a.toLowerCase().startsWith(filterRaw)),
+    );
+    const subHits = allRows.filter(
+      (r) =>
+        !prefixHits.includes(r) &&
+        (r.name.toLowerCase().includes(filterRaw) || r.description.toLowerCase().includes(filterRaw)),
+    );
+    const filtered = [...prefixHits, ...subHits];
+    if (filtered.length > 0) rows = filtered;
+  }
 
-  const extrasBlock = opts.extras === undefined ? "" : renderPaletteExtras(opts.extras);
+  const headerSuffix = filterRaw !== "" ? ` · Filter: /${filterRaw}` : " · Select or search a command";
+  write("\n" + bold(cyan("◆ HorizonCode Command Palette")) + headerSuffix + "\n\n");
+
+  const extrasBlock = filterRaw !== "" || opts.extras === undefined ? "" : renderPaletteExtras(opts.extras);
   if (extrasBlock !== "") write(dim(extrasBlock) + "\n\n");
 
   const displayLimit = Math.min(15, rows.length);
@@ -74,7 +93,7 @@ export async function runInteractiveCommandPalette(
     });
 
   try {
-    const input = await question(bold("❯ Select command [1-15, or type command name, 0 to cancel]: "));
+    const input = await question(bold(`❯ Select command [1-${displayLimit}, or type command name, 0 to cancel]: `));
     if (input === "" || input === "0") return null;
 
     const idx = parseInt(input, 10);
@@ -82,14 +101,18 @@ export async function runInteractiveCommandPalette(
       return `/${rows[idx - 1]!.name}`;
     }
 
-    // Direct name match or prefix match
+    // Direct name match or prefix match (prefer filtered rows first, then allRows)
     const clean = input.startsWith("/") ? input.slice(1).toLowerCase() : input.toLowerCase();
-    const match = rows.find((r) => r.name.toLowerCase() === clean || (r.aliases ?? []).some((a) => a.toLowerCase() === clean));
+    const match =
+      rows.find((r) => r.name.toLowerCase() === clean || (r.aliases ?? []).some((a) => a.toLowerCase() === clean)) ??
+      allRows.find((r) => r.name.toLowerCase() === clean || (r.aliases ?? []).some((a) => a.toLowerCase() === clean));
     if (match) {
       return `/${match.name}`;
     }
 
-    const prefix = rows.find((r) => r.name.toLowerCase().startsWith(clean));
+    const prefix =
+      rows.find((r) => r.name.toLowerCase().startsWith(clean)) ??
+      allRows.find((r) => r.name.toLowerCase().startsWith(clean));
     if (prefix) {
       return `/${prefix.name}`;
     }

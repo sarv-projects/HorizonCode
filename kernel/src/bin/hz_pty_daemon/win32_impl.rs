@@ -47,12 +47,58 @@ use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW};
 
 const RING_CAP_BYTES: u64 = 16 * 1024 * 1024;
 const WRITE_CAP_BYTES: usize = 64 * 1024;
+const MAX_RPC_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SESSIONS: usize = 32;
 const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
 const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
 const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
 const PIPE_WAIT: u32 = 0x0000_0000;
+const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
 const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().map_err(|e| format!("read error: {e}"))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > max_bytes {
+                reader.consume(take);
+                return Err(format!("rpc line exceeds {max_bytes} byte cap"));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        }
+        let len = available.len();
+        if buf.len() + len > max_bytes {
+            reader.consume(len);
+            return Err(format!("rpc line exceeds {max_bytes} byte cap"));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| format!("invalid utf-8: {e}"))
+}
 
 fn now_millis() -> i64 {
     SystemTime::now()
@@ -230,23 +276,23 @@ impl DaemonState {
         })
     }
     fn live_count(&self) -> usize {
-        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        map.values()
-            .filter(|s| match &s.child {
-                WinChild::Pipe(c) => {
-                    // try_wait needs &mut; liveness via exit-code probe is
-                    // approximated by the persisted exited stamp instead.
-                    let _ = c;
-                    true
-                }
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut count = 0usize;
+        for s in map.values_mut() {
+            let alive = match &mut s.child {
+                WinChild::Pipe(c) => matches!(c.try_wait(), Ok(None)),
                 WinChild::ConPty { process, .. } => unsafe {
                     const STILL_ACTIVE: u32 = 259;
                     let mut code: u32 = 0;
                     windows_sys::Win32::System::Threading::GetExitCodeProcess(process.0, &mut code) != 0
                         && code == STILL_ACTIVE
                 },
-            })
-            .count()
+            };
+            if alive {
+                count += 1;
+            }
+        }
+        count
     }
 }
 
@@ -386,6 +432,34 @@ fn resolve_bash_conpty() -> PathBuf {
     resolve_bash()
 }
 
+fn win32_quote_arg(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..(backslashes * 2 + 1) {
+                out.push('\\');
+            }
+            out.push('"');
+            backslashes = 0;
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 fn spawn_conpty(
     command: &str,
     cwd: &Path,
@@ -394,8 +468,11 @@ fn spawn_conpty(
     rows: u16,
 ) -> Result<(WinChild, WinStdin, String, u32, Arc<AtomicBool>), String> {
     let bash = resolve_bash_conpty();
-    let quoted_command = command.replace('"', "\\\"");
-    let cmdline = wide(&format!("\"{}\" -lc \"{}\"", bash.display(), quoted_command));
+    let cmdline = wide(&format!(
+        "{} -lc {}",
+        win32_quote_arg(&bash.to_string_lossy()),
+        win32_quote_arg(command)
+    ));
     spawn_conpty_cmdline(cmdline, cwd, log_path, cols, rows)
 }
 
@@ -717,7 +794,45 @@ fn handle_resize(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_read(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
-    let rec = state.load_record(id).ok_or_else(|| format!("unknown sessionId {id}"))?;
+    let mut rec = state.load_record(id).ok_or_else(|| format!("unknown sessionId {id}"))?;
+    {
+        let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(session) = map.get_mut(id) {
+            let mut changed = false;
+            if session.truncated.load(Ordering::SeqCst) && !rec.truncated {
+                rec.truncated = true;
+                changed = true;
+            }
+            if rec.exited_at_ms.is_none() {
+                match &mut session.child {
+                    WinChild::Pipe(c) => {
+                        if let Ok(Some(status)) = c.try_wait() {
+                            rec.exited_at_ms = Some(now_millis());
+                            rec.exit_code = status.code();
+                            changed = true;
+                        }
+                    }
+                    WinChild::ConPty { process, .. } => unsafe {
+                        const STILL_ACTIVE: u32 = 259;
+                        let mut code: u32 = 0;
+                        if windows_sys::Win32::System::Threading::GetExitCodeProcess(
+                            process.0,
+                            &mut code,
+                        ) != 0
+                            && code != STILL_ACTIVE
+                        {
+                            rec.exited_at_ms = Some(now_millis());
+                            rec.exit_code = Some(code as i32);
+                            changed = true;
+                        }
+                    },
+                }
+            }
+            if changed {
+                state.persist(&rec);
+            }
+        }
+    }
     let after = params.get("afterOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
     let bytes = std::fs::read(&state.log_path(id)).unwrap_or_default();
     let start = after.min(bytes.len());
@@ -805,14 +920,16 @@ fn handle_connection(
         Err(_) => return,
     });
     let mut authed = false;
-    let mut line = String::new();
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => return,
-            Ok(_) => {}
-            Err(_) => return,
-        }
+        let line = match read_bounded_line(&mut reader, MAX_RPC_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => return,
+            Err(e) => {
+                let _ = writeln!(stream, "{}", json!({ "id": null, "error": e }));
+                let _ = stream.flush();
+                return;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -829,7 +946,7 @@ fn handle_connection(
         let params = req.get("params").cloned().unwrap_or(json!({}));
         if method == "hello" {
             let presented = params.get("secret").and_then(Value::as_str).unwrap_or("");
-            if presented == secret && !secret.is_empty() {
+            if !secret.is_empty() && constant_time_eq(presented.as_bytes(), secret.as_bytes()) {
                 authed = true;
                 let _ = writeln!(stream, "{}", json!({ "id": id, "result": { "ok": true, "bootId": state.boot_id } }));
             } else {
@@ -879,6 +996,18 @@ pub fn main() {
             "--secret" => {
                 i += 1;
                 secret = args.get(i).cloned();
+            }
+            "--secret-file" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    match std::fs::read_to_string(p) {
+                        Ok(s) => secret = Some(s.trim().to_string()),
+                        Err(e) => {
+                            eprintln!("hz-pty-daemon: cannot read --secret-file {p}: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
             }
             other => {
                 eprintln!("hz-pty-daemon: unknown argument {other}");
@@ -934,7 +1063,7 @@ pub fn main() {
             CreateNamedPipeW(
                 pipe_wide.as_ptr(),
                 PIPE_ACCESS_DUPLEX,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_UNLIMITED_INSTANCES,
                 65536,
                 65536,

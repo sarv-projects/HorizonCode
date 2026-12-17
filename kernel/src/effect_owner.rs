@@ -1702,6 +1702,22 @@ fn refuse_unconfined_shell(params: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Product SQLite files the runtime owns: canonical `.hz/state/<name>.db`
+/// and legacy `.hzcode/db.sqlite` (or `.hzcode/<name>.db`). Not `app.db`.
+fn workspace_product_sqlite_db(root: &Path, resolved: &Path) -> bool {
+    let Some(name) = resolved.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let product_file = name == "db.sqlite" || name.ends_with(".db");
+    if !product_file {
+        return false;
+    }
+    let Some(parent) = resolved.parent() else {
+        return false;
+    };
+    parent == root.join(".hz").join("state") || parent == root.join(".hzcode")
+}
+
 /// Authorize an effect *inside* the same owner admission lock as execute
 /// and settlement. A caller's previous guard.check result (or claimed leaseId)
 /// is not authority: it may be stale, consumed, or minted in another process.
@@ -1716,12 +1732,14 @@ fn authorize_direct_effect(
     guard: &Guard,
     params: &Value,
     kind: &str,
+    guard_scope: &str,
 ) -> Result<Vec<String>, String> {
     let session_id = params
         .get("sessionId")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
     let mut targets: Vec<(String, String)> = Vec::new();
+    let mut sqlite_product_state = false;
     if kind == "mcp.invoke" {
         let spec = params
             .get("dispatch")
@@ -1899,6 +1917,10 @@ fn authorize_direct_effect(
             "sqlite.exec".to_string(),
             resolved.to_string_lossy().into_owned(),
         ));
+        // Product stores live under `.hz/state` or legacy `.hzcode`. With no
+        // sqlite.exec rule, admit those the same way as an in-workspace
+        // fs.write (default allow). Arbitrary `app.db` stays sqlite.exec-only.
+        sqlite_product_state = workspace_product_sqlite_db(root, &resolved);
     } else {
         let root = params
             .get("sandboxRoot")
@@ -1952,13 +1974,13 @@ fn authorize_direct_effect(
     }
     let mut admitted_leases = Vec::new();
     for (guard_kind, target) in targets {
-        let decision = guard
+        let mut decision = guard
             .check(
                 &GuardAction {
-                    kind: guard_kind,
-                    target,
+                    kind: guard_kind.clone(),
+                    target: target.clone(),
                 },
-                Some("workspace"),
+                Some(guard_scope),
                 &[],
                 session_id,
             )
@@ -1968,6 +1990,34 @@ fn authorize_direct_effect(
                 "HZ_PRECONDITION_FAILED: Guard {}: {}",
                 decision.decision, decision.reason
             ));
+        }
+        let missing_lease = decision
+            .lease_id
+            .as_ref()
+            .filter(|s| !s.is_empty())
+            .is_none();
+        if missing_lease
+            && guard_kind == "sqlite.exec"
+            && sqlite_product_state
+            && decision.reason.contains("no allow rule")
+        {
+            decision = guard
+                .check(
+                    &GuardAction {
+                        kind: "fs.write".to_string(),
+                        target: target.clone(),
+                    },
+                    Some("workspace"),
+                    &[],
+                    session_id,
+                )
+                .map_err(|e| format!("HZ_PRECONDITION_FAILED: Guard policy invalid: {e}"))?;
+            if decision.decision != "ask" {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: Guard {}: {}",
+                    decision.decision, decision.reason
+                ));
+            }
         }
         let Some(lease_id) = decision.lease_id.filter(|s| !s.is_empty()) else {
             return Err(format!(
@@ -1991,6 +2041,18 @@ pub fn execute(
     params: &Value,
     guard: &Guard,
     ledger: &mut HermeticEffectLedger,
+) -> Result<Value, String> {
+    execute_with_scope(events, receipts, state_dir, params, guard, ledger, "workspace")
+}
+
+pub fn execute_with_scope(
+    events: &EventLog,
+    receipts: &Receipts,
+    state_dir: &Path,
+    params: &Value,
+    guard: &Guard,
+    ledger: &mut HermeticEffectLedger,
+    guard_scope: &str,
 ) -> Result<Value, String> {
     if !is_mutating(params) {
         return effect_host::execute_params(params, ledger);
@@ -2070,7 +2132,7 @@ pub fn execute(
     // This Guard policy decision is made under the same cross-process lock
     // as prepare→execute→observe→settle. A separate caller-supplied guard.check
     // answer or leaseId is NEVER trusted as evidence of permission.
-    let guard_lease_ids = authorize_direct_effect(guard, params, kind)?;
+    let guard_lease_ids = authorize_direct_effect(guard, params, kind, guard_scope)?;
     // Legacy receipt v1 hashes at most one leaseId. Preserve its terminal
     // field, but record ALL consumed approval leases in the hashed OwnerLog
     // prepare/settle rows (rename can require two distinct approvals).

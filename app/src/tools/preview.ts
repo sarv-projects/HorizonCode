@@ -19,7 +19,7 @@ import type { KernelClient } from "../core/kernel";
 import { kernelStateDir, spawnOwned, type OwnedProc } from "../core/owned-spawn";
 import { realpathish } from "../core/paths";
 import { shellCompoundRefusal } from "../core/shell-split";
-import { invisibleUnicodeError, scrubEnv } from "./helpers";
+import { invisibleUnicodeError, killProcessTree, resolveShellArgv, scrubEnv } from "./helpers";
 
 const OUTPUT_CAP = 4096;
 const URL_WAIT_MS = 12_000;
@@ -73,15 +73,7 @@ export function registerKernelPreview(args: {
     stdout: undefined,
     stderr: undefined,
     kill(sig?: NodeJS.Signals): void {
-      try {
-        process.kill(-args.pid, sig ?? "SIGTERM");
-      } catch {
-        try {
-          process.kill(args.pid, sig ?? "SIGTERM");
-        } catch {
-          /* already gone */
-        }
-      }
+      killProcessTree(args.pid, sig ?? "SIGTERM");
     },
   } as unknown as OwnedProc;
   const entry: PreviewEntry = {
@@ -182,15 +174,7 @@ async function killEntry(entry: PreviewEntry, ctx?: ToolContext): Promise<void> 
       if (stopped?.result.ok === true) {
         if (alive(entry.pid)) {
           // Kernel reported stop; still ensure the pid is gone.
-          try {
-            process.kill(-entry.pid, "SIGKILL");
-          } catch {
-            try {
-              process.kill(entry.pid, "SIGKILL");
-            } catch {
-              /* gone */
-            }
-          }
+          killProcessTree(entry.pid, "SIGKILL");
         }
         return;
       }
@@ -199,15 +183,7 @@ async function killEntry(entry: PreviewEntry, ctx?: ToolContext): Promise<void> 
     }
   }
   const signal = (sig: NodeJS.Signals): void => {
-    try {
-      process.kill(-entry.pid, sig);
-    } catch {
-      try {
-        entry.proc.kill(sig);
-      } catch {
-        /* already gone */
-      }
-    }
+    killProcessTree(entry.pid, sig);
   };
   signal("SIGTERM");
   await sleep(400);
@@ -474,7 +450,7 @@ async function startPreview(args: Record<string, unknown>, ctx: ToolContext): Pr
     // supervisor starts with it — a SIGKILL of hzcode can no longer leave a dev
     // server (or its children) behind; `detached` is what the supervisor's
     // killpg needs, and it is also what stop relies on to kill the whole tree.
-    ({ proc } = await spawnOwned(["bash", "-lc", command], {
+    ({ proc } = await spawnOwned(resolveShellArgv(command), {
       stateDir: kernelStateDir(ctx.workspace),
       label: `preview: ${command}`,
       cwd,
@@ -482,7 +458,9 @@ async function startPreview(args: Record<string, unknown>, ctx: ToolContext): Pr
       // server must never inherit provider keys or other secrets from hzcode.
       env: scrubEnv(),
       stdio: { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
-      detached: true, // its own process group, so stop can kill the whole tree
+      // Own process group on POSIX so stop can kill the whole tree; on Windows,
+      // `detached: true` drops piped stdout/stderr under Bun.spawn.
+      detached: process.platform !== "win32",
       sandboxWrap: "auto",
       sandboxMode: ctx.sandboxMode ?? "workspace-write",
       kernel: ctx.kernel,

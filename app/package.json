@@ -5,8 +5,7 @@
   "type": "module",
   "files": [
     "src/",
-    "schema/",
-    "kernel.sha256"
+    "schema/"
   ],
   "bin": {
     "hzcode": "../bin/hzcode"

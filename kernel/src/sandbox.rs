@@ -868,9 +868,153 @@ pub struct SandboxExecProbe {
     pub notes: Vec<String>,
 }
 
-impl SandboxExecProbe {
+/// Verified Windows helper capabilities from `hz-sandbox-exec.exe --probe`.
+/// Never claims network-namespace / shell-net enforcement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsSandboxProbe {
+    pub job_object: bool,
+    pub restricted_token: bool,
+    pub low_integrity: bool,
+    pub capability_sid: bool,
+    pub deny_acl: bool,
+    pub enforced: Vec<String>,
+    pub unforced: Vec<String>,
+}
+
+impl WindowsSandboxProbe {
     pub fn to_json(&self) -> Value {
         json!({
+            "jobObject": self.job_object,
+            "restrictedToken": self.restricted_token,
+            "lowIntegrity": self.low_integrity,
+            "capabilitySid": self.capability_sid,
+            "denyAcl": self.deny_acl,
+            "enforced": self.enforced,
+            "unforced": self.unforced,
+            "networkNamespace": false,
+        })
+    }
+}
+
+pub fn parse_windows_probe_json(raw: &str) -> Option<WindowsSandboxProbe> {
+    let v: Value = serde_json::from_str(raw.trim()).ok()?;
+    let job_object = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let restricted_token = v
+        .get("restrictedTokenCapable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let low_integrity = v
+        .get("lowIntegrityCapable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let capability_sid = v
+        .get("capabilitySidCapable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let deny_acl = v
+        .get("denyAclCapable")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let enforced = v
+        .get("enforced")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let mut unforced = v
+        .get("unforced")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if !unforced.iter().any(|u| u == "network-namespace") {
+        unforced.push("network-namespace".to_string());
+    }
+    Some(WindowsSandboxProbe {
+        job_object,
+        restricted_token,
+        low_integrity,
+        capability_sid,
+        deny_acl,
+        enforced,
+        unforced,
+    })
+}
+
+#[cfg(windows)]
+fn run_windows_helper_probe(binary: &Path) -> Option<WindowsSandboxProbe> {
+    let mut command = Command::new(binary);
+    command.arg("--probe");
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = command.spawn().ok()?;
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = String::new();
+            let _ = pipe.read_to_string(&mut buf);
+            buf
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let stdout = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    parse_windows_probe_json(&stdout)
+}
+
+#[cfg(windows)]
+static WINDOWS_SANDBOX_PROBE: OnceLock<Option<WindowsSandboxProbe>> = OnceLock::new();
+
+#[cfg(windows)]
+pub fn windows_sandbox_probe() -> Option<&'static WindowsSandboxProbe> {
+    WINDOWS_SANDBOX_PROBE
+        .get_or_init(|| {
+            if std::env::var("HZ_SANDBOX_EXEC")
+                .map(|value| value.trim() == "0")
+                .unwrap_or(false)
+            {
+                return None;
+            }
+            let binary = resolve_sandbox_exec_binary()?;
+            run_windows_helper_probe(&binary)
+        })
+        .as_ref()
+}
+
+#[cfg(not(windows))]
+pub fn windows_sandbox_probe() -> Option<&'static WindowsSandboxProbe> {
+    None
+}
+
+impl SandboxExecProbe {
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({
             "probed": self.probed,
             "ok": self.ok,
             "executable": self.executable,
@@ -880,7 +1024,16 @@ impl SandboxExecProbe {
             "timedOut": self.timed_out,
             "reason": self.reason,
             "notes": self.notes,
-        })
+        });
+        #[cfg(windows)]
+        if self.probed && self.ok {
+            if let Some(wp) = windows_sandbox_probe() {
+                if let Some(obj) = out.as_object_mut() {
+                    obj.insert("windowsCapabilities".to_string(), wp.to_json());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -1213,6 +1366,10 @@ pub struct AppliedMechanisms {
     pub process: bool,
     /// rlimits are applied to shell/code execution.
     pub resources: bool,
+    /// Verified Windows Job Object confinement (via `hz-sandbox-exec.exe --probe`).
+    pub windows_job_object: bool,
+    /// Verified Windows Restricted Token confinement (via `hz-sandbox-exec.exe --probe`).
+    pub windows_restricted_token: bool,
     /// Why network confinement was not applied even though the helper ran.
     pub network_disabled_reason: Option<String>,
     /// Why the live probe did not prove confinement (report diagnostic).
@@ -1227,6 +1384,8 @@ impl AppliedMechanisms {
             network: false,
             process: false,
             resources: false,
+            windows_job_object: false,
+            windows_restricted_token: false,
             network_disabled_reason: None,
             probe_reason: None,
         }
@@ -1243,11 +1402,21 @@ pub fn applied_from_probe(probe: &SandboxExecProbe, caps: &Capabilities) -> Appl
             ..AppliedMechanisms::none()
         };
     }
+    let (windows_job_object, windows_restricted_token) = if cfg!(windows) {
+        match windows_sandbox_probe() {
+            Some(wp) => (wp.job_object, wp.restricted_token),
+            None => (false, false),
+        }
+    } else {
+        (false, false)
+    };
     AppliedMechanisms {
         filesystem: caps.landlock_fs,
         network: caps.netns && probe.child_net == "off",
         process: caps.seccomp,
         resources: caps.rlimits,
+        windows_job_object,
+        windows_restricted_token,
         network_disabled_reason: if probe.child_net == "off" {
             None
         } else {
@@ -1498,7 +1667,8 @@ fn network_dimension(caps: &Capabilities, applied: &AppliedMechanisms) -> Dimens
 }
 
 /// The process (syscall) dimension: `enforced` via `seccomp` only when available
-/// AND applied, else `unsupported` with a residual + backend `none`.
+/// AND applied, `best_effort` via `windows-restricted-token` when verified by
+/// `hz-sandbox-exec.exe --probe`, else `unsupported` with a residual + backend `none`.
 fn process_dimension(caps: &Capabilities, applied: &AppliedMechanisms) -> DimensionReport {
     if caps.seccomp && applied.process {
         DimensionReport {
@@ -1506,6 +1676,15 @@ fn process_dimension(caps: &Capabilities, applied: &AppliedMechanisms) -> Dimens
             guarantee: Guarantee::Enforced,
             backend: "seccomp".to_string(),
             residual: String::new(),
+            available: true,
+        }
+    } else if applied.windows_restricted_token {
+        DimensionReport {
+            dimension: "process".to_string(),
+            guarantee: Guarantee::BestEffort,
+            backend: "windows-restricted-token".to_string(),
+            residual: "Windows Restricted Token + Low Integrity SID applied via hz-sandbox-exec; syscall filtering (seccomp) is not available on Windows"
+                .to_string(),
             available: true,
         }
     } else {
@@ -1519,10 +1698,9 @@ fn process_dimension(caps: &Capabilities, applied: &AppliedMechanisms) -> Dimens
     }
 }
 
-/// The resource (rlimits) dimension: `best_effort` only when rlimits are
-/// available AND applied (a limit bounds resources but is not a hard boundary,
-/// so never `enforced`), else `unsupported`. A below-`enforced` guarantee always
-/// carries a non-empty residual (S2).
+/// The resource (rlimits / Windows Job Object) dimension: `best_effort` when
+/// rlimits or a verified Windows Job Object are applied (bounds resources but
+/// is not a hard boundary, so never `enforced`), else `unsupported`.
 fn rlimits_dimension(caps: &Capabilities, applied: &AppliedMechanisms) -> DimensionReport {
     if caps.rlimits && applied.resources {
         DimensionReport {
@@ -1530,6 +1708,15 @@ fn rlimits_dimension(caps: &Capabilities, applied: &AppliedMechanisms) -> Dimens
             guarantee: Guarantee::BestEffort,
             backend: "rlimits".to_string(),
             residual: "rlimits bound resources but are not a confinement boundary (best effort)"
+                .to_string(),
+            available: true,
+        }
+    } else if applied.windows_job_object {
+        DimensionReport {
+            dimension: "resources".to_string(),
+            guarantee: Guarantee::BestEffort,
+            backend: "windows-job-object".to_string(),
+            residual: "Windows Job Object (KILL_ON_JOB_CLOSE, active-process cap, UI isolation) applied via hz-sandbox-exec (best effort)"
                 .to_string(),
             available: true,
         }
@@ -1762,6 +1949,8 @@ mod tests {
             network: true,
             process: true,
             resources: true,
+            windows_job_object: false,
+            windows_restricted_token: false,
             network_disabled_reason: None,
             probe_reason: None,
         }

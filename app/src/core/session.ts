@@ -679,6 +679,27 @@ export class SessionStore {
     return this.pendingGen;
   }
 
+  private static readonly MAX_PENDING_ENTRIES = 64;
+
+  private evictOverflowPending(): void {
+    const cap = SessionStore.MAX_PENDING_ENTRIES;
+    while (this.pendingSessions.size > cap) {
+      const oldest = this.pendingSessions.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingSessions.delete(oldest);
+    }
+    while (this.pendingMessages.size > cap) {
+      const oldest = this.pendingMessages.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingMessages.delete(oldest);
+    }
+    while (this.pendingDeleted.size > cap) {
+      const oldest = this.pendingDeleted.keys().next().value;
+      if (oldest === undefined) break;
+      this.pendingDeleted.delete(oldest);
+    }
+  }
+
   private enqueueKernelSql(
     route: { kernel: KernelClient; workspace: string },
     statements: SessionSqliteStatement[],
@@ -695,7 +716,7 @@ export class SessionStore {
       } catch (err) {
         if (process.env.HZ_DEBUG_SESSION === "1") {
           console.warn(
-            `[session] kernel sqlite write failed for ${sessionId}; keeping pending in-memory view:`,
+            `[session] kernel sqlite write failed for ${sessionId}; keeping bounded pending in-memory view:`,
             err instanceof Error ? err.message : String(err),
           );
         }
@@ -710,6 +731,8 @@ export class SessionStore {
           if (this.pendingDeleted.get(sessionId) === gen) {
             this.pendingDeleted.delete(sessionId);
           }
+        } else {
+          this.evictOverflowPending();
         }
       }
     });

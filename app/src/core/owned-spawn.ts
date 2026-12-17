@@ -471,6 +471,9 @@ async function appendLedgerRow(stateDir: string, entry: SpawnLedgerEntry): Promi
     await appendSpawnLedgerRowGuarded(spawnLedgerRoute.kernel, spawnLedgerRoute.workspace, stateDir, entry);
     return;
   }
+  // Ruling 1205: without a registered kernel route, EffectHost-on does not
+  // append the ambient Bun ledger (the row is not an OwnerLog fact).
+  if (effectHostKernelMode(process.env) !== "off") return;
   const file = spawnLedgerPath(stateDir);
   await ensureStateDir(stateDir);
   // One append of one line: whole lines only, so a crash cannot interleave the

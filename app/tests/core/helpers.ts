@@ -15,6 +15,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { EventEnvelope, EventSeed, Receipt } from "../../src/contracts";
 import { canonicalJson, sha256Hex } from "../../src/contracts";
+import { sanitizeStreamName } from "../../src/core/kernel-receipts";
 
 /* ------------------------------ environment ------------------------------ */
 
@@ -219,9 +220,9 @@ export function readJsonl<T>(file: string): T[] {
   return readLines(file).map((line) => JSON.parse(line) as T);
 }
 
-/** Where the kernel keeps the events of `stream` (contracts.ts: ':' -> "__"). */
+/** Where the kernel keeps the events of `stream` (Rust `eventlog.rs::sanitize`). */
 export function eventFilePath(stateDir: string, stream: string): string {
-  return path.join(stateDir, "events", stream.split(":").join("__") + ".jsonl");
+  return path.join(stateDir, "events", sanitizeStreamName(stream) + ".jsonl");
 }
 
 export function receiptsFilePath(stateDir: string): string {

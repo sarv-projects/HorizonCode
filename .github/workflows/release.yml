@@ -1,0 +1,144 @@
+# HorizonCode Release Workflow.
+#
+# Triggered on v* tags. Builds standalone hzcode CLI binaries and all three
+# Rust kernel binaries (hz-kernel, hz-sandbox-exec, hz-pty-daemon) for Linux,
+# macOS, and Windows, generates per-platform kernel.sha256.{linux,darwin,win32}
+# pin manifests, packages release archives, computes SHA256SUMS.txt, and
+# publishes all artifacts to the GitHub Release.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x64
+            platform: linux
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: darwin-arm64
+            platform: darwin
+            archive_ext: tar.gz
+          - os: windows-latest
+            target: windows-x64
+            platform: win32
+            archive_ext: zip
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install app dev type definitions
+        working-directory: app
+        run: bun install --frozen-lockfile
+
+      - name: Build Rust kernel binaries (release, reproducible)
+        working-directory: kernel
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked \
+            --bin hz-kernel \
+            --bin hz-sandbox-exec \
+            --bin hz-pty-daemon
+
+      - name: Build standalone binary and stage Unix release bundle
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          bash ops/build-binary.sh
+          mkdir -p release-stage release-out
+          cp dist/hzcode release-stage/hzcode
+          cp kernel/target/release/hz-kernel release-stage/hz-kernel
+          cp kernel/target/release/hz-sandbox-exec release-stage/hz-sandbox-exec
+          cp kernel/target/release/hz-pty-daemon release-stage/hz-pty-daemon
+          chmod +x release-stage/hzcode release-stage/hz-kernel release-stage/hz-sandbox-exec release-stage/hz-pty-daemon
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd release-stage && sha256sum hz-kernel > "kernel.sha256.${PLATFORM}")
+          else
+            (cd release-stage && shasum -a 256 hz-kernel > "kernel.sha256.${PLATFORM}")
+          fi
+          cp "release-stage/kernel.sha256.${PLATFORM}" "release-out/kernel.sha256.${PLATFORM}"
+          tar -czf "release-out/hzcode-${TAG}-${TARGET}.tar.gz" -C release-stage .
+
+      - name: Build standalone binary and stage Windows release bundle
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          pwsh -File ops/build-binary.ps1
+          New-Item -ItemType Directory -Force -Path release-stage, release-out | Out-Null
+          foreach ($item in @("hzcode.exe", "hz-kernel.exe", "hz-sandbox-exec.exe", "hz-pty-daemon.exe")) {
+            Copy-Item -Force "dist/$item" "release-stage/$item"
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "release-stage/hz-kernel.exe").Hash.ToLowerInvariant()
+          $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "release-stage/kernel.sha256.win32"), "$hash  hz-kernel.exe`n", $utf8NoBom)
+          Copy-Item -Force "release-stage/kernel.sha256.win32" "release-out/kernel.sha256.win32"
+          Compress-Archive -Path "release-stage/*" -DestinationPath "release-out/hzcode-$($env:TAG)-$($env:TARGET).zip" -Force
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-out/*
+          if-no-files-found: error
+
+  publish:
+    name: publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" release-assets/* \
+            --title "$TAG" \
+            --generate-notes

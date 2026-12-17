@@ -1,13 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   getConnectOptions,
   getModelModalOptions,
   getSlashPopupMatches,
   renderMarkdownBlock,
   renderStudioFrame,
+  shortWorkspace,
+  studioPalette,
   type StudioState,
 } from "../../src/tui/studio-tui";
-import { strip } from "../../src/tui/style";
+import { setThemeMode, strip } from "../../src/tui/style";
+
+afterEach(() => setThemeMode("auto"));
 
 function makeBaseState(): StudioState {
   return {
@@ -86,5 +90,39 @@ describe("Wave 33.2 — HorizonCode Cursor-Inspired Studio TUI + Markdown Render
     expect(strip(chatFrame)).not.toContain("**Ready**");
     expect(chatFrame).toContain("Composing…");
     expect(chatFrame).toContain("ctrl+c to stop");
+  });
+
+  test("Studio TUI respects NO_COLOR, themeMode(), Windows shortWorkspace, and question modal", () => {
+    // Windows path must not get a bogus leading `/`
+    expect(shortWorkspace("C:\\Users\\Sonali\\Desktop\\projectwork\\business_Dev\\HorizonCode", "main")).toBe(
+      "C:/Users/…/business_Dev/HorizonCode · main",
+    );
+    expect(shortWorkspace("/mnt/c/Users/Sonali/Desktop/HorizonCode")).toBe("/mnt/c/…/Desktop/HorizonCode");
+
+    // NO_COLOR disables all ANSI color codes
+    const noColorPal = studioPalette({ NO_COLOR: "1" });
+    expect(noColorPal.BG_CANVAS).toBe("");
+    expect(noColorPal.FG_TEAL).toBe("");
+    const plainFrame = renderStudioFrame(makeBaseState(), 100, 24, { NO_COLOR: "1" });
+    expect(plainFrame).not.toContain("\x1b[48;2;");
+    expect(plainFrame).not.toContain("\x1b[38;2;");
+
+    // themeMode switches visibly between dark, light, and mono
+    setThemeMode("dark");
+    const darkBg = studioPalette({}).BG_CANVAS;
+    setThemeMode("light");
+    const lightBg = studioPalette({}).BG_CANVAS;
+    setThemeMode("mono");
+    const monoBg = studioPalette({}).BG_CANVAS;
+    expect(darkBg).not.toBe(lightBg);
+    expect(monoBg).toBe("");
+
+    // Question modal renders cleanly for ask_user
+    setThemeMode("dark");
+    const qState = makeBaseState();
+    qState.modal = { kind: "question", title: "Clarification Requested", lines: ["Pick an option:"], input: "1" };
+    const qFrame = renderStudioFrame(qState, 100, 24, {});
+    expect(strip(qFrame)).toContain("Clarification Requested");
+    expect(strip(qFrame)).toContain("Pick an option:");
   });
 });

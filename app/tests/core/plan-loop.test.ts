@@ -159,7 +159,7 @@ describe("plan mode at the loop", () => {
       ["ast_edit", "plan mode: ast_edit"],
       ["shell_session", "plan mode: interactive sessions"],
       ["undo", "plan mode: undo"],
-      ["agent", "plan mode: subagents"],
+      ["agent", "only read-only subagent profiles"],
       ["code_mode", "plan mode: code programs"],
       ["preview", "plan mode: dev servers"],
     ];

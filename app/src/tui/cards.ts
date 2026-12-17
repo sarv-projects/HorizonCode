@@ -415,10 +415,15 @@ function shellFooterRaw(
 export interface FoldItem {
   name: string;
   durationMs?: number;
+  args?: unknown;
+  detail?: ToolCardDetail;
 }
 
 /** Minimum run length that folds into one line. */
 export const FOLD_MIN = 2;
+
+/** Maximum concrete targets shown beneath a folded read-only group header. */
+export const FOLD_TARGETS_CAP = 5;
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -467,6 +472,41 @@ function foldLineRaw(items: readonly FoldItem[], style: CardStyle): string {
     width,
     level,
   );
+}
+
+function foldTargetText(item: FoldItem, width: number, g: Glyphs, level: ColorLevel): string | undefined {
+  if (item.args === undefined) return undefined;
+  const d = describeTool(item.name, item.args, item.detail);
+  const rawObj =
+    d.objectRole === "path"
+      ? shortPath(d.object, Math.max(12, width - 16), g.ellipsis)
+      : item.name === "glob" && d.object !== "" && !/^["'].*["']$/.test(d.object)
+        ? `"${sanitizeText(d.object).replace(/\s+/g, " ")}"`
+        : sanitizeText(d.object).replace(/\s+/g, " ");
+  if (rawObj === "" && d.verb === "Ran") return undefined;
+  const objStyled =
+    rawObj === "" ? "" : d.objectRole === "text" ? dimmed(rawObj, level) : paint(d.objectRole, rawObj, level);
+  const extra = d.extra !== "" ? " " + dimmed(d.extra, level) : "";
+  return "    " + dimmed(d.verb, level) + (objStyled !== "" ? " " + objStyled : "") + extra;
+}
+
+/** Folded header plus up to 5 indented concrete target lines (`… +N more` if >5). */
+function foldLinesRaw(items: readonly FoldItem[], style: CardStyle): string[] {
+  const level = style.level ?? colorLevel();
+  const g = glyphsFor(style.unicode ?? true);
+  const width = Math.max(20, Math.floor(style.width));
+  const out = [foldLineRaw(items, style)];
+  const targets: string[] = [];
+  for (const it of items) {
+    const line = foldTargetText(it, width, g, level);
+    if (line !== undefined) targets.push(line);
+  }
+  const shown = targets.slice(0, FOLD_TARGETS_CAP);
+  out.push(...shown);
+  if (targets.length > FOLD_TARGETS_CAP) {
+    out.push("    " + dimmed(`${g.ellipsis} +${targets.length - FOLD_TARGETS_CAP} more`, level));
+  }
+  return out;
 }
 
 /* -------------------------------- subagents -------------------------------- */
@@ -537,7 +577,15 @@ function subagentGroupLinesRaw(rows: readonly GroupRow[], style: CardStyle, spin
     const time = cardDuration(r.ms).replace(/^<0\.1s$/, "0s");
     const right = time;
     const lead = "  " + glyph + " ";
-    const act = r.activity ? ` \u00b7 ${sanitizeText(r.activity)}` : "";
+    const resolvedAct =
+      r.activity !== undefined
+        ? r.activity
+        : r.state === "running"
+          ? `Running subagent${g.ellipsis}`
+          : r.state === "completed"
+            ? "Done"
+            : undefined;
+    const act = resolvedAct ? ` \u00b7 ${sanitizeText(resolvedAct)}` : "";
     let label = sanitizeText(r.label);
     const build = (l: string): string => {
       const left = lead + l + dimmed(act, level);
@@ -560,6 +608,29 @@ function subagentGroupLinesRaw(rows: readonly GroupRow[], style: CardStyle, spin
   }
   if (rows.length > shown.length) out.push("  " + dimmed(`${g.closed} show ${rows.length - shown.length} more`, level));
   return out;
+}
+
+/** Concise Cursor-style subagent summary: `Running subagent…` / `✓ Done` with label. */
+function subagentSummaryLineRaw(input: SubagentLineInput, style: CardStyle): string {
+  const level = style.level ?? colorLevel();
+  const g = glyphsFor(style.unicode ?? true);
+  const width = Math.max(20, Math.floor(style.width));
+  const dur = input.ms !== undefined ? cardDuration(input.ms).replace(/^<0\.1s$/, "0s") : "";
+  const label = sanitizeText(input.task).replace(/\s+/g, " ").trim() || sanitizeText(input.profile ?? "") || "subagent";
+  if (input.state === "running") {
+    const act = input.activity ? ` \u00b7 ${sanitizeText(input.activity)}` : "";
+    const prefix = paint("accent", g.bullet, level) + " " + bld(`Running subagent${g.ellipsis}`, level) + " ";
+    const room = Math.max(8, width - visibleWidth(prefix) - visibleWidth(act));
+    return prefix + dimmed(truncate(label, room, g.ellipsis), level) + dimmed(act, level);
+  }
+  if (input.state === "completed") {
+    const prefix = paint("ok", g.ok, level) + " " + bld("Done", level) + " " + dimmed("\u00b7", level) + " ";
+    return withRight((obj) => prefix + obj, label, dur, width, level);
+  }
+  const statusWord = input.state === "cancelled" ? "Cancelled" : "Failed";
+  const reason = input.reason ? ` (${truncate(sanitizeText(input.reason), 24)})` : "";
+  const prefix = paint("err", g.err, level) + " " + bld(statusWord, level) + dimmed(reason, level) + " " + dimmed("\u00b7", level) + " ";
+  return withRight((obj) => prefix + obj, label, dur, width, level);
 }
 
 /* --------------------- ASCII fallback and hard width clip --------------------- */
@@ -590,7 +661,12 @@ export const shellFooter = (input: Parameters<typeof shellFooterRaw>[0], style: 
   finish(shellFooterRaw(input, style), style);
 /** The single line a folded run commits as, with the total time right-aligned. */
 export const foldLine = (items: readonly FoldItem[], style: CardStyle): string => finish([foldLineRaw(items, style)], style)[0] ?? "";
+/** Folded run header plus up to 5 indented concrete target lines (`… +N more` if >5). */
+export const foldLines = (items: readonly FoldItem[], style: CardStyle): string[] => finish(foldLinesRaw(items, style), style);
 /** `\u25c6 Subagent running: \u201ctask\u201d \u00b7 activity` / `\u25c6 Subagent completed in 20s: \u201ctask\u201d`. */
 export const subagentLine = (input: SubagentLineInput, style: CardStyle): string => finish([subagentLineRaw(input, style)], style)[0] ?? "";
+/** Concise subagent summary: `◆ Running subagent… label` / `✓ Done · label   20s`. */
+export const subagentSummaryLine = (input: SubagentLineInput, style: CardStyle): string =>
+  finish([subagentSummaryLineRaw(input, style)], style)[0] ?? "";
 /** The live subagent group lines; `spin` is the (already coloured) running glyph. */
 export const subagentGroupLines = (rows: readonly GroupRow[], style: CardStyle, spin: string): string[] => finish(subagentGroupLinesRaw(rows, style, spin), style);

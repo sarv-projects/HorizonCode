@@ -85,6 +85,7 @@ const fullSections = [
   "",
 ];
 
+let writtenPages = 0;
 for (const file of files) {
   const rel = path.relative(docsDir, file).replace(/\\/g, "/");
   const slug = rel.replace(/\.(md|mdx)$/i, "");
@@ -103,10 +104,11 @@ for (const file of files) {
   const mdOutPath = path.join(distDir, `${slug}.md`);
   fs.mkdirSync(path.dirname(mdOutPath), { recursive: true });
   fs.writeFileSync(mdOutPath, `# ${title || slug}\n\n${cleanBody}\n`, "utf8");
+  writtenPages += 1;
 }
 
 fs.mkdirSync(distDir, { recursive: true });
 fs.writeFileSync(path.join(distDir, "llms.txt"), `${indexLines.join("\n")}\n`, "utf8");
 fs.writeFileSync(path.join(distDir, "llms-full.txt"), `${fullSections.join("\n")}\n`, "utf8");
 
-console.log(`[generate-llms] wrote llms.txt, llms-full.txt, and ${files.length - 1} raw .md pages to dist/`);
+console.log(`[generate-llms] wrote llms.txt, llms-full.txt, and ${writtenPages} raw .md pages to dist/`);

@@ -45,3 +45,6 @@ research/
 app/.config/
 .code-intelligence/
 .playwright-mcp/
+
+# Windows PowerShell ModuleAnalysisCache
+Microsoft/

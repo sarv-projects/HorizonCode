@@ -58,9 +58,9 @@ export function createScopedEffectHost(parent: EffectHost, collector: string[]):
   return new Proxy(parent, {
     get(target, prop) {
       if (prop === "begin") {
-        return (effectId: string, tool: string, callId: string): void => {
+        return (effectId: string, tool: string, callId: string, sessionId?: string): void => {
           collector.push(effectId);
-          target.begin(effectId, tool, callId);
+          target.begin(effectId, tool, callId, sessionId);
         };
       }
       const value = Reflect.get(target, prop, target);
@@ -112,11 +112,17 @@ export class EffectHost {
     this.persistRecord(effectId, verdict);
   }
 
-  begin(effectId: string, tool: string, callId: string): void {
+  begin(effectId: string, tool: string, callId: string, sessionId?: string): void {
     if (this.records.has(effectId)) {
       throw new Error(`EffectHost: duplicate effectId ${effectId}`);
     }
-    this.records.set(effectId, { effectId, tool, callId, steps: [] });
+    this.records.set(effectId, {
+      effectId,
+      tool,
+      callId,
+      ...(sessionId !== undefined ? { sessionId } : {}),
+      steps: [],
+    });
     this.snap(effectId);
   }
 

@@ -157,6 +157,20 @@ gate_rust_kernel_suite() {
     printf 'cargo is not on PATH — the Rust toolchain is required\n'
     return 1
   fi
+  # Rust unit tests exec via target/debug/deps/* — not hz-kernel's directory —
+  # so shell.exec wrap tests need an explicit helper path (ruling **732**).
+  local sandbox_bin="$ROOT/kernel/target/release/hz-sandbox-exec"
+  case "${OS:-$(uname -s 2>/dev/null || true)}" in
+    *Windows*|*MINGW*|*MSYS*|*CYGWIN*)
+      if [ -f "${sandbox_bin}.exe" ] || [ ! -f "$sandbox_bin" ]; then
+        sandbox_bin="${sandbox_bin}.exe"
+      fi
+      ;;
+  esac
+  if [ ! -f "$sandbox_bin" ]; then
+    ( cd "$ROOT/kernel" && cargo build --release --locked --bin hz-sandbox-exec ) || return 1
+  fi
+  export HZ_SANDBOX_EXEC_BIN="$sandbox_bin"
   # --locked: a gate must not silently re-resolve the dependency graph.
   ( cd "$ROOT/kernel" && cargo test --locked )
 }
@@ -272,7 +286,7 @@ e2e_build_env() {
       HZ_*) E2E_ENV+=(-u "$var") ;;
     esac
   done < <(compgen -e)
-  E2E_ENV+=(HOME="$E2E_HOME" XDG_CONFIG_HOME="$E2E_HOME/.config" PATH="$E2E_PATH" HZ_PROVIDER=mock)
+  E2E_ENV+=(HOME="$E2E_HOME" XDG_CONFIG_HOME="$E2E_HOME/.config" PATH="$E2E_PATH" HZ_PROVIDER=mock HZ_ALLOW_MOCK_PROVIDER=1)
 }
 
 e2e_run() {
@@ -516,9 +530,20 @@ main() {
         export HZ_KERNEL_SHA256
         export HZ_KERNEL_PIN_SOURCE=gates
         if [ "$refresh_pin" -eq 1 ] && [ "$gate" = "kernel-selftest" ]; then
-          printf '%s\n' "$HZ_KERNEL_SHA256" >"$ROOT/kernel/kernel.sha256"
-          printf '%s\n' "$HZ_KERNEL_SHA256" >"$ROOT/app/kernel.sha256"
-          printf 'refreshed kernel/kernel.sha256 and app/kernel.sha256 -> %s\n' "$HZ_KERNEL_SHA256"
+          case "$(uname -s 2>/dev/null || true)" in
+            Darwin*)
+              printf '%s\n' "$HZ_KERNEL_SHA256" >"$ROOT/kernel/kernel.sha256.darwin"
+              printf 'refreshed kernel/kernel.sha256.darwin -> %s\n' "$HZ_KERNEL_SHA256"
+              ;;
+            MINGW*|MSYS*|CYGWIN*)
+              printf '%s\n' "$HZ_KERNEL_SHA256" >"$ROOT/kernel/kernel.sha256.win32"
+              printf 'refreshed kernel/kernel.sha256.win32 -> %s\n' "$HZ_KERNEL_SHA256"
+              ;;
+            *)
+              printf '%s\n' "$HZ_KERNEL_SHA256" >"$ROOT/kernel/kernel.sha256"
+              printf 'refreshed kernel/kernel.sha256 -> %s\n' "$HZ_KERNEL_SHA256"
+              ;;
+          esac
         fi
       fi
       i=$((i + 1))

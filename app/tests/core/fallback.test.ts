@@ -106,7 +106,7 @@ test("log.append chains and writes the same layout as the Rust kernel", async ()
 
   // The contract's own path: state/events/<stream with ':' -> '__'>.jsonl
   const file = eventFilePath(stateDir, STREAM);
-  expect(file).toBe(path.join(stateDir, "events", "session__fallback-1.jsonl"));
+  expect(file).toBe(path.join(stateDir, "events", "session%3Afallback-1.jsonl"));
   expect(existsSync(file)).toBe(true);
   expect(readJsonl<EventEnvelope>(file)).toEqual(appended);
   // The fallback writes canonical JSON, one record per line, with no lock files.

@@ -828,10 +828,113 @@ fn validate_capability_sid(sid: &str) -> Result<(), String> {
 /// (Phase 1a plumbing; DACL enforcement is Phase 1b). Fails closed.
 /// Bun children keep Medium integrity (ruling 1353): bun opens script
 /// files with write intent and fails EPERM at Low IL on Medium files.
+/// Hardened: verify the resolved executable path lives in a trusted Bun
+/// install location (`\.bun\bin\`, `BUN_INSTALL`, `Program Files`, etc.)
+/// so an arbitrary workspace/temp `bun.exe` cannot bypass Low Integrity.
+fn normalize_win_path_lower(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
+fn is_trusted_bun_path(
+    resolved: &std::path::Path,
+    bun_install: Option<&str>,
+    user_profile: Option<&str>,
+    program_files: Option<&str>,
+    program_files_x86: Option<&str>,
+    local_app_data: Option<&str>,
+) -> bool {
+    let norm = normalize_win_path_lower(resolved);
+    let base = norm.rsplit('\\').next().unwrap_or("");
+    if base != "bun.exe" && base != "bun" {
+        return false;
+    }
+    if norm.contains(r"\.bun\bin\") {
+        return true;
+    }
+    if let Some(bi) = bun_install.map(str::trim).filter(|s| !s.is_empty()) {
+        let bi_norm = normalize_win_path_lower(std::path::Path::new(bi));
+        let prefix = format!("{}\\", bi_norm.trim_end_matches('\\'));
+        if norm.starts_with(&prefix) {
+            return true;
+        }
+    }
+    if let Some(up) = user_profile.map(str::trim).filter(|s| !s.is_empty()) {
+        let up_norm = normalize_win_path_lower(std::path::Path::new(up));
+        let up_trim = up_norm.trim_end_matches('\\');
+        if norm.starts_with(&format!(r"{up_trim}\.bun\bin\"))
+            || norm.starts_with(&format!(r"{up_trim}\scoop\apps\bun\"))
+            || norm.starts_with(&format!(r"{up_trim}\scoop\shims\"))
+        {
+            return true;
+        }
+    }
+    for root in [program_files, program_files_x86]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let r_norm = normalize_win_path_lower(std::path::Path::new(root));
+        let prefix = format!("{}\\", r_norm.trim_end_matches('\\'));
+        if norm.starts_with(&prefix) {
+            return true;
+        }
+    }
+    if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
+        let lad_norm = normalize_win_path_lower(std::path::Path::new(lad));
+        let prefix = format!(r"{}\programs\", lad_norm.trim_end_matches('\\'));
+        if norm.starts_with(&prefix) {
+            return true;
+        }
+    }
+    norm.starts_with(r"c:\programdata\chocolatey\lib\bun\")
+}
+
+fn resolve_program_on_path(program: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(program);
+    if program.contains('\\') || program.contains('/') {
+        if p.is_file() {
+            return Some(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+        }
+        return None;
+    }
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidates: Vec<std::path::PathBuf> = if program.to_ascii_lowercase().ends_with(".exe") {
+            vec![dir.join(program)]
+        } else {
+            vec![dir.join(format!("{program}.exe")), dir.join(program)]
+        };
+        for cand in candidates {
+            if cand.is_file() {
+                return Some(std::fs::canonicalize(&cand).unwrap_or(cand));
+            }
+        }
+    }
+    None
+}
+
 fn program_is_bun(program: &str) -> bool {
     let base = program.rsplit(['\\', '/']).next().unwrap_or(program);
-    let stem = base.strip_suffix(".exe").unwrap_or(base);
-    stem.eq_ignore_ascii_case("bun")
+    let stem = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base);
+    if !stem.eq_ignore_ascii_case("bun") {
+        return false;
+    }
+    let Some(resolved) = resolve_program_on_path(program) else {
+        return false;
+    };
+    is_trusted_bun_path(
+        &resolved,
+        std::env::var("BUN_INSTALL").ok().as_deref(),
+        std::env::var("USERPROFILE").ok().as_deref(),
+        std::env::var("ProgramFiles").ok().as_deref(),
+        std::env::var("ProgramFiles(x86)").ok().as_deref(),
+        std::env::var("LOCALAPPDATA").ok().as_deref(),
+    )
 }
 
 fn create_restricted_low_integrity_token(capability_sid: Option<&str>, skip_low_integrity: bool) -> Result<HandleGuard, String> {

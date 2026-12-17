@@ -246,6 +246,30 @@ function splitRow(line: string): string[] {
   return cells;
 }
 
+type ColAlign = "left" | "center" | "right";
+
+function parseAlignments(sepRow: string, cols: number): ColAlign[] {
+  const raw = splitRow(sepRow);
+  return Array.from({ length: cols }, (_, i) => {
+    const cell = (raw[i] ?? "").trim();
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    return "left";
+  });
+}
+
+function alignCell(cell: string, targetWidth: number, align: ColAlign): string {
+  const pad = Math.max(0, targetWidth - visibleWidth(cell));
+  if (align === "right") return " ".repeat(pad) + cell;
+  if (align === "center") {
+    const left = Math.floor(pad / 2);
+    return " ".repeat(left) + cell + " ".repeat(pad - left);
+  }
+  return cell + " ".repeat(pad);
+}
+
 /** Box table when it fits `width`; otherwise the raw rows, dim. */
 export function renderTable(rows: string[], width: number, c: MdCtx): string[] {
   const sepAt = rows.findIndex((r, i) => i > 0 && /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(r));
@@ -253,6 +277,7 @@ export function renderTable(rows: string[], width: number, c: MdCtx): string[] {
   if (sepAt !== 1) return raw();
   const cells = rows.filter((_, i) => i !== 1).map(splitRow);
   const cols = Math.max(...cells.map((r) => r.length));
+  const aligns = parseAlignments(rows[1] ?? "", cols);
   const styled = cells.map((r, ri) =>
     Array.from({ length: cols }, (_, ci) => {
       const inner = renderInline(r[ci] ?? "", c);
@@ -269,7 +294,7 @@ export function renderTable(rows: string[], width: number, c: MdCtx): string[] {
   const rule = (l: string, m: string, r: string): string => run("2", "22", l + widths.map((w) => ch.h.repeat(w + 2)).join(m) + r, c.level);
   const bar = run("2", "22", ch.v, c.level);
   const fmt = (r: string[]): string =>
-    bar + r.map((cell, i) => " " + cell + " ".repeat((widths[i] as number) - visibleWidth(cell)) + " ").join(bar) + bar;
+    bar + r.map((cell, i) => " " + alignCell(cell, widths[i] as number, aligns[i] ?? "left") + " ").join(bar) + bar;
   return [rule(ch.tl, ch.tm, ch.tr), fmt(styled[0] as string[]), rule(ch.ml, ch.mm, ch.mr), ...styled.slice(1).map(fmt), rule(ch.bl, ch.bm, ch.br)];
 }
 
@@ -288,8 +313,9 @@ const BLOCK_START = /^\s*([`#>|~]|[-*+]\s|\d+[.)]|[-*_]{2})/;
 const INLINE_MARK = /[*_`~\[\\]/;
 
 export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
+  const envNoColor = typeof process.env.NO_COLOR === "string" && process.env.NO_COLOR !== "";
   const c: MdCtx = {
-    level: opts.level ?? colorLevel(),
+    level: opts.level ?? (envNoColor ? 0 : colorLevel()),
     unicode: opts.unicode ?? true,
     hyperlinks: opts.hyperlinks ?? hyperlinksEnabled(),
   };

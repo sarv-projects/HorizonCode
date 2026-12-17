@@ -161,7 +161,7 @@ const HELP = [
   "  --show-repo-map      dump the repo_map render and exit (no API)",
   "  --analytics-log [path]  opt-in local NDJSON analytics under state (no network)",
   "  --review-fork           opt-in detached post-turn review fork (needs HZ_SPEND_LIMIT_USD; no network claim)",
-  "  --mock               offline demo, no key   --version    print the version",
+  "  --mock               test-harness only (HZ_ALLOW_MOCK_PROVIDER=1)   --version    print the version",
   "  -p, --print [text]   one non-interactive turn, print the answer (prompt from stdin if no text)",
   "  --output-format <f>  with -p: text (default) | json | stream-json",
   "  --permission-mode <m>  default | plan | accept-edits | full-auto | read-only | bypass-permissions (/mode in chat)",
@@ -348,7 +348,12 @@ export function parseArgs(argv: string[]): CliOptions {
         opts.allowUntrusted = true;
         break;
       case "--mock":
-        opts.mock = true;
+        if (process.env.HZ_ALLOW_MOCK_PROVIDER === "1") opts.mock = true;
+        else {
+          opts.errors.push(
+            "--mock is disabled for normal use; set HZ_PROVIDER and credentials (tests/gates: HZ_ALLOW_MOCK_PROVIDER=1)",
+          );
+        }
         break;
       case "--show-prompts":
         opts.showPrompts = true;
@@ -1700,8 +1705,13 @@ async function runSuggestCommand(args: string[]): Promise<number> {
   const parts: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--mock") mock = true;
-    else if (arg === "--workspace" && args[i + 1] !== undefined) workspace = args[(i += 1)];
+    if (arg === "--mock") {
+      if (process.env.HZ_ALLOW_MOCK_PROVIDER !== "1") {
+        process.stderr.write("hzcode: suggest: --mock is disabled (set HZ_ALLOW_MOCK_PROVIDER=1 for tests)\n");
+        return 2;
+      }
+      mock = true;
+    } else if (arg === "--workspace" && args[i + 1] !== undefined) workspace = args[(i += 1)];
     else if (arg.startsWith("--")) {
       process.stderr.write(`hzcode: suggest: unknown option ${arg}\nusage: hzcode suggest [--workspace <path>] [task...]\n`);
       return 2;
@@ -1804,8 +1814,13 @@ async function runCommitCommand(rawArgs: string[]): Promise<number> {
     } else if (arg === "--preview") preview = true;
     else if (arg === "--receipt") receipt = true;
     else if (arg === "--agent-only") agentOnly = true;
-    else if (arg === "--mock") mock = true;
-    else if (arg === "--workspace" && args[i + 1] !== undefined) workspace = args[(i += 1)];
+    else if (arg === "--mock") {
+      if (process.env.HZ_ALLOW_MOCK_PROVIDER !== "1") {
+        process.stderr.write("hzcode: commit: --mock is disabled (set HZ_ALLOW_MOCK_PROVIDER=1 for tests)\n");
+        return 2;
+      }
+      mock = true;
+    } else if (arg === "--workspace" && args[i + 1] !== undefined) workspace = args[(i += 1)];
     else if (arg.startsWith("--")) {
       process.stderr.write(
         `hzcode: commit: unknown option ${arg}\nusage: hzcode commit [--preview] [--receipt] [--agent-only] [--attribute-coauthor <email>] [context...]\n`,
@@ -2492,6 +2507,21 @@ export async function main(): Promise<number> {
   const startMode = (runtime as { permissionMode?: () => PermissionMode }).permissionMode?.call(runtime);
   if (!interactive && startMode !== undefined && startMode !== "default") {
     process.stderr.write(`hzcode: permission mode ${describeMode(startMode)}\n`);
+  }
+  if (!interactive && startMode === "accept-edits") {
+    process.stderr.write(
+      "hzcode: headless -p cannot prompt; sensitive paths (package.json, lockfiles, .env, hooks) still need approval — use bypass-permissions for full automation or pre-create manifests.\n",
+    );
+  }
+  if (
+    !interactive &&
+    opts.permissionMode !== undefined &&
+    opts.permissionMode !== "read-only" &&
+    startMode === "read-only"
+  ) {
+    process.stderr.write(
+      "hzcode: permission mode was narrowed to read-only (untrusted kernel or EffectHost policy — see session notice / hzcode doctor).\n",
+    );
   }
 
   // Approvals: the guard asks, the chat surface answers (deny when nobody can).

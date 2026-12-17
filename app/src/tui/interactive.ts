@@ -174,16 +174,16 @@ export function needsOnboarding(config: OnboardingSignals, env: NodeJS.ProcessEn
   if (sources === undefined) return false;
   const noKey = sources.apiKey === "none";
   const defaultModel = sources.model === "default";
-  const firstRunProvider = config.provider === "mock" || sources.provider === "default";
+  const firstRunProvider =
+    config.provider === "mock" || config.provider === "openai" || sources.provider === "default";
   return noKey && defaultModel && firstRunProvider;
 }
 
 /** The exact TUI lines printed after the greeting in the first-run state. */
 export function onboardingNoticeLines(): readonly string[] {
   return [
-    "first run: no provider key or model configured — chatting with the offline mock provider (nothing is sent)",
-    "next: hzcode login <provider> (or set HZ_API_KEY), then hzcode --list-models to pick a model id",
-    "or just chat offline with hzcode --mock — no key, no network",
+    "first run: no provider key or model configured — set credentials before live model calls",
+    "next: hzcode login <provider> (or set HZ_API_KEY / provider env key), then hzcode --list-models to pick a model id",
     `hide this notice: ${ONBOARDING_OPT_OUT_ENV}=1 hzcode`,
   ];
 }
@@ -1052,7 +1052,8 @@ export async function runConvoCommand(
           tools: specs,
           kernelMode: typeof (runtime as { kernelMode?: string }).kernelMode === "string" ? (runtime as { kernelMode: string }).kernelMode : "untrusted",
         });
-        const provider = typeof (runtime as { providerName?: string }).providerName === "string" ? (runtime as { providerName: string }).providerName : "mock";
+        const named = (runtime as { providerName?: string }).providerName;
+        const provider = typeof named === "string" && named.trim() !== "" ? named : "unconfigured";
         renderer.notice(
           renderContextTokenTable(contextChunkRows(h, sys, usage, provider)),
         );
@@ -2557,7 +2558,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
         } catch {
           /* ignore */
         }
-        if (arg === "" && process.stdin.isTTY) {
+        if (process.stdin.isTTY) {
           const { runInteractiveCommandPalette } = await import("./interactive-command-palette");
           const { DEFAULT_PALETTE_SHORTCUTS, parseRecentFilesFromGitStatus, paletteToggles } = await import("./palette-extras");
           // Expanded palette context (docs/28 §14): shortcuts, changed files,
@@ -2594,6 +2595,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
           }
           const chosen = await withExclusiveStdin(() =>
             runInteractiveCommandPalette(custom, {
+              initialFilter: arg,
               extras: {
                 shortcuts: [...DEFAULT_PALETTE_SHORTCUTS],
                 recentFiles,
@@ -2606,6 +2608,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
             await runSlash(chosen);
             return;
           }
+          break;
         }
         const box = formatCommandPalette(arg, { customNames: custom });
         if (box !== "") process.stdout.write(`\n${box}\n`);

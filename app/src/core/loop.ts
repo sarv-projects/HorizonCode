@@ -744,7 +744,8 @@ export function guardActionFor(name: string, args: Record<string, unknown>, work
       const root = argString(args, "path", "dir", "cwd") ?? ".";
       return { kind: "fs.read", target: resolved(root) };
     }
-    case "repo_map": {
+    case "repo_map":
+    case "code_navigate": {
       const root = argString(args, "path", "dir", "cwd") ?? ".";
       return { kind: "fs.read", target: resolved(root) };
     }
@@ -797,7 +798,10 @@ export function guardActionFor(name: string, args: Record<string, unknown>, work
     case "git_status":
     case "git_diff":
     case "git_log":
-    case "git_blame": {
+    case "git_blame":
+    case "jj_status":
+    case "jj_diff":
+    case "jj_log": {
       const root = argString(args, "cwd") ?? ".";
       return { kind: "fs.read", target: resolved(root) };
     }
@@ -2381,7 +2385,7 @@ export function buildSpeculationHost(
       // Route through executeTool so admissionFor -> gate.check -> tool.execute
       // happens exactly as it would for a non-speculative call.
       const specEffectId = createEffectId();
-      deps.effectHost?.begin(specEffectId, call.name, call.id);
+      deps.effectHost?.begin(specEffectId, call.name, call.id, deps.sessionId);
       const executed = await executeTool(deps, speculativeGate, call, parsed, faults, hooks, specEffectId);
       return { ok: executed.result.ok, output: executed.result.output, error: executed.result.error };
     },
@@ -4680,7 +4684,7 @@ async function runToolCall(
   // not-yet-issued receipt as an old orphan and latches a healthy session.
   effectReconcileBlockRefusal(deps.workspace, deps.sessionId, call.name, parsed.args, deps.effectHost);
   const effectId = createEffectId();
-  deps.effectHost?.begin(effectId, call.name, call.id);
+  deps.effectHost?.begin(effectId, call.name, call.id, deps.sessionId);
   const started = Date.now();
   // NF-069: when the admitted args are a repaired form of the model's bytes the
   // event and both cards say so; the receipt below hashes these same args.

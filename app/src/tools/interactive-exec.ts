@@ -79,7 +79,7 @@ import { kernelEnforcesProcessSandbox } from "../core/sandbox-spawn";
 import { planToolOutputCap, writeSpillFile } from "../core/output-budget";
 import { spillDir } from "../core/paths";
 import { shellCompoundRefusal } from "../core/shell-split";
-import {invisibleUnicodeError, resolvePath, scrubEnv, truncate, resolveRealTarget } from "./helpers";
+import { invisibleUnicodeError, killProcessTree, resolvePath, resolveShellArgv, scrubEnv, truncate, resolveRealTarget } from "./helpers";
 import { wallSeconds } from "./exec-output-format";
 import { minimiseShellOutput } from "./shell";
 
@@ -324,16 +324,12 @@ function ptyAvailableNow(): boolean {
  * the child sees a real /dev/pts tty. Piped: the always-works headless path.
  */
 export function sessionArgv(command: string, usePty: boolean): string[] {
-  return usePty ? ["script", "-qec", command, "/dev/null"] : ["bash", "-lc", command];
+  return usePty ? ["script", "-qec", command, "/dev/null"] : resolveShellArgv(command);
 }
 
 /** SIGKILL to the session's process group and to the child itself. */
 function hardKill(proc: OwnedProc): void {
-  try {
-    process.kill(-proc.pid, "SIGKILL"); // the child's process group (detached)
-  } catch {
-    /* not a group leader */
-  }
+  killProcessTree(proc.pid, "SIGKILL");
   try {
     proc.kill(9);
   } catch {
@@ -347,15 +343,7 @@ function hardKill(proc: OwnedProc): void {
  * escape is a documented residual (owned-spawn.ts / docs/11), not bulletproof.
  */
 function killSession(session: Session): void {
-  try {
-    process.kill(-session.proc.pid, "SIGTERM");
-  } catch {
-    try {
-      session.proc.kill("SIGTERM");
-    } catch {
-      /* already gone */
-    }
-  }
+  killProcessTree(session.proc.pid, "SIGTERM");
   const timer = setTimeout(() => hardKill(session.proc), KILL_GRACE_MS);
   if (typeof (timer as { unref?: () => void }).unref === "function") (timer as { unref: () => void }).unref();
   session.killTimer = timer;
@@ -1003,15 +991,7 @@ async function closeSession(args: Record<string, unknown>, ctx: ToolContext): Pr
       return { ok: true, output: `Session ${kernelEntry.id} closed (terminated via kernel).` };
     }
     // Fall through to local kill if kernel close missed (process may still live).
-    try {
-      process.kill(-kernelEntry.pid, "SIGTERM");
-    } catch {
-      try {
-        process.kill(kernelEntry.pid, "SIGTERM");
-      } catch {
-        /* already gone */
-      }
-    }
+    killProcessTree(kernelEntry.pid, "SIGTERM");
     return { ok: true, output: `Session ${kernelEntry.id} closed (terminated).` };
   }
   const session = sessions.get(args.sessionId);
@@ -1089,15 +1069,7 @@ export function resetSessionsForTest(): void {
     dropSession(session);
   }
   for (const entry of [...kernelSessions.values()]) {
-    try {
-      process.kill(-entry.pid, "SIGKILL");
-    } catch {
-      try {
-        process.kill(entry.pid, "SIGKILL");
-      } catch {
-        /* gone */
-      }
-    }
+    killProcessTree(entry.pid, "SIGKILL");
     kernelSessions.delete(entry.id);
   }
 }

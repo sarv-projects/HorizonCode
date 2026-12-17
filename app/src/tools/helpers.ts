@@ -1,7 +1,69 @@
 /** Shared helpers for the HorizonCode tool set. */
 
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { realpathish } from "../core/paths";
+
+const WIN_GIT_BASH_CANDIDATES = [
+  "C:\\Program Files\\Git\\bin\\bash.exe",
+  "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+  "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+  "C:\\Program Files (x86)\\Git\\usr\\bin\\bash.exe",
+];
+
+/** Resolve a Windows-safe shell argv (Git Bash or COMSPEC on win32; bash -lc on POSIX). */
+export function resolveShellArgv(command: string): string[] {
+  if (process.platform !== "win32") return ["bash", "-lc", command];
+  const envBash = process.env.GIT_BASH_PATH;
+  if (envBash && existsSync(envBash)) return [envBash, "-lc", command];
+  for (const candidate of WIN_GIT_BASH_CANDIDATES) {
+    if (existsSync(candidate)) return [candidate, "-lc", command];
+  }
+  const comspec = process.env.COMSPEC || "cmd.exe";
+  return [comspec, "/d", "/s", "/c", command];
+}
+
+/**
+ * Terminate a child process and its process tree across platforms.
+ * On POSIX, signals the process group (`-pid`) with fallback to `pid`.
+ * On Windows, `process.kill(-pid)` is unsupported, so `taskkill /PID <pid> /T`
+ * (with `/F` for SIGKILL/9) is used with fallback to `process.kill(pid, signal)`.
+ */
+export function killProcessTree(pid: number, signal: NodeJS.Signals | number = "SIGTERM"): void {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (process.platform === "win32") {
+    const force = signal === "SIGKILL" || signal === 9;
+    try {
+      const args = force
+        ? ["/PID", String(pid), "/T", "/F"]
+        : ["/PID", String(pid), "/T"];
+      const res = spawnSync("taskkill", args, {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: 3_000,
+      });
+      if (res.status === 0) return;
+    } catch {
+      /* fall through to direct kill */
+    }
+    try {
+      process.kill(pid, signal);
+    } catch {
+      /* already gone */
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      /* already gone */
+    }
+  }
+}
 
 /** Truncate text to `max` characters, appending an explicit marker when cut. */
 export function truncate(text: string, max: number): string {

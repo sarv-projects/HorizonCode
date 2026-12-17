@@ -198,8 +198,9 @@ if (!SCRIPT) {
       expect(await waitForPrompt(proc)).toBe(true);
 
       proc.write("/context\n");
-      expect(await waitFor(proc, "context \u00b7")).toBe(true);
-      expect(await waitFor(proc, "mock-1")).toBe(true);
+      expect(await waitFor(proc, "context \u00b7 model ")).toBe(true);
+      expect(await waitFor(proc, /window \d+ tok/)).toBe(true);
+      expect(await waitFor(proc, /estimated input \d+ tok/)).toBe(true);
       expect(await waitForPrompt(proc)).toBe(true);
 
       proc.write("/exit\n");
@@ -214,7 +215,7 @@ if (!SCRIPT) {
       expect(out).toMatch(/estimated input \d+ tok \(\d+%\)/);
       expect(out).toMatch(/output cap \d+ tok/);
       expect(out).toMatch(/\d+\/\d+ messages in view/);
-      expect(out.indexOf("no context snapshot yet")).toBeLessThan(out.indexOf("context \u00b7 model mock-1"));
+      expect(out.indexOf("no context snapshot yet")).toBeLessThan(out.indexOf("context \u00b7 model "));
     },
     PTY_TIMEOUT_MS + 5_000,
   );

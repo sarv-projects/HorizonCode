@@ -138,20 +138,18 @@ function readHeaderValue(buf: Uint8Array, type: number, pos: number): { text?: s
     case 4: // int
       return { next: pos + 4 };
     case 5: // long
-    case 9: // timestamp
+    case 8: // timestamp (8 bytes, int64 ms since epoch)
       return { next: pos + 8 };
-    case 6: // byte-array handled below by length prefix types 7/8
-      return { next: pos + 1 };
-    case 7: {
+    case 6: { // byte_array (2-byte length + bytes)
+      const len = view.getUint16(pos);
+      return { next: pos + 2 + len };
+    }
+    case 7: { // string (2-byte length + UTF-8 bytes)
       const len = view.getUint16(pos);
       const text = new TextDecoder().decode(buf.subarray(pos + 2, pos + 2 + len));
       return { text, next: pos + 2 + len };
     }
-    case 8: {
-      const len = view.getUint16(pos);
-      return { next: pos + 2 + len };
-    }
-    case 10: // uuid
+    case 9: // uuid (16 bytes)
       return { next: pos + 16 };
     default:
       throw new Error(`unknown event-stream header type ${type}`);

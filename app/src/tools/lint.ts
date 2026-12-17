@@ -134,7 +134,7 @@ export const lintTool: Tool = {
         return fail(`file not found: ${rel}`);
       }
 
-      const hz = loadConfig(process.env, defaultConfigPath(process.env.HOME));
+      const hz = loadConfig(process.env, defaultConfigPath(process.env.HOME ?? process.env.USERPROFILE));
       const userLint = resolveLintCommand(resolved, hz.lint);
       if (userLint !== undefined) {
         const cmd = substituteLintFile(userLint.command, resolved);

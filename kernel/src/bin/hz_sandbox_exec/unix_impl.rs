@@ -874,6 +874,31 @@ fn landlock_add_rw_excluding(ruleset: RawFd, dir: &Path, ro_paths: &[PathBuf], h
     }
 }
 
+/// Access mask granted on `fs_root` itself.
+/// - `ReadOnly`: `ACCESS_RO`.
+/// - `WorkspaceWrite` with no in-workspace RO paths (even if external RO paths exist): `ACCESS_RW`.
+/// - `WorkspaceWrite` with in-workspace RO paths (`.git/hooks`, `.git/config`, `.mcp.json`,
+///   `.vscode`, or kernel state dir): grant `ACCESS_RO` plus top-level creation bits
+///   (`MAKE_REG | MAKE_DIR | MAKE_SYM`) while withholding `WRITE_FILE | TRUNCATE | REMOVE_FILE | REMOVE_DIR`
+///   on `fs_root` so protected RO files/dirs cannot be modified, truncated, or unlinked, while
+///   non-RO sibling entries receive full `ACCESS_RW` via `landlock_add_rw_excluding`.
+fn workspace_root_access(mode: FsMode, fs_root: &Path, ro_paths: &[PathBuf]) -> u64 {
+    match mode {
+        FsMode::ReadOnly => ACCESS_RO,
+        FsMode::WorkspaceWrite => {
+            let has_in_workspace_ro = ro_paths.iter().any(|ro| path_is_or_under(ro, fs_root));
+            if !has_in_workspace_ro {
+                ACCESS_RW
+            } else {
+                ACCESS_RO
+                    | LANDLOCK_ACCESS_FS_MAKE_REG
+                    | LANDLOCK_ACCESS_FS_MAKE_DIR
+                    | LANDLOCK_ACCESS_FS_MAKE_SYM
+            }
+        }
+    }
+}
+
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn apply_landlock(fs_root: &Path, mode: FsMode, deny_net: bool) -> io::Result<()> {
     // ABI ≥ 4: handled_access_net is set only when deny_net is true
@@ -881,17 +906,20 @@ fn apply_landlock(fs_root: &Path, mode: FsMode, deny_net: bool) -> io::Result<()
     // isolation is active and allowed when child_net=on (Linux 6.7+/WSL2).
     let (ruleset, handled_fs) = landlock_create_ruleset(deny_net)?;
     let ro_paths = resolve_ro_paths(fs_root);
+    let has_in_workspace_ro = ro_paths.iter().any(|ro| path_is_or_under(ro, fs_root));
     match mode {
         FsMode::ReadOnly => {
             landlock_add_path(ruleset, fs_root, ACCESS_RO, handled_fs)?;
         }
-        FsMode::WorkspaceWrite if ro_paths.is_empty() => {
+        FsMode::WorkspaceWrite if !has_in_workspace_ro => {
             landlock_add_path(ruleset, fs_root, ACCESS_RW, handled_fs)?;
         }
         FsMode::WorkspaceWrite => {
-            // Default RO on the whole workspace, then RW grants only on paths that
-            // are not under HZ_SANDBOX_FS_RO_PATHS or mandatory workspace RO paths.
-            landlock_add_path(ruleset, fs_root, ACCESS_RO, handled_fs)?;
+            // Keep fs_root creation-capable while withholding WRITE_FILE/TRUNCATE/REMOVE
+            // on the root so protected RO paths (.git/hooks, .git/config, .mcp.json,
+            // .vscode) stay read-only; grant full ACCESS_RW on all non-RO siblings.
+            let root_access = workspace_root_access(mode, fs_root, &ro_paths);
+            landlock_add_path(ruleset, fs_root, root_access, handled_fs)?;
             for ro in &ro_paths {
                 if path_is_or_under(ro, fs_root) {
                     if ro.is_dir() && !ro.is_symlink() {

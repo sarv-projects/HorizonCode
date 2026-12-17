@@ -240,6 +240,13 @@ fn handle_connection(
                 return Err("request line exceeded maximum size".to_string());
             }
             Err(BoundedLineError::InvalidUtf8(e)) => {
+                let response = canon::error_response(
+                    Value::Null,
+                    &format!("invalid utf-8 in request line: {e}"),
+                );
+                let _ = serde_json::to_writer(&mut out, &response);
+                let _ = out.write_all(b"\n");
+                let _ = out.flush();
                 return Err(format!("invalid utf-8 in request line: {e}"));
             }
             Err(BoundedLineError::Io(e)) => return Err(e),

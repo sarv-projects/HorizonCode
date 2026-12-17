@@ -40,9 +40,9 @@ afterAll(() => {
   killAllProcesses();
 });
 
-/** A genuinely fresh config: default mock provider, no key, no chosen model. */
+/** A genuinely fresh config: default openai provider, no key, no chosen model. */
 const FRESH: OnboardingSignals = {
-  provider: "mock",
+  provider: "openai",
   sources: { provider: "default", model: "default", apiKey: "none" },
 };
 
@@ -60,14 +60,15 @@ const FRESH_ENV: Record<string, string | undefined> = {
   NVIDIA_API_KEY: undefined,
   HZ_API_KEY: undefined,
   // The developer's user config may select a real provider (e.g. nvidia); a
-  // genuinely fresh session must be forced back to the offline mock.
+  // genuinely fresh session must be forced back to the offline mock harness.
   HZ_PROVIDER: "mock",
+  HZ_ALLOW_MOCK_PROVIDER: "1",
 };
 
 /* ------------------------- pure decision helpers ------------------------- */
 
 describe("needsOnboarding (pure)", () => {
-  test("a default mock config with no key/model needs onboarding", () => {
+  test("a default unconfigured provider with no key/model needs onboarding", () => {
     expect(needsOnboarding(FRESH, {})).toBe(true);
   });
 
@@ -102,19 +103,19 @@ describe("onboarding notice content", () => {
   const lines = onboardingNoticeLines();
   const text = lines.join("\n");
 
-  test("names the login command, --list-models, the zero-config mock and the opt-out", () => {
+  test("names the login command, --list-models, and the opt-out", () => {
     expect(text).toContain("hzcode login");
     expect(text).toContain("--list-models");
-    expect(text).toContain("--mock");
     expect(text).toContain(ONBOARDING_OPT_OUT_ENV);
+    expect(text).not.toContain("--mock");
   });
 
   test("is short, plain text and auto-sends nothing", () => {
     expect(lines.length).toBeGreaterThan(0);
-    expect(lines.length).toBeLessThanOrEqual(5);
+    expect(lines.length).toBeLessThanOrEqual(4);
     expect(text).not.toContain("\u001b");
     // The notice only *suggests* commands; it never performs a turn or a network call.
-    expect(/hzcode login <provider>|hzcode --list-models|hzcode --mock/.test(text)).toBe(true);
+    expect(/hzcode login <provider>|hzcode --list-models/.test(text)).toBe(true);
   });
 });
 
@@ -197,22 +198,21 @@ if (SCRIPT === null) {
     const proc = startChat(pool.make());
     expect(await waitFor(proc, "no provider key or model configured")).toBe(true);
     // A pty wraps long lines and streams the notice in fragments under load;
-    // collapse whitespace and wait for all four hints before asserting.
+    // collapse whitespace and wait for all hints before asserting.
     let text = "";
     for (let attempt = 0; attempt < 100; attempt += 1) {
       text = collapseWhitespace(flatten(proc.stdout()));
       if (
         text.includes("hzcode login") &&
         text.includes("--list-models") &&
-        text.includes("--mock") &&
         text.includes(ONBOARDING_OPT_OUT_ENV)
       ) break;
       await Bun.sleep(100);
     }
     expect(text).toContain("hzcode login");
     expect(text).toContain("--list-models");
-    expect(text).toContain("--mock");
     expect(text).toContain(ONBOARDING_OPT_OUT_ENV);
+    expect(text).not.toContain("--mock");
   }, 30_000);
 
   test("a configured PTY session keeps the banner byte-compatible (no notice)", async () => {

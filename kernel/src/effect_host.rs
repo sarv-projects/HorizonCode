@@ -7865,13 +7865,8 @@ fn pty_daemon_secret(state_dir: &Path) -> Result<String, String> {
         }
     }
     let secret = uuid::Uuid::new_v4().simple().to_string();
-    std::fs::write(&path, &secret)
+    crate::permm::write_new(&path, secret.as_bytes())
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot persist pty-daemon secret: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
     Ok(secret)
 }
 
@@ -8081,8 +8076,71 @@ fn pty_daemon_rpc(
 }
 
 #[cfg(windows)]
+fn read_win32_pipe_line_timeout(
+    stream: &mut std::fs::File,
+    carry: &mut Vec<u8>,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<String, String> {
+    use std::io::Read as _;
+    use std::os::windows::io::AsRawHandle;
+    let handle = stream.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(pos) = carry.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = carry.drain(..=pos).collect();
+            return String::from_utf8(line_bytes).map_err(|e| format!("invalid utf-8: {e}"));
+        }
+        if carry.len() > max_bytes {
+            return Err(format!("reply exceeds {max_bytes} byte cap"));
+        }
+        let mut avail: u32 = 0;
+        let ok = unsafe {
+            windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            if !carry.is_empty() && matches!(err.raw_os_error(), Some(109) | Some(233)) {
+                let line_bytes = std::mem::take(carry);
+                return String::from_utf8(line_bytes).map_err(|e| format!("invalid utf-8: {e}"));
+            }
+            return Err(format!("pipe peek failed: {err}"));
+        }
+        if avail > 0 {
+            let to_read = (avail as usize).min(4096);
+            let mut buf = vec![0u8; to_read];
+            let n = stream
+                .read(&mut buf)
+                .map_err(|e| format!("pipe read failed: {e}"))?;
+            if n == 0 {
+                if carry.is_empty() {
+                    return Err("pipe closed before reply".to_string());
+                }
+                let line_bytes = std::mem::take(carry);
+                return String::from_utf8(line_bytes).map_err(|e| format!("invalid utf-8: {e}"));
+            }
+            carry.extend_from_slice(&buf[..n]);
+            continue;
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("read timed out after {}ms", timeout.as_millis()));
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(windows)]
 fn pty_daemon_rpc(state_dir: &Path, method: &str, params: Value) -> Result<Value, String> {
-    use std::io::{BufRead, BufReader, Write as _};
+    use std::io::Write as _;
+    const RPC_READ_TIMEOUT: Duration = Duration::from_secs(10);
+    const RPC_MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
     ensure_pty_daemon(state_dir)?;
     let secret = pty_daemon_secret(state_dir)?;
     let pipe = pty_daemon_pipe_name(state_dir).ok_or_else(|| {
@@ -8090,23 +8148,15 @@ fn pty_daemon_rpc(state_dir: &Path, method: &str, params: Value) -> Result<Value
     })?;
     let mut stream = pty_daemon_connect(&pipe)
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon connect failed: {e}"))?;
-    let mut reader = BufReader::new(
-        stream
-            .try_clone()
-            .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon clone failed: {e}"))?,
-    );
-    // NOTE (1332): a reader-thread + channel timeout was tried here and
-    // deadlocked against sync named-pipe writes on this host; direct reads
-    // are the known-good path. Bounded reads remain a residual.
+    let mut carry = Vec::new();
     writeln!(
         stream,
         "{}",
         json!({ "id": 1, "method": "hello", "params": { "secret": secret } })
     )
     .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello failed: {e}"))?;
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
+    let _ = stream.flush();
+    let line = read_win32_pipe_line_timeout(&mut stream, &mut carry, RPC_READ_TIMEOUT, RPC_MAX_LINE_BYTES)
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello read failed: {e}"))?;
     let hello: Value = serde_json::from_str(line.trim())
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon hello bad reply: {e}"))?;
@@ -8115,9 +8165,8 @@ fn pty_daemon_rpc(state_dir: &Path, method: &str, params: Value) -> Result<Value
     }
     writeln!(stream, "{}", json!({ "id": 2, "method": method, "params": params }))
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} send failed: {e}"))?;
-    line.clear();
-    reader
-        .read_line(&mut line)
+    let _ = stream.flush();
+    let line = read_win32_pipe_line_timeout(&mut stream, &mut carry, RPC_READ_TIMEOUT, RPC_MAX_LINE_BYTES)
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} read failed: {e}"))?;
     let reply: Value = serde_json::from_str(line.trim())
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: pty-daemon {method} bad reply: {e}"))?;
@@ -8329,12 +8378,12 @@ fn execute_shell_session_start(
             "logPath": state_dir.join("pty-sessions").join(format!("{short_id}.log")).to_string_lossy(),
             "command": command,
             "output": output,
-            "pty": backend == "posix_openpt",
+            "pty": backend == "posix_openpt" || backend == "conpty",
             "ptyBackend": backend,
             "ptyDaemon": true,
             "cols": cols,
             "rows": rows,
-            "winsizeApplied": backend == "posix_openpt",
+            "winsizeApplied": backend == "posix_openpt" || backend == "conpty",
             "sigwinchSent": false,
             "shellCwd": resolved_cwd.to_string_lossy(),
             "resultDigestStable": true,

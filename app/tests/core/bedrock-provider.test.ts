@@ -111,6 +111,54 @@ describe("bedrock event-stream decode (1291)", () => {
     expect(decoded?.payload).toEqual({ delta: { text: "hi" }, contentBlockIndex: 0 });
     expect(decodeBedrockEventStreamFrame(new Uint8Array([1, 2, 3]))).toBeUndefined();
   });
+
+  test("decodes AWS binary header type 6 (BYTE_ARRAY) and type 8 (TIMESTAMP)", () => {
+    const encoder = new TextEncoder();
+    const h1Name = encoder.encode("bin");
+    const h1Val = new Uint8Array([1, 2, 3, 4]);
+    const h2Name = encoder.encode("ts");
+    const h3Name = encoder.encode(":event-type");
+    const h3Val = encoder.encode("messageStop");
+    const body = encoder.encode(JSON.stringify({ stopReason: "end_turn" }));
+    const headersLen =
+      (1 + h1Name.length + 1 + 2 + h1Val.length) +
+      (1 + h2Name.length + 1 + 8) +
+      (1 + h3Name.length + 1 + 2 + h3Val.length);
+    const totalLen = 12 + headersLen + body.length + 4;
+    const out = new Uint8Array(totalLen);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, totalLen);
+    view.setUint32(4, headersLen);
+    let o = 12;
+    out[o++] = h1Name.length;
+    out.set(h1Name, o);
+    o += h1Name.length;
+    out[o++] = 6;
+    view.setUint16(o, h1Val.length);
+    o += 2;
+    out.set(h1Val, o);
+    o += h1Val.length;
+    out[o++] = h2Name.length;
+    out.set(h2Name, o);
+    o += h2Name.length;
+    out[o++] = 8;
+    o += 8;
+    out[o++] = h3Name.length;
+    out.set(h3Name, o);
+    o += h3Name.length;
+    out[o++] = 7;
+    view.setUint16(o, h3Val.length);
+    o += 2;
+    out.set(h3Val, o);
+    o += h3Val.length;
+    out.set(body, o);
+
+    const decoded = decodeBedrockEventStreamFrame(out);
+    expect(decoded).toEqual({
+      eventType: "messageStop",
+      payload: { stopReason: "end_turn" },
+    });
+  });
 });
 
 describe("bedrock message lowering (1291)", () => {

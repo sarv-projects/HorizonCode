@@ -667,20 +667,68 @@ fn dispatch(state: &DaemonState, method: &str, params: &Value) -> Result<Value, 
     }
 }
 
+const MAX_RPC_LINE_BYTES: usize = 2 * 1024 * 1024;
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf().map_err(|e| format!("read error: {e}"))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > max_bytes {
+                reader.consume(take);
+                return Err(format!("rpc line exceeds {max_bytes} byte cap"));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        }
+        let len = available.len();
+        if buf.len() + len > max_bytes {
+            reader.consume(len);
+            return Err(format!("rpc line exceeds {max_bytes} byte cap"));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(len);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| format!("invalid utf-8: {e}"))
+}
+
 fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, secret: String) {
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
         Err(_) => return,
     });
     let mut authed = false;
-    let mut line = String::new();
     loop {
-        line.clear();
-        match reader.read_line(&mut line) {
-            Ok(0) => return,
-            Ok(_) => {}
-            Err(_) => return,
-        }
+        let line = match read_bounded_line(&mut reader, MAX_RPC_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => return,
+            Err(e) => {
+                let _ = writeln!(stream, "{}", json!({ "id": null, "error": e }));
+                let _ = stream.flush();
+                return;
+            }
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -697,7 +745,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, secret: St
         let params = req.get("params").cloned().unwrap_or(json!({}));
         if method == "hello" {
             let presented = params.get("secret").and_then(Value::as_str).unwrap_or("");
-            if presented == secret && !secret.is_empty() {
+            if !secret.is_empty() && constant_time_eq(presented.as_bytes(), secret.as_bytes()) {
                 authed = true;
                 let _ = writeln!(stream, "{}", json!({ "id": id, "result": { "ok": true, "bootId": state.boot_id } }));
             } else {
@@ -737,6 +785,18 @@ pub fn main() {
             "--secret" => {
                 i += 1;
                 secret = args.get(i).cloned();
+            }
+            "--secret-file" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    match std::fs::read_to_string(p) {
+                        Ok(s) => secret = Some(s.trim().to_string()),
+                        Err(e) => {
+                            eprintln!("hz-pty-daemon: cannot read --secret-file {p}: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
             }
             other => {
                 eprintln!("hz-pty-daemon: unknown argument {other}");

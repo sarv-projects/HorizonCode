@@ -15,10 +15,10 @@ Place an `AGENTS.md` file at your repository root (or inside nested subdirectori
 
 ## Skills
 
-Skills package reusable domain workflows and slash-invoked capabilities (for example `/browseros-neo`, `/litespm-marketplace`, or `/microsoft-foundry`).
+Skills package reusable domain workflows and slash-invoked capabilities (for example `/code-review`, `/release-check`, or `/test-triage`).
 
-- Skills are discovered from your workspace and user skill directories and surfaced inside the agent's prompt catalog.
-- Use `/litespm-marketplace` to browse, install, or remove MCP servers, skills, and plugins.
+- Skills are discovered from your workspace (`.hz/skills/`) and user skill directories and surfaced inside the agent's prompt catalog.
+- Invoke any discovered skill directly in chat with `/<skill-name>` (such as `/code-review` or `/test-triage`) to load its instructions and workflow.
 
 ## MCP Servers & Hooks
 

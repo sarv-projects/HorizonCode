@@ -697,11 +697,14 @@ fn park_ask_until_decided(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c } else { '-' })
         .collect();
+    static PARK_STAMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = PARK_STAMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let stamp_id = format!(
-        "{}-{}-{}",
+        "{}-{}-{}-{}",
         std::process::id(),
         sanitized,
-        crate::time::now_millis()
+        crate::time::now_millis(),
+        seq
     );
     let park_dir = egress_park_dir(&config.state_dir);
     let stamp_path = egress_park_stamp_path(&config.state_dir, &stamp_id);

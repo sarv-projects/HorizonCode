@@ -65,6 +65,8 @@ delete process.env.HZ_API_KEY;
 // subagent / kernelless fallback tests. Explicit `0` wins over auto-projection;
 // suites that need require/default set it themselves via setEnv.
 process.env.HZ_EFFECT_HOST_KERNEL = "0";
+// Mock provider is test-harness-only in product code; the suite may still use it.
+process.env.HZ_ALLOW_MOCK_PROVIDER = "1";
 
 process.on("exit", () => {
   try {

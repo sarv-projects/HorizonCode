@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  cardDuration, describeTool, foldLabel, foldLine, formatToolEffectLinkage, lineDelta, patchStats, resultLine, shellFooter, shellHeader,
-  shellOutputLines, shortPath, subagentGroupLines, subagentLine, toolCardLines, type CardStyle,
+  cardDuration, describeTool, foldLabel, foldLine, foldLines, formatToolEffectLinkage, lineDelta, patchStats, resultLine, shellFooter, shellHeader,
+  shellOutputLines, shortPath, subagentGroupLines, subagentLine, subagentSummaryLine, toolCardLines, type CardStyle,
 } from "../../src/tui/cards";
 import { createRenderer } from "../../src/tui/render";
 import { setColorEnabled, setThemeMode, strip, visibleWidth, type ColorLevel } from "../../src/tui/style";
@@ -163,9 +163,36 @@ describe("folded runs", () => {
     expect(strip(line).endsWith("1.2s")).toBe(true);
     for (const w of WIDTHS) expect(visibleWidth(foldLine([{ name: "read", durationMs: 1 }], st(w)))).toBeLessThanOrEqual(w);
   });
+  test("foldLines displays up to 5 indented concrete targets and +N more overflow", () => {
+    const items = [
+      { name: "read", args: { path: "README.md" }, durationMs: 100 },
+      { name: "glob", args: { pattern: "app/src/**/*.ts" }, durationMs: 50 },
+      { name: "read", args: { path: "a.ts" }, durationMs: 50 },
+      { name: "read", args: { path: "b.ts" }, durationMs: 50 },
+      { name: "read", args: { path: "c.ts" }, durationMs: 50 },
+      { name: "read", args: { path: "d.ts" }, durationMs: 50 },
+      { name: "read", args: { path: "e.ts" }, durationMs: 50 },
+    ];
+    const lines = foldLines(items, st(80)).map(strip);
+    expect(lines[0]).toContain("\u25c6 Read 6 files, Globbed 1 pattern");
+    expect(lines[1]).toBe("    Read README.md");
+    expect(lines[2]).toBe('    Glob "app/src/**/*.ts"');
+    expect(lines[5]).toBe("    Read c.ts");
+    expect(lines[6]).toBe("    \u2026 +2 more");
+    expect(lines.length).toBe(7);
+  });
 });
 
 describe("subagent lines", () => {
+  test("subagentSummaryLine renders concise Running subagent… and ✓ Done summaries", () => {
+    const running = strip(subagentSummaryLine({ state: "running", task: "Index repo" }, st(80)));
+    expect(running).toContain("Running subagent\u2026");
+    expect(running).toContain("Index repo");
+    const done = strip(subagentSummaryLine({ state: "completed", task: "Index repo", ms: 4200 }, st(80)));
+    expect(done).toContain("\u2713 Done");
+    expect(done).toContain("Index repo");
+    expect(done).toContain("4.2s");
+  });
   test("running and completed in Grok wording", () => {
     expect(subagentLine({ state: "running", task: "Map mobile project", activity: "Listing /mnt/c" }, st(100))).toBe(
       "\u25c6 Subagent running: \u201cMap mobile project\u201d \u00b7 Listing /mnt/c",

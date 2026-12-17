@@ -82,35 +82,61 @@ export function acceptLegacyAnchorsFromEnv(env: Record<string, string | undefine
 }
 
 /**
- * Stream name "session:abc" -> file "session__abc.jsonl".
+ * Stream name "session:abc" -> file "session%3Aabc.jsonl".
  *
- * Byte-for-byte the Rust kernel's rule (eventlog.rs::sanitize): ':' -> "__",
- * path separators and control characters -> '_', everything else kept. The
- * fallback must write the same file names the kernel would, or a workspace
- * toggling between trusted and untrusted would split its own event log.
+ * Byte-for-byte the Rust kernel's rule (eventlog.rs::sanitize): reserved bytes
+ * and controls become `%XX` (UTF-8 bytes). The fallback must write the same
+ * file names the kernel would, or a workspace toggling between trusted and
+ * untrusted would split its own event log.
  */
-export function sanitizeStream(stream: string): string {
-  const trimmed = String(stream ?? "").trim();
-  const name = trimmed.replace(/:/g, "__").replace(/[/\\\p{Cc}]/gu, "_");
-  // The Rust kernel rejects empty or traversing names; the fallback is total
-  // (never throws) and substitutes a safe name instead.
-  if (name === "" || name === "." || name === ".." || name.includes("..")) return "stream";
-  return name;
+function escapeStreamByte(b: number): string {
+  if (
+    b === 0x25 ||
+    b === 0x3a ||
+    b === 0x2f ||
+    b === 0x5c ||
+    b === 0x3c ||
+    b === 0x3e ||
+    b === 0x22 ||
+    b === 0x7c ||
+    b === 0x3f ||
+    b === 0x2a ||
+    b < 0x20 ||
+    b === 0x7f
+  ) {
+    return `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  return String.fromCharCode(b);
 }
 
-/**
- * The Rust kernel's stream-name refusal (eventlog.rs::sanitize), byte for byte:
- * a name that sanitizes to something containing ".." is refused with the name
- * in the message, and an empty name is refused as such. The fallback must
- * REFUSE, not sanitize into a different stream — sanitizing here would silently
- * write a chain the Rust kernel would have rejected.
- */
+/** Rust `EventLog::sanitize` — throws with the same messages the kernel uses. */
+export function sanitizeStreamName(stream: string): string {
+  const s = String(stream ?? "").trim();
+  if (s === "") throw new Error("stream must be a non-empty string");
+  if (s.includes("..")) throw new Error(`stream name is not allowed: ${stream}`);
+  let sanitized = "";
+  for (const b of new TextEncoder().encode(s)) sanitized += escapeStreamByte(b);
+  if (sanitized.includes("..")) throw new Error(`stream name is not allowed: ${stream}`);
+  return sanitized;
+}
+
+export function sanitizeStream(stream: string): string {
+  try {
+    return sanitizeStreamName(stream);
+  } catch {
+    // LocalKernel fallback: total (never throws on append) — substitute a safe name.
+    return "stream";
+  }
+}
+
+/** Rust stream-name refusal (`eventlog.rs::sanitize`), message-for-message. */
 export function streamNameRefusal(stream: string): string | undefined {
-  const trimmed = typeof stream === "string" ? stream.trim() : "";
-  if (trimmed === "") return "stream must be a non-empty string";
-  const sanitized = trimmed.replace(/:/g, "__").replace(/[/\\\u0000]|[\p{Cc}]/gu, "_");
-  if (sanitized.includes("..")) return `stream name is not allowed: ${String(stream)}`;
-  return undefined;
+  try {
+    sanitizeStreamName(typeof stream === "string" ? stream : "");
+    return undefined;
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
 }
 
 /**

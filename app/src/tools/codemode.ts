@@ -93,7 +93,7 @@ import {
 import { codemodeKvPath, CodemodeSessionKv } from "./codemode-kv";
 import { materializeMcpServerTree, materializeMcpServerTreeGuarded } from "./codemode-mcp-fs";
 import { workspaceStateDir } from "../core/paths";
-import { scrubEnv } from "./helpers";
+import { killProcessTree, scrubEnv } from "./helpers";
 import { astSearchTool } from "./ast-search";
 import { codeNavigateTool } from "./code-navigate";
 import { editTool } from "./edit";
@@ -940,11 +940,7 @@ export const codemodeTool: Tool = {
           void ownerLogWriteChain.then(close, close);
           return;
         }
-        try {
-          process.kill(-liveChild.proc.pid, "SIGKILL");
-        } catch {
-          /* not a group leader or already gone */
-        }
+        killProcessTree(liveChild.proc.pid, "SIGKILL");
         try {
           liveChild.proc.kill("SIGKILL");
         } catch {

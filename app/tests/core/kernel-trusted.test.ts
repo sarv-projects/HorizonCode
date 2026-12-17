@@ -101,7 +101,7 @@ describe.skipIf(!hasRustKernel)("KernelClient (trusted, Rust kernel)", () => {
 
     const file = eventFilePath(stateDir, STREAM);
     expect(existsSync(file)).toBe(true);
-    expect(file.endsWith(path.join("events", "session__trusted-1.jsonl"))).toBe(true);
+    expect(file.endsWith(path.join("events", "session%3Atrusted-1.jsonl"))).toBe(true);
     const onDisk = readJsonl<EventEnvelope>(file);
     expect(onDisk).toEqual(appended);
     expect(canonicalJson(onDisk[0])).toBe(canonicalJson(event));

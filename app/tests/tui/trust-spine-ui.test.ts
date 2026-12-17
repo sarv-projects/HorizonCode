@@ -94,6 +94,8 @@ describe("Track A4 — 1: Human-Principal Signed Badge in approvalCard", () => {
 
 describe("Track A4 — 2: EffectHost, Egress/Netns, PII-Vault status chips & code_mode toolVerb", () => {
   test("composeStatusBar renders eh:require, egress:advisory, and pii:3 masked", () => {
+    const prev = process.env.HZ_STATUS_VERBOSE;
+    process.env.HZ_STATUS_VERBOSE = "1";
     const bar = strip(
       composeStatusBar(
         {
@@ -113,6 +115,8 @@ describe("Track A4 — 2: EffectHost, Egress/Netns, PII-Vault status chips & cod
     expect(bar).not.toContain("egress:netns+tls");
     expect(bar).not.toContain("enforced");
     expect(bar).toContain("pii:3 masked");
+    if (prev === undefined) delete process.env.HZ_STATUS_VERBOSE;
+    else process.env.HZ_STATUS_VERBOSE = prev;
   });
 
   test("composeStatusBar renders egress:netns+tls ONLY when enforced === true", () => {

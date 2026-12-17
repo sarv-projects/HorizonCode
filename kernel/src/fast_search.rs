@@ -105,20 +105,22 @@ pub fn run_glob(root: &Path, pattern: &str, max_results: Option<usize>) -> Resul
     let mut files = Vec::new();
     walk_files(root, root, HARD_MAX_RESULTS * 4, &mut files);
     let mut matches = Vec::new();
+    let mut truncated = false;
     let pat = pattern.trim().trim_start_matches("./");
     let effective_pat = if pat.is_empty() { "**/*" } else { pat };
     for (rel, _) in files {
         if glob_match(effective_pat, &rel) || (!effective_pat.contains('/') && glob_match(effective_pat, rel.rsplit('/').next().unwrap_or(&rel))) {
-            matches.push(rel);
             if matches.len() >= limit {
+                truncated = true;
                 break;
             }
+            matches.push(rel);
         }
     }
     Ok(json!({
         "matches": matches,
         "count": matches.len(),
-        "truncated": matches.len() >= limit,
+        "truncated": truncated,
         "engine": "rust-kernel"
     }))
 }
@@ -145,7 +147,8 @@ pub fn run_grep(
 
     let mut hits = Vec::new();
     let mut files_scanned = 0usize;
-    for (rel, full) in files {
+    let mut truncated = false;
+    'outer: for (rel, full) in files {
         if let Some(g) = file_glob {
             let g = g.trim().trim_start_matches("./");
             if !g.is_empty() && !glob_match(g, &rel) && !glob_match(g, rel.rsplit('/').next().unwrap_or(&rel)) {
@@ -179,21 +182,16 @@ pub fn run_grep(
                 line.to_lowercase().contains(&needle)
             };
             if matched {
+                if hits.len() >= limit {
+                    truncated = true;
+                    break 'outer;
+                }
                 let preview: String = line.chars().take(240).collect();
                 hits.push(json!({
                     "path": rel,
                     "line": idx + 1,
                     "text": preview
                 }));
-                if hits.len() >= limit {
-                    return Ok(json!({
-                        "matches": hits,
-                        "count": hits.len(),
-                        "filesScanned": files_scanned,
-                        "truncated": true,
-                        "engine": "rust-kernel"
-                    }));
-                }
             }
         }
     }
@@ -201,7 +199,7 @@ pub fn run_grep(
         "matches": hits,
         "count": hits.len(),
         "filesScanned": files_scanned,
-        "truncated": false,
+        "truncated": truncated,
         "engine": "rust-kernel"
     }))
 }

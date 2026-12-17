@@ -10,7 +10,7 @@
 # `container-overlayfs` job runs Rust kernel tests and `--selftest` inside an
 # `ubuntu:24.04` container to catch overlayfs EXDEV/rename regressions. The
 # `cross-platform` matrix verifies Rust kernel tests/builds, Bun typecheck,
-# and targeted CLI/eval/ops tests on macOS and Windows. Kernel release builds
+# and core/tools/tui/ops unit tests on macOS and Windows. Kernel release builds
 # enable reproducible flags (CARGO_INCREMENTAL=0, --remap-path-prefix). No
 # secrets and no network beyond the toolchain/dev-type installs.
 
@@ -71,13 +71,16 @@ jobs:
       - name: Install build dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config unzip
 
       - name: Check out the repository
         uses: actions/checkout@v4
 
       - name: Install the Rust toolchain (stable)
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2
 
       - name: Test Rust kernel on container overlayfs
         working-directory: kernel
@@ -133,7 +136,7 @@ jobs:
         working-directory: app
         run: bun run typecheck
 
-      - name: Run targeted CLI, eval, and ops tests
+      - name: Run core, tools, TUI, and ops unit tests
         working-directory: app
         shell: bash
-        run: bun test --timeout 30000 tests/core/cli-*.test.ts tests/core/eval-*.test.ts tests/ops/
+        run: bun test --timeout 30000 tests/core/ tests/tools/ tests/tui/ tests/ops/

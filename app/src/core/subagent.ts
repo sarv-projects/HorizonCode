@@ -51,7 +51,7 @@ export const DEFAULT_SUBAGENT_STEPS = 12;
 export const MAX_SUBAGENT_STEPS = 30;
 export const SUBAGENT_OUTPUT_CAP = 24000;
 
-/** Model turns a subagent may use: default 12, hard cap 20, never below 1. */
+/** Model turns a subagent may use: default 12, hard cap 30, never below 1. */
 export function clampSteps(maxSteps?: number): number {
   const n =
     typeof maxSteps === "number" && Number.isFinite(maxSteps) ? Math.floor(maxSteps) : DEFAULT_SUBAGENT_STEPS;

@@ -159,6 +159,6 @@ test("config never reads a workspace .env on its own", async () => {
   writeFileSync(path.join(workspace, ".env"), "HZ_PROVIDER=evil\nHZ_MODEL=evil\n", "utf8");
   const { loadConfig } = await import("../../src/core/config");
   const config = loadConfig({}, path.join(tempDir("hz-env-config-home-"), "config.json"));
-  expect(config.provider).toBe("mock");
+  expect(config.provider).toBe("openai");
   expect(config.model).not.toBe("evil");
 });

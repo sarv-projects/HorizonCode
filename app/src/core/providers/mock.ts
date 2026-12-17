@@ -1,12 +1,19 @@
 /**
- * mock.ts — the zero-config provider.
+ * mock.ts — test-harness-only offline provider.
  *
- * Deterministic, instant and offline: this is what makes `hzcode` chat the moment
- * it lands on a machine, before any key exists. It answers in one short line and,
- * when the human asks what is in the workspace, performs exactly one `glob` tool
- * call so the whole pipeline (guard, receipt, tool card, event log) runs end to
- * end. It never calls a tool twice, so a turn can never loop.
+ * Product builds do not enable this unless `HZ_ALLOW_MOCK_PROVIDER=1` (test preload,
+ * gate E2E, harness spawns). Use `createScriptedProvider` for deterministic model
+ * behaviour in unit tests; keep mock for legacy smoke paths that still pass `--mock`.
+ *
+ * When allowed: deterministic, instant and offline — one short greeting line and,
+ * for “list files” style prompts, exactly one `glob` tool call so guard/receipt/
+ * tool-card plumbing runs end to end without a second tool call in the same exchange.
  */
+
+/** Gate mock behind an explicit env switch so normal CLI runs never use it. */
+export function mockProviderAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.HZ_ALLOW_MOCK_PROVIDER === "1";
+}
 
 import type { ChatMsg, Provider, ProviderEvent, ProviderRequest } from "../../contracts";
 import { textFromChatContent } from "../chat-content";
@@ -46,7 +53,7 @@ function summarize(toolName: string, output: string): string {
   return `Mock mode: the ${toolName} tool returned ${text.length} characters${extra}. First line: ${shown}`;
 }
 
-export function createMockProvider(): Provider {
+function createLiveMockProvider(): Provider {
   return {
     name: "mock",
 
@@ -94,4 +101,23 @@ export function createMockProvider(): Provider {
       yield { type: "done", stopReason: "end" };
     },
   };
+}
+
+/** Disabled mock: one clear error event instead of silent offline chat. */
+function createDisabledMockProvider(): Provider {
+  const message =
+    "Mock provider is disabled. Set HZ_PROVIDER and an API key (see hzcode login / docs/33-handoff). " +
+    "For automated tests only, set HZ_ALLOW_MOCK_PROVIDER=1.";
+  return {
+    name: "mock",
+    async *stream(): AsyncIterable<ProviderEvent> {
+      yield { type: "error", message };
+      yield { type: "done", stopReason: "end" };
+    },
+  };
+}
+
+export function createMockProvider(env: NodeJS.ProcessEnv = process.env): Provider {
+  if (!mockProviderAllowed(env)) return createDisabledMockProvider();
+  return createLiveMockProvider();
 }

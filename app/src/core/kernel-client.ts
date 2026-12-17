@@ -5,8 +5,9 @@
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import * as net from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { Writable } from "node:stream";
 import type {
@@ -121,13 +122,75 @@ export interface KernelClientOptions {
  * different build than the one an operator pointed at would hide a
  * misconfiguration inside the trust boundary.
  */
+function isBunRuntimeExecPath(execPath: string = process.execPath): boolean {
+  const base = path.basename(execPath).toLowerCase();
+  return base === "bun" || base === "bun.exe";
+}
+
+function hardenWindowsOwnerOnlyFile(filePath: string): void {
+  if (process.platform !== "win32") return;
+  try {
+    const user = process.env.USERNAME || os.userInfo().username;
+    if (!user) return;
+    const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
+    spawnSync("icacls", [filePath, "/inheritance:r", "/grant:r", `${principal}:(F)`], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+  } catch {
+    /* best-effort ACL hardening */
+  }
+}
+
+async function writeWindowsControlPipeSecret(
+  pipePath: string,
+  secret: string,
+  child: ChildProcessWithoutNullStreams,
+  timeoutMs: number,
+): Promise<void> {
+  const deadline = Date.now() + Math.max(500, Math.min(timeoutMs, 5_000));
+  const payload = Buffer.from(`${secret}\n`, "utf8");
+  let lastErr: unknown;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null || child.killed) {
+      throw new Error("kernel exited before accepting --control-pipe-serve secret");
+    }
+    let fd: number | undefined;
+    try {
+      fd = openSync(pipePath, "w");
+      writeSync(fd, payload);
+      closeSync(fd);
+      return;
+    } catch (err) {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          /* ignore */
+        }
+      }
+      lastErr = err;
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "EBUSY" && code !== "EAGAIN") {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("timed out connecting to kernel --control-pipe-serve");
+}
+
 export function resolveKernelBinary(env: Record<string, string | undefined> = process.env): string | undefined {
   const override = kernelBinOverride(env);
   if (override !== "") return existsSync(override) ? override : undefined;
   const repoRoot = path.resolve(import.meta.dir, "../../..");
   const suffix = process.platform === "win32" ? ".exe" : "";
-  const execSibling = path.join(path.dirname(process.execPath), `hz-kernel${suffix}`);
-  const candidates = [...kernelBinaryCandidates(repoRoot, process.platform), execSibling];
+  const candidates = [...kernelBinaryCandidates(repoRoot, process.platform)];
+  if (!isBunRuntimeExecPath()) {
+    candidates.push(path.join(path.dirname(process.execPath), `hz-kernel${suffix}`));
+  }
   return candidates.find((candidate) => existsSync(candidate));
 }
 
@@ -156,8 +219,10 @@ export function resolveSandboxExecBinary(
   const candidates = [
     path.join(repoRoot, "kernel", "target", "release", `hz-sandbox-exec${suffix}`),
     path.join(repoRoot, "kernel", "target", "debug", `hz-sandbox-exec${suffix}`),
-    path.join(path.dirname(process.execPath), `hz-sandbox-exec${suffix}`),
   ];
+  if (!isBunRuntimeExecPath()) {
+    candidates.push(path.join(path.dirname(process.execPath), `hz-sandbox-exec${suffix}`));
+  }
   return candidates.find((candidate) => existsSync(candidate));
 }
 
@@ -365,52 +430,64 @@ export class KernelClient {
       // allowlist without proving control of this launch-private pipe.
       // The key is NOT passed in argv/environment or serialized in a result.
       const controlSecret = randomBytes(32).toString("hex");
-      // Windows has no inherited fd 3 for a Node/Bun child. The same launch
-      // secret travels in a one-shot private file inside the kernel state dir
-      // that the kernel reads and DELETES before serving (ruling 908).
+      // Windows has no inherited fd 3 for a Node/Bun child. Prefer the
+      // kernel-owned named pipe (`--control-pipe-serve` + `--control-parent-pid`,
+      // enforced in Rust `control_auth.rs` with `FILE_FLAG_FIRST_PIPE_INSTANCE |
+      // PIPE_REJECT_REMOTE_CLIENTS` + `GetNamedPipeClientProcessId`) and write
+      // the secret via `node:fs` (avoiding Bun's `net.Socket` named-pipe client
+      // panic). If that fails (e.g. legacy kernel binary), fall back to a
+      // one-shot control file hardened with owner-only `icacls` permissions.
       const windowsControl = process.platform === "win32";
       let launchControlFile: string | undefined;
-      let controlPipeName: string | undefined;
-      let controlServer: net.Server | undefined;
-      // H-29 (ruling 917): the parent owns a private named pipe and writes the
-      // secret to the first connection. Bun 1.3.14 crashes on a Windows
-      // named-pipe CLIENT socket (panic "No handlers set on Socket"), so the
-      // kernel-owned server primitive (ruling 923) stays unwired here.
+      const controlPipeServeName = windowsControl
+        ? `\\\\.\\pipe\\hz-kctl-${process.pid}-${randomUUID()}`
+        : undefined;
+      const spawnEnv = { ...process.env, HZ_KERNEL_WORKSPACE_ROOT: this.workspace };
+      const spawnKernel = (args: string[]): ChildProcessWithoutNullStreams =>
+        spawn(binary, args, {
+          cwd: this.workspace,
+          stdio: windowsControl ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],
+          env: spawnEnv,
+        });
+
+      const initialArgs = windowsControl
+        ? [
+            "--state-dir",
+            this.stateDir,
+            "--control-pipe-serve",
+            controlPipeServeName as string,
+            "--control-parent-pid",
+            String(process.pid),
+          ]
+        : ["--state-dir", this.stateDir, "--control-fd", "3"];
+      if (socketPath) initialArgs.push("--socket", socketPath);
+
+      let child = spawnKernel(initialArgs);
       if (windowsControl) {
-        const pipePath = `\\\\.\\pipe\\hz-control-${process.pid}-${randomUUID()}`;
+        let spawnErr: Error | undefined;
+        const onEarlyError = (err: Error): void => {
+          spawnErr = err;
+        };
+        child.once("error", onEarlyError);
         try {
-          let delivered = false;
-          const server = net.createServer((sock) => {
-            sock.on("error", () => undefined);
-            if (delivered) {
-              sock.destroy();
-              return;
-            }
-            delivered = true;
-            sock.end(`${controlSecret}\n`);
-            if (this.windowsControlServer === server) {
-              this.windowsControlServer = undefined;
-            }
-            try {
-              server.close();
-            } catch {
-              /* already closed */
-            }
-          });
-          await new Promise<void>((resolve, reject) => {
-            server.once("error", reject);
-            server.listen(pipePath, () => resolve());
-          });
-          controlServer = server;
-          this.windowsControlServer = server;
-          controlPipeName = pipePath;
-        } catch (err) {
-          controlServer?.close();
-          controlServer = undefined;
-          this.closeWindowsControlServer();
-          this.capture(`control pipe unavailable (${errorMessage(err)}); using the one-shot control file`);
-        }
-        if (controlPipeName === undefined) {
+          if (spawnErr) throw spawnErr;
+          await writeWindowsControlPipeSecret(
+            controlPipeServeName as string,
+            controlSecret,
+            child,
+            this.timeoutMs,
+          );
+          child.off("error", onEarlyError);
+        } catch (pipeErr) {
+          child.off("error", onEarlyError);
+          try {
+            child.kill();
+          } catch {
+            /* already exited */
+          }
+          this.capture(
+            `--control-pipe-serve unavailable (${errorMessage(pipeErr)}); falling back to owner-only control file`,
+          );
           mkdirSync(this.stateDir, { recursive: true });
           launchControlFile = path.join(
             this.stateDir,
@@ -420,35 +497,21 @@ export class KernelClient {
           withEffectR170BunMutationFenceSyncForStateFile(launchControlFile, () => {
             writeFileSync(launchControlFile!, `${controlSecret}\n`, { mode: 0o600 });
           });
+          hardenWindowsOwnerOnlyFile(launchControlFile);
           this.windowsLaunchControlFile = launchControlFile;
+          const fallbackArgs = ["--state-dir", this.stateDir, "--control-file", launchControlFile];
+          if (socketPath) fallbackArgs.push("--socket", socketPath);
+          child = spawnKernel(fallbackArgs);
         }
       }
-      const spawnArgs = controlPipeName !== undefined
-        ? ["--state-dir", this.stateDir, "--control-pipe", controlPipeName]
-        : windowsControl
-          ? ["--state-dir", this.stateDir, "--control-file", launchControlFile as string]
-          : ["--state-dir", this.stateDir, "--control-fd", "3"];
-      if (socketPath) spawnArgs.push("--socket", socketPath);
-      const child = spawn(binary, spawnArgs, {
-        cwd: this.workspace,
-        stdio: windowsControl ? ["pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe", "pipe"],
-        // Explicit env snapshot at spawn: a runtime mutation of process.env
-        // (HZ_ANCHOR_KEY set just before start) must reach the child, and the
-        // child must never inherit anything else implicitly. Relying on the
-        // platform's default env handling diverged by runtime version (an
-        // auditor on bun 1.3.14 saw the mutation not reach the child while the
-        // in-process fallback read it live — divergent anchors).
-        // A mutating raw effect.execute RPC must not be able to replace the
-        // workspace selected at kernel launch with an arbitrary sandboxRoot.
-        // Override ambient env; the trusted client owns this binding.
-        env: { ...process.env, HZ_KERNEL_WORKSPACE_ROOT: this.workspace },
-      });
       this.child = child;
       // Bun emits child "error" asynchronously for EACCES/ENOEXEC after
       // spawn() returned. Attach the listener BEFORE touching child.stdio[3]:
       // failed spawns have null streams, and would otherwise raise an
       // unhandled error even though startBinary's try/catch ran.
-      child.on("error", (err: Error) => this.fallBack(`kernel process error: ${err.message}`));
+      child.on("error", (err: Error) => {
+        if (this.child === child) this.fallBack(`kernel process error: ${err.message}`);
+      });
       const controlPipe = windowsControl ? null : (child.stdio[3] as Writable | null);
       if (!child.stdin || !child.stdout || !child.stderr ||
           (!windowsControl && (!controlPipe || typeof controlPipe.end !== "function"))) {
@@ -1804,9 +1867,21 @@ export class KernelClient {
             return Promise.reject(err instanceof Error ? err : new Error(errorMessage(err)));
           }
           try {
+            const execEnv: Record<string, string> =
+              process.platform === "win32"
+                ? {
+                    ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+                    ...(process.env.COMSPEC ? { COMSPEC: process.env.COMSPEC } : {}),
+                    ...(process.env.PATHEXT ? { PATHEXT: process.env.PATHEXT } : {}),
+                    PATH: process.env.PATH ?? "",
+                    HOME: shellCwd,
+                    USERPROFILE: shellCwd,
+                    LANG: "C.UTF-8",
+                  }
+                : { PATH: "/usr/bin:/bin", HOME: shellCwd, LANG: "C.UTF-8" };
             const proc = spawnSync(argv[0], argv.slice(1), {
               cwd: shellCwd,
-              env: { PATH: "/usr/bin:/bin", HOME: shellCwd, LANG: "C.UTF-8" },
+              env: execEnv,
               encoding: "buffer",
               maxBuffer: SHELL_STDOUT_CAP + SHELL_STDERR_CAP,
               stdio: ["ignore", "pipe", "pipe"],

@@ -10,7 +10,7 @@ import {
   backgroundCapturesForSession,
   tailBackgroundOutput,
 } from "../core/shell-auto-background";
-import { truncate } from "./helpers";
+import { killProcessTree, truncate } from "./helpers";
 
 const KILL_GRACE_MS = 2000;
 const MAX_OUTPUT = 30_000;
@@ -78,15 +78,7 @@ async function killBackground(pid: number, ctx: ToolContext): Promise<ToolResult
   }
   const row = owned.row;
   const signal = (sig: NodeJS.Signals): void => {
-    try {
-      process.kill(-pid, sig);
-    } catch {
-      try {
-        process.kill(pid, sig);
-      } catch {
-        /* already gone */
-      }
-    }
+    killProcessTree(pid, sig);
   };
   signal("SIGTERM");
   await sleep(KILL_GRACE_MS);

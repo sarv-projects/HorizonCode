@@ -141,7 +141,7 @@ describe("headless mode (stdin is a pipe)", () => {
     expect(run.code).toBe(1);
     expect(run.stdout).toContain(`${PROMPT} hello`);
     expect(run.stdout).toContain("No API key for anthropic");
-    expect(run.stdout).toContain("--mock");
+    expect(run.stdout).toContain("hzcode login anthropic");
     // nothing was invented to look like an answer
     expect(run.stdout).not.toContain(MOCK_GREETING);
   });

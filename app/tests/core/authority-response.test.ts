@@ -297,6 +297,12 @@ describe("every tool passes an admission", () => {
       ctx_inspect: { topic: "tokens" },
       history_snip_preview: { text: "a\nb\nc\nd", keepFirst: 1, keepLast: 1 },
       code_mode_vm: { words: [3, 42, 67], consts: [] },
+      code_navigate: { symbol: "buildRepoMap" },
+      jj_status: {},
+      jj_diff: {},
+      jj_log: {},
+      session_search: { query: "note" },
+      session_read: {},
     };
     expect(tools.length).toBeGreaterThan(0);
     for (const tool of tools) {

@@ -13,7 +13,7 @@ bun run app/src/main.ts [options]
 | --- | --- |
 | `-p, --print <prompt>` | Run headlessly for a single prompt, print the response, and exit. |
 | `--output-format <fmt>` | Output format with `-p`: `text` (default), `json`, or `stream-json`. |
-| `--permission-mode <mode>` | Initial permission mode: `default`, `plan`, `accept-edits`, `read-only`, or `bypass-permissions`. |
+| `--permission-mode <mode>` | Initial permission mode: `default`, `plan`, `accept-edits`, `full-auto`, `read-only`, or `bypass-permissions`. |
 | `--dangerously-skip-permissions` | Alias for `--permission-mode bypass-permissions` (kernel hard denies stay enforced). |
 | `--allow-untrusted` | Explicit dev opt-in to keep write/exec tools when the Rust kernel is absent or unverified. |
 | `--mock` | Use the built-in deterministic `mock-1` provider (overrides `HZ_MODEL`). |

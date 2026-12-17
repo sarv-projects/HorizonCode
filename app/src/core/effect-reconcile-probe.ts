@@ -168,6 +168,7 @@ export function probeEffectReconcile(
   const hostIds = new Set<string>(host ? host.listEffectIds() : []);
   const ids = new Set<string>(hostIds);
   for (const r of records) {
+    if (sessionId && r.sessionId !== undefined && r.sessionId !== sessionId) continue;
     if (!hostIds.has(r.effectId) && sessionStartMs !== undefined) {
       const at = timestamps.get(r.effectId);
       const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;

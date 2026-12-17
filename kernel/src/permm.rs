@@ -126,7 +126,8 @@ pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
     ensure_owner_only_dacl(path, false, !existed)?;
     file.write_all(contents)?;
-    file.flush()
+    file.flush()?;
+    file.sync_data()
 }
 
 /// Atomically create a brand-new owner-only state file (fails with
@@ -146,7 +147,8 @@ pub fn write_create_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(windows)]
     ensure_owner_only_dacl(path, false, true)?;
     file.write_all(contents)?;
-    file.flush()
+    file.flush()?;
+    file.sync_data()
 }
 
 #[cfg(any(windows, test))]

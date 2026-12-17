@@ -61,19 +61,18 @@ afterAll(() => {
   cleanupTemps();
 });
 
-test("zero configuration answers with the offline mock provider", () => {
+test("zero configuration defaults to openai and reports a missing key", () => {
   cleanEnv();
   const { file } = homeWithConfig();
   const config = loadConfig({}, file);
 
-  expect(config.provider).toBe("mock");
-  expect(config.model).toBe(DEFAULT_MODELS.mock);
-  expect(config.model).toBe("mock-1");
-  expect(config.baseUrl).toBeUndefined();
+  expect(config.provider).toBe("openai");
+  expect(config.model).toBe(DEFAULT_MODELS.openai);
+  expect(config.baseUrl).toBe("https://api.openai.com");
   expect(config.apiKey).toBeUndefined();
   expect(config.sources).toEqual({ provider: "default", model: "default", baseUrl: "default", apiKey: "none" });
-  expect(missingKey(config)).toBeNull();
-  expect(describeConfig(config)).toBe("mock \u00b7 mock-1");
+  expect(missingKey(config)).toBe("OPENAI_API_KEY");
+  expect(describeConfig(config)).toBe(`openai \u00b7 ${DEFAULT_MODELS.openai}`);
   expect(readConfigFile(file)).toEqual({});
   // Blank environment values are the same as absent ones.
   expect(loadConfig({ HZ_PROVIDER: "", HZ_MODEL: "   " }, file).sources.provider).toBe("default");
@@ -137,7 +136,7 @@ test("API keys: lone gsk_ key does not select openai (1269)", () => {
   cleanEnv();
   const { file } = homeWithConfig();
   const cfg = loadConfig({ OPENAI_API_KEY: "gsk_lone" }, file);
-  expect(cfg.provider).toBe("mock");
+  expect(cfg.provider).toBe("openai");
 });
 
 test("API keys: HZ_API_KEY beats the file, the file beats nothing", () => {
@@ -187,16 +186,16 @@ test("a malformed or wrong-shaped config file is treated as absent", () => {
   cleanEnv();
   const broken = homeWithConfig("{ not json at all");
   expect(readConfigFile(broken.file)).toEqual({});
-  expect(loadConfig({}, broken.file).provider).toBe("mock");
+  expect(loadConfig({}, broken.file).provider).toBe("openai");
 
   const list = homeWithConfig("[1, 2, 3]");
   expect(readConfigFile(list.file)).toEqual({});
-  expect(loadConfig({}, list.file).provider).toBe("mock");
+  expect(loadConfig({}, list.file).provider).toBe("openai");
 
   const nonsense = homeWithConfig(JSON.stringify({ provider: "bogus", model: "   " }));
   // Unknown ids pass through for openai-compatible resolution; only invalid JSON is absent.
   expect(loadConfig({}, nonsense.file).provider).toBe("bogus");
-  expect(loadConfig({}, nonsense.file).model).toBe(DEFAULT_MODELS.mock);
+  expect(loadConfig({}, nonsense.file).model).toBe(DEFAULT_MODELS.openai);
 
   const trimmed = homeWithConfig(JSON.stringify({ provider: "MOCK", model: " custom ", apiKey: "  spaced  " }));
   const config = loadConfig({}, trimmed.file);

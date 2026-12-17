@@ -174,7 +174,10 @@ describe("Wave 6 — Multi-client ACP v2 server & rich session updates", () => {
 });
 
 describe("Wave 6 — Native Rust accelerator (hz-natives: grep-searcher + tree-sitter)", () => {
-  test("detectHzNatives finds compiled binary and executes native grep + tree-sitter AST outline & symbols", async () => {
+  // WSL + repo on /mnt/c: several hz-natives spawns can exceed Bun's default 5s test budget.
+  test(
+    "detectHzNatives finds compiled binary and executes native grep + tree-sitter AST outline & symbols",
+    async () => {
     const bin = detectHzNatives(REPO_ROOT);
     expect(bin).not.toBeNull();
     const stateDir = mkdtempSync(path.join(os.tmpdir(), "hz-natives-test-"));
@@ -223,7 +226,9 @@ describe("Wave 6 — Native Rust accelerator (hz-natives: grep-searcher + tree-s
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
     }
-  });
+    },
+    60_000,
+  );
 });
 
 describe("Wave 6 — PTY Daemon Client Bridge (Phase P4 reattach)", () => {

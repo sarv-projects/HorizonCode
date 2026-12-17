@@ -10,7 +10,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
     <title>HorizonCode — The Terminal Coding Agent Built for Speed and Control</title>
     <meta
       name="description"
-      content="Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 44 native tools, Code Mode, and verifiable receipts."
+      content="Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 46 native tools, Code Mode, and verifiable receipts."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -370,18 +370,18 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         <div class="container">
           <div class="pill">
             <span class="pulse-dot"></span>
-            <span>Terminal-Native · Compiled Rust Security Kernel · 44 Built-In Tools</span>
+            <span>Terminal-Native · Compiled Rust Security Kernel · 46 Built-In Tools</span>
           </div>
           <h1>
             The terminal coding agent <span class="grad">you can actually trust.</span>
           </h1>
           <p class="hero-sub">
-            Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 44 native tools, scoped subagents, and verifiable receipts.
+            Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 46 native tools, scoped subagents, and verifiable receipts.
           </p>
           <div class="hero-cta">
             <a href={`${base}/install/`} class="btn btn-primary">Install HorizonCode →</a>
             <a href={`${base}/security/`} class="btn btn-ghost">Explore Rust Kernel</a>
-            <a href={`${base}/features/`} class="btn btn-ghost">Browse 44 Tools</a>
+            <a href={`${base}/features/`} class="btn btn-ghost">Browse 46 Tools</a>
           </div>
 
           <div class="install-box">
@@ -455,7 +455,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
             <button class="arch-node" data-arch="loop">
               <div class="arch-step">02 · REASON</div>
               <div class="arch-title">Agent Loop</div>
-              <div class="arch-sub">44 native tools, scoped subagents, isolated Code Mode</div>
+              <div class="arch-sub">46 native tools, scoped subagents, isolated Code Mode</div>
             </button>
             <button class="arch-node" data-arch="guard">
               <div class="arch-step">03 · POLICY</div>
@@ -502,7 +502,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
             <article class="card">
               <div class="card-icon">⌘</div>
               <h3>Permission Modes</h3>
-              <p>Switch instantaneously between <strong>default</strong> (confirm writes), <strong>plan</strong> (stage diffs), <strong>accept-edits</strong>, <strong>read-only</strong>, and <strong>bypass-permissions</strong> without restarting your session.</p>
+              <p>Switch instantaneously between <strong>default</strong> (confirm writes), <strong>plan</strong> (stage diffs), <strong>accept-edits</strong>, <strong>full-auto</strong> (bounded autonomy), <strong>read-only</strong>, and <strong>bypass-permissions</strong> without restarting your session.</p>
               <a class="card-link" href={`${base}/core-concepts/permission-modes/`}>Permission modes →</a>
             </article>
 
@@ -510,7 +510,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
               <div class="card-icon">◈</div>
               <h3>AST &amp; LSP Code Intelligence</h3>
               <p>Go beyond regex: <code>repo_map</code>, <code>code_navigate</code>, <code>ast_search</code>, <code>ast_edit</code>, <code>apply_patch</code>, and live <code>lsp</code> diagnostics with one-command <code>/undo</code>.</p>
-              <a class="card-link" href={`${base}/features/`}>Browse all 44 tools →</a>
+              <a class="card-link" href={`${base}/features/`}>Browse all 46 tools →</a>
             </article>
 
             <article class="card">
@@ -553,6 +553,9 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
             <span class="provider-pill">OpenAI</span>
             <span class="provider-pill">Anthropic</span>
             <span class="provider-pill">Google Gemini</span>
+            <span class="provider-pill">Amazon Bedrock</span>
+            <span class="provider-pill">Azure OpenAI</span>
+            <span class="provider-pill">Ollama</span>
             <span class="provider-pill">NVIDIA NIM</span>
             <span class="provider-pill">OpenRouter</span>
             <span class="provider-pill">Groq</span>
@@ -741,12 +744,12 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         },
         loop: {
           title: 'Agent Loop, Subagents & Code Mode',
-          desc: 'Dispatches 44 schema-validated tools (AST, LSP, Git, Jujutsu, patch, undo), delegates scoped work to least-privilege subagent profiles, and chains multi-tool reads in isolated Bun Code Mode.',
+          desc: 'Dispatches 46 schema-validated tools (AST, LSP, Git, Jujutsu, patch, undo), delegates scoped work to least-privilege subagent profiles, and chains multi-tool reads in isolated Bun Code Mode.',
           chips: ['repo_map · ast_edit · lsp', 'never / explore / plan / code / review', 'code_mode', 'HZ_TODO_DURABLE=1']
         },
         guard: {
           title: 'Policy Guard & Scoped Approvals',
-          desc: 'Evaluates every tool call against your active permission mode (default, plan, accept-edits, read-only, bypass-permissions), shell egress policy, and signed local approvals before any write runs.',
+          desc: 'Evaluates every tool call against your active permission mode (default, plan, accept-edits, full-auto, read-only, bypass-permissions), shell egress policy, and signed local approvals before any write runs.',
           chips: ['HZ_GUARD_G1_WIRE=1', 'HZ_HUMAN_PRINCIPAL_STRICT=1', 'HZ_HUMAN_CRYPTO_PRINCIPAL=1', 'egress:advisory']
         },
         kernel: {

@@ -280,7 +280,7 @@ describe("agent tool", () => {
   test("clampSteps is the same rule, exported for the runner", () => {
     expect(clampSteps()).toBe(12);
     expect(clampSteps(5)).toBe(5);
-    expect(clampSteps(99)).toBe(20);
+    expect(clampSteps(99)).toBe(30);
     expect(clampSteps(0)).toBe(1);
     expect(clampSteps(Number.NaN)).toBe(12);
   });

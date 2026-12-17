@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { EventTypes } from "../contracts";
+import { sanitizeStreamName } from "./kernel-receipts";
 import { kernelStateDir } from "./paths";
 
 export interface SessionToolCallRef {
@@ -53,17 +54,13 @@ function readJsonl(file: string): Record<string, unknown>[] {
   return rows;
 }
 
-function sanitizeStream(stream: string): string {
-  return stream.replace(/[^a-zA-Z0-9._-]+/g, "__");
-}
-
 function asString(v: unknown): string | undefined {
   return typeof v === "string" && v !== "" ? v : undefined;
 }
 
 export function sessionEventsPath(workspace: string, sessionId: string): string {
   const stream = `session:${sessionId}`;
-  return path.join(kernelStateDir(workspace), "events", sanitizeStream(stream) + ".jsonl");
+  return path.join(kernelStateDir(workspace), "events", sanitizeStreamName(stream) + ".jsonl");
 }
 
 export function receiptsPath(workspace: string): string {
@@ -106,7 +103,7 @@ function collectOtherSessionRefs(
   const callIds = new Set<string>();
   const eventsDir = path.join(kernelStateDir(workspace), "events");
   if (!existsSync(eventsDir)) return { effectIds, callIds };
-  const selfName = sanitizeStream(`session:${sessionId}`) + ".jsonl";
+  const selfName = sanitizeStreamName(`session:${sessionId}`) + ".jsonl";
   const selfEncoded = `session%3A${sessionId}.jsonl`;
   let entries: string[];
   try {
@@ -333,8 +330,11 @@ export function summarizeSessionKernelReconcileDoctor(workspace: string): Sessio
   if (!existsSync(eventsDir)) return empty;
   const out = { ...empty };
   for (const name of readdirSync(eventsDir)) {
-    if (!name.endsWith(".jsonl") || !name.startsWith("session__")) continue;
-    const sessionId = name.slice("session__".length, -".jsonl".length);
+    if (!name.endsWith(".jsonl")) continue;
+    let sessionId = "";
+    if (name.startsWith("session%3A")) sessionId = name.slice("session%3A".length, -".jsonl".length);
+    else if (name.startsWith("session__")) sessionId = name.slice("session__".length, -".jsonl".length);
+    else continue;
     if (sessionId === "") continue;
     let report: ReconcileReport;
     try {

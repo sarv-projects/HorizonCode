@@ -1085,6 +1085,75 @@
     }
   },
   {
+    "concurrencyClass": "shared",
+    "description": "Read a bounded slice of turns from the current session (including compacted earlier turns) or another session in the active workspace folder by session ID or prefix.",
+    "exposure": "deferred",
+    "name": "session_read",
+    "parameters": {
+      "properties": {
+        "from_turn": {
+          "description": "0-based starting message index. Negative values count from the end (e.g. -6 reads the last 6 messages). Defaults to 0.",
+          "type": "number"
+        },
+        "include_tools": {
+          "description": "Include tool-result messages in the slice (default false; user & assistant turns only).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Maximum messages to return (default 6, max 20).",
+          "type": "number"
+        },
+        "max_chars_per_message": {
+          "description": "Per-message character cap (default 1200, max 4000).",
+          "type": "number"
+        },
+        "session_id": {
+          "description": "Target session ID or prefix in this workspace. Omit to read the current session.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "concurrencyClass": "shared",
+    "description": "Search past sessions in the current workspace folder or earlier (including compacted) turns of the current session. Returns bounded snippets with session IDs and 0-based turn indices for follow-up via session_read.",
+    "exposure": "deferred",
+    "name": "session_search",
+    "parameters": {
+      "properties": {
+        "include_assistant": {
+          "description": "Include assistant messages when searching turns (default true).",
+          "type": "boolean"
+        },
+        "include_tools": {
+          "description": "Include tool output messages when searching current-session turns (default false).",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Maximum hits per section (default 5, max 15).",
+          "type": "number"
+        },
+        "query": {
+          "description": "Keywords to search for. Omit or leave empty to list recent sessions in this workspace folder.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "'workspace' (default): search current session turns + past sessions in this folder; 'current': search only the active session's full history (including compacted turns); 'past': search only other sessions in this folder.",
+          "enum": [
+            "workspace",
+            "current",
+            "past"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
     "concurrencyClass": "exclusive",
     "description": "Run a bash command in the workspace and return its combined output and exit code.",
     "exposure": "direct",
@@ -1368,9 +1437,10 @@
     "parameters": {
       "properties": {
         "format": {
-          "description": "Response shape: text (default, HTML stripped), html (raw), or json (pretty when valid JSON).",
+          "description": "Response shape: text (default, HTML stripped), markdown (HTML converted to Markdown), html (raw), or json (pretty when valid JSON).",
           "enum": [
             "text",
+            "markdown",
             "html",
             "json"
           ],
@@ -1402,7 +1472,7 @@
   {
     "concurrencyClass": "shared",
     "description": "Search the web for ranked titles, URLs, snippets. Fail-closed unless HZ_WEB_SEARCH=1 (DuckDuckGo HTML), HZ_WEB_SEARCH_URL, or HZ_WEB_SEARCH_PROVIDER=brave + API key. net.fetch Guard; ambient Bun fetch (shell-net not enforced).",
-    "exposure": "direct",
+    "exposure": "deferred",
     "name": "web_search",
     "parameters": {
       "properties": {

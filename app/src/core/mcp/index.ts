@@ -55,7 +55,7 @@ import {
   type McpToolCaller,
 } from "./client";
 import { clearMcpTools, registerMcpTools } from "./registry";
-import { nextMcpColdStartRetry, savedMcpToolsKey, type McpRetryState } from "./resilience";
+import { McpResilienceCache, nextMcpColdStartRetry, savedMcpToolsKey, type McpRetryState } from "./resilience";
 import {
   MCP_STATELESS_PROTOCOL_VERSION,
   McpStatelessHttpClient,
@@ -295,6 +295,7 @@ interface ServerRecord {
   statelessClient?: McpStatelessHttpClient;
   cacheKey?: string;
   coldStartRetry?: McpRetryState;
+  coldStartRetryTimer?: ReturnType<typeof setTimeout>;
   state: McpServerState;
   reason: string | undefined;
   /** The registered tool count at the last update, for the report. */
@@ -413,6 +414,7 @@ export function makeKernelMcpOneshotCaller(args: {
 
 export class McpManager {
   private readonly servers = new Map<string, ServerRecord>();
+  private readonly resilienceCache = new McpResilienceCache();
   private readonly opts: McpManagerOptions;
   private hooks: McpManagerHooks | undefined;
   private started = false;
@@ -423,6 +425,28 @@ export class McpManager {
 
   constructor(opts: McpManagerOptions = {}) {
     this.opts = opts;
+  }
+
+  private clearColdStartRetryTimer(record: ServerRecord): void {
+    if (record.coldStartRetryTimer !== undefined) {
+      clearTimeout(record.coldStartRetryTimer);
+      record.coldStartRetryTimer = undefined;
+    }
+  }
+
+  private scheduleColdStartRetry(record: ServerRecord, hooks: McpManagerHooks): void {
+    this.clearColdStartRetryTimer(record);
+    if (record.coldStartRetry === undefined || record.state === "stopped") return;
+    const delayMs = Math.max(0, record.coldStartRetry.retryAt - Date.now());
+    const timer = setTimeout(() => {
+      record.coldStartRetryTimer = undefined;
+      if (record.state === "stopped" || this.servers.get(record.config.id) !== record) return;
+      void this.connectHttpServer(record.config, hooks, record);
+    }, delayMs);
+    if (typeof (timer as { unref?: () => void }).unref === "function") {
+      (timer as { unref: () => void }).unref();
+    }
+    record.coldStartRetryTimer = timer;
   }
 
   /**
@@ -674,22 +698,60 @@ export class McpManager {
       record.statelessClient = stateless;
       try {
         const listed = await stateless.listTools({ timeoutMs: this.opts.connectTimeoutMs });
+        const sortedTools = sortMcpToolCatalog(listed.tools);
         registerMcpTools(
           server.id,
-          sortMcpToolCatalog(listed.tools),
+          sortedTools,
           stateless,
           this.opts.piiDetokenizeAllowlist
             ? { piiDetokenizeAllowlist: this.opts.piiDetokenizeAllowlist }
             : undefined,
         );
-        record.tools = listed.tools.length;
+        if (record.cacheKey !== undefined) {
+          this.resilienceCache.setListing(record.cacheKey, {
+            updated: Date.now(),
+            tools: sortedTools.map((tool) => ({
+              name: tool.name,
+              description: tool.description,
+              inputSchema: tool.inputSchema,
+            })),
+          });
+          this.resilienceCache.recordSuccess(record.cacheKey);
+        }
+        record.tools = sortedTools.length;
         record.state = "connected";
         record.reason = undefined;
         record.coldStartRetry = undefined;
-        hooks.onNotice(`mcp: server ${server.id} connected stateless (${listed.tools.length} tool(s))`);
+        this.clearColdStartRetryTimer(record);
+        hooks.onNotice(`mcp: server ${server.id} connected stateless (${sortedTools.length} tool(s))`);
       } catch (err) {
         record.reason = err instanceof Error ? err.message : String(err);
-        record.coldStartRetry = nextMcpColdStartRetry(record.coldStartRetry, Date.now());
+        if (record.cacheKey !== undefined) {
+          const cached = this.resilienceCache.getListing(record.cacheKey);
+          if (cached !== undefined && record.tools === 0 && cached.tools.length > 0) {
+            registerMcpTools(
+              server.id,
+              cached.tools.map((tool) => ({
+                name: tool.name,
+                description: tool.description ?? "",
+                inputSchema: tool.inputSchema,
+              })),
+              stateless,
+              this.opts.piiDetokenizeAllowlist
+                ? { piiDetokenizeAllowlist: this.opts.piiDetokenizeAllowlist }
+                : undefined,
+            );
+            record.tools = cached.tools.length;
+          }
+          record.coldStartRetry = this.resilienceCache.recordFailure(
+            record.cacheKey,
+            "cold-start",
+            Date.now(),
+          );
+        } else {
+          record.coldStartRetry = nextMcpColdStartRetry(record.coldStartRetry, Date.now());
+        }
+        this.scheduleColdStartRetry(record, hooks);
         hooks.onNotice(`mcp: server ${server.id} failed to connect — ${record.reason}`);
       }
       return;
@@ -706,8 +768,19 @@ export class McpManager {
         callTimeoutMs: this.opts.callTimeoutMs,
         maxInFlight: this.opts.maxInFlight,
         onTools: (_serverId, tools) => {
-          registerMcpTools(server.id, sortMcpToolCatalog(tools), client);
-          record.tools = tools.length;
+          const sortedTools = sortMcpToolCatalog(tools);
+          registerMcpTools(server.id, sortedTools, client);
+          if (record.cacheKey !== undefined) {
+            this.resilienceCache.setListing(record.cacheKey, {
+              updated: Date.now(),
+              tools: sortedTools.map((tool) => ({
+                name: tool.name,
+                description: tool.description,
+                inputSchema: tool.inputSchema,
+              })),
+            });
+          }
+          record.tools = sortedTools.length;
         },
         onDown: (_serverId, error) => {
           record.state = "down";
@@ -724,11 +797,30 @@ export class McpManager {
     record.client = client;
     try {
       await client.connect();
+      if (record.cacheKey !== undefined) {
+        const sortedTools = sortMcpToolCatalog(client.tools);
+        this.resilienceCache.setListing(record.cacheKey, {
+          updated: Date.now(),
+          tools: sortedTools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
+        });
+        this.resilienceCache.recordSuccess(record.cacheKey);
+      }
       record.state = "connected";
       record.reason = undefined;
+      record.coldStartRetry = undefined;
+      this.clearColdStartRetryTimer(record);
       hooks.onNotice(`mcp: server ${server.id} connected (${client.tools.length} tool(s))`);
     } catch (err) {
       record.reason = err instanceof Error ? err.message : String(err);
+      record.coldStartRetry =
+        record.cacheKey !== undefined
+          ? this.resilienceCache.recordFailure(record.cacheKey, "cold-start", Date.now())
+          : nextMcpColdStartRetry(record.coldStartRetry, Date.now());
+      this.scheduleColdStartRetry(record, hooks);
       hooks.onNotice(`mcp: server ${server.id} failed to connect — ${record.reason}`);
       try {
         await client.stop();
@@ -1377,6 +1469,7 @@ export class McpManager {
     const stops: Array<Promise<void>> = [];
     for (const record of records) {
       record.state = "stopped";
+      this.clearColdStartRetryTimer(record);
       if (record.client !== undefined) stops.push(record.client.stop());
       if (record.statelessClient !== undefined) {
         record.statelessClient.close();

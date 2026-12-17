@@ -185,18 +185,28 @@ fn cmd_grep(args: &[String]) -> Result<serde_json::Value, String> {
             let path = entry.path();
             let rel = norm_rel(&root_canon, path);
             let mut local: Vec<GrepMatch> = Vec::new();
+            let mut local_truncated = false;
             let _ = searcher.search_path(
                 &matcher,
                 path,
                 UTF8(|lnum, line| {
+                    if local.len() >= max_results {
+                        local_truncated = true;
+                        return Ok(false);
+                    }
                     local.push(GrepMatch {
                         file: rel.clone(),
                         line: lnum,
                         text: line.trim_end_matches(&['\r', '\n'][..]).to_string(),
                     });
-                    Ok(local.len() < max_results)
+                    Ok(true)
                 }),
             );
+            if local_truncated {
+                if let Ok(mut t) = truncated.lock() {
+                    *t = true;
+                }
+            }
             if !local.is_empty() {
                 if let Ok(mut guard) = matches.lock() {
                     for m in local {
@@ -233,6 +243,18 @@ fn cmd_grep(args: &[String]) -> Result<serde_json::Value, String> {
 }
 
 fn extract_node_name(node: Node, src: &[u8]) -> Option<String> {
+    if node.kind() == "impl_item" {
+        if let Some(ty) = node.child_by_field_name("type") {
+            if let Ok(txt) = ty.utf8_text(src) {
+                let first = txt
+                    .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                    .find(|s| !s.is_empty());
+                if let Some(id) = first {
+                    return Some(id.to_string());
+                }
+            }
+        }
+    }
     for field in ["name", "declarator"] {
         if let Some(child) = node.child_by_field_name(field) {
             if let Ok(txt) = child.utf8_text(src) {
@@ -394,9 +416,10 @@ fn cmd_ast_symbols(args: &[String]) -> Result<serde_json::Value, String> {
 
     let mut all: Vec<AstSymbol> = Vec::new();
     let mut files_parsed: usize = 0;
+    let mut truncated = false;
 
     for entry in walker.flatten() {
-        if all.len() >= max_results {
+        if truncated {
             break;
         }
         if !entry.file_type().map(|ft| ft.is_file()).unwrap_or(false) {
@@ -416,10 +439,11 @@ fn cmd_ast_symbols(args: &[String]) -> Result<serde_json::Value, String> {
                         continue;
                     }
                 }
-                all.push(sym);
                 if all.len() >= max_results {
+                    truncated = true;
                     break;
                 }
+                all.push(sym);
             }
         }
     }
@@ -429,6 +453,7 @@ fn cmd_ast_symbols(args: &[String]) -> Result<serde_json::Value, String> {
         "engine": "hz-natives:tree-sitter",
         "filesParsed": files_parsed,
         "count": all.len(),
+        "truncated": truncated,
         "symbols": all,
     }))
 }

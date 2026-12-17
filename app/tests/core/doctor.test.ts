@@ -688,7 +688,7 @@ describe("I-7 self-documenting config errors", () => {
   });
 
   test("rejected permissionMode carries fix, doc link and escape hatch", () => {
-    writeConfig('{"provider":"mock","permissionMode":"yolo"}');
+    writeConfig('{"provider":"openai","permissionMode":"not-a-mode"}');
     const c = byId(runDoctor(fakeEnv()), "config.permission_mode");
     expect(c.status).toBe("warn");
     expect(c.hint).toContain("fix: ");

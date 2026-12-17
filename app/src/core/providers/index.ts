@@ -1,7 +1,7 @@
 /**
  * providers/index.ts — pick the provider the configuration asked for.
  *
- * `mockFlag` (the --mock flag or an empty key) forces the offline provider so the
+ * `mockFlag` (the --mock flag with HZ_ALLOW_MOCK_PROVIDER=1) forces the offline provider so the
  * chat always works; a real provider without a key reports that clearly instead
  * of failing with an opaque 401. Ollama is the exception: a local server needs
  * no key, and a refused connection is already the readable error. The mock is
@@ -89,8 +89,7 @@ export interface MakeProviderOptions {
 /** A provider that explains, in one event, which key is missing. */
 function missingKeyProvider(provider: string, envVar: string): Provider {
   const message =
-    `No API key for ${provider}. Set HZ_API_KEY or ${envVar}, or run with --mock ` +
-    `(or HZ_PROVIDER=mock) to chat offline.`;
+    `No API key for ${provider}. Set HZ_API_KEY or ${envVar}, or run hzcode login ${provider}.`;
   return {
     name: provider,
     async *stream(): AsyncIterable<ProviderEvent> {
@@ -110,7 +109,7 @@ function unknownProviderProvider(id: string, validNames: readonly string[]): Pro
   const message =
     `Unknown provider "${id}". Valid providers are: ${validNames.join(", ")} ` +
     `(plus any provider registered in your config). ` +
-    `Check HZ_PROVIDER, or run with --mock (or HZ_PROVIDER=mock) to chat offline.`;
+    `Check HZ_PROVIDER and hzcode --list-models for valid ids.`;
   return {
     name: id,
     async *stream(): AsyncIterable<ProviderEvent> {

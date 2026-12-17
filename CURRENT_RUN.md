@@ -4,7 +4,7 @@
 >
 > ## Live (2026-12-16) — Security & OwnerLog Remediation + Superset Digest Waves 1–5 through ruling **1402**
 >
-> **Goal: NOT COMPLETE.** Authoritative rulings through **1402** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
+> **Goal: NOT COMPLETE.** Authoritative rulings through **1403** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
 >
 > ### Done this stretch (2026-12-16 — Security & OwnerLog Remediation)
 > - **`SessionStore` SQLite OwnerLog (P0 release blocker closed):** Routed `SessionStore` SQLite mutations (`createSession`, `forkSession`, `touchSession`, `appendMessage`, `deleteSession`, `repairDanglingToolCalls`, `truncateMessages`) through the Rust kernel `sqlite.exec` primitive (`app/src/core/session.ts`, `app/src/core/index.ts`) with preimage-digest pinning, file-locked chunked batches, and an in-memory read-through overlay (`sessionStoreMutationIsOwnerLog() === true` when trusted under EffectHost).
@@ -28,7 +28,7 @@
 > - **P0-4** Product routed egress — never advertise shell-net **`enforced`**.
 > - Wave-0: full R172 human issuer; G1 untrusted-path residuals; H-29 Windows detach; H-31 TOCTOU. LICENSE deferred.
 >
-> Progress: [`docs/GOAL-PROGRESS.md`](docs/GOAL-PROGRESS.md). Queue: [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md) §Z. Inventory: [`docs/STOP-OF-DAY-2026-12-15.md`](docs/STOP-OF-DAY-2026-12-15.md) (prior: [`docs/STOP-OF-DAY-2026-11-20.md`](docs/STOP-OF-DAY-2026-11-20.md)).
+> Progress: [`docs/GOAL-PROGRESS.md`](docs/GOAL-PROGRESS.md). Queue: [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md) §Z. Inventory: [`docs/STOP-OF-DAY-2026-12-18.md`](docs/STOP-OF-DAY-2026-12-18.md) (prior: [`docs/STOP-OF-DAY-2026-12-15.md`](docs/STOP-OF-DAY-2026-12-15.md), [`docs/STOP-OF-DAY-2026-11-20.md`](docs/STOP-OF-DAY-2026-11-20.md)).
 >
 > **Owner live-spend grant (2026-11-20):** unlimited usage; run live residuals and fix errors in place.
 
@@ -47,7 +47,7 @@
 
 ## 1. What HorizonCode is (30-second primer)
 
-A **chat-first AI coding agent** for the terminal: a human runs `hzcode`, types natural language into a chat bar, and the agent works in their repo. **44** statically registered tools (`app/src/tools/index.ts`; historical 2026-11-10 primer listed 18–20, 2026-11-26 listed 40): the base seven + `undo`, `repo_map`, `agent`, `code_mode`, `preview`, `apply_patch`, `shell_session`, `lsp`, `code_navigate`, deferred `jj_status`/`jj_diff`/`jj_log`, deferred `debug`, deferred `memory_search`, `tool_search`, `ast_search`, `ast_edit`, and more. Deferred tools (`preview`, `debug`, `memory_search`, `jj_*`, …) appear only after `tool_search` (see `docs/09` §2.4.1).
+A **chat-first AI coding agent** for the terminal: a human runs `hzcode`, types natural language into a chat bar, and the agent works in their repo. **46** statically registered tools (`app/src/tools/index.ts`; historical 2026-11-10 primer listed 18–20, 2026-11-26 listed 40, 2026-12-15 listed 44): the base seven + `undo`, `repo_map`, `agent`, `code_mode`, `preview`, `apply_patch`, `shell_session`, `lsp`, `code_navigate`, deferred `jj_status`/`jj_diff`/`jj_log`, deferred `debug`, deferred `memory_search`, `tool_search`, `ast_search`, `ast_edit`, and more. Deferred tools (`preview`, `debug`, `memory_search`, `jj_*`, …) appear only after `tool_search` (see `docs/09` §2.4.1).
 
 Two-language trust stack:
 
@@ -64,7 +64,7 @@ Two-language trust stack:
                                hash-chained event log + receipt chain + guard policy
 ```
 
-- **`app/src/contracts.ts` is LAW** - canonical-JSON + sha256 rules, event envelope, the 11-method NDJSON kernel protocol (`KERNEL_METHODS`), every interface. Rust and TS interop byte-for-byte; wave 12 added no contract changes (all hardening is internal to `guard.rs`/`kernel.ts`/`loop.ts`/tools/stores).
+- **`app/src/contracts.ts` is LAW** - canonical-JSON + sha256 rules, event envelope, the 25-method NDJSON kernel protocol (`KERNEL_METHODS`, enforced by `contract-drift.test.ts`), the 8-method server protocol (`SERVER_METHODS`), every interface. Rust and TS interop byte-for-byte; wave 12 added no contract changes (all hardening is internal to `guard.rs`/`kernel.ts`/`loop.ts`/tools/stores).
 - **Kernel** (Rust): append-only chained event logs per stream, chained receipts, guard decisions (G1 wire decisions `ask` with `leaseId` / `deny` — `"allow"` removed from `GuardDecisionValue` in Wave B, policy precedence `deny > lease > ask`; Ed25519 human-principal verification in `human_principal.rs` in Wave A; leases owner-scoped since wave 12; structural kernel-state protection wave 10, symlink-lexical + fail-closed policy since wave 12; optional keyed anchors via `HZ_ANCHOR_KEY`; warm tail cache on append).
 - **Runtime** (Bun): byte-identical TS fallback when the Rust binary is missing — `kernelMode: trusted | untrusted`.
 - **TUI**: chat-first charter — no subcommand menus; every capability reachable by conversation; headless mode for scripts/tests.
@@ -258,7 +258,7 @@ Ladder: DESIGNED (in docs only), CODE_PRESENT (code exists, not called by the pr
 | Hashline (line-hash anchored edits) | TESTED, WIRED (opt-in) | `tools/hashline.ts` (ruling 64): `read anchors:true` prints `LINE:abc:def`; `edit start_anchor/end_anchor` validates Valid/Stale/OutOfRange, recovers a unique shift within +-15 lines, rejects truncated, malformed and ambiguous anchors; default read output byte-identical; not default |
 | Runtime residuals (shell pre-admission refusal, guardian fail-closed, wider accept-edits list, lazy dedup refresh) | TESTED, WIRED | ruling 66; `tests/core/runtime-residuals.test.ts` |
 | Cross-process locking (sessions, checkpoints, journal) | TESTED, WIRED | `core/file-lock.ts` (ruling 63): O_EXCL lockfile + pid-liveness stale reclaim around session migration, checkpoints, journal, TS-kernel appends and per-file write/edit/apply_patch/ast_edit; two-process tests; Rust kernel appends untouched |
-| Permission modes (plan / accept-edits / bypass presets) | TESTED, WIRED (no bypass, by decision) | `--permission-mode`, `/mode`, user-config `permissionMode`: default / plan / accept-edits / read-only as a layer above the kernel guard (a kernel deny always wins); prompt badge; a bypass/yolo mode is deliberately not built; rulings 58, 61 (accept-edits skips CI/hook/manifest/rc files and runs the guardian first; read-only also refuses mcp.invoke) |
+| Permission modes (plan / accept-edits / full-auto / bypass-permissions) | TESTED, WIRED | `--permission-mode`, `/mode`, user-config `permissionMode`: `default` / `plan` / `accept-edits` / `full-auto` / `read-only` / `bypass-permissions` as a layer above the kernel guard (kernel hard-deny and `HORIZON_GUARDIAN=enforce` always win); prompt badge; `full-auto` grants bounded in-workspace autonomy and `bypass-permissions` auto-answers `ask` prompts while preserving kernel hard-deny and guardian enforce; rulings 58, 61 (accept-edits skips CI/hook/manifest/rc files and runs the guardian first; read-only also refuses mcp.invoke) |
 | Headless `-p` with JSON output | TESTED, WIRED | `hzcode -p [text] --output-format text\|json\|stream-json`; prompt from stdin when `-p` has no text; exit via `exitCodeFor`; approvals fail closed; the line-per-message mode is unchanged; ruling 57 |
 | Session fork (`/fork`, `session.fork`) | TESTED, WIRED | new session with a boundary-safe transcript copy (whole or up to a checkpoint/message index), `forkedFrom` lineage in `/sessions` and `session.list`, new kernel stream starting with a `session.fork` event (parent stream+seq); original untouched; resume works on forks. `bun test tests/core/session-fork.test.ts tests/tui/fork.test.ts`. Not done: S-46 posture narrowing, CLI verb (`docs/28` ruling 59) |
 | Tool-argument JSON repair + schema coercion | TESTED, WIRED | `core/json-repair.ts` (ruling 67): syntax-only repairs counted, truncated tails refused for every side-effecting tool, receipt hashes the repaired args; `tool.card`/`tool.call` carry `repaired` |
