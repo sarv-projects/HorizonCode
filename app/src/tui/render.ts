@@ -19,7 +19,7 @@ export { userBlock };
 import { formatUnknownEffectAnnouncement, screenReaderMode } from "./a11y";
 import { formatUnknownEffectNotice } from "./unknown-chip";
 import {
-  bold, colorLevel, cyan, dim, green, red, sanitizeDisplay, sanitizeText, strip, terminalWidth, truncate, visibleWidth, wrapText, type ColorLevel,
+  bold, colorLevel, cyan, dim, green, red, sanitizeDisplay, sanitizeText, strip, terminalWidth, truncate, visibleWidth, wrapText, yellow, type ColorLevel,
 } from "./style";
 
 export interface RenderOptions {

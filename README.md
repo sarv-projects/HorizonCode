@@ -16,9 +16,9 @@ Explore, edit, run, and verify code directly in your terminal — backed by a co
 
 - **Built-in Rust security boundary** — Agent reasoning runs in TypeScript/Bun (`app/`); every file write, shell command, hook, and MCP call is checked by the compiled Rust kernel (`hz-kernel`) with strict deny rules, scoped approvals, and tamper-evident receipts.
 - **Four ways to run** — Launch the scrollback-native **Terminal UI**, automate scripts and CI with **Headless `-p`**, connect editors over **ACP**, or drive interactive CLIs via PTY-backed **`shell_session`**.
-- **Permission modes on tap** — Switch between `default`, `accept-edits`, `plan` (staged/read-only), `read-only`, and `bypass-permissions` mid-session without restarting.
+- **Permission modes on tap** — Switch between `default`, `accept-edits`, `full-auto` (bounded workspace autonomy), `plan` (staged writes + read-only explore subagents), `read-only`, and `bypass-permissions` mid-session without restarting.
 - **Real code intelligence** — Ranked `repo_map`, `code_navigate`, `ast_search`, `ast_edit`, `apply_patch`, symbol-graph queries, and live `lsp` diagnostics — plus `/undo` checkpoints and `jj` / `git` inspection.
-- **Zero lock-in, zero runtime npm deps** — Connect **Anthropic, OpenAI, Google Gemini, NVIDIA NIM, OpenRouter, Groq, Ollama**, or any OpenAI-compatible endpoint via `/connect`, or test offline with `--mock`.
+- **Zero lock-in, zero runtime npm deps** — Connect **Anthropic, OpenAI, Google Gemini, Amazon Bedrock, NVIDIA NIM, OpenRouter, Groq, Ollama**, or any OpenAI-compatible endpoint via `/connect`, or test offline with `--mock`.
 
 ---
 
@@ -74,7 +74,7 @@ bun run app/src/main.ts --mock -p "Map this repository and summarize key entrypo
 | Interactive TUI | `bun run app/src/main.ts` |
 | Read-only CI diff review | `git diff origin/main...HEAD \| bun run app/src/main.ts --permission-mode plan -p "Review for security issues"` |
 | Switch model or connect API key | `/model` or `/connect` inside the TUI |
-| Switch permission mode | `/mode default`, `/mode plan`, `/mode accept-edits`, `/mode read-only`, `/mode bypass-permissions` |
+| Switch permission mode | `/mode default`, `/mode plan`, `/mode accept-edits`, `/mode full-auto`, `/mode read-only`, `/mode bypass-permissions` |
 | Reconcile kernel receipt latch | `/unknown reconcile --probe` |
 | Undo last workspace edit | `/undo` |
 | Inspect loaded prompt & `AGENTS.md` | `bun run app/src/main.ts --show-prompts` |

@@ -125,7 +125,10 @@ export function resolveKernelBinary(env: Record<string, string | undefined> = pr
   const override = kernelBinOverride(env);
   if (override !== "") return existsSync(override) ? override : undefined;
   const repoRoot = path.resolve(import.meta.dir, "../../..");
-  return kernelBinaryCandidates(repoRoot, process.platform).find((candidate) => existsSync(candidate));
+  const suffix = process.platform === "win32" ? ".exe" : "";
+  const execSibling = path.join(path.dirname(process.execPath), `hz-kernel${suffix}`);
+  const candidates = [...kernelBinaryCandidates(repoRoot, process.platform), execSibling];
+  return candidates.find((candidate) => existsSync(candidate));
 }
 
 /**
@@ -153,6 +156,7 @@ export function resolveSandboxExecBinary(
   const candidates = [
     path.join(repoRoot, "kernel", "target", "release", `hz-sandbox-exec${suffix}`),
     path.join(repoRoot, "kernel", "target", "debug", `hz-sandbox-exec${suffix}`),
+    path.join(path.dirname(process.execPath), `hz-sandbox-exec${suffix}`),
   ];
   return candidates.find((candidate) => existsSync(candidate));
 }

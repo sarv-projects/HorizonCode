@@ -660,15 +660,15 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         kernel: {
           title: 'hzcode — EffectHost Rust Kernel + Guard G1',
           mode: 'ASK',
-          left: 'eh:require · egress:enforce · guard:G1-v2 · kernel trusted',
-          right: 'R170/R172 active · ⑂ main',
+          left: 'kernel trusted · guard active · egress:enforce',
+          right: 'signed receipts · ⑂ main',
           lines: [
             { html: '<span class="c-cyan">❯</span> Run database migration script against local SQLite state', delay: 120 },
-            { html: '<span class="c-amber">⛨ Guard G1</span> <span class="c-muted">tool=shell · mutating=true · egress=none · requires humanSig</span>', delay: 280 },
-            { html: '<span class="c-cyan">  Approve once? [y/N]</span> y  <span class="c-dim">(principal:human verified)</span>', delay: 320 },
-            { html: '<span class="c-violet">▸ Rust EffectHost</span> <span class="c-muted">admitting effect #42 · no ambient Bun fallback</span>', delay: 280 },
-            { html: '<span class="c-dim">· R170 SQLite barrier</span> <span class="c-green">LOCKED → COMMITTED</span>', delay: 220 },
-            { html: '<span class="c-dim">· R172 keyed issuer stamp</span> <span class="c-green">v2:ed25519:valid</span>', delay: 220 },
+            { html: '<span class="c-amber">⛨ Guard</span> <span class="c-muted">tool=shell · mutating=true · egress=none · requires approval</span>', delay: 280 },
+            { html: '<span class="c-cyan">  Approve once? [y/N]</span> y  <span class="c-dim">(human approval verified)</span>', delay: 320 },
+            { html: '<span class="c-violet">▸ Rust EffectHost</span> <span class="c-muted">admitting effect #42 · kernel-routed</span>', delay: 280 },
+            { html: '<span class="c-dim">· SQLite write barrier</span> <span class="c-green">LOCKED → COMMITTED</span>', delay: 220 },
+            { html: '<span class="c-dim">· signed receipt stamp</span> <span class="c-green">v2:ed25519:valid</span>', delay: 220 },
             { html: '<span class="c-cyan">❯</span> /unknown reconcile --probe', delay: 300 },
             { html: '<span class="c-green">✓ session↔kernel ledger clean: 0 unpaired receipts, 0 open UNKNOWN effects</span>', delay: 260 }
           ]

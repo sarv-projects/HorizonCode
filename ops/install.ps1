@@ -8,10 +8,11 @@ $ExePath = Join-Path $DistDir "hzcode.exe"
 
 if (Test-Path $ExePath) {
   Copy-Item -Force $ExePath (Join-Path $BinDir "hzcode.exe")
-  foreach ($artifact in @("hz-kernel.exe", "hz-sandbox-exec.exe", "kernel.sha256.win32")) {
+  foreach ($artifact in @("hz-kernel.exe", "hz-sandbox-exec.exe", "hz-pty-daemon.exe", "kernel.sha256.win32", "kernel.sha256")) {
     $candidates = @(
       (Join-Path $DistDir $artifact),
       (Join-Path $RepoRoot "kernel\target\release\$artifact"),
+      (Join-Path $RepoRoot "kernel\$artifact"),
       (Join-Path $RepoRoot $artifact)
     )
     $src = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
