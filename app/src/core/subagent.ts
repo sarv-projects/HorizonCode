@@ -48,8 +48,8 @@ import type { SubagentInbox } from "./subagent-inbox";
 export const SUBAGENT_SYSTEM_PROMPT = staticChildPrompt();
 
 export const DEFAULT_SUBAGENT_STEPS = 12;
-export const MAX_SUBAGENT_STEPS = 20;
-export const SUBAGENT_OUTPUT_CAP = 8000;
+export const MAX_SUBAGENT_STEPS = 30;
+export const SUBAGENT_OUTPUT_CAP = 24000;
 
 /** Model turns a subagent may use: default 12, hard cap 20, never below 1. */
 export function clampSteps(maxSteps?: number): number {
@@ -215,7 +215,10 @@ export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
   }
   const allowed: readonly string[] = preset !== undefined ? preset.tools : BASE_TOOL_NAMES;
   const childMode: PermissionMode | undefined =
-    preset?.name === "never"
+    preset?.name === "never" ||
+    preset?.name === "explore" ||
+    preset?.name === "review" ||
+    opts.permissionMode === "plan"
       ? "read-only"
       : opts.permissionMode;
   const model = preset?.model ?? opts.model;

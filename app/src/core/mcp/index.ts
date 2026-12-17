@@ -55,6 +55,12 @@ import {
   type McpToolCaller,
 } from "./client";
 import { clearMcpTools, registerMcpTools } from "./registry";
+import { nextMcpColdStartRetry, savedMcpToolsKey, type McpRetryState } from "./resilience";
+import {
+  MCP_STATELESS_PROTOCOL_VERSION,
+  McpStatelessHttpClient,
+  sortMcpToolCatalog,
+} from "./stateless-http";
 /** What a manager needs from its host session. */
 export interface McpManagerHooks {
   workspace: string;
@@ -286,6 +292,9 @@ function parsePromptsListClaims(result: unknown): McpPromptInfo[] {
 interface ServerRecord {
   config: McpServerConfig;
   client: McpClient | undefined;
+  statelessClient?: McpStatelessHttpClient;
+  cacheKey?: string;
+  coldStartRetry?: McpRetryState;
   state: McpServerState;
   reason: string | undefined;
   /** The registered tool count at the last update, for the report. */
@@ -644,6 +653,47 @@ export class McpManager {
     hooks: McpManagerHooks,
     record: ServerRecord,
   ): Promise<void> {
+    if (server.url !== undefined) {
+      record.cacheKey = savedMcpToolsKey({
+        type: "remote",
+        workspaceId: hooks.workspace,
+        url: server.url,
+        headers: server.headers,
+      });
+    }
+    const useStateless =
+      (process.env.HZ_MCP_STATELESS_HTTP ?? "").trim() === "1" ||
+      server.headers?.["MCP-Protocol-Version"] === MCP_STATELESS_PROTOCOL_VERSION;
+    if (useStateless && server.url !== undefined && this.opts.clientFactory === undefined) {
+      const stateless = new McpStatelessHttpClient({
+        serverId: server.id,
+        endpointUrl: server.url,
+        headers: server.headers,
+        timeoutMs: this.opts.callTimeoutMs,
+      });
+      record.statelessClient = stateless;
+      try {
+        const listed = await stateless.listTools({ timeoutMs: this.opts.connectTimeoutMs });
+        registerMcpTools(
+          server.id,
+          sortMcpToolCatalog(listed.tools),
+          stateless,
+          this.opts.piiDetokenizeAllowlist
+            ? { piiDetokenizeAllowlist: this.opts.piiDetokenizeAllowlist }
+            : undefined,
+        );
+        record.tools = listed.tools.length;
+        record.state = "connected";
+        record.reason = undefined;
+        record.coldStartRetry = undefined;
+        hooks.onNotice(`mcp: server ${server.id} connected stateless (${listed.tools.length} tool(s))`);
+      } catch (err) {
+        record.reason = err instanceof Error ? err.message : String(err);
+        record.coldStartRetry = nextMcpColdStartRetry(record.coldStartRetry, Date.now());
+        hooks.onNotice(`mcp: server ${server.id} failed to connect — ${record.reason}`);
+      }
+      return;
+    }
     const factory = this.opts.clientFactory ?? ((opts: McpClientOptions) => new McpClient(opts));
     let client: McpClient;
     try {
@@ -656,7 +706,7 @@ export class McpManager {
         callTimeoutMs: this.opts.callTimeoutMs,
         maxInFlight: this.opts.maxInFlight,
         onTools: (_serverId, tools) => {
-          registerMcpTools(server.id, tools, client);
+          registerMcpTools(server.id, sortMcpToolCatalog(tools), client);
           record.tools = tools.length;
         },
         onDown: (_serverId, error) => {
@@ -757,7 +807,7 @@ export class McpManager {
         onTools: (_serverId, tools) => {
           registerMcpTools(
             server.id,
-            tools,
+            sortMcpToolCatalog(tools),
             client,
             this.opts.piiDetokenizeAllowlist
               ? { piiDetokenizeAllowlist: this.opts.piiDetokenizeAllowlist }

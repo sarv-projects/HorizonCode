@@ -3201,9 +3201,10 @@ const PLAN_MODE_REFUSED: Record<string, string> = {
   shell_session: "plan mode: interactive sessions are not started while planning; exit plan mode to run one",
   undo: "plan mode: undo restores files and is not staged; exit plan mode to undo",
   preview: "plan mode: dev servers are not started; exit plan mode to run one",
-  agent: "plan mode: subagents are not spawned while planning; exit plan mode to delegate",
   code_mode: "plan mode: code programs are not run; exit plan mode to execute",
 };
+
+const PLAN_MODE_READONLY_SUBAGENT_PROFILES = new Set(["explore", "review", "never"]);
 
 /** The projection of a write/edit as it would land right now, or a refusal. */
 function projectChange(
@@ -3257,6 +3258,15 @@ function planModeOutcome(
   const refusal = PLAN_MODE_REFUSED[name];
   if (refusal !== undefined) {
     return { result: { ok: false, output: refusal, error: refusal }, expected: true };
+  }
+  if (name === "agent") {
+    const profile = typeof args.profile === "string" ? args.profile.trim().toLowerCase() : "";
+    if (!PLAN_MODE_READONLY_SUBAGENT_PROFILES.has(profile)) {
+      const msg =
+        "plan mode: only read-only subagent profiles (explore, review, never) are allowed while planning; pass profile=\"explore\" or exit plan mode";
+      return { result: { ok: false, output: msg, error: msg }, expected: true };
+    }
+    return undefined;
   }
   if (name !== "write" && name !== "edit") return undefined;
   const projected = projectChange(name, args, deps.workspace);
@@ -5605,6 +5615,7 @@ export async function runTurn(
       }
       const compactionOptions = {
         limit: historyLimit,
+        chunkSize: Math.max(1, Math.floor(historyLimit / 4)),
         holdBuffer: compactionHold,
         ...(elidedSummariser !== undefined ? { elidedSummariser } : {}),
       };

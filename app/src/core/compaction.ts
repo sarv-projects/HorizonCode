@@ -586,6 +586,27 @@ export interface CompactionOptions {
   previousGeneration?: CompactionGeneration;
   /** Optional 5-rung progressive transcript ladder index (V-9; 0=full..4=omitted). */
   rungIndex?: number;
+  /**
+   * Optional epoch/chunk size for prompt-cache-stable compaction. When > 1,
+   * elision advances in discrete `chunkSize` steps rather than sliding by 1
+   * message every turn, preserving the compacted prefix across turns.
+   */
+  chunkSize?: number;
+}
+
+function computeCompactionWindow(list: ChatMsg[], limit: number, chunkSize?: number): ChatMsg[] {
+  const cs = typeof chunkSize === "number" && Number.isFinite(chunkSize) && chunkSize > 1 ? Math.floor(chunkSize) : 1;
+  if (cs > 1) {
+    const overflow = list.length - limit;
+    const rawCut = Math.ceil(overflow / cs) * cs;
+    const startIdx = Math.min(rawCut, Math.max(0, list.length - 1));
+    const chunked = list.slice(startIdx);
+    while (chunked.length > 0 && chunked[0]?.role !== "user") chunked.shift();
+    if (chunked.length > 0) return chunked;
+  }
+  const window = list.slice(-limit);
+  while (window.length > 0 && window[0]?.role !== "user") window.shift();
+  return window;
 }
 
 /** The one line the UI shows. Kept under ~250 chars so a notice stays a notice. */
@@ -601,12 +622,11 @@ export function renderCompactionNotice(result: CompactionResult): string {
 }
 
 /** Elided prefix that `compactHistory` would summarise, or null when under the limit. */
-export function elidedPrefixForCompaction(messages: ChatMsg[], limit: number): readonly ChatMsg[] | null {
+export function elidedPrefixForCompaction(messages: ChatMsg[], limit: number, chunkSize?: number): readonly ChatMsg[] | null {
   const list = Array.isArray(messages) ? messages : [];
   const lim = Number.isFinite(limit) && limit >= 1 ? Math.floor(limit) : 1;
   if (list.length <= lim) return null;
-  const window = list.slice(-lim);
-  while (window.length > 0 && window[0]?.role !== "user") window.shift();
+  const window = computeCompactionWindow(list, lim, chunkSize);
   if (window.length === 0) return null;
   const elided = list.slice(0, list.length - window.length);
   return elided.length > 0 ? elided : null;
@@ -667,8 +687,7 @@ export function compactHistory(messages: ChatMsg[], options: CompactionOptions):
 
   // Mirrors trimHistory's contract: the window starts at a user turn so the
   // replay cannot open on an orphan tool result or a dangling assistant call.
-  const window = list.slice(-limit);
-  while (window.length > 0 && window[0]?.role !== "user") window.shift();
+  const window = computeCompactionWindow(list, limit, options?.chunkSize);
   if (window.length === 0) return unchanged(list);
 
   const elided = list.slice(0, list.length - window.length);

@@ -453,6 +453,29 @@ export function trustedSessionStoreRoute(
 }
 
 /** Execute a batch of SQLite statements against the workspace session DB via kernel `sqlite.exec` OwnerLog. */
+const sessionDbDigestCache = new Map<string, { size: number; mtimeMs: number; digest: string }>();
+
+function cachedSessionDbDigest(dbPath: string): string | null {
+  if (!existsSync(dbPath)) {
+    sessionDbDigestCache.delete(dbPath);
+    return null;
+  }
+  try {
+    const st = statSync(dbPath);
+    const cached = sessionDbDigestCache.get(dbPath);
+    if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+      return cached.digest;
+    }
+    const digest = createHash("sha256").update(readFileSync(dbPath)).digest("hex");
+    sessionDbDigestCache.set(dbPath, { size: st.size, mtimeMs: st.mtimeMs, digest });
+    return digest;
+  } catch {
+    sessionDbDigestCache.delete(dbPath);
+    const current = existsSync(dbPath) ? readFileSync(dbPath) : null;
+    return current !== null ? createHash("sha256").update(current).digest("hex") : null;
+  }
+}
+
 export async function executeSessionStoreStatements(
   kernel: KernelClient,
   workspace: string,
@@ -468,7 +491,7 @@ export async function executeSessionStoreStatements(
   await withFileLock(`${dbPath}${SESSION_SQL_LOCK_SUFFIX}`, async () => {
     for (let i = 0; i < statements.length; i += SESSION_SQL_CHUNK_SIZE) {
       const chunk = statements.slice(i, i + SESSION_SQL_CHUNK_SIZE);
-      const current = existsSync(dbPath) ? readFileSync(dbPath) : null;
+      const expectedPreimageDigest = cachedSessionDbDigest(dbPath);
       const result = await kernel.executeEffect({
         effectId: `session-sql-${randomBytes(8).toString("hex")}`,
         sandboxRoot: workspace,
@@ -477,13 +500,15 @@ export async function executeSessionStoreStatements(
           spec: {
             path: rel,
             statements: chunk,
-            expectedPreimageDigest: current !== null ? createHash("sha256").update(current).digest("hex") : null,
+            expectedPreimageDigest,
           },
         },
       });
       if (result.verdict !== "settled") {
+        sessionDbDigestCache.delete(dbPath);
         throw new Error(`[effect-host-kernel] session-store kernel write not settled (${result.verdict})`);
       }
+      sessionDbDigestCache.delete(dbPath);
     }
     try {
       chmodSqliteFiles(dbPath);
@@ -654,19 +679,28 @@ export class SessionStore {
     const k = route.kernel;
     const ws = route.workspace;
     sessionStoreWriteChain = sessionStoreWriteChain.then(async () => {
+      let settled = false;
       try {
         await executeSessionStoreStatements(k, ws, statements);
-      } catch {
-        /* best effort on sync chain; guarded async methods propagate errors */
+        settled = true;
+      } catch (err) {
+        if (process.env.HZ_DEBUG_SESSION === "1") {
+          console.warn(
+            `[session] kernel sqlite write failed for ${sessionId}; keeping pending in-memory view:`,
+            err instanceof Error ? err.message : String(err),
+          );
+        }
       } finally {
-        if (this.pendingSessions.get(sessionId)?.gen === gen) {
-          this.pendingSessions.delete(sessionId);
-        }
-        if (this.pendingMessages.get(sessionId)?.gen === gen) {
-          this.pendingMessages.delete(sessionId);
-        }
-        if (this.pendingDeleted.get(sessionId) === gen) {
-          this.pendingDeleted.delete(sessionId);
+        if (settled) {
+          if (this.pendingSessions.get(sessionId)?.gen === gen) {
+            this.pendingSessions.delete(sessionId);
+          }
+          if (this.pendingMessages.get(sessionId)?.gen === gen) {
+            this.pendingMessages.delete(sessionId);
+          }
+          if (this.pendingDeleted.get(sessionId) === gen) {
+            this.pendingDeleted.delete(sessionId);
+          }
         }
       }
     });
@@ -813,25 +847,29 @@ export class SessionStore {
     return row ? rowToInfo(row) : null;
   }
 
-  listSessions(limit = 20): SessionInfo[] {
+  listSessions(limit = 20, opts: { excludeSubagents?: boolean } = {}): SessionInfo[] {
     const cap = Math.max(1, limit);
+    const excludeSub = opts.excludeSubagents === true;
+    const isVisible = (s: SessionInfo): boolean => !excludeSub || !s.title.startsWith("subagent: ");
     if (this.pendingSessions.size === 0 && this.pendingDeleted.size === 0) {
-      const rows = this.db
-        .query(`SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT ?`)
-        .all(cap) as SessionRow[];
+      const sql = excludeSub
+        ? `SELECT ${SESSION_COLS} FROM sessions WHERE title NOT LIKE 'subagent: %' ORDER BY updated DESC, rowid DESC LIMIT ?`
+        : `SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT ?`;
+      const rows = this.db.query(sql).all(cap) as SessionRow[];
       return rows.map(rowToInfo);
     }
     const dbRows = this.db
       .query(`SELECT ${SESSION_COLS} FROM sessions ORDER BY updated DESC, rowid DESC LIMIT ?`)
-      .all(cap + this.pendingDeleted.size + this.pendingSessions.size) as SessionRow[];
+      .all(cap + this.pendingDeleted.size + this.pendingSessions.size + (excludeSub ? 50 : 0)) as SessionRow[];
     const merged = new Map<string, SessionInfo>();
     for (const row of dbRows) {
       if (this.pendingDeleted.has(row.id)) continue;
-      merged.set(row.id, rowToInfo(row));
+      const info = rowToInfo(row);
+      if (isVisible(info)) merged.set(row.id, info);
     }
     for (const [id, entry] of this.pendingSessions) {
       if (this.pendingDeleted.has(id)) continue;
-      merged.set(id, { ...entry.info });
+      if (isVisible(entry.info)) merged.set(id, { ...entry.info });
     }
     return [...merged.values()]
       .sort((a, b) => (b.updated > a.updated ? 1 : b.updated < a.updated ? -1 : 0))

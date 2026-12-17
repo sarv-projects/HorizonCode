@@ -1597,7 +1597,7 @@ class HzRuntimeImpl implements HzRuntime {
   }
 
   sessions(): SessionInfo[] {
-    return this.store.listSessions();
+    return this.store.listSessions(20, { excludeSubagents: true });
   }
 
   searchSessions(query: string, limit = 20): Array<
@@ -1611,7 +1611,7 @@ class HzRuntimeImpl implements HzRuntime {
     });
     const q = query.trim();
     if (q === "") {
-      return this.store.listSessions(limit).map((info) => {
+      return this.store.listSessions(limit, { excludeSubagents: true }).map((info) => {
         const preview = this.store.lastUserPromptPreview(info.id);
         const base = preview === "" ? info : { ...info, snippet: preview };
         return enrich(base);
