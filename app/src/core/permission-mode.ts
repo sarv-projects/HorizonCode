@@ -133,7 +133,7 @@ export function acceptEditsWriteAutoApproves(
 
 /** Commands that must stay guarded even under `full-auto` Bounded Autonomy. */
 const FULL_AUTO_GUARDED_SHELL_RE =
-  /(?:\brm\s+-[^\s]*r[^\s]*f|\brm\s+-[^\s]*f[^\s]*r|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bsudo\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|\bcurl\b[^|]*\|\s*(?:sh|bash)|\bwget\b[^|]*\|\s*(?:sh|bash))/i;
+  /(?:\brm\s+-[^\s]*r[^\s]*f|\brm\s+-[^\s]*f[^\s]*r|\bdel\s+[^|;&]*\/[sfq]|\berase\s+[^|;&]*\/[sfq]|\b(?:rmdir|rd)\s+[^|;&]*\/s|\b(?:Remove-Item|ri)\b[^|;&]*-(?:Recurse|Force)|\bformat\s+[a-z]:|\bgit\s+push\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bsudo\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=|\bcurl\b[^|]*\|\s*(?:sh|bash)|\bwget\b[^|]*\|\s*(?:sh|bash)|\b(?:irm|iwr|Invoke-RestMethod|Invoke-WebRequest)\b[^|]*\|\s*(?:iex|Invoke-Expression)\b)/i;
 
 /** In-workspace non-sensitive writes and non-destructive local shell commands for `full-auto`. */
 export function fullAutoApproves(

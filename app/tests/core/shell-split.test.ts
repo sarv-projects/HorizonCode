@@ -93,4 +93,14 @@ describe("shell compound split", () => {
     expect(pres.title).toContain("compound");
     expect(pres.lines.join("\n")).toContain("per segment");
   });
+
+  test("allows parentheses and braces inside quotes while still rejecting unquoted subshells and substitutions", () => {
+    expect(analyzeShellCompound('git commit -m "fix (auth)"')).toMatchObject({ ok: true, compound: false });
+    expect(analyzeShellCompound('node -e "console.log(1)"')).toMatchObject({ ok: true, compound: false });
+    expect(analyzeShellCompound('rg "foo(bar)" src')).toMatchObject({ ok: true, compound: false });
+    expect(analyzeShellCompound("bun -e 'const x = { a: 1 }; console.log(x)'")).toMatchObject({ ok: true, compound: false });
+    expect(analyzeShellCompound("(ls && pwd)")).toMatchObject({ ok: false });
+    expect(analyzeShellCompound('echo "$(whoami)"')).toMatchObject({ ok: false });
+    expect(analyzeShellCompound('echo "`id`"')).toMatchObject({ ok: false });
+  });
 });

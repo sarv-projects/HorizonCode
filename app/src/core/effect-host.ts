@@ -41,6 +41,7 @@ export interface EffectRecord {
   effectId: string;
   tool: string;
   callId: string;
+  sessionId?: string;
   steps: EffectStep[];
 }
 
@@ -81,6 +82,7 @@ export class EffectHost {
           effectId: rec.effectId,
           tool: rec.tool,
           callId: rec.callId,
+          ...(rec.sessionId !== undefined ? { sessionId: rec.sessionId } : {}),
           steps: rec.steps.map((s) => ({ ...s })),
         });
       }
@@ -96,6 +98,7 @@ export class EffectHost {
       effectId: record.effectId,
       tool: record.tool,
       callId: record.callId,
+      ...(record.sessionId !== undefined ? { sessionId: record.sessionId } : {}),
       steps: record.steps.map((s) => ({ ...s })),
     });
   }

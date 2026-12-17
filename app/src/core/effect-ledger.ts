@@ -26,6 +26,7 @@ export interface EffectLedgerLine {
   effectId: string;
   tool: string;
   callId: string;
+  sessionId?: string;
   phases: EffectPhase[];
   steps: EffectStep[];
   receiptId?: string;
@@ -58,6 +59,7 @@ function lineToRecord(line: EffectLedgerLine): EffectRecord {
     effectId: line.effectId,
     tool: line.tool,
     callId: line.callId,
+    ...(typeof line.sessionId === "string" && line.sessionId !== "" ? { sessionId: line.sessionId } : {}),
     steps: [...line.steps],
   };
 }
@@ -71,13 +73,20 @@ function observeFromSteps(steps: EffectStep[]): Pick<EffectLedgerLine, "receiptI
   };
 }
 
-export function recordToLedgerLine(record: EffectRecord, at: string, verdict?: EffectReconcileVerdict): EffectLedgerLine {
+export function recordToLedgerLine(
+  record: EffectRecord,
+  at: string,
+  verdict?: EffectReconcileVerdict,
+  sessionId?: string,
+): EffectLedgerLine {
   const phases = [...new Set(record.steps.map((s) => s.phase))];
+  const sid = record.sessionId ?? sessionId;
   return {
     v: 1,
     effectId: record.effectId,
     tool: record.tool,
     callId: record.callId,
+    ...(sid !== undefined && sid !== "" ? { sessionId: sid } : {}),
     phases,
     steps: record.steps.map((s) => ({ ...s })),
     ...observeFromSteps(record.steps),
@@ -91,6 +100,7 @@ export function loadEffectLedger(workspace: string): {
   records: EffectRecord[];
   verdicts: Map<string, EffectReconcileVerdict | undefined>;
   timestamps: Map<string, string>;
+  sessionIds: Map<string, string | undefined>;
 } {
   const file = effectsLedgerPath(workspace);
   const raw = readJsonl(file);
@@ -108,12 +118,14 @@ export function loadEffectLedger(workspace: string): {
   const records: EffectRecord[] = [];
   const verdicts = new Map<string, EffectReconcileVerdict | undefined>();
   const timestamps = new Map<string, string>();
+  const sessionIds = new Map<string, string | undefined>();
   for (const [id, entry] of byId) {
     records.push(entry.record);
     verdicts.set(id, entry.verdict);
     if (entry.at !== undefined) timestamps.set(id, entry.at);
+    sessionIds.set(id, entry.record.sessionId);
   }
-  return { records, verdicts, timestamps };
+  return { records, verdicts, timestamps, sessionIds };
 }
 
 export interface EffectHostLedger {
@@ -121,12 +133,15 @@ export interface EffectHostLedger {
 }
 
 export class WorkspaceEffectLedger implements EffectHostLedger {
-  constructor(private readonly workspace: string) {}
+  constructor(
+    private readonly workspace: string,
+    private readonly sessionId?: string,
+  ) {}
 
   appendSnapshot(record: EffectRecord, verdict?: EffectReconcileVerdict): void {
     const file = effectsLedgerPath(this.workspace);
     mkdirSync(path.dirname(file), { recursive: true });
-    const line = recordToLedgerLine(record, new Date().toISOString(), verdict);
+    const line = recordToLedgerLine(record, new Date().toISOString(), verdict, this.sessionId);
     appendJsonlSync(file, `${JSON.stringify(line)}\n`);
   }
 }

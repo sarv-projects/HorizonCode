@@ -136,7 +136,8 @@ export function startTerminalCapabilityProbe(opts: StartupProbeOptions = {}): ()
     env.TERM === "unknown" ||
     env.CI !== undefined ||
     env.HZ_DISABLE_TERM_PROBE === "1" ||
-    env.HZ_TERM_PROBE === "0"
+    env.HZ_TERM_PROBE === "0" ||
+    (process.platform === "win32" && env.HZ_TERM_PROBE !== "1")
   ) {
     opts.onResult?.(fallback);
     return () => {};

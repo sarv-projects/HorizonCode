@@ -80,14 +80,7 @@ export function maxSegmentRisk(segments: readonly ShellSegment[]): SegmentRisk {
 }
 
 function unparsedReason(command: string): string | undefined {
-  const s = command.trim();
-  if (s === "") return "empty command";
-  if (/`/.test(s)) return "backtick command substitution";
-  if (/\$\(/.test(s)) return "$(…) command substitution";
-  if (/\$\{/.test(s)) return "${…} parameter expansion";
-  if (/\$\(\(/.test(s)) return "$((…)) arithmetic expansion";
-  if (/<<-?\s*\S/.test(s)) return "heredoc";
-  if (/\(/.test(s) || /\)/.test(s)) return "subshell parentheses";
+  if (command.trim() === "") return "empty command";
   return undefined;
 }
 
@@ -122,6 +115,12 @@ function splitTopLevel(command: string): { pieces: RawPiece[] } | { reason: stri
         i++;
         continue;
       }
+      if (quote === '"') {
+        if (c === "`") return { reason: "backtick command substitution" };
+        if (command.startsWith("$((", i)) return { reason: "$((…)) arithmetic expansion" };
+        if (command.startsWith("$(", i)) return { reason: "$(…) command substitution" };
+        if (command.startsWith("${", i)) return { reason: "${…} parameter expansion" };
+      }
       if (c === quote) quote = null;
       buf += c;
       i++;
@@ -139,11 +138,29 @@ function splitTopLevel(command: string): { pieces: RawPiece[] } | { reason: stri
       i++;
       continue;
     }
+    if (c === "`") {
+      return { reason: "backtick command substitution" };
+    }
+    if (command.startsWith("$((", i)) {
+      return { reason: "$((…)) arithmetic expansion" };
+    }
+    if (command.startsWith("$(", i)) {
+      return { reason: "$(…) command substitution" };
+    }
+    if (command.startsWith("${", i)) {
+      return { reason: "${…} parameter expansion" };
+    }
+    if (c === "(" || c === ")") {
+      return { reason: "subshell parentheses" };
+    }
     if (c === "\n" || c === "\r") {
       return { reason: "newline command separator" };
     }
     if (command.startsWith("<<<", i)) {
       return { reason: "here-string <<<" };
+    }
+    if (command.startsWith("<<", i) && /^<<-?\s*\S/.test(command.slice(i))) {
+      return { reason: "heredoc" };
     }
     if (command.startsWith("|&", i)) {
       return { reason: "pipe-stderr operator |&" };

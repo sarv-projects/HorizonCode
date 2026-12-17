@@ -44,20 +44,17 @@ export function formatReconcileBlockBarrierNotice(view: EffectReconcileBlockLatc
 /** Scrollback transcript lines when latch engages or blocked paths change (ruling **310**, **342**). */
 export function formatReconcileBlockScrollbackNoticeLines(view: EffectReconcileBlockLatchView): string[] {
   if (view.mode === "off") return [];
-  const lines: string[] = [];
   if (view.latched) {
-    const modeLabel = view.mode === "resource" ? "BLOCK resource" : "BLOCK mutate";
-    lines.push(formatReconcileBlockBarrierNotice(view), `status bar: ${modeLabel}`);
-    for (const extra of formatReconcileBlockListLines(view)) {
-      if (extra.trim() !== "") lines.push(extra);
-    }
-  } else if (view.observePendingActive) {
-    for (const line of formatObservePendingInspectorLines(view)) {
-      lines.push(line);
-    }
-    lines.push("status bar: BLOCK observe");
+    const scope = view.mode === "resource" && (view.blockedPaths?.length ?? 0) > 0
+      ? `${view.blockedPaths!.length} path(s)`
+      : "mutating tools";
+    return [`${scope} paused pending reconciliation (${view.reason ?? "unsettled effect"}) — run /unknown reconcile`];
   }
-  return lines;
+  if (view.observePendingActive) {
+    const count = view.observePendingDependencies?.length ?? 0;
+    return [`waiting for ${count || 1} in-flight effect(s) to settle before overlapping writes`];
+  }
+  return [];
 }
 
 /** Stable key for deduping scrollback reconcile-block notices across idle refreshes. */

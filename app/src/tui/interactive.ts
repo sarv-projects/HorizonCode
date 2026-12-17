@@ -2999,10 +2999,23 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
             }
           }
           if (key?.name === "return" || key?.name === "enter") {
-            const curLine = String(rlInternal.line ?? "");
+            const curLine = String(rlInternal.line ?? "").trim();
             const chosen = dropdownHits[Math.min(dropdownIndex, dropdownHits.length - 1)];
-            if (chosen && curLine.startsWith("/") && (dropdownIndex > 0 || !dropdownHits.includes(curLine))) {
+            if (curLine === "/") {
+              // Bare `/` should open the command palette, never execute index 0 (`/agent`).
+              pendingDropdownCommand = "/palette";
+            } else if (
+              chosen &&
+              curLine.startsWith("/") &&
+              !dropdownHits.includes(curLine) &&
+              (dropdownIndex > 0 || dropdownHits.length === 1)
+            ) {
+              // Only auto-execute on Enter when the user explicitly arrowed to an item
+              // or when the prefix uniquely identifies a single command.
               pendingDropdownCommand = chosen;
+            } else if (curLine.startsWith("/") && !dropdownHits.includes(curLine) && dropdownHits.length > 1) {
+              // Ambiguous prefix (e.g. `/mo` matching `/mode` and `/model`): open filtered palette.
+              pendingDropdownCommand = `/palette ${curLine.slice(1)}`;
             }
             eraseGhost();
             eraseDropdown();

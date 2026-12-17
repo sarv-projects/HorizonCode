@@ -40,7 +40,7 @@ export interface CuratedModelOption {
 export const CURATED_MODELS: readonly CuratedModelOption[] = [
   // OpenAI (keep gpt-4o at index 0 for deterministic numeric selection)
   { provider: "openai", providerName: "OpenAI", id: "gpt-4o", name: "GPT-4o", description: "Flagship multi-modal model", envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
-  { provider: "openai", providerName: "OpenAI", id: "chat-latest", name: "GPT-4o (Chat Latest)", description: "Latest general chat endpoint", envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
+  { provider: "openai", providerName: "OpenAI", id: "gpt-4o-mini", name: "GPT-4o Mini", description: "Fast, low-cost general chat & coding", envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
   { provider: "openai", providerName: "OpenAI", id: "o3-mini", name: "o3-mini", description: "Fast STEM/coding reasoning model", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
   { provider: "openai", providerName: "OpenAI", id: "o1", name: "o1", description: "Deep reasoning for complex algorithms", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
 
@@ -57,8 +57,8 @@ export const CURATED_MODELS: readonly CuratedModelOption[] = [
   { provider: "openrouter", providerName: "OpenRouter", id: "anthropic/claude-3.7-sonnet", name: "Claude 3.7 Sonnet (OpenRouter)", description: "Unified gateway for 100+ models", supportsThinking: true, envVar: "OPENROUTER_API_KEY", wizardProviderId: "openrouter" },
 
   // Groq (OpenAI-compatible)
-  { provider: "openai", providerName: "Groq", id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B (Groq)", description: "Sub-second inference speed", envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
-  { provider: "openai", providerName: "Groq", id: "deepseek-r1-distill-llama-70b", name: "DeepSeek R1 70B (Groq)", description: "Open reasoning model at 300+ tok/s", supportsThinking: true, envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
+  { provider: "groq", providerName: "Groq", id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B (Groq)", description: "Sub-second inference speed", envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
+  { provider: "groq", providerName: "Groq", id: "deepseek-r1-distill-llama-70b", name: "DeepSeek R1 70B (Groq)", description: "Open reasoning model at 300+ tok/s", supportsThinking: true, envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
 
   // Google Gemini
   { provider: "google", providerName: "Google Gemini", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", description: "Long-context reasoning powerhouse", supportsThinking: true, envVar: "GEMINI_API_KEY", wizardProviderId: "google" },
@@ -82,7 +82,9 @@ export function isModelProviderConfigured(
   availableProviders: ReadonlySet<string>,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  if (model.provider === "ollama") return true;
+  if (model.provider === "ollama") {
+    return Boolean(env.OLLAMA_HOST?.trim()) || availableProviders.has("ollama");
+  }
   const preset = findProviderPreset(model.wizardProviderId ?? model.provider);
   if (preset) {
     if (isProviderPresetConfigured(preset, env)) return true;
@@ -133,6 +135,7 @@ export function allPickerModels(): readonly CuratedModelOption[] {
       const catProv = catalog.providers[preset.id];
       if (!catProv) continue;
       for (const [modelId, meta] of Object.entries(catProv.models)) {
+        if ((meta as { status?: string }).status === "deprecated") continue;
         const ctx = meta.limit?.context ? `${Math.round(meta.limit.context / 1000)}k ctx` : preset.description;
         push({
           provider: preset.id,
@@ -414,30 +417,34 @@ export async function runInteractiveModelPicker(
   const currentModel = runtime.model;
   const currentProvider = (runtime as { providerName?: string }).providerName ?? "openai";
 
-  write("\n" + bold(cyan("◆ HorizonCode Model Selector")) + " · Switch Model & Provider\n");
-  write(dim(`  Current: ${bold(cyan(sanitizeDisplay(currentModel)))} (${sanitizeDisplay(currentProvider)})\n`));
-  write(dim(`  Detected Providers with keys: ${Array.from(availableProviders).map(sanitizeDisplay).join(", ") || "none"}\n\n`));
-
-  CURATED_MODELS.forEach((m, idx) => {
-    const isCurrent = m.id === currentModel;
-    const isConfigured = isModelProviderConfigured(m, availableProviders, env);
-    const marker = isCurrent ? green("● [active]") : isConfigured ? cyan("○ [ready] ") : yellow("⚠ [no key]");
-    const num = bold(`[${idx + 1}]`.padEnd(5));
-    const title = bold(sanitizeDisplay(m.name).padEnd(30));
-    const prov = dim(`(${sanitizeDisplay(m.providerName)})`.padEnd(16));
-    const desc = dim(sanitizeDisplay(m.description));
-    const think = m.supportsThinking ? cyan(" [thinking]") : "";
-    write(`  ${num} ${marker} ${title} ${prov} ${desc}${think}\n`);
-  });
-
-  write(`  ${bold("[C]".padEnd(5))} ${cyan("Custom Model ID")} ${dim("Type an exact provider model identifier")}\n`);
-  write(`  ${bold("[K]".padEnd(5))} ${cyan("Connect Provider")} ${dim("Add or update an API key in-TUI (/connect)")}\n`);
-  write(`  ${bold("[0]".padEnd(5))} ${dim("Cancel / Keep current")}\n\n`);
-
   const arrowCapable = Boolean(
     (stdin as NodeJS.ReadStream).isTTY && (stdout as NodeJS.WriteStream).isTTY && typeof (stdin as NodeJS.ReadStream).setRawMode === "function",
   );
   const shouldAutoConnect = opts.autoConnect === true || (arrowCapable && opts.autoConnect !== false);
+
+  // Only print the numbered scrollback list when falling back to non-arrow readline mode;
+  // arrow-capable terminals open the clean alt-screen selector directly without scrollback spam.
+  if (!arrowCapable) {
+    write("\n" + bold(cyan("◆ HorizonCode Model Selector")) + " · Switch Model & Provider\n");
+    write(dim(`  Current: ${bold(cyan(sanitizeDisplay(currentModel)))} (${sanitizeDisplay(currentProvider)})\n`));
+    write(dim(`  Detected Providers with keys: ${Array.from(availableProviders).map(sanitizeDisplay).join(", ") || "none"}\n\n`));
+
+    CURATED_MODELS.forEach((m, idx) => {
+      const isCurrent = m.id === currentModel;
+      const isConfigured = isModelProviderConfigured(m, availableProviders, env);
+      const marker = isCurrent ? green("● [active]") : isConfigured ? cyan("○ [ready] ") : yellow("⚠ [no key]");
+      const num = bold(`[${idx + 1}]`.padEnd(5));
+      const title = bold(sanitizeDisplay(m.name).padEnd(30));
+      const prov = dim(`(${sanitizeDisplay(m.providerName)})`.padEnd(16));
+      const desc = dim(sanitizeDisplay(m.description));
+      const think = m.supportsThinking ? cyan(" [thinking]") : "";
+      write(`  ${num} ${marker} ${title} ${prov} ${desc}${think}\n`);
+    });
+
+    write(`  ${bold("[C]".padEnd(5))} ${cyan("Custom Model ID")} ${dim("Type an exact provider model identifier")}\n`);
+    write(`  ${bold("[K]".padEnd(5))} ${cyan("Connect Provider")} ${dim("Add or update an API key in-TUI (/connect)")}\n`);
+    write(`  ${bold("[0]".padEnd(5))} ${dim("Cancel / Keep current")}\n\n`);
+  }
 
   const rl = arrowCapable
     ? undefined

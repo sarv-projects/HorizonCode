@@ -745,7 +745,7 @@ export async function spawnOwned(cmd: string[], opts: SpawnOwnedOptions): Promis
     ts: new Date().toISOString(),
     cmd: argv.join(" "),
   };
-  if (process.platform !== "linux" || birthIdentity === null) {
+  if (process.env.HZ_DEBUG_SPAWN === "1" || (process.platform === "linux" && birthIdentity === null)) {
     console.warn(`[spawn] ${spawnBirthLedgerNotice(process.platform, birthIdentity)}`);
   }
 

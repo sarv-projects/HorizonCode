@@ -1,5 +1,5 @@
-/**
- * slash-registry.ts — built-in slash command metadata (docs/33 §5.19 partial).
+﻿/**
+ * slash-registry.ts â€” built-in slash command metadata (docs/33 Â§5.19 partial).
  *
  * Single source for `/help`, Tab completion (`BUILTIN_COMMANDS`), and custom-command shadowing.
  */
@@ -34,7 +34,7 @@ export const BUILTIN_SLASH_REGISTRY: readonly SlashCommandRow[] = [
   {
     name: "mode",
     usage: "/mode [name]",
-    description: "show or set the permission mode: default, plan, accept-edits, read-only, bypass-permissions",
+    description: "show or set the permission mode: default, plan, accept-edits, full-auto, read-only, bypass-permissions",
   },
   {
     name: "autonomy",
@@ -67,7 +67,7 @@ export const BUILTIN_SLASH_REGISTRY: readonly SlashCommandRow[] = [
   { name: "stats", usage: "/stats", description: "message, tool call and token counts for this chat" },
   { name: "tokens", usage: "/tokens", description: "per-chunk context cost table with $ estimates and hints" },
   { name: "learn", usage: "/learn [chapter]", description: "list or read one knowledge-base chapter (under .hz/state/learn)" },
-  { name: "goal", usage: "/goal [statement|achieved|abandoned|blocked]", description: "show or set this session's goal (hz.goal.updated)" },
+  { name: "goal", usage: "/goal [statement|achieved|abandoned|blocked]", description: "show or set this session's goal" },
   { name: "trust", usage: "/trust", description: "folder-trust status and digests for this workspace" },
   { name: "settings", usage: "/settings", description: "effective config and sources (secrets masked)" },
   { name: "graph", usage: "/graph", description: "ASCII curator proposal graph (growth store)" },
@@ -86,7 +86,7 @@ export const BUILTIN_SLASH_REGISTRY: readonly SlashCommandRow[] = [
   {
     name: "snapshot",
     usage: "/snapshot",
-    description: "workspace capture honesty (S-50 disabled; SNAPSHOT_CAPTURE_UNAVAILABLE; /rewind for message scope)",
+    description: "workspace snapshot status (use /rewind to restore checkpoints)",
   },
   {
     name: "memory",
@@ -103,12 +103,7 @@ export const BUILTIN_SLASH_REGISTRY: readonly SlashCommandRow[] = [
   { name: "notify", usage: "/notify [bell|desktop|status|off]", description: "configure turn-completion notifications" },
   { name: "reconcile", usage: "/reconcile [--probe]", description: "inspect and reconcile UNKNOWN effects (observe-only)" },
   { name: "connect", usage: "/connect [provider]", description: "connect an AI provider (API key or local) live without restarting" },
-  { name: "effort", usage: "/effort [off|low|medium|high|max]", description: "set or cycle reasoning effort variant (alias /variant)" },
   { name: "variant", usage: "/variant [off|low|medium|high|max]", description: "set or cycle model reasoning variant" },
-  { name: "stash", usage: "/stash [text|pop|list|clear]", description: "stash, list, or restore an in-progress prompt draft" },
-  { name: "mcp", usage: "/mcp [name|refresh [name]]", description: "inspect/toggle MCP servers, or refresh kernel-listed schemas" },
-  { name: "agent", usage: "/agent [default|explore|plan|review|never]", description: "inspect or switch active agent profile" },
-  { name: "config", usage: "/config", description: "inspect active HorizonCode provider, model, trust, and config posture" },
   { name: "image", usage: "/image <path> [prompt]", description: "attach an image file to the next message" },
   { name: "exit", usage: "/exit", description: "leave (Ctrl+D also works)", aliases: ["quit"] },
 ];

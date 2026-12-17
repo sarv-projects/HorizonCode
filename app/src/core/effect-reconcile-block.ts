@@ -362,26 +362,35 @@ function openUnknownEffectCount(
   workspace: string,
   sessionId?: string,
 ): number {
+  const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
+  const { verdicts, records, timestamps, sessionIds } = loadEffectLedger(workspace);
+  const belongsToOtherSession = (effectId: string, recSessionId?: string): boolean => {
+    if (!sessionId) return false;
+    const ownerSid = recSessionId ?? sessionIds.get(effectId);
+    if (ownerSid !== undefined && ownerSid !== "" && ownerSid !== sessionId) return true;
+    if (ownerSid === undefined && sessionStartMs !== undefined) {
+      const at = timestamps.get(effectId);
+      const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;
+      if (Number.isFinite(rowMs) && rowMs < sessionStartMs - 1_000) return true;
+    }
+    return false;
+  };
   const counted = new Set<string>();
   let n = 0;
   if (host) {
     for (const effectId of host.listEffectIds()) {
+      const rec = host.getRecord(effectId);
+      if (belongsToOtherSession(effectId, rec?.sessionId)) continue;
       if (host.reconcileEffect(effectId) === "unknown") {
         counted.add(effectId);
         n += 1;
       }
     }
   }
-  const sessionStartMs = sessionId ? sessionStartTimestampMs(workspace, sessionId) : undefined;
-  const { verdicts, records, timestamps } = loadEffectLedger(workspace);
   for (const row of records) {
     if (counted.has(row.effectId)) continue;
     if (verdicts.get(row.effectId) !== "unknown") continue;
-    if (sessionStartMs !== undefined) {
-      const at = timestamps.get(row.effectId);
-      const rowMs = at !== undefined ? Date.parse(at) : Number.NaN;
-      if (Number.isFinite(rowMs) && rowMs < sessionStartMs - 1_000) continue;
-    }
+    if (belongsToOtherSession(row.effectId, row.sessionId)) continue;
     n += 1;
   }
   return n;

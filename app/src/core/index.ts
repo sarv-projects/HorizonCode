@@ -2565,12 +2565,16 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   setUserConfigRoute(kernel, { approve: (req) => (impl?.approvalHandler() ?? getApprovalHandler())(req) });
   // Ruling 1388: per-event transcript appends land via kernel OwnerLog when trusted.
   setTranscriptRoute(kernel, workspace);
+  // Only auto-enable the strict EffectHost fail-closed spine when the user
+  // explicitly chose the `regulated` preset or set HZ_EFFECT_HOST_KERNEL=require
+  // in env/config. Standard interactive modes (default, accept-edits, full-auto,
+  // plan, bypass-permissions) run through the trusted Rust kernel guard without
+  // hard-refusing standard shell tools (`bun`, `git`, `cargo`, `npm`).
+  const strictEffectHostRequested =
+    config.autonomy === "regulated" ||
+    process.env.HZ_EFFECT_HOST_KERNEL?.trim().toLowerCase() === "require";
   const bypassPermissions = opts?.permissionMode === "bypass-permissions";
-  if (!bypassPermissions) {
-    // Prefer fail-closed =require when trusted Rust kernel is live (ruling **540** /
-    // **971**) before --allow-untrusted is interpreted, so EffectHost-on cannot be
-    // undone by the untrusted write opt-in (ruling **972**). R170 SQLite barrier
-    // defaults on under require (**973**) before the barrier cache is wired.
+  if (!bypassPermissions && strictEffectHostRequested) {
     const effectHostTrustedRequire = applyEffectHostKernelTrustedRequire(
       process.env,
       kernelMode === "trusted",
@@ -2578,7 +2582,7 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
     if (effectHostTrustedRequire.notice) startupNotices.push(effectHostTrustedRequire.notice);
     const effectHostSandboxDefault = applyEffectHostKernelSandboxDefault(
       process.env,
-      await kernelEnforcesProcessSandbox(kernel),
+      process.platform === "linux" ? await kernelEnforcesProcessSandbox(kernel) : false,
     );
     if (effectHostSandboxDefault.notice) startupNotices.push(effectHostSandboxDefault.notice);
     const effectHostTrustedDefault = applyEffectHostKernelTrustedDefault(
@@ -2725,9 +2729,14 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   const reconcileSpineDefault = applyReconcileBlockSpineDefault(process.env);
   if (reconcileSpineDefault.notice) startupNotices.push(reconcileSpineDefault.notice);
 
-  const effectLedger = new WorkspaceEffectLedger(workspace);
+  const effectLedger = new WorkspaceEffectLedger(workspace, session.id);
   const effectHost = new EffectHost(effectLedger);
-  effectHost.hydrate(loadEffectLedger(workspace).records);
+  // Hydrate only records belonging to this session so a brand-new chat never
+  // inherits stale UNKNOWN effects from unrelated earlier sessions.
+  const loadedLedger = loadEffectLedger(workspace);
+  effectHost.hydrate(
+    loadedLedger.records.filter((r) => r.sessionId === session.id),
+  );
 
   const rawBudget: RunBudget = { ...(config.budget ?? {}), ...(opts?.budget ?? {}) };
 

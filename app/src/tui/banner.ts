@@ -28,9 +28,20 @@ function shortVersion(version: string): string {
 /** `~` for the home directory: keeps the workspace line short and readable. */
 export function shortenPath(p: string): string {
   const value = sanitizeDisplay(p);
-  const home = process.env.HOME;
-  if (home && value === home) return "~";
-  if (home && value.startsWith(home + "/")) return "~" + value.slice(home.length);
+  const home = process.env.HOME || process.env.USERPROFILE;
+  if (!home) return value;
+  if (process.platform === "win32") {
+    const normVal = value.replace(/\//g, "\\");
+    const normHome = home.replace(/\//g, "\\").replace(/\\+$/, "");
+    if (normVal.toLowerCase() === normHome.toLowerCase()) return "~";
+    if (normVal.toLowerCase().startsWith((normHome + "\\").toLowerCase())) {
+      return "~" + value.slice(normHome.length);
+    }
+  }
+  if (value === home) return "~";
+  if (value.startsWith(home + "/") || value.startsWith(home + "\\")) {
+    return "~" + value.slice(home.length);
+  }
   return value;
 }
 

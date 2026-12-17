@@ -255,6 +255,7 @@ function linkageLine(input: EffectLinkageFields, style: CardStyle): string | und
 }
 
 function appendLinkage(lines: string[], input: EffectLinkageFields, style: CardStyle): void {
+  if (process.env.HZ_VERBOSE_CARDS !== "1") return;
   const line = linkageLine(input, style);
   if (line !== undefined) lines.push(line);
 }
@@ -417,7 +418,7 @@ export interface FoldItem {
 }
 
 /** Minimum run length that folds into one line. */
-export const FOLD_MIN = 4;
+export const FOLD_MIN = 2;
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;

@@ -441,10 +441,11 @@ export function composeStatusBar(info: StatusInfo, width: number): string {
     info.unknownCount !== undefined && info.unknownCount > 0
       ? formatUnknownStatusChip(info.unknownCount, info.unknownReceiptId)
       : "";
+  const verboseStatus = process.env.HZ_STATUS_VERBOSE === "1";
   const reconcileBlock =
     info.reconcileBlock !== undefined ? formatReconcileBlockStatusChip(info.reconcileBlock) : "";
   const effectHost =
-    info.effectHostMode !== undefined
+    verboseStatus && info.effectHostMode !== undefined
       ? info.effectHostMode === "require"
         ? paint("ok", `eh:${info.effectHostMode}`)
         : dim(`eh:${info.effectHostMode}`)
@@ -462,10 +463,10 @@ export function composeStatusBar(info: StatusInfo, width: number): string {
     if (ep.enforced === true && ep.tlsMode !== "off") {
       return paint("ok", `egress:tls(${sanitizeText(ep.tlsMode)})`);
     }
-    return dim("egress:advisory");
+    return verboseStatus ? dim("egress:advisory") : "";
   })();
   const pii =
-    info.piiVault !== undefined && info.piiVault.active && info.piiVault.tokenCount > 0
+    verboseStatus && info.piiVault !== undefined && info.piiVault.active && info.piiVault.tokenCount > 0
       ? paint("warn", `pii:${Math.floor(info.piiVault.tokenCount)} masked`)
       : "";
   const warmth =
@@ -486,7 +487,7 @@ export function composeStatusBar(info: StatusInfo, width: number): string {
     path: dim(sanitizeText(info.path)),
     branch: safeBranch ? dim("\u2442 ") + safeBranch : "",
   };
-  const dropOrder = ["path", "provider", "branch", "usage", "ctx", "warmth", "egress", "effectHost", "pii"];
+  const dropOrder = ["pii", "effectHost", "egress", "warmth", "path", "provider", "usage", "branch", "ctx"];
   const order = [
     "mode",
     "unknown",

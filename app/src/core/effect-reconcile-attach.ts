@@ -264,11 +264,17 @@ export function reconcileEffectsOnAttach(
     if (prior === "settled" && host.reconcileEffect(effectId) === "settled") continue;
 
     const enriched = enrichEffectFromLogs(workspace, sessionId, before);
-    host.replaceRecord(enriched);
+    const enrichedChanged = JSON.stringify(enriched.steps) !== JSON.stringify(before.steps);
+    if (enrichedChanged) host.replaceRecord(enriched);
 
     const verdict = host.reconcileEffect(effectId);
     const reconciled = (prior === "open" || prior === "unknown") && verdict === "settled";
-    host.persistRecord(effectId, verdict);
+    // Only persist when the record or verdict actually changed; re-writing an
+    // unchanged `unknown` row re-stamps its `at` timestamp to Date.now() on every
+    // launch and causes stale effects to look newly created in fresh sessions.
+    if (prior !== verdict || reconciled || enrichedChanged) {
+      host.persistRecord(effectId, verdict);
+    }
 
     if (prior !== verdict || reconciled) {
       out.push({

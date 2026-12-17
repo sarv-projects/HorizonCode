@@ -136,11 +136,18 @@ describe("shell card", () => {
     expect(formatToolEffectLinkage({ effectId: "eff-abcdef01" })).toBe("effect eff-abcd");
     expect(formatToolEffectLinkage({ effectId: "eff-1", receiptSeq: 42 })).toBe("effect eff-1 \u00b7 r#42");
     expect(formatToolEffectLinkage({ receiptId: "rcpt-deadbeef" })).toBe("receipt rcpt-dea");
-    const lines = toolCardLines(
-      { name: "write", args: { path: "a.ts", content: "x" }, status: "ok", effectId: "eff-zzzz", receiptSeq: 7, detail: { durationMs: 100 } },
-      st(80),
-    );
-    expect(lines.some((l) => strip(l).includes("effect eff-zzzz") && strip(l).includes("r#7"))).toBe(true);
+    const prev = process.env.HZ_VERBOSE_CARDS;
+    process.env.HZ_VERBOSE_CARDS = "1";
+    try {
+      const lines = toolCardLines(
+        { name: "write", args: { path: "a.ts", content: "x" }, status: "ok", effectId: "eff-zzzz", receiptSeq: 7, detail: { durationMs: 100 } },
+        st(80),
+      );
+      expect(lines.some((l) => strip(l).includes("effect eff-zzzz") && strip(l).includes("r#7"))).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.HZ_VERBOSE_CARDS;
+      else process.env.HZ_VERBOSE_CARDS = prev;
+    }
   });
 });
 
@@ -225,12 +232,11 @@ describe("renderer", () => {
     a.r.handle({ type: "assistant.delta", text: "done\n" });
     expect(a.text().split("\n")[0]).toContain("\u25c6 Read 5 files");
     const b = rich(() => t);
-    for (let i = 0; i < 2; i++) {
-      b.r.handle({ type: "tool.card", callId: `r${i}`, name: "read", args: { path: `f${i}.ts` }, status: "running" });
-      b.r.handle({ type: "tool.card", callId: `r${i}`, name: "read", args: { path: `f${i}.ts` }, status: "ok", summary: "x" });
-    }
+    // 1 read stays individual; 2+ reads fold into `Read N files`
+    b.r.handle({ type: "tool.card", callId: "r0", name: "read", args: { path: "f0.ts" }, status: "running" });
+    b.r.handle({ type: "tool.card", callId: "r0", name: "read", args: { path: "f0.ts" }, status: "ok", summary: "x" });
     b.r.handle({ type: "turn.done" });
-    expect(b.text().split("\n").filter((l) => l.startsWith("\u25c6 Read f")).length).toBe(2);
+    expect(b.text().split("\n").filter((l) => l.startsWith("\u25c6 Read f")).length).toBe(1);
   });
 
   test("shell: header at start, panel and footer at the end", () => {
@@ -291,17 +297,24 @@ describe("renderer", () => {
 
   test("rich tool cards show effect linkage when the event carries it", () => {
     const a = rich(() => 0);
-    a.r.handle({
-      type: "tool.card",
-      callId: "w1",
-      name: "write",
-      args: { path: "x.ts", content: "a" },
-      status: "ok",
-      effectId: "eff-link-test",
-      receiptSeq: 3,
-      detail: { durationMs: 50 },
-    });
-    expect(a.text()).toContain("effect eff-link");
+    const prev = process.env.HZ_VERBOSE_CARDS;
+    process.env.HZ_VERBOSE_CARDS = "1";
+    try {
+      a.r.handle({
+        type: "tool.card",
+        callId: "w1",
+        name: "write",
+        args: { path: "x.ts", content: "a" },
+        status: "ok",
+        effectId: "eff-link-test",
+        receiptSeq: 3,
+        detail: { durationMs: 50 },
+      });
+      expect(a.text()).toContain("effect eff-link");
+    } finally {
+      if (prev === undefined) delete process.env.HZ_VERBOSE_CARDS;
+      else process.env.HZ_VERBOSE_CARDS = prev;
+    }
     expect(a.text()).toContain("r#3");
   });
 
