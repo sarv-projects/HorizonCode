@@ -95,7 +95,7 @@ describe("effect reconcile on attach", () => {
     const sid = "s-other-session";
     const effectId = "11a11111-1111-4111-8111-111111111111";
     try {
-      const host = new EffectHost(new WorkspaceEffectLedger(ws));
+      const host = new EffectHost(new WorkspaceEffectLedger(ws, sid));
       host.begin(effectId, "write", "reused-call");
       host.recordAllow(effectId);
       host.recordExecute(effectId, { ok: true, resourceKey: path.join(ws, "target.txt") });
@@ -216,6 +216,31 @@ describe("effect reconcile on attach", () => {
       const resolved = path.resolve(target);
       expect(observePendingResourceKeys(host2).get(resolved)).toEqual([effectId]);
       expect(host2.reconcileEffect(effectId)).toBe("unknown");
+    } finally {
+      rmSync(ws, { recursive: true, force: true });
+    }
+  });
+
+  test("brand-new session skips foreign-session and legacy sessionless unknown rows on attach", () => {
+    const ws = mkdtempSync(path.join(tmpdir(), "hz-eff-fresh-session-"));
+    try {
+      const foreignId = "aa111111-1111-4111-8111-111111111111";
+      const legacyId = "bb222222-2222-4222-8222-222222222222";
+      const foreignHost = new EffectHost(new WorkspaceEffectLedger(ws, "s-old-session"));
+      foreignHost.begin(foreignId, "shell", "call-old");
+      foreignHost.recordAllow(foreignId);
+      foreignHost.recordExecute(foreignId, { ok: true, resourceKey: path.join(ws, "a.txt") });
+      foreignHost.persistRecord(foreignId, "unknown");
+
+      const legacyHost = new EffectHost(new WorkspaceEffectLedger(ws));
+      legacyHost.begin(legacyId, "shell", "call-legacy");
+      legacyHost.recordAllow(legacyId);
+      legacyHost.recordExecute(legacyId, { ok: true, resourceKey: path.join(ws, "b.txt") });
+      legacyHost.persistRecord(legacyId, "unknown");
+
+      const fresh = new EffectHost();
+      reconcileEffectsOnAttach(ws, "s-brand-new", fresh);
+      expect(fresh.listEffectIds()).toEqual([]);
     } finally {
       rmSync(ws, { recursive: true, force: true });
     }

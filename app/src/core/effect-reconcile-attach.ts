@@ -221,9 +221,17 @@ export function enrichEffectFromLogs(workspace: string, sessionId: string, recor
 export function refreshEffectHostFromDurableLedger(
   workspace: string,
   host: EffectHost,
+  sessionId?: string,
 ): ReturnType<typeof loadEffectLedger> {
   const snapshot = loadEffectLedger(workspace);
+  const crossSession = process.env.HZ_EFFECT_CROSS_SESSION_HYDRATE === "1";
+  const hasSessionFilter = !crossSession && typeof sessionId === "string" && sessionId.trim() !== "";
+  const sessionHasEvents = hasSessionFilter && existsSync(sessionEventsPath(workspace, sessionId!));
   for (const disk of snapshot.records) {
+    if (hasSessionFilter) {
+      if (disk.sessionId !== undefined && disk.sessionId !== sessionId) continue;
+      if (disk.sessionId === undefined && !sessionHasEvents) continue;
+    }
     const memory = host.getRecord(disk.effectId);
     if (!memory) {
       host.hydrate([disk]);
@@ -250,7 +258,7 @@ export function reconcileEffectsOnAttach(
   sessionId: string,
   host: EffectHost,
 ): EffectAttachReconcile[] {
-  const { verdicts: persistedVerdicts } = refreshEffectHostFromDurableLedger(workspace, host);
+  const { verdicts: persistedVerdicts } = refreshEffectHostFromDurableLedger(workspace, host, sessionId);
   restoreObservePendingFromDurableLedger(host, workspace);
   const open = host.listEffectIds();
   const out: EffectAttachReconcile[] = [];
