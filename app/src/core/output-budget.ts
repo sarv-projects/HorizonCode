@@ -58,8 +58,19 @@ export function estimateTokens(text: string): number {
 /** Windows for the models we ship; unknown models take the conservative default. */
 export function windowForModel(model: string): number {
   const m = (typeof model === "string" ? model : "").toLowerCase();
-  if (m.includes("claude")) return 200 * 1024;
-  if (m.includes("gpt-4o") || m.includes("gpt-4-turbo") || m.includes("gpt-4.1")) return 128 * 1024;
+  if (m.includes("gemini-2.5") || m.includes("gemini-2.0") || m.includes("gemini-1.5")) {
+    return 1_000_000;
+  }
+  if (m.includes("claude") || m.includes("minimax") || m.includes("o1") || m.includes("o3")) return 200 * 1024;
+  if (
+    m.includes("gpt-4o") ||
+    m.includes("gpt-4-turbo") ||
+    m.includes("gpt-4.1") ||
+    m.includes("deepseek") ||
+    m.includes("nemotron")
+  ) {
+    return 128 * 1024;
+  }
   return DEFAULT_WINDOW_TOKENS;
 }
 
@@ -320,7 +331,7 @@ export function planToolOutputCap(output: string, opts: ToolOutputCapOptions = {
     const hash = sha256Hex(text);
     artifactUri = artifactUriForHash(hash);
     const display = opts.displaySpillDir !== undefined && opts.displaySpillDir !== "" ? opts.displaySpillDir : opts.spillDir;
-    spillPath = path.join(display, `${hash}.txt`);
+    spillPath = path.join(display, `${hash}.txt`).replace(/\\/g, "/");
     spill = { file: path.join(opts.spillDir, `${hash}.txt`), contents: text };
     // Persist is owned by the loop after Guard admit (ruling 584).
   }

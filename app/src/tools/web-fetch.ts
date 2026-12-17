@@ -240,6 +240,16 @@ export function normalizeUrl(raw: string): string | undefined {
   }
 }
 
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&#x27;/gi, "'");
+}
+
 /** Minimal tag stripper — no dependency on a HTML parser. */
 export function stripHtmlToText(html: string): string {
   let s = html
@@ -249,13 +259,58 @@ export function stripHtmlToText(html: string): string {
   s = s.replace(/<br\s*\/?>/gi, "\n");
   s = s.replace(/<\/(p|div|h[1-6]|li|tr|pre|blockquote)>/gi, "\n");
   s = s.replace(/<[^>]+>/g, " ");
-  s = s
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/g, "'");
+  s = decodeHtmlEntities(s);
+  return s
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+/** Zero-dependency HTML-to-Markdown converter preserving headings, links, lists, and code blocks. */
+export function htmlToMarkdown(html: string): string {
+  let s = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, "")
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, "")
+    .replace(/<(?:nav|footer)\b[^>]*>[\s\S]*?<\/(?:nav|footer)>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+  s = s.replace(/<pre\b[^>]*>\s*<code\b[^>]*>([\s\S]*?)<\/code>\s*<\/pre>/gi, (_m, code: string) => {
+    const clean = decodeHtmlEntities(code.replace(/<[^>]+>/g, "")).trim();
+    return `\n\n\`\`\`\n${clean}\n\`\`\`\n\n`;
+  });
+  s = s.replace(/<code\b[^>]*>([\s\S]*?)<\/code>/gi, (_m, code: string) => {
+    const clean = decodeHtmlEntities(code.replace(/<[^>]+>/g, "")).trim();
+    return clean ? `\`${clean}\`` : "";
+  });
+  for (let level = 1; level <= 6; level += 1) {
+    const re = new RegExp(`<h${level}\\b[^>]*>([\\s\\S]*?)<\\/h${level}>`, "gi");
+    const hashes = "#".repeat(level);
+    s = s.replace(re, (_m, inner: string) => {
+      const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+      return text ? `\n\n${hashes} ${text}\n\n` : "\n";
+    });
+  }
+  s = s.replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
+    const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    const cleanHref = href.trim();
+    if (!text) return "";
+    if (/^(?:https?:\/\/|\/|#)/i.test(cleanHref)) return `[${text}](${cleanHref})`;
+    return text;
+  });
+  s = s.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => {
+    const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    return text ? `\n- ${text}` : "";
+  });
+  s = s.replace(/<blockquote\b[^>]*>([\s\S]*?)<\/blockquote>/gi, (_m, inner: string) => {
+    const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    return text ? `\n\n> ${text}\n\n` : "";
+  });
+  s = s.replace(/<br\s*\/?>/gi, "\n");
+  s = s.replace(/<\/(p|div|tr|section|article|main)>/gi, "\n\n");
+  s = s.replace(/<[^>]+>/g, " ");
+  s = decodeHtmlEntities(s);
   return s
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -341,8 +396,8 @@ export const webFetchTool: Tool = {
       url: { type: "string", description: "HTTPS URL to fetch (no credentials in the URL)." },
       format: {
         type: "string",
-        enum: ["text", "html", "json"],
-        description: "Response shape: text (default, HTML stripped), html (raw), or json (pretty when valid JSON).",
+        enum: ["text", "markdown", "html", "json"],
+        description: "Response shape: text (default, HTML stripped), markdown (HTML converted to Markdown), html (raw), or json (pretty when valid JSON).",
       },
       max_bytes: {
         type: "integer",
@@ -370,8 +425,8 @@ export const webFetchTool: Tool = {
     if (denied) return fail(denied);
 
     const format = typeof args.format === "string" ? args.format.trim().toLowerCase() : "text";
-    if (format !== "text" && format !== "html" && format !== "json") {
-      return fail("format must be text, html, or json");
+    if (format !== "text" && format !== "markdown" && format !== "html" && format !== "json") {
+      return fail("format must be text, markdown, html, or json");
     }
 
     const maxBytesRaw = args.max_bytes;
@@ -444,7 +499,8 @@ export const webFetchTool: Tool = {
 
       let content = body;
       const isHtml = /text\/html/i.test(contentType) || /^\s*</.test(body.slice(0, 200));
-      if (format === "text" && isHtml) content = stripHtmlToText(body);
+      if (format === "markdown" && isHtml) content = htmlToMarkdown(body);
+      else if (format === "text" && isHtml) content = stripHtmlToText(body);
       else if (format === "json") {
         try {
           content = JSON.stringify(JSON.parse(body), null, 2);

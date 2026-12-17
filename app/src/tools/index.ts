@@ -45,6 +45,7 @@ import { toolSearchTool } from "./tool-search";
 import { undoTool } from "./undo";
 import { webFetchTool } from "./web-fetch";
 import { webSearchTool } from "./web-search";
+import { assessWebSearchBackend, webSearchBackendEnabled } from "./web-search-posture";
 import { writeTool } from "./write";
 import { ctxInspectTool } from "./ctx-inspect";
 import { historySnipPreviewTool } from "./history-snip-preview";
@@ -170,6 +171,9 @@ export async function executeToolWithDefectTunnel(
  * `concurrencyClass` default. The spec builder gates on this; dispatch does not.
  */
 export function exposureOf(tool: Tool): ToolExposure {
+  if (tool.name === "web_search" && !webSearchBackendEnabled(assessWebSearchBackend(process.env))) {
+    return "deferred";
+  }
   return tool.exposure ?? "direct";
 }
 
