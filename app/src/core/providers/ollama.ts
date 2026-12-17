@@ -367,7 +367,7 @@ async function* streamOllama(
   req: ProviderRequest,
   deadline: ProviderDeadline,
 ): AsyncIterable<ProviderEvent> {
-  const timeouts = resolveProviderTimeouts(settings.timeouts);
+  const timeouts = resolveProviderTimeouts({ ...settings.timeouts, modelFamily: req.model });
   const baseUrl = (settings.baseUrl && settings.baseUrl.trim() !== "" ? settings.baseUrl : DEFAULT_OLLAMA_BASE_URL).replace(/\/+$/, "");
   // H-4: render through the config-selected formatter when one was supplied.
   const messages: unknown[] = settings.messageFormatter
@@ -507,7 +507,7 @@ async function* streamOllama(
       return;
     }
     if (!response.ok) {
-      const detail = await response.text().catch(() => "");
+      const detail = maskSecrets(await response.text().catch(() => ""));
       const expired = deadline.timedOut();
       if (expired) {
         yield providerTimeoutEvent("ollama", expired, "request");
@@ -537,6 +537,10 @@ export function createOllamaProvider(settings: OllamaSettings): Provider {
   return {
     name: "ollama",
     stream: (req: ProviderRequest): AsyncIterable<ProviderEvent> =>
-      withProviderDeadline(req.signal, settings.timeouts ?? {}, (deadline) => streamOllama(settings, req, deadline)),
+      withProviderDeadline(
+        req.signal,
+        { ...(settings.timeouts ?? {}), modelFamily: req.model },
+        (deadline) => streamOllama(settings, req, deadline),
+      ),
   };
 }

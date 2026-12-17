@@ -231,16 +231,15 @@ export function makeProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
         : { ...config, model: entry.model, baseUrl: entry.baseUrl };
       targets.push({ provider: makePrimaryProvider(derived, opts), model: entry.model });
     } else if (entry.provider !== undefined) {
-      // Cross-provider entry (ruling **1285**): derive a config for the other
-      // builtin provider (its conventional env key wins; primary key is the
-      // last resort) and build that provider through the same primary path.
+      // Cross-provider entry (ruling **1285**): derive a clean config for the
+      // target provider without leaking the primary provider's baseUrl or apiKey.
       const derived: HzConfig = {
         ...config,
         provider: entry.provider,
         model: entry.model,
         resolved: undefined,
-        baseUrl: entry.baseUrl ?? config.baseUrl,
-        apiKey: conventionalProviderKey(entry.provider) ?? config.apiKey,
+        baseUrl: entry.baseUrl,
+        apiKey: conventionalProviderKey(entry.provider),
       };
       targets.push({ provider: makePrimaryProvider(derived, opts), model: entry.model });
     }

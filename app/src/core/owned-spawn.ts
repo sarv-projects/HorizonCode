@@ -239,9 +239,11 @@ async function resolveSpawnPlan(
       `spawnOwned(${opts.label}): sandbox wrap required but ${reason}`,
     );
   }
-  emitSandboxNoticeOnce(
-    `[sandbox] spawnOwned(${opts.label}): auto-wrap skipped — ${reason}; the child runs WITHOUT OS sandbox confinement.`,
-  );
+  if (process.platform === "linux" || process.env.HZ_DEBUG_SPAWN === "1") {
+    emitSandboxNoticeOnce(
+      `[sandbox] spawnOwned(${opts.label}): auto-wrap skipped — ${reason}; the child runs WITHOUT OS sandbox confinement.`,
+    );
+  }
   return { argv: cmd, wrapped: false };
 }
 

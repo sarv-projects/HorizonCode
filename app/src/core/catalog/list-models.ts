@@ -16,7 +16,10 @@ export function modelsForProvider(provider: string, config: Pick<HzConfig, "prov
   if (Object.hasOwn(DEFAULT_MODELS, provider)) ids.add(DEFAULT_MODELS[provider as ProviderName]);
   for (const m of registryEntry?.models ?? []) ids.add(m);
   if (fromCatalog !== undefined) {
-    for (const id of Object.keys(fromCatalog.models)) ids.add(id);
+    for (const [id, meta] of Object.entries(fromCatalog.models)) {
+      if ((meta as { status?: string }).status === "deprecated") continue;
+      ids.add(id);
+    }
   }
   return [...ids].sort();
 }

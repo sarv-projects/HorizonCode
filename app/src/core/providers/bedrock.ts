@@ -13,8 +13,17 @@
 import { createHash, createHmac } from "node:crypto";
 import type { ChatMsg, Provider, ProviderEvent, ProviderRequest, ToolSpec } from "../../contracts";
 import { textFromChatContent } from "../chat-content";
+import { maskSecrets } from "../compaction";
 import { classifyProviderFailure } from "./failure-codes";
 import { fetchWithRetry, type RetryPolicy } from "./retry";
+import {
+  isProviderTimeoutError,
+  providerTimeoutEvent,
+  readWithIdleTimeout,
+  resolveProviderTimeouts,
+  withProviderDeadline,
+  type ProviderTimeoutOptions,
+} from "./timeout";
 import { toolResultContent } from "./tool-result-content";
 
 export interface BedrockCredentials {
@@ -34,6 +43,7 @@ export interface BedrockProviderOptions {
   now?: () => Date;
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
   retry?: Omit<RetryPolicy, "onRetry" | "timeouts" | "fetch">;
+  timeouts?: ProviderTimeoutOptions;
 }
 
 export function bedrockConverseUrl(endpoint: string, modelId: string): string {
@@ -286,107 +296,128 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
   const endpoint = (opts.endpoint ?? `https://bedrock-runtime.${region}.amazonaws.com`).replace(/\/+$/, "");
   return {
     name,
-    async *stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
-      if (req.signal?.aborted === true) {
-        yield { type: "done", stopReason: "abort" };
-        return;
-      }
-      const body: Record<string, unknown> = {
-        modelId: req.model,
-        messages: toBedrockMessages(req.messages ?? []),
-      };
-      if (req.system !== "") body["system"] = [{ text: req.system }];
-      const maxTokens = req.maxTokens ?? opts.maxTokens;
-      if (maxTokens !== undefined && maxTokens > 0) body["inferenceConfig"] = { maxTokens };
-      const toolConfig = toBedrockToolConfig(req.tools ?? [], req.toolChoice);
-      if (toolConfig !== undefined) body["toolConfig"] = toolConfig;
+    stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
+      return withProviderDeadline(
+        req.signal,
+        { ...(opts.timeouts ?? {}), modelFamily: req.model },
+        async function* (deadline): AsyncIterable<ProviderEvent> {
+          if (req.signal?.aborted === true) {
+            yield { type: "done", stopReason: "abort" };
+            return;
+          }
+          const timeouts = resolveProviderTimeouts({ ...(opts.timeouts ?? {}), modelFamily: req.model });
+          const body: Record<string, unknown> = {
+            modelId: req.model,
+            messages: toBedrockMessages(req.messages ?? []),
+          };
+          if (req.system !== "") body["system"] = [{ text: req.system }];
+          const maxTokens = req.maxTokens ?? opts.maxTokens;
+          if (maxTokens !== undefined && maxTokens > 0) body["inferenceConfig"] = { maxTokens };
+          const toolConfig = toBedrockToolConfig(req.tools ?? [], req.toolChoice);
+          if (toolConfig !== undefined) body["toolConfig"] = toolConfig;
 
-      const bodyText = JSON.stringify(body);
-      const url = bedrockConverseUrl(endpoint, req.model);
-      const authHeaders = signBedrockRequest({
-        url,
-        body: bodyText,
-        credentials: opts.credentials,
-        region,
-        now: (opts.now ?? (() => new Date()))(),
-      });
-      let response: Response;
-      try {
-        response = await fetchWithRetry(
-          url,
-          {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              accept: "application/vnd.amazon.eventstream",
-              ...authHeaders,
-            },
+          const bodyText = JSON.stringify(body);
+          const url = bedrockConverseUrl(endpoint, req.model);
+          const authHeaders = signBedrockRequest({
+            url,
             body: bodyText,
-            signal: req.signal,
-          },
-          { ...opts.retry, fetch: opts.fetch },
-        );
-      } catch (err) {
-        if (req.signal.aborted) {
-          yield { type: "done", stopReason: "abort" };
-          return;
-        }
-        yield {
-          type: "error",
-          message: `${name} request failed: ${err instanceof Error ? err.message : String(err)}`,
-          code: "TRANSIENT",
-        };
-        return;
-      }
-      if (!response.ok) {
-        const detail = await response.text().catch(() => "");
-        yield {
-          type: "error",
-          message: `${name} HTTP ${response.status}: ${detail.slice(0, 300)}`,
-          code: classifyProviderFailure(response.status, detail),
-        };
-        return;
-      }
-      if (response.body === null) {
-        yield { type: "error", message: `${name}: empty event-stream body`, code: "TRANSIENT" };
-        return;
-      }
+            credentials: opts.credentials,
+            region,
+            now: (opts.now ?? (() => new Date()))(),
+          });
+          let response: Response;
+          try {
+            response = await fetchWithRetry(
+              url,
+              {
+                method: "POST",
+                headers: {
+                  "content-type": "application/json",
+                  accept: "application/vnd.amazon.eventstream",
+                  ...authHeaders,
+                },
+                body: bodyText,
+                signal: deadline.signal,
+              },
+              {
+                ...opts.retry,
+                fetch: opts.fetch,
+                timeouts: { requestMs: timeouts.requestMs, totalMs: timeouts.totalMs },
+                breakerRoute: `${name}@${region}`,
+              },
+            );
+            deadline.headersReceived();
+          } catch (err) {
+            const timeout = deadline.timedOut() ?? (isProviderTimeoutError(err) ? err : undefined);
+            if (timeout) {
+              yield providerTimeoutEvent(name, timeout, "request");
+              return;
+            }
+            if (req.signal?.aborted) {
+              yield { type: "done", stopReason: "abort" };
+              return;
+            }
+            yield {
+              type: "error",
+              message: `${name} request failed: ${maskSecrets(err instanceof Error ? err.message : String(err))}`,
+              code: "TRANSIENT",
+            };
+            return;
+          }
+          if (!response.ok) {
+            const detail = maskSecrets(await response.text().catch(() => ""));
+            yield {
+              type: "error",
+              message: `${name} HTTP ${response.status}: ${detail.slice(0, 300)}`,
+              code: classifyProviderFailure(response.status, detail),
+            };
+            return;
+          }
+          if (response.body === null) {
+            yield { type: "error", message: `${name}: empty event-stream body`, code: "TRANSIENT" };
+            return;
+          }
 
-      const tools = new Map<number, OpenToolBlock>();
-      let stopReason: "end" | "tool_use" | "max_tokens" = "end";
-      let sawMessageStop = false;
-      let usage: { inputTokens?: number; outputTokens?: number } = {};
-      const reader = response.body.getReader();
-      let buffer = new Uint8Array(0);
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          const merged = new Uint8Array(buffer.length + value.length);
-          merged.set(buffer);
-          merged.set(value, buffer.length);
-          buffer = merged;
-          for (;;) {
-            if (buffer.length < 12) break;
-            const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-            const totalLen = view.getUint32(0);
-            if (totalLen < 16) {
-              yield { type: "error", message: `${name}: malformed event-stream frame length`, code: "UNKNOWN" };
-              return;
-            }
-            if (buffer.length < totalLen) break;
-            const frameBytes = buffer.subarray(0, totalLen);
-            buffer = buffer.slice(totalLen);
-            const decoded = decodeBedrockEventStreamFrame(frameBytes);
-            if (decoded === undefined) continue;
-            if (decoded.exceptionType !== undefined) {
-              const message =
-                typeof decoded.payload["message"] === "string"
-                  ? (decoded.payload["message"] as string)
-                  : `Bedrock exception ${decoded.exceptionType}`;
-              yield { type: "error", message: `${name}: ${message}`, code: "UNKNOWN" };
-              return;
-            }
+          const tools = new Map<number, OpenToolBlock>();
+          let stopReason: "end" | "tool_use" | "max_tokens" = "end";
+          let sawMessageStop = false;
+          let usage: { inputTokens?: number; outputTokens?: number } = {};
+          const reader = response.body.getReader();
+          let buffer = new Uint8Array(0);
+          try {
+            for (;;) {
+              const { done, value } = await readWithIdleTimeout(reader, timeouts.idleMs);
+              if (done) break;
+              const merged = new Uint8Array(buffer.length + value.length);
+              merged.set(buffer);
+              merged.set(value, buffer.length);
+              buffer = merged;
+              for (;;) {
+                if (buffer.length < 12) break;
+                const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+                const totalLen = view.getUint32(0);
+                if (totalLen < 16) {
+                  yield { type: "error", message: `${name}: malformed event-stream frame length`, code: "UNKNOWN" };
+                  return;
+                }
+                if (buffer.length < totalLen) break;
+                const frameBytes = buffer.subarray(0, totalLen);
+                buffer = buffer.slice(totalLen);
+                const decoded = decodeBedrockEventStreamFrame(frameBytes);
+                if (decoded === undefined) continue;
+                if (decoded.exceptionType !== undefined) {
+                  const message =
+                    typeof decoded.payload["message"] === "string"
+                      ? (decoded.payload["message"] as string)
+                      : `Bedrock exception ${decoded.exceptionType}`;
+                  const combined = `${decoded.exceptionType}: ${message}`;
+                  yield {
+                    type: "error",
+                    message: `${name}: ${maskSecrets(message)}`,
+                    code: classifyProviderFailure(0, combined),
+                  };
+                  return;
+                }
             switch (decoded.eventType) {
               case "contentBlockStart": {
                 const start = decoded.payload["start"] as { toolUse?: { toolUseId?: unknown; name?: unknown } } | undefined;
@@ -440,13 +471,18 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
           }
         }
       } catch (err) {
-        if (req.signal.aborted) {
+        const timeout = deadline.timedOut() ?? (isProviderTimeoutError(err) ? err : undefined);
+        if (timeout) {
+          yield providerTimeoutEvent(name, timeout, "stream");
+          return;
+        }
+        if (req.signal?.aborted) {
           yield { type: "done", stopReason: "abort" };
           return;
         }
         yield {
           type: "error",
-          message: `${name} stream failed: ${err instanceof Error ? err.message : String(err)}`,
+          message: `${name} stream failed: ${maskSecrets(err instanceof Error ? err.message : String(err))}`,
           code: "TRANSIENT",
         };
         return;
@@ -460,6 +496,8 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
         stopReason,
         ...(usage.inputTokens !== undefined || usage.outputTokens !== undefined ? { usage } : {}),
       };
+        },
+      );
     },
   };
 }

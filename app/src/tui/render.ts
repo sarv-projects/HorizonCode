@@ -343,6 +343,35 @@ export function createRenderer(opts: RenderOptions = {}): Renderer {
       return;
     }
     flushFold();
+    if (name === "todo" && status === "ok") {
+      const itemsRaw = (call.args as { items?: unknown } | undefined)?.items;
+      if (Array.isArray(itemsRaw) && itemsRaw.length > 0) {
+        const openCount = itemsRaw.filter((it) => {
+          const st = String((it as { status?: unknown })?.status ?? "").toLowerCase();
+          return st !== "done" && st !== "completed" && st !== "cancelled";
+        }).length;
+        const header =
+          bold("To-do") +
+          " " +
+          dim(openCount > 0 ? `Working on ${itemsRaw.length} to-do${itemsRaw.length === 1 ? "" : "s"}` : `Completed ${itemsRaw.length} to-do${itemsRaw.length === 1 ? "" : "s"}`);
+        const todoLines = [header];
+        for (const raw of itemsRaw.slice(0, 12)) {
+          const item = raw as { title?: unknown; text?: unknown; content?: unknown; status?: unknown };
+          const label = sanitizeText(String(item.title ?? item.text ?? item.content ?? "")).trim();
+          if (!label) continue;
+          const st = String(item.status ?? "pending").toLowerCase();
+          if (st === "done" || st === "completed") {
+            todoLines.push("  " + green("\u2713") + " " + dim(label));
+          } else if (st === "in_progress" || st === "active" || st === "running") {
+            todoLines.push("  " + yellow("\u25d0") + " " + yellow(label));
+          } else {
+            todoLines.push("  " + dim("\u25cb " + label));
+          }
+        }
+        writeLines(todoLines);
+        return;
+      }
+    }
     if (name === "shell" || name === "shell_session") {
       if (ev.detail?.output !== undefined) writeLines(shellOutputLines(ev.detail.output, style));
       writeLines(shellFooter({ status, exitCode: ev.detail?.exitCode, durationMs: ms, summary: ev.summary, ...linkage }, style));

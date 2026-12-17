@@ -389,7 +389,7 @@ async function* streamOpenAiCompatibleInner(
       if (event === undefined) continue;
       if (event.error) {
         const text = typeof event.error.message === "string" ? event.error.message : `${name} stream error`;
-        yield { type: "error", message: text };
+        yield { type: "error", message: text, code: classifyProviderFailure(0, text) };
         return;
       }
       // Full OpenAI-compatible usage decode (HorizonCode mapUsage), including the
@@ -423,7 +423,7 @@ async function* streamOpenAiCompatibleInner(
       yield { type: "done", stopReason: "abort" };
       return;
     }
-    yield { type: "error", message: `${name} stream failed: ${errorText(err)}` };
+    yield { type: "error", message: `${name} stream failed: ${errorText(err)}`, code: "TRANSIENT" };
     return;
   }
 

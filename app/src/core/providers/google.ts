@@ -353,7 +353,7 @@ async function* streamGoogle(
       }
       const blocked = event.promptFeedback?.blockReason;
       if (typeof blocked === "string" && blocked !== "") {
-        yield { type: "error", message: `google blocked the prompt (${blocked})`, code: "AUTH" };
+        yield { type: "error", message: `google blocked the prompt (${blocked})`, code: "UNKNOWN" };
         return;
       }
       if (event.usageMetadata && typeof event.usageMetadata === "object") {

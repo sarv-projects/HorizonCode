@@ -698,8 +698,12 @@ function decodeProvider(key: string, value: unknown, rejected: string[]): Catalo
     models[decoded.id] = decoded;
   }
   if (Object.keys(models).length === 0) return `provider ${id} has no usable models`;
-  const chatModels = Object.values(models).filter((m) => !m.type || m.type === "chat");
-  const modelPool = chatModels.length > 0 ? chatModels : Object.values(models);
+  const activeModels = Object.values(models).filter(
+    (m) => (m as { status?: string }).status !== "deprecated",
+  );
+  const nonDeprecatedPool = activeModels.length > 0 ? activeModels : Object.values(models);
+  const chatModels = nonDeprecatedPool.filter((m) => !m.type || m.type === "chat");
+  const modelPool = chatModels.length > 0 ? chatModels : nonDeprecatedPool;
   const declaredDefault = typeof raw.defaultModel === "string" ? raw.defaultModel.trim() : "";
   const defaultModel = declaredDefault !== "" && models[declaredDefault] ? declaredDefault : modelPool[0]!.id;
   const provider: CatalogProvider = { id, defaultModel, models };

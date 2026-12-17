@@ -60,7 +60,9 @@ const AUTH_MSG =
 const QUOTA =
   /quota.?exceeded|insufficient.?(?:quota|credits?)|billing(?:_error)?|credit.?balance|creditlimitexceeded|usage.?limit|usage_not_included|budgetlimiterror|gousagelimiterror|freeusagelimiterror|freelimitgoactiveerror/i;
 const ACCOUNT_QUOTA = /account.?(?:quota|limit)|organization.?(?:quota|limit)/i;
-const OVERLOAD = /overloaded(?:_error)?|capacity|temporarily.?unavailable|high.?demand/i;
+const OVERLOAD =
+  /overloaded(?:_error)?|capacity|temporarily.?unavailable|high.?demand|ServiceUnavailableException|ModelNotReadyException/i;
+const RATE_LIMIT_MSG = /rate_limit_error|ThrottlingException|RESOURCE_EXHAUSTED|too.?many.?requests/i;
 
 /** True when the provider rejected request byte size rather than token context length. */
 export function isPayloadTooLargeMessage(body: string): boolean {
@@ -78,6 +80,7 @@ function scanMessage(body: string): ProviderFailureCode | undefined {
   if (MEDIA_LIMIT.test(t)) return "IMAGE_OFFLOAD_REQUIRED";
   if (!CTX_EXCLUSIONS.test(t) && (CTX_WINDOW.test(t) || CTX_CODES.test(t))) return "CONTEXT_WINDOW_EXCEEDED";
   if (QUOTA.test(t)) return "QUOTA";
+  if (RATE_LIMIT_MSG.test(t)) return "RATE_LIMIT";
   if (AUTH_MSG.test(t)) return "AUTH";
   if (OVERLOAD.test(t)) return "OVERLOADED";
   return undefined;
@@ -101,11 +104,11 @@ export function classifyProviderFailure(status: number, body?: string): Provider
   if (fromMsg !== undefined) return fromMsg;
   if (status === 401) return "AUTH";
   if (status === 403) return "AUTH";
-  if (status === 404) return "NO_ADAPTER";
-  if (status === 408 || status === 425) return "TRANSIENT";
+  if (status === 404 || status === 410) return "NO_ADAPTER";
+  if (status === 408 || status === 409 || status === 425) return "TRANSIENT";
   if (status === 529) return "OVERLOADED";
   if (status >= 500) return "TRANSIENT";
-  if (status === 413) return "CONTEXT_WINDOW_EXCEEDED";
+  if (status === 413) return isPayloadTooLargeMessage(text) ? "UNKNOWN" : "CONTEXT_WINDOW_EXCEEDED";
   // 402 Payment Required: billing/credit exhaustion is terminal, never retry
   // (HorizonCode ExInfo special-case, ruling **1270**).
   if (status === 402) return "QUOTA";
