@@ -51,6 +51,8 @@ export async function runDeviceCodeLogin(
     timeoutMs?: number;
     signal?: AbortSignal;
     fetcher?: typeof fetch;
+    /** Optional UI hook to display the device code/URL inside a TUI modal instead of stderr. */
+    onPrompt?: (info: { uri: string; userCode: string }) => void;
     /** Kernel client for OwnerLog-routed token commit (ruling **1306**). */
     kernel?: KernelClient;
     approve?: HomeWriteRouteOpts["approve"];
@@ -85,9 +87,13 @@ export async function runDeviceCodeLogin(
   if (typeof dev.device_code !== "string" || dev.device_code === "") throw new Error("device response missing device_code");
   const uri = dev.verification_uri_complete ?? dev.verification_uri ?? "";
   const userCode = dev.user_code ?? "";
-  process.stderr.write(
-    `Authorize this device:\n${uri !== "" ? uri + "\n" : ""}${userCode !== "" ? `code: ${userCode}\n` : ""}Polling for token …\n`,
-  );
+  if (opts.onPrompt) {
+    opts.onPrompt({ uri, userCode });
+  } else {
+    process.stderr.write(
+      `Authorize this device:\n${uri !== "" ? uri + "\n" : ""}${userCode !== "" ? `code: ${userCode}\n` : ""}Polling for token …\n`,
+    );
+  }
 
   let intervalSec =
     typeof dev.interval === "number" && Number.isFinite(dev.interval) && dev.interval >= 0 ? dev.interval : 5;

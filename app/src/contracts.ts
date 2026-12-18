@@ -292,6 +292,7 @@ export interface EgressPolicyDoc {
   rules: EgressOriginRule[];
   disallowedWebFetchDomains?: string[]; // org denylist -> DenySource "web_fetch_denylist"
   observe?: boolean; // safe-rollout: record would-be answers without blocking
+  blockNonPublicIps?: boolean; // SSRF guard: deny loopback/RFC1918/link-local/metadata/CGNAT/NAT64 -> DenySource "non_public_ip"
 }
 /**
  * A CONTENT-FREE record of a decided egress request (HorizonCode BlockedRequest).

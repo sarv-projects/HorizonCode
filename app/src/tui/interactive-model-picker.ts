@@ -11,7 +11,8 @@
 
 import * as readline from "node:readline";
 import type { Runtime } from "../contracts";
-import { loadCatalog } from "../core/catalog/catalog";
+import { isFreeModelsDisabled, loadCatalog, type CatalogModel } from "../core/catalog/catalog";
+import { hasStoredOAuthToken } from "../core/auth/builtin-oauth";
 import { detectAvailableProviders } from "../core/config";
 import {
   allCatalogProviders,
@@ -35,55 +36,124 @@ export interface CuratedModelOption {
   supportsThinking?: boolean;
   envVar?: string;
   wizardProviderId?: string;
+  /** Context window size in tokens (from models.dev catalog). */
+  contextWindow?: number;
+  /** Normalized input modalities (e.g. ["Text", "Image"]). */
+  modalities?: readonly string[];
+  /** True when the model is zero-cost (e.g. OpenCode public free models). */
+  isFree?: boolean;
+  /** Optional per-model API base URL from models.dev. */
+  baseUrl?: string;
+}
+
+/** Normalize raw models.dev modality tokens (e.g. "image/jpeg", "text") into concise labels. */
+export function normalizeModalities(raw: readonly string[] | undefined): string[] {
+  if (!raw || raw.length === 0) return ["Text"];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    const lower = String(item).toLowerCase();
+    let label: string | undefined;
+    if (lower === "text" || lower.startsWith("text/")) label = "Text";
+    else if (lower === "image" || lower.startsWith("image/")) label = "Image";
+    else if (lower === "audio" || lower.startsWith("audio/")) label = "Audio";
+    else if (lower === "video" || lower.startsWith("video/")) label = "Video";
+    else if (lower === "pdf" || lower === "application/pdf") label = "PDF";
+    if (label && !seen.has(label)) {
+      seen.add(label);
+      out.push(label);
+    }
+  }
+  return out.length > 0 ? out : ["Text"];
+}
+
+/** Format context token count compactly (e.g. 200000 -> "200K", 1048576 -> "1M"). */
+export function formatContextWindow(tokens: number | undefined): string | undefined {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) return undefined;
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return Math.abs(m - Math.round(m)) < 0.08 ? `${Math.round(m)}M` : `${m.toFixed(1)}M`;
+  }
+  return `${Math.round(tokens / 1000)}K`;
+}
+
+/**
+ * Format the selected model's capability/context strip for `/model` footer:
+ * e.g. `Text, Image · 200K · Reasoning` or `Text, Image · 1M · Reasoning · Free`.
+ */
+export function formatModelCapabilityStrip(model: CuratedModelOption | undefined): string {
+  if (!model) return "";
+  const parts: string[] = [];
+  const mods = model.modalities && model.modalities.length > 0 ? [...model.modalities] : ["Text"];
+  parts.push(mods.join(", "));
+  const ctx = formatContextWindow(model.contextWindow);
+  if (ctx) parts.push(ctx);
+  if (model.supportsThinking) parts.push("Reasoning");
+  if (model.isFree) parts.push("Free");
+  return parts.join(" · ");
+}
+
+function isCatalogModelFree(meta: CatalogModel): boolean {
+  const inputPrice = meta.cost?.input;
+  if (typeof inputPrice === "number" && inputPrice === 0) return true;
+  if (meta.id.toLowerCase().endsWith("-free") || meta.id.toLowerCase().endsWith(":free")) return true;
+  return false;
 }
 
 export const CURATED_MODELS: readonly CuratedModelOption[] = [
   // OpenAI (keep gpt-4o at index 0 for deterministic numeric selection)
-  { provider: "openai", providerName: "OpenAI", id: "gpt-4o", name: "GPT-4o", description: "Flagship multi-modal model", envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
-  { provider: "openai", providerName: "OpenAI", id: "gpt-4o-mini", name: "GPT-4o Mini", description: "Fast, low-cost general chat & coding", envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
-  { provider: "openai", providerName: "OpenAI", id: "o3-mini", name: "o3-mini", description: "Fast STEM/coding reasoning model", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
-  { provider: "openai", providerName: "OpenAI", id: "o1", name: "o1", description: "Deep reasoning for complex algorithms", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai" },
+  { provider: "openai", providerName: "OpenAI", id: "gpt-4o", name: "GPT-4o", description: "Flagship multi-modal model", envVar: "OPENAI_API_KEY", wizardProviderId: "openai", contextWindow: 128000, modalities: ["Text", "Image"] },
+  { provider: "openai", providerName: "OpenAI", id: "gpt-4o-mini", name: "GPT-4o Mini", description: "Fast, low-cost general chat & coding", envVar: "OPENAI_API_KEY", wizardProviderId: "openai", contextWindow: 128000, modalities: ["Text", "Image"] },
+  { provider: "openai", providerName: "OpenAI", id: "o3-mini", name: "o3-mini", description: "Fast STEM/coding reasoning model", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai", contextWindow: 200000, modalities: ["Text"] },
+  { provider: "openai", providerName: "OpenAI", id: "o1", name: "o1", description: "Deep reasoning for complex algorithms", supportsThinking: true, envVar: "OPENAI_API_KEY", wizardProviderId: "openai", contextWindow: 200000, modalities: ["Text", "Image"] },
 
   // NVIDIA NIM
-  { provider: "nvidia", providerName: "NVIDIA NIM", id: "nvidia/nemotron-3.5-super-vl-120b-a12b", name: "Nemotron 3.5 Super VL 120B", description: "NVIDIA flagship agentic & vision-language model", supportsThinking: true, envVar: "NVIDIA_API_KEY", wizardProviderId: "nvidia" },
-  { provider: "nvidia", providerName: "NVIDIA NIM", id: "deepseek-ai/deepseek-r1", name: "DeepSeek R1 (NVIDIA NIM)", description: "Deep reasoning hosted on NVIDIA NIM", supportsThinking: true, envVar: "NVIDIA_API_KEY", wizardProviderId: "nvidia" },
+  { provider: "nvidia", providerName: "NVIDIA NIM", id: "nvidia/nemotron-3.5-super-vl-120b-a12b", name: "Nemotron 3.5 Super VL 120B", description: "NVIDIA flagship agentic & vision-language model", supportsThinking: true, envVar: "NVIDIA_API_KEY", wizardProviderId: "nvidia", contextWindow: 262144, modalities: ["Text", "Image"] },
+  { provider: "nvidia", providerName: "NVIDIA NIM", id: "deepseek-ai/deepseek-r1", name: "DeepSeek R1 (NVIDIA NIM)", description: "Deep reasoning hosted on NVIDIA NIM", supportsThinking: true, envVar: "NVIDIA_API_KEY", wizardProviderId: "nvidia", contextWindow: 128000, modalities: ["Text"] },
 
   // Anthropic
-  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-7-sonnet-20250219", name: "Claude 3.7 Sonnet", description: "Hybrid reasoning & coding flagship", supportsThinking: true, envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic" },
-  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", description: "Fast, accurate agentic coder", envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic" },
-  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku", description: "Ultra-fast lightweight model", envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic" },
+  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-7-sonnet-20250219", name: "Claude 3.7 Sonnet", description: "Hybrid reasoning & coding flagship", supportsThinking: true, envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic", contextWindow: 200000, modalities: ["Text", "Image"] },
+  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-sonnet-20241022", name: "Claude 3.5 Sonnet", description: "Fast, accurate agentic coder", envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic", contextWindow: 200000, modalities: ["Text", "Image"] },
+  { provider: "anthropic", providerName: "Anthropic", id: "claude-3-5-haiku-20241022", name: "Claude 3.5 Haiku", description: "Ultra-fast lightweight model", envVar: "ANTHROPIC_API_KEY", wizardProviderId: "anthropic", contextWindow: 200000, modalities: ["Text", "Image"] },
 
   // OpenRouter
-  { provider: "openrouter", providerName: "OpenRouter", id: "anthropic/claude-3.7-sonnet", name: "Claude 3.7 Sonnet (OpenRouter)", description: "Unified gateway for 100+ models", supportsThinking: true, envVar: "OPENROUTER_API_KEY", wizardProviderId: "openrouter" },
+  { provider: "openrouter", providerName: "OpenRouter", id: "anthropic/claude-3.7-sonnet", name: "Claude 3.7 Sonnet (OpenRouter)", description: "Unified gateway for 100+ models", supportsThinking: true, envVar: "OPENROUTER_API_KEY", wizardProviderId: "openrouter", contextWindow: 200000, modalities: ["Text", "Image"] },
 
   // Groq (OpenAI-compatible)
-  { provider: "groq", providerName: "Groq", id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B (Groq)", description: "Sub-second inference speed", envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
-  { provider: "groq", providerName: "Groq", id: "deepseek-r1-distill-llama-70b", name: "DeepSeek R1 70B (Groq)", description: "Open reasoning model at 300+ tok/s", supportsThinking: true, envVar: "GROQ_API_KEY", wizardProviderId: "groq" },
+  { provider: "groq", providerName: "Groq", id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B (Groq)", description: "Sub-second inference speed", envVar: "GROQ_API_KEY", wizardProviderId: "groq", contextWindow: 128000, modalities: ["Text"] },
+  { provider: "groq", providerName: "Groq", id: "deepseek-r1-distill-llama-70b", name: "DeepSeek R1 70B (Groq)", description: "Open reasoning model at 300+ tok/s", supportsThinking: true, envVar: "GROQ_API_KEY", wizardProviderId: "groq", contextWindow: 128000, modalities: ["Text"] },
 
   // Google Gemini
-  { provider: "google", providerName: "Google Gemini", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", description: "Long-context reasoning powerhouse", supportsThinking: true, envVar: "GEMINI_API_KEY", wizardProviderId: "google" },
-  { provider: "google", providerName: "Google Gemini", id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", description: "Low-latency multimode speed", envVar: "GEMINI_API_KEY", wizardProviderId: "google" },
+  { provider: "google", providerName: "Google Gemini", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", description: "Long-context reasoning powerhouse", supportsThinking: true, envVar: "GEMINI_API_KEY", wizardProviderId: "google", contextWindow: 1048576, modalities: ["Text", "Image", "Audio", "Video", "PDF"] },
+  { provider: "google", providerName: "Google Gemini", id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", description: "Low-latency multimode speed", envVar: "GEMINI_API_KEY", wizardProviderId: "google", contextWindow: 1048576, modalities: ["Text", "Image", "Audio", "Video"] },
 
   // Ollama
-  { provider: "ollama", providerName: "Ollama (Local)", id: "llama3.2", name: "Llama 3.2", description: "Local private inference", envVar: "OLLAMA_HOST", wizardProviderId: "ollama" },
-  { provider: "ollama", providerName: "Ollama (Local)", id: "qwen2.5-coder", name: "Qwen 2.5 Coder", description: "Specialized open-source coding model", envVar: "OLLAMA_HOST", wizardProviderId: "ollama" },
+  { provider: "ollama", providerName: "Ollama (Local)", id: "llama3.2", name: "Llama 3.2", description: "Local private inference", envVar: "OLLAMA_HOST", wizardProviderId: "ollama", contextWindow: 128000, modalities: ["Text"] },
+  { provider: "ollama", providerName: "Ollama (Local)", id: "qwen2.5-coder", name: "Qwen 2.5 Coder", description: "Specialized open-source coding model", envVar: "OLLAMA_HOST", wizardProviderId: "ollama", contextWindow: 128000, modalities: ["Text"] },
 ];
 
 export type ConnectWizardFn = typeof runAuthWizard;
 
 type ConnectProviderFn = (
   provider: string,
-  opts?: { model?: string; envVar?: string; baseUrl?: string },
+  opts?: { model?: string; envVar?: string; baseUrl?: string; apiKey?: string },
 ) => { provider: string; model: string };
 
-/** True when the model's provider already has usable credentials (or is local keyless). */
+/** True when the model's provider already has usable credentials (or is local keyless / public free). */
 export function isModelProviderConfigured(
   model: CuratedModelOption,
   availableProviders: ReadonlySet<string>,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
+  const pid = (model.wizardProviderId ?? model.provider).toLowerCase();
+  if (pid === "opencode" && model.isFree && !isFreeModelsDisabled(env)) {
+    return true;
+  }
   if (model.provider === "ollama") {
     return Boolean(env.OLLAMA_HOST?.trim()) || availableProviders.has("ollama");
+  }
+  if (hasStoredOAuthToken(pid)) {
+    return true;
   }
   const preset = findProviderPreset(model.wizardProviderId ?? model.provider);
   if (preset) {
@@ -105,17 +175,28 @@ let cachedAllModels: readonly CuratedModelOption[] | undefined;
 
 /**
  * Full HorizonCode-superset model list for interactive fuzzy `/model` search:
- * curated top models + all 30 preset defaults + models.dev catalog snapshot models.
+ * curated top models + all 33 preset defaults + models.dev catalog snapshot models.
  */
 export function allPickerModels(): readonly CuratedModelOption[] {
   if (cachedAllModels) return cachedAllModels;
-  const seen = new Set<string>();
+  const byKey = new Map<string, CuratedModelOption>();
   const out: CuratedModelOption[] = [];
   const push = (m: CuratedModelOption): void => {
     const key = `${(m.wizardProviderId ?? m.provider).toLowerCase()}\0${m.id.toLowerCase()}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(m);
+    const existing = byKey.get(key);
+    if (existing) {
+      // Enrich curated/preset entries with richer models.dev metadata when available.
+      if (existing.contextWindow === undefined && m.contextWindow !== undefined) existing.contextWindow = m.contextWindow;
+      if (existing.modalities === undefined && m.modalities !== undefined) existing.modalities = m.modalities;
+      if (existing.supportsThinking === undefined && m.supportsThinking !== undefined) existing.supportsThinking = m.supportsThinking;
+      if (existing.isFree === undefined && m.isFree !== undefined) existing.isFree = m.isFree;
+      if (existing.baseUrl === undefined && m.baseUrl !== undefined) existing.baseUrl = m.baseUrl;
+      if (existing.name === existing.id && m.name !== m.id) existing.name = m.name;
+      return;
+    }
+    const copy = { ...m };
+    byKey.set(key, copy);
+    out.push(copy);
   };
   for (const m of CURATED_MODELS) push(m);
   for (const preset of PROVIDER_PRESETS) {
@@ -141,11 +222,15 @@ export function allPickerModels(): readonly CuratedModelOption[] {
           provider: preset.id,
           providerName: preset.name,
           id: modelId,
-          name: modelId,
+          name: meta.name?.trim() || modelId,
           description: ctx,
           supportsThinking: Boolean(meta.capabilities?.reasoning),
           envVar: preset.envVar,
           wizardProviderId: preset.id,
+          contextWindow: meta.limit?.context,
+          modalities: normalizeModalities(meta.modalities?.input),
+          isFree: isCatalogModelFree(meta),
+          ...(meta.baseUrl ? { baseUrl: meta.baseUrl } : {}),
         });
       }
     }
@@ -156,10 +241,41 @@ export function allPickerModels(): readonly CuratedModelOption[] {
   return out;
 }
 
+const PREFERRED_FREE_MODEL_ORDER: readonly string[] = [
+  "big-pickle",
+  "deepseek-v4.1-flash-free",
+  "nemotron-3.5-super-vl-free",
+  "mimo-v2.6-flash-free",
+  "glm-5-free",
+  "glm-5.3-flash-free",
+  "kimi-k2.5-free",
+  "minimax-m3.1-flash-free",
+  "qwen3.6-plus-free",
+  "flint-40b-free",
+];
+
+/**
+ * Return OpenCode's public zero-cost models from `models-dev.snapshot.json`
+ * (compatible with `apiKey: "public"` at `https://opencode.ai/inference/openai/v1`),
+ * respecting `HZ_DISABLE_FREE_MODELS`.
+ */
+export function freePickerModels(env: NodeJS.ProcessEnv = process.env): CuratedModelOption[] {
+  if (isFreeModelsDisabled(env)) return [];
+  const list = allPickerModels().filter(
+    (m) =>
+      (m.wizardProviderId ?? m.provider).toLowerCase() === "opencode" &&
+      m.isFree === true &&
+      (!m.baseUrl || m.baseUrl.includes("/openai/v1")),
+  );
+  const rank = new Map(PREFERRED_FREE_MODEL_ORDER.map((id, idx) => [id, idx]));
+  return [...list].sort(
+    (a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999) || a.name.localeCompare(b.name),
+  );
+}
+
 /**
  * Return ONLY models belonging to providers that are currently connected
- * (API key present in `env`, or active non-mock provider, or Ollama if OLLAMA_HOST set).
- * Mirrors HorizonCode's `DialogModel`, keeping `/model` focused on ready-to-use models.
+ * (API key present in `env`, stored OAuth token, active non-mock provider, or Ollama if OLLAMA_HOST set).
  */
 export function connectedPickerModels(
   env: NodeJS.ProcessEnv = process.env,
@@ -171,14 +287,16 @@ export function connectedPickerModels(
   }
   const ollamaReady = Boolean(env.OLLAMA_HOST?.trim()) || currentProvider === "ollama";
 
-  // Also detect any non-preset models.dev provider whose env var is set
+  // Also detect any non-preset models.dev provider whose env var or OAuth token is set
   const connectedIds = new Set<string>(available);
   for (const p of allCatalogProviders()) {
     if (p.id === "ollama") {
       if (ollamaReady) connectedIds.add("ollama");
       continue;
     }
-    if (isProviderPresetConfigured(p, env)) connectedIds.add(p.id.toLowerCase());
+    if (isProviderPresetConfigured(p, env) || hasStoredOAuthToken(p.id)) {
+      connectedIds.add(p.id.toLowerCase());
+    }
   }
 
   const base = allPickerModels().filter((m) => {
@@ -207,11 +325,15 @@ export function connectedPickerModels(
           provider: entry.id,
           providerName: entry.name,
           id: modelId,
-          name: modelId,
+          name: meta.name?.trim() || modelId,
           description: ctx,
           supportsThinking: Boolean(meta.capabilities?.reasoning),
           envVar: entry.envVar,
           wizardProviderId: entry.id,
+          contextWindow: meta.limit?.context,
+          modalities: normalizeModalities(meta.modalities?.input),
+          isFree: isCatalogModelFree(meta),
+          ...(meta.baseUrl ? { baseUrl: meta.baseUrl } : {}),
         });
       }
     }

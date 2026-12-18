@@ -321,12 +321,12 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   },
   {
     id: "opencode",
-    name: "OpenCode Zen",
+    name: "OpenCode",
     envVar: "OPENCODE_API_KEY",
-    baseUrl: "https://opencode.ai/inference/systemone/v1",
+    baseUrl: "https://opencode.ai/inference/openai/v1",
     adapter: "openai-compatible",
-    defaultModel: "claude-sonnet-4-5",
-    description: "OpenCode hosted inference gateway",
+    defaultModel: "big-pickle",
+    description: "OpenCode hosted gateway (includes free public models)",
   },
   {
     id: "github-copilot",

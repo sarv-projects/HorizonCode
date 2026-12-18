@@ -25,7 +25,9 @@ const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
 const JOB_OBJECT_BASIC_UI_RESTRICTIONS_CLASS: u32 = 4;
 
 const JOB_OBJECT_LIMIT_ACTIVE_PROCESS: DWORD = 0x0000_0008;
+const JOB_OBJECT_LIMIT_JOB_MEMORY: DWORD = 0x0000_0200;
 const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x0000_2000;
+const DEFAULT_JOB_MEMORY_MB: usize = 4096;
 
 const JOB_OBJECT_UILIMIT_HANDLES: DWORD = 0x0000_0001;
 const JOB_OBJECT_UILIMIT_WRITECLIPBOARD: DWORD = 0x0000_0004;
@@ -294,11 +296,11 @@ const FILE_WRITE_EA_MASK: DWORD = 0x0000_0010;
 const FILE_WRITE_ATTRIBUTES_MASK: DWORD = 0x0000_0080;
 const DELETE_MASK: DWORD = 0x0001_0000;
 const FILE_DELETE_CHILD_MASK: DWORD = 0x0000_0040;
-/// Read+write deny mask for a capability SID (HorizonCode DenyAceKind masks,
-/// combined): FILE_GENERIC_READ|GENERIC_READ | write set.
-const DENY_ACE_MASK: DWORD = FILE_GENERIC_READ_MASK
-    | GENERIC_READ_MASK
-    | FILE_GENERIC_WRITE_MASK
+/// Write-only deny mask for read-only workspace subtrees (`.git/hooks`,
+/// `.git/config`, `.github/workflows`, `.hz`, `.mcp.json`, `.vscode`) so
+/// sandboxed children can still read config/git metadata while writes/deletes
+/// fail closed at the NTFS DACL layer.
+const DENY_WRITE_ACE_MASK: DWORD = FILE_GENERIC_WRITE_MASK
     | FILE_WRITE_DATA_MASK
     | FILE_APPEND_DATA_MASK
     | FILE_WRITE_EA_MASK
@@ -306,6 +308,31 @@ const DENY_ACE_MASK: DWORD = FILE_GENERIC_READ_MASK
     | GENERIC_WRITE_MASK
     | DELETE_MASK
     | FILE_DELETE_CHILD_MASK;
+
+/// Read+write deny mask for a capability SID (HorizonCode DenyAceKind masks,
+/// combined): FILE_GENERIC_READ|GENERIC_READ | write set.
+const DENY_ACE_MASK: DWORD = FILE_GENERIC_READ_MASK
+    | GENERIC_READ_MASK
+    | DENY_WRITE_ACE_MASK;
+
+/// Mandatory read-only workspace subtrees (Codex `windows-sandbox-rs` +
+/// Linux `unix_impl.rs` parity).
+const MANDATORY_WORKSPACE_RO_SUBTREES: &[&str] = &[
+    ".git/hooks",
+    ".git/config",
+    ".github/workflows",
+    ".hz",
+    ".mcp.json",
+    ".vscode",
+];
+
+fn mandatory_workspace_ro_paths(workspace: &std::path::Path) -> Vec<std::path::PathBuf> {
+    MANDATORY_WORKSPACE_RO_SUBTREES
+        .iter()
+        .map(|rel| workspace.join(rel.replace('/', "\\")))
+        .filter(|p| p.exists())
+        .collect()
+}
 
 #[repr(C)]
 struct TrusteeW {
@@ -421,6 +448,15 @@ fn convert_sid_text(sid_text: &str) -> Result<PSID, String> {
 fn apply_deny_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), String> {
     let psid = convert_sid_text(sid_text)?;
     let result = apply_explicit_ace(path, psid, DENY_ACCESS_MODE, DENY_ACE_MASK);
+    unsafe { LocalFree(psid) };
+    result
+}
+
+/// Apply a write-only DENY ACE for `sid_text` on `path` so reads continue to
+/// work while modifications/deletions are blocked at the DACL layer.
+fn apply_deny_write_ace_for_sid(path: &std::path::Path, sid_text: &str) -> Result<(), String> {
+    let psid = convert_sid_text(sid_text)?;
+    let result = apply_explicit_ace(path, psid, DENY_ACCESS_MODE, DENY_WRITE_ACE_MASK);
     unsafe { LocalFree(psid) };
     result
 }
@@ -620,6 +656,18 @@ fn to_wide_nul(s: &str) -> Vec<u16> {
         .collect()
 }
 
+fn resolve_job_memory_limit_bytes() -> Option<usize> {
+    let mb = match std::env::var("HZ_SANDBOX_JOB_MEMORY_MB") {
+        Ok(raw) => raw.trim().parse::<usize>().unwrap_or(DEFAULT_JOB_MEMORY_MB),
+        Err(_) => DEFAULT_JOB_MEMORY_MB,
+    };
+    if mb == 0 {
+        None
+    } else {
+        Some(mb.saturating_mul(1024 * 1024))
+    }
+}
+
 fn create_confined_job() -> Result<HandleGuard, String> {
     let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
     if job.is_null() {
@@ -634,6 +682,10 @@ fn create_confined_job() -> Result<HandleGuard, String> {
     ext.basic_limit_information.limit_flags =
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
     ext.basic_limit_information.active_process_limit = 32;
+    if let Some(mem_bytes) = resolve_job_memory_limit_bytes() {
+        ext.basic_limit_information.limit_flags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+        ext.job_memory_limit = mem_bytes;
+    }
 
     let ok_ext = unsafe {
         SetInformationJobObject(
@@ -1147,13 +1199,19 @@ fn build_command_line(program: &str, args: &[String]) -> Result<Vec<u16>, String
     Ok(line)
 }
 
+fn is_stripped_injection_env_var(key: &str) -> bool {
+    key.eq_ignore_ascii_case("NODE_OPTIONS")
+        || key.eq_ignore_ascii_case("LD_PRELOAD")
+        || key.eq_ignore_ascii_case("DYLD_INSERT_LIBRARIES")
+        || key.eq_ignore_ascii_case("PYTHONSTARTUP")
+        || key.eq_ignore_ascii_case("RUBYOPT")
+        || key.eq_ignore_ascii_case("PERL5OPT")
+        || key.eq_ignore_ascii_case("BASH_ENV")
+}
+
 fn build_environment_block(proxy_port: Option<u16>) -> Result<Vec<u16>, String> {
     let mut entries: Vec<(String, String)> = std::env::vars()
-        .filter(|(k, _)| {
-            !k.eq_ignore_ascii_case("NODE_OPTIONS")
-                && !k.eq_ignore_ascii_case("LD_PRELOAD")
-                && !k.eq_ignore_ascii_case("DYLD_INSERT_LIBRARIES")
-        })
+        .filter(|(k, _)| !is_stripped_injection_env_var(k))
         .collect();
     if let Some(port) = proxy_port {
         let url = format!("http://127.0.0.1:{port}");
@@ -1437,6 +1495,23 @@ pub fn entry() {
                 std::process::exit(2);
             }
         }
+        if mode == "workspace-write" {
+            let ws_target = cwd_override
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_dir().ok());
+            if let Some(ws) = ws_target {
+                for protected in mandatory_workspace_ro_paths(&ws) {
+                    if let Err(e) = apply_deny_write_ace_for_sid(&protected, sid_text) {
+                        eprintln!(
+                            "hz-sandbox-exec (windows): mandatory workspace RO deny-write ACL failed for {}: {e}",
+                            protected.display()
+                        );
+                        std::process::exit(2);
+                    }
+                }
+            }
+        }
         if mode == "read-only" {
             let ro_target = cwd_override
                 .as_deref()
@@ -1708,5 +1783,51 @@ mod tests {
             None,
             Some(lad),
         ));
+    }
+
+    #[test]
+    fn confined_job_with_memory_limit_succeeds() {
+        assert!(create_confined_job().is_ok());
+        assert_eq!(resolve_job_memory_limit_bytes(), Some(DEFAULT_JOB_MEMORY_MB * 1024 * 1024));
+    }
+
+    #[test]
+    fn env_sanitization_strips_code_injection_vars() {
+        for key in [
+            "NODE_OPTIONS",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "PYTHONSTARTUP",
+            "RUBYOPT",
+            "PERL5OPT",
+            "BASH_ENV",
+            "pythonstartup",
+        ] {
+            assert!(is_stripped_injection_env_var(key), "expected {key} stripped");
+        }
+        assert!(!is_stripped_injection_env_var("PATH"));
+        assert!(!is_stripped_injection_env_var("RUST_LOG"));
+    }
+
+    #[test]
+    fn mandatory_workspace_ro_paths_and_write_deny_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "hz-win-ro-subtrees-{}-{}",
+            std::process::id(),
+            uuid_tag()
+        ));
+        std::fs::create_dir_all(dir.join(".git").join("hooks")).unwrap();
+        std::fs::create_dir_all(dir.join(".hz")).unwrap();
+        std::fs::write(dir.join(".mcp.json"), b"{}").unwrap();
+        let found = mandatory_workspace_ro_paths(&dir);
+        assert_eq!(found.len(), 3);
+        let sid = "S-1-5-21-1-2-3-4";
+        for p in &found {
+            apply_deny_write_ace_for_sid(p, sid).unwrap();
+            assert!(dacl_has_deny_for_sid(p, sid).unwrap());
+            revoke_ace_for_sid(p, sid).unwrap();
+            assert!(!dacl_has_deny_for_sid(p, sid).unwrap());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -28,6 +28,9 @@ export async function runPkceLogin(
   home: string = homedir(),
   opts: {
     fetcher?: typeof fetch;
+    signal?: AbortSignal;
+    /** Optional UI hook to display the authorize URL inside a TUI modal instead of stderr. */
+    onAuthorizeUrl?: (info: { url: string; redirectUri: string }) => void;
     /** Kernel client for OwnerLog-routed token commit (ruling **1306**). */
     kernel?: KernelClient;
     approve?: HomeWriteRouteOpts["approve"];
@@ -38,6 +41,8 @@ export async function runPkceLogin(
   const state = newOAuthState();
   const callbackPath = entry.oauth.callbackPath ?? "/callback";
   const listener = startOAuthCallbackListener({ state, path: callbackPath });
+  const onAbort = () => listener.stop();
+  opts.signal?.addEventListener("abort", onAbort, { once: true });
 
   const assertSafeOAuthUrl = (raw: string, label: string): URL => {
     const parsed = new URL(raw);
@@ -48,19 +53,29 @@ export async function runPkceLogin(
     }
     return parsed;
   };
-  const authUrl = assertSafeOAuthUrl(entry.oauth.authorizeUrl, "authorizeUrl");
-  assertSafeOAuthUrl(entry.oauth.tokenUrl, "tokenUrl");
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("client_id", entry.oauth.clientId);
-  authUrl.searchParams.set("redirect_uri", listener.redirectUri);
-  authUrl.searchParams.set("state", state);
-  authUrl.searchParams.set("code_challenge", challenge);
-  authUrl.searchParams.set("code_challenge_method", method);
-  if (entry.oauth.scopes?.length) authUrl.searchParams.set("scope", entry.oauth.scopes.join(" "));
+  let cb: Awaited<typeof listener.result>;
+  try {
+    const authUrl = assertSafeOAuthUrl(entry.oauth.authorizeUrl, "authorizeUrl");
+    assertSafeOAuthUrl(entry.oauth.tokenUrl, "tokenUrl");
+    authUrl.searchParams.set("response_type", "code");
+    authUrl.searchParams.set("client_id", entry.oauth.clientId);
+    authUrl.searchParams.set("redirect_uri", listener.redirectUri);
+    authUrl.searchParams.set("state", state);
+    authUrl.searchParams.set("code_challenge", challenge);
+    authUrl.searchParams.set("code_challenge_method", method);
+    if (entry.oauth.scopes?.length) authUrl.searchParams.set("scope", entry.oauth.scopes.join(" "));
 
-  process.stderr.write(`Open this URL to authorize:\n${authUrl.toString()}\nWaiting for callback on ${listener.redirectUri} …\n`);
+    if (opts.onAuthorizeUrl) {
+      opts.onAuthorizeUrl({ url: authUrl.toString(), redirectUri: listener.redirectUri });
+    } else {
+      process.stderr.write(`Open this URL to authorize:\n${authUrl.toString()}\nWaiting for callback on ${listener.redirectUri} …\n`);
+    }
 
-  const cb = await listener.result;
+    cb = await listener.result;
+  } finally {
+    opts.signal?.removeEventListener("abort", onAbort);
+    listener.stop();
+  }
   if (cb.error) throw new Error(`oauth error: ${cb.error}${cb.errorDescription ? ` — ${cb.errorDescription}` : ""}`);
   if (!cb.code) throw new Error("oauth: no authorization code");
 

@@ -173,11 +173,13 @@ pub fn parse_origin(url: &str) -> Result<Origin, String> {
 /* ------------------------------ EgressDecision ----------------------------- */
 
 /// Where a deny came from (HorizonCode's `DenySource`): a per-host deny ROW in the
-/// policy, or the org-level `disallowed_web_fetch_domains` denylist.
+/// policy, the org-level `disallowed_web_fetch_domains` denylist, or SSRF
+/// non-public IP/localhost blocking (`blockNonPublicIps`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DenySource {
     DenyRow,
     WebFetchDenylist,
+    NonPublicIp,
 }
 
 impl DenySource {
@@ -185,8 +187,158 @@ impl DenySource {
         match self {
             DenySource::DenyRow => "deny_row",
             DenySource::WebFetchDenylist => "web_fetch_denylist",
+            DenySource::NonPublicIp => "non_public_ip",
         }
     }
+}
+
+/// Parse non-canonical IPv4 spellings (single 32-bit decimal/hex/octal integer
+/// like `2130706433` or `0x7f000001`, or dotted forms with hex/octal octets
+/// like `0177.0.0.1` or `127.1`) so SSRF checks cannot be bypassed by legacy
+/// `inet_aton` representations (Codex `network-proxy` parity).
+fn parse_non_canonical_ipv4(host: &str) -> Option<std::net::Ipv4Addr> {
+    if host.is_empty() {
+        return None;
+    }
+    let parse_part = |s: &str| -> Option<u32> {
+        if s.is_empty() {
+            return None;
+        }
+        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u32::from_str_radix(hex, 16).ok()
+        } else if s.len() > 1 && s.starts_with('0') && s.bytes().all(|b| matches!(b, b'0'..=b'7')) {
+            u32::from_str_radix(s, 8).ok()
+        } else if s.bytes().all(|b| b.is_ascii_digit()) {
+            s.parse::<u32>().ok()
+        } else {
+            None
+        }
+    };
+    let parts: Vec<&str> = host.split('.').collect();
+    match parts.len() {
+        1 => parse_part(parts[0]).map(std::net::Ipv4Addr::from),
+        2 => {
+            let a = parse_part(parts[0])?;
+            let b = parse_part(parts[1])?;
+            if a <= 0xff && b <= 0x00ff_ffff {
+                Some(std::net::Ipv4Addr::from((a << 24) | b))
+            } else {
+                None
+            }
+        }
+        3 => {
+            let a = parse_part(parts[0])?;
+            let b = parse_part(parts[1])?;
+            let c = parse_part(parts[2])?;
+            if a <= 0xff && b <= 0xff && c <= 0xffff {
+                Some(std::net::Ipv4Addr::from((a << 24) | (b << 16) | c))
+            } else {
+                None
+            }
+        }
+        4 => {
+            let a = parse_part(parts[0])?;
+            let b = parse_part(parts[1])?;
+            let c = parse_part(parts[2])?;
+            let d = parse_part(parts[3])?;
+            if a <= 0xff && b <= 0xff && c <= 0xff && d <= 0xff {
+                Some(std::net::Ipv4Addr::new(a as u8, b as u8, c as u8, d as u8))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_non_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // 0.0.0.0/8 ("this network")
+        || o[0] == 0
+        // 100.64.0.0/10 (Carrier-Grade NAT / RFC 6598)
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64)
+        // 198.18.0.0/15 (benchmarking / RFC 2544)
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        // 240.0.0.0/4 (reserved / Class E)
+        || o[0] >= 240
+}
+
+/// True when `ip` is loopback, private (RFC 1918), link-local/cloud-metadata
+/// (`169.254.169.254`), CGNAT, ULA, IPv4-mapped non-public IPv6, NAT64, or
+/// reserved/multicast/unspecified.
+pub fn is_non_public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => is_non_public_ipv4(v4),
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_non_public_ipv4(mapped);
+            }
+            let segs = v6.segments();
+            // NAT64 well-known prefix 64:ff9b::/96 or local-use 64:ff9b:1::/48
+            if segs[0] == 0x0064 && segs[1] == 0xff9b {
+                if segs[2] == 0 && segs[3] == 0 && segs[4] == 0 && segs[5] == 0 {
+                    let embedded = std::net::Ipv4Addr::new(
+                        (segs[6] >> 8) as u8,
+                        (segs[6] & 0xff) as u8,
+                        (segs[7] >> 8) as u8,
+                        (segs[7] & 0xff) as u8,
+                    );
+                    return is_non_public_ipv4(embedded);
+                }
+                if segs[2] == 1 {
+                    return true;
+                }
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique Local Address fc00::/7
+                || (segs[0] & 0xfe00) == 0xfc00
+                // Link-local fe80::/10
+                || (segs[0] & 0xffc0) == 0xfe80
+                // Documentation 2001:db8::/32
+                || (segs[0] == 0x2001 && segs[1] == 0x0db8)
+        }
+    }
+}
+
+/// True when `host` names a loopback/metadata host or a non-public IP literal
+/// (including bracketed IPv6 and hex/octal/integer IPv4 forms).
+pub fn is_non_public_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&trimmed);
+    if bare == "localhost"
+        || bare.ends_with(".localhost")
+        || bare == "ip6-localhost"
+        || bare == "ip6-loopback"
+        || bare == "metadata.google.internal"
+        || bare == "metadata.goog"
+    {
+        return true;
+    }
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return is_non_public_ip(ip);
+    }
+    if let Some(v4) = parse_non_canonical_ipv4(bare) {
+        return is_non_public_ipv4(v4);
+    }
+    false
 }
 
 /// What enforce mode WOULD have done, recorded by observe mode without blocking
@@ -287,7 +439,7 @@ impl OriginRule {
 }
 
 /// The egress policy: per-origin rules + the org-level web-fetch denylist, plus
-/// the observe-mode flag.
+/// the observe-mode and SSRF non-public IP blocking flags.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EgressPolicy {
     pub rules: Vec<OriginRule>,
@@ -298,6 +450,10 @@ pub struct EgressPolicy {
     /// instead returned as `AllowAndRecord{would}` so nothing is blocked while a
     /// new policy is evaluated.
     pub observe: bool,
+    /// When true, deny loopback, RFC 1918, link-local/cloud metadata, CGNAT,
+    /// ULA, IPv4-mapped non-public IPv6, NAT64, and non-canonical private IPv4
+    /// spellings with `DenySource::NonPublicIp` (Codex `network-proxy` parity).
+    pub block_non_public_ips: bool,
 }
 
 /// The on-disk file name under the state dir.
@@ -377,8 +533,8 @@ pub fn parse_policy(text: &str) -> Result<EgressPolicy, EgressError> {
     let parsed: Value = serde_json::from_str(text)
         .map_err(|e| EgressError::Shape(format!("not valid JSON: {}", e)))?;
 
-    let (rule_items, denylist_items, observe) = match parsed {
-        Value::Array(items) => (items, Vec::new(), false),
+    let (rule_items, denylist_items, observe, block_non_public_ips) = match parsed {
+        Value::Array(items) => (items, Vec::new(), false, false),
         Value::Object(map) => {
             let rules = match map.get("rules") {
                 Some(Value::Array(items)) => items.clone(),
@@ -417,7 +573,16 @@ pub fn parse_policy(text: &str) -> Result<EgressPolicy, EgressError> {
                     ))
                 }
             };
-            return finish_policy(rules, denylist, observe);
+            let block_non_public_ips = match map.get("blockNonPublicIps") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(_) => {
+                    return Err(EgressError::Shape(
+                        "\"blockNonPublicIps\" must be a boolean".to_string(),
+                    ))
+                }
+            };
+            return finish_policy(rules, denylist, observe, block_non_public_ips);
         }
         _ => {
             return Err(EgressError::Shape(
@@ -426,13 +591,14 @@ pub fn parse_policy(text: &str) -> Result<EgressPolicy, EgressError> {
         }
     };
 
-    finish_policy(rule_items, denylist_items, observe)
+    finish_policy(rule_items, denylist_items, observe, block_non_public_ips)
 }
 
 fn finish_policy(
     rule_items: Vec<Value>,
     denylist: Vec<String>,
     observe: bool,
+    block_non_public_ips: bool,
 ) -> Result<EgressPolicy, EgressError> {
     let mut rules = Vec::with_capacity(rule_items.len());
     for (index, item) in rule_items.iter().enumerate() {
@@ -442,6 +608,7 @@ fn finish_policy(
         rules,
         disallowed_web_fetch_domains: denylist,
         observe,
+        block_non_public_ips,
     })
 }
 
@@ -525,6 +692,9 @@ impl EgressPolicy {
 
     /// The enforce-mode decision (never an `AllowAndRecord`).
     fn decide_enforce(&self, origin: &Origin) -> EgressDecision {
+        if self.block_non_public_ips && is_non_public_host(&origin.host) {
+            return EgressDecision::Deny(DenySource::NonPublicIp);
+        }
         if self
             .disallowed_web_fetch_domains
             .iter()
@@ -791,6 +961,7 @@ mod tests {
             }],
             disallowed_web_fetch_domains: vec![],
             observe: false,
+            block_non_public_ips: false,
         };
         assert_eq!(
             policy.decide(&origin("https", "other.test", 443)),
@@ -829,6 +1000,7 @@ mod tests {
             ],
             disallowed_web_fetch_domains: vec![],
             observe: false,
+            block_non_public_ips: false,
         };
         assert_eq!(
             policy.decide(&origin("https", "allow.test", 443)),
@@ -863,6 +1035,7 @@ mod tests {
             ],
             disallowed_web_fetch_domains: vec![],
             observe: false,
+            block_non_public_ips: false,
         };
         assert_eq!(
             policy.decide(&origin("https", "mixed.test", 443)),
@@ -882,6 +1055,7 @@ mod tests {
             }],
             disallowed_web_fetch_domains: vec!["blocked.test".to_string()],
             observe: false,
+            block_non_public_ips: false,
         };
         assert_eq!(
             policy.decide(&origin("https", "blocked.test", 443)),
@@ -900,6 +1074,7 @@ mod tests {
             }],
             disallowed_web_fetch_domains: vec![],
             observe: false,
+            block_non_public_ips: false,
         };
         assert_eq!(
             policy.decide(&origin("https", "scoped.test", 8443)),
@@ -929,6 +1104,7 @@ mod tests {
             }],
             disallowed_web_fetch_domains: denylist,
             observe: true,
+            block_non_public_ips: false,
         };
         // would-Allowed
         let d = make(BaseDecision::Allow, vec![]).decide(&origin("https", "obs.test", 443));
@@ -972,6 +1148,7 @@ mod tests {
             rules: vec![],
             disallowed_web_fetch_domains: vec![],
             observe: true,
+            block_non_public_ips: false,
         }
         .decide(&origin("https", "unknown.test", 443));
         assert_eq!(
@@ -1155,6 +1332,65 @@ mod tests {
         .unwrap();
         let origin = parse_origin("https://api.example.com./data").unwrap();
         assert_eq!(policy.decide(&origin), EgressDecision::Ask);
+    }
+
+    #[test]
+    fn block_non_public_ips_guards_ssrf_targets() {
+        let link_local = ["169", "254", "169", "254"].join(".");
+        let gcp_meta = ["metadata", "google", "internal"].join(".");
+        for host in [
+            "localhost",
+            "sub.localhost",
+            gcp_meta.as_str(),
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.1",
+            link_local.as_str(),
+            "100.64.0.1",
+            "2130706433",
+            "0x7f000001",
+            "0177.0.0.1",
+            "127.1",
+            "::1",
+            "[::1]",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "64:ff9b::10.0.0.1",
+        ] {
+            assert!(is_non_public_host(host), "expected non-public: {host}");
+        }
+        for host in ["1.1.1.1", "8.8.8.8", "api.example.com", "2606:4700:4700::1111"] {
+            assert!(!is_non_public_host(host), "expected public: {host}");
+        }
+
+        let policy = parse_policy(&format!(
+            r#"{{
+                "rules": [
+                    {{ "host": "{link_local}", "decision": "allow" }},
+                    {{ "host": "api.example.com", "decision": "allow" }}
+                ],
+                "blockNonPublicIps": true
+            }}"#
+        ))
+        .unwrap();
+        assert!(policy.block_non_public_ips);
+        let ll_origin = Origin {
+            scheme: "http".to_string(),
+            host: link_local,
+            port: 80,
+        };
+        assert_eq!(
+            policy.decide(&ll_origin),
+            EgressDecision::Deny(DenySource::NonPublicIp)
+        );
+        let pub_origin = Origin {
+            scheme: "https".to_string(),
+            host: "api.example.com".to_string(),
+            port: 443,
+        };
+        assert_eq!(policy.decide(&pub_origin), EgressDecision::Allow);
     }
 }
 

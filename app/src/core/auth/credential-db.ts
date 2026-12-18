@@ -16,6 +16,12 @@ import { withFileLockSync, acquireLockSync } from "../file-lock";
 import { tryKernelHomeWriteRouteBytes, type HomeWriteRouteOpts } from "../home-write-route";
 import type { KernelClient } from "../kernel-client";
 import { userConfigDir } from "../paths";
+import {
+  deleteOAuthSecretFromKeyring,
+  KEYRING_SENTINEL,
+  readOAuthSecretFromKeyring,
+  writeOAuthSecretToKeyring,
+} from "./os-keyring";
 export interface StoredOAuthToken {
   provider: string;
   accessToken: string;
@@ -204,6 +210,15 @@ export function readOAuthTokenDb(provider: string, home: string): StoredOAuthTok
           }
         | null;
       if (row === null) return undefined;
+      if (row.access_token === KEYRING_SENTINEL) {
+        const secret = readOAuthSecretFromKeyring(provider, home);
+        if (!secret) return undefined;
+        return rowToToken({
+          ...row,
+          access_token: secret.accessToken,
+          refresh_token: secret.refreshToken ?? null,
+        });
+      }
       return rowToToken(row);
     } finally {
       db.close();
@@ -225,14 +240,23 @@ export function writeOAuthTokenDb(token: StoredOAuthToken, home: string): void {
       const db = openCredentialsDb(resolvedHome);
       try {
         const now = new Date().toISOString();
+        const storedInKeyring = writeOAuthSecretToKeyring(
+          token.provider,
+          {
+            accessToken: token.accessToken,
+            ...(token.refreshToken ? { refreshToken: token.refreshToken } : {}),
+          },
+          resolvedHome,
+        );
         const payload = canonicalJson({
           provider: token.provider,
-          accessToken: token.accessToken,
-          refreshToken: token.refreshToken,
+          accessToken: storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
+          refreshToken: storedInKeyring ? undefined : token.refreshToken,
           expiresAt: token.expiresAt,
           obtainedAt: token.obtainedAt,
           accountId: token.accountId,
           credentialPinHash: token.accountId ? oauthCredentialPinHash(token.provider, token.accountId) : undefined,
+          ...(storedInKeyring ? { storage: "os-keyring" } : {}),
         });
         db.prepare(
           `INSERT INTO oauth_token(
@@ -247,8 +271,8 @@ export function writeOAuthTokenDb(token: StoredOAuthToken, home: string): void {
             updated_at=excluded.updated_at`,
         ).run(
           token.provider,
-          token.accessToken,
-          token.refreshToken ?? null,
+          storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
+          storedInKeyring ? null : (token.refreshToken ?? null),
           token.expiresAt ?? null,
           token.obtainedAt,
           payload,
@@ -341,14 +365,23 @@ export async function writeOAuthTokenDbViaKernel(
     `oauth-cred-${token.provider}`,
     (db) => {
       const now = new Date().toISOString();
+      const storedInKeyring = writeOAuthSecretToKeyring(
+        token.provider,
+        {
+          accessToken: token.accessToken,
+          ...(token.refreshToken ? { refreshToken: token.refreshToken } : {}),
+        },
+        home,
+      );
       const payload = canonicalJson({
         provider: token.provider,
-        accessToken: token.accessToken,
-        refreshToken: token.refreshToken,
+        accessToken: storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
+        refreshToken: storedInKeyring ? undefined : token.refreshToken,
         expiresAt: token.expiresAt,
         obtainedAt: token.obtainedAt,
         accountId: token.accountId,
         credentialPinHash: token.accountId ? oauthCredentialPinHash(token.provider, token.accountId) : undefined,
+        ...(storedInKeyring ? { storage: "os-keyring" } : {}),
       });
       db.prepare(
         `INSERT INTO oauth_token(
@@ -363,8 +396,8 @@ export async function writeOAuthTokenDbViaKernel(
           updated_at=excluded.updated_at`,
       ).run(
         token.provider,
-        token.accessToken,
-        token.refreshToken ?? null,
+        storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
+        storedInKeyring ? null : (token.refreshToken ?? null),
         token.expiresAt ?? null,
         token.obtainedAt,
         payload,
@@ -383,6 +416,7 @@ export async function deleteOAuthTokenDbViaKernel(
   home: string,
   opts: HomeWriteRouteOpts = {},
 ): Promise<boolean> {
+  deleteOAuthSecretFromKeyring(provider, home);
   const changes = await landMutatedCredentialsDb(
     kernel,
     home,
@@ -397,6 +431,7 @@ export function deleteOAuthTokenDb(provider: string, home: string): boolean {
   // Ruling 1180: under EffectHost-on refuse ambient Bun home-path credential delete.
   if (effectHostKernelMode(process.env) !== "off") return false;
   const resolvedHome = path.resolve(home);
+  deleteOAuthSecretFromKeyring(provider, resolvedHome);
   return withEffectR170BunMutationFenceSync(resolvedHome, () =>
     withFileLockSync(oauthCredentialsLockPath(resolvedHome), () => {
       const db = openCredentialsDb(resolvedHome);

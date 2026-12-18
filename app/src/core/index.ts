@@ -38,6 +38,7 @@ import type {
 } from "../contracts";
 import { EventTypes, newId, nowIso } from "../contracts";
 import { AdmissionQueue } from "./admission";
+import { readStoredOAuthAccessToken } from "./auth/builtin-oauth";
 import { resolveAnyProvider, resolveProviderPresetKey } from "./provider-presets";
 import {
   acceptInterjection,
@@ -266,7 +267,7 @@ export interface HzRuntime extends Runtime {
   /** Hot-swap the live provider & model in-process after /connect or /auth (zero restart). */
   connectProvider(
     provider: string,
-    opts?: { model?: string; envVar?: string; baseUrl?: string },
+    opts?: { model?: string; envVar?: string; baseUrl?: string; apiKey?: string },
   ): { provider: string; model: string };
   history(): ChatMsg[];
   sessions(): SessionInfo[];
@@ -972,7 +973,7 @@ class HzRuntimeImpl implements HzRuntime {
 
   connectProvider(
     provider: string,
-    opts?: { model?: string; envVar?: string; baseUrl?: string },
+    opts?: { model?: string; envVar?: string; baseUrl?: string; apiKey?: string },
   ): { provider: string; model: string } {
     const raw = provider.trim().toLowerCase();
     const preset = resolveAnyProvider(raw);
@@ -997,7 +998,10 @@ class HzRuntimeImpl implements HzRuntime {
     const liveKey =
       adapterProvider === "ollama"
         ? undefined
-        : process.env[keyEnv]?.trim() || (preset ? resolveProviderPresetKey(preset, process.env) : undefined);
+        : opts?.apiKey?.trim() ||
+          process.env[keyEnv]?.trim() ||
+          (preset ? resolveProviderPresetKey(preset, process.env) : undefined) ||
+          readStoredOAuthAccessToken(preset?.id ?? raw);
     const nextModel = (opts?.model ?? preset?.defaultModel ?? this.currentModel).trim() || this.currentModel;
     const baseUrl = opts?.baseUrl ?? preset?.baseUrl ?? this.config.baseUrl;
     const nextCfg: HzConfig = {

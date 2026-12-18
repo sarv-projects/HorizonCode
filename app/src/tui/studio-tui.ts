@@ -16,11 +16,44 @@
 
 import * as readline from "node:readline";
 import type { Runtime } from "../contracts";
-import { detectAvailableProviders, persistThemeMode, saveUserEnvVar } from "../core/config";
+import {
+  hasStoredOAuthToken,
+  openUrlInBrowser,
+  resolveProviderConnectMethods,
+  type ProviderConnectMethod,
+} from "../core/auth/builtin-oauth";
+import { runDeviceCodeLogin } from "../core/auth/device";
+import { runPkceLogin } from "../core/auth/login";
+import { osKeyringStatus } from "../core/auth/os-keyring";
+import { deleteOAuthToken } from "../core/auth/store";
+import { isFreeModelsDisabled } from "../core/catalog/catalog";
+import { detectAvailableProviders, persistThemeMode, readConfigFile, saveUserEnvVar, type ProviderRegistryEntry } from "../core/config";
 import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
+import { applyExternalAgentMigration, discoverExternalAgentItems, type ExternalMigrationItem } from "../core/external-agent-migration";
 import { parsePermissionMode } from "../core/permission-mode";
 import { BUILTIN_SLASH_REGISTRY } from "../core/slash-registry";
 import { fuzzyScore } from "./fuzzy";
+import {
+  activeStudioThemeId,
+  listStudioThemes,
+  resolveNamedStudioPalette,
+  setActiveStudioTheme,
+} from "./themes";
+import {
+  applyMentionSelection,
+  buildTimelineEntries,
+  collectMentionItems,
+  collectWorkspaceDiff,
+  createVimComposerState,
+  extractMentionQuery,
+  filterMentionItems,
+  handleVimComposerKey,
+  searchTranscriptMessages,
+  type DiffFileEntry,
+  type MentionItem,
+  type TimelineEntry,
+  type VimComposerState,
+} from "./tui-powerups";
 import { allCatalogProviders, detectConfiguredPresets } from "../core/provider-presets";
 import { copyText, formatCopyNotice } from "./clipboard";
 import {
@@ -37,6 +70,8 @@ import type { ApprovalKeyPrompt } from "./approval-key-prompt";
 import {
   allPickerModels,
   connectedPickerModels,
+  formatModelCapabilityStrip,
+  freePickerModels,
   isModelProviderConfigured,
   type CuratedModelOption,
 } from "./interactive-model-picker";
@@ -162,7 +197,7 @@ const NO_COLOR_PALETTE: StudioPalette = {
   FG_CODE: "",
 };
 
-/** Resolve active Studio TUI palette respecting `NO_COLOR`, `TERM=dumb`, `detectColorLevel()`, and `themeMode()`. */
+/** Resolve active Studio TUI palette respecting `NO_COLOR`, `TERM=dumb`, `detectColorLevel()`, named JSON themes, and `themeMode()`. */
 export function studioPalette(
   env: NodeJS.ProcessEnv = process.env,
   isTTY: boolean = true,
@@ -171,6 +206,8 @@ export function studioPalette(
   if (level === 0) return NO_COLOR_PALETTE;
   const mode = themeMode();
   if (mode === "mono" || level < 3) return MONO_PALETTE;
+  const named = resolveNamedStudioPalette(env, isTTY);
+  if (named) return named;
   const resolved = mode === "dark" || mode === "light" ? mode : detectTheme(env);
   return resolved === "light" ? LIGHT_PALETTE : DARK_PALETTE;
 }
@@ -182,10 +219,65 @@ export interface StudioMessage {
   text: string;
 }
 
+export interface ConnectProviderOption extends WizardProviderOption {
+  readonly popular: boolean;
+}
+
+export interface StudioPickerItem {
+  readonly id: string;
+  readonly label: string;
+  readonly detail?: string;
+  readonly active?: boolean;
+}
+
+export type ModelModalScope = "connected" | "free" | "all";
+
+export interface OAuthPendingState {
+  readonly provider: ConnectProviderOption;
+  readonly method: ProviderConnectMethod;
+  url?: string;
+  userCode?: string;
+  status: string;
+  error?: string;
+  abort?: AbortController;
+}
+
 export type StudioModal =
   | { kind: "none" }
-  | { kind: "connect"; query: string; index: number; enteringKeyFor?: WizardProviderOption; keyBuf?: string }
-  | { kind: "model"; query: string; index: number; favorites: Set<string>; recent: string[]; showAll?: boolean }
+  | {
+      kind: "connect";
+      query: string;
+      index: number;
+      choosingMethodFor?: ConnectProviderOption;
+      methodIndex?: number;
+      enteringKeyFor?: ConnectProviderOption;
+      keyBuf?: string;
+      oauthPending?: OAuthPendingState;
+    }
+  | {
+      kind: "model";
+      query: string;
+      index: number;
+      favorites: Set<string>;
+      recent: string[];
+      showAll?: boolean;
+      scope?: ModelModalScope;
+    }
+  | {
+      kind: "picker";
+      title: string;
+      subtitle?: string;
+      query: string;
+      index: number;
+      items: readonly StudioPickerItem[];
+      onPick?: (item: StudioPickerItem) => void;
+      onHighlight?: (item: StudioPickerItem) => void;
+      onCancel?: () => void;
+    }
+  | { kind: "diff"; files: readonly DiffFileEntry[]; fileIndex: number; hunkScroll: number }
+  | { kind: "timeline"; entries: readonly TimelineEntry[]; index: number }
+  | { kind: "find"; query: string; index: number }
+  | { kind: "import"; items: readonly ExternalMigrationItem[]; selected: Set<number>; index: number }
   | { kind: "approval"; title: string; lines: string[]; canAlways: boolean }
   | { kind: "question"; title: string; lines: string[]; input: string };
 
@@ -206,6 +298,9 @@ export interface StudioState {
   scrollOffset: number;
   messages: StudioMessage[];
   slashIndex: number;
+  mentionIndex?: number;
+  mentionItems?: readonly MentionItem[];
+  vim?: VimComposerState;
   modal: StudioModal;
   leaderHint?: string;
 }
@@ -358,6 +453,11 @@ export const STUDIO_SUPPORTED_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   "agent",
   "config",
   "settings",
+  "vim",
+  "diff",
+  "timeline",
+  "find",
+  "import",
   "status",
   "mcp",
   "sessions",
@@ -399,14 +499,24 @@ export function getSlashPopupMatches(input: string): Array<{ cmd: string; descri
   return rows.map(({ cmd, description }) => ({ cmd, description }));
 }
 
-export function getConnectOptions(query: string): WizardProviderOption[] {
-  const all: WizardProviderOption[] = allCatalogProviders().map((p) => ({
+function readConfigProviders(): readonly ProviderRegistryEntry[] | undefined {
+  try {
+    const raw = readConfigFile()?.providers;
+    return Array.isArray(raw) ? (raw as readonly ProviderRegistryEntry[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getConnectOptions(query: string): ConnectProviderOption[] {
+  const all: ConnectProviderOption[] = allCatalogProviders().map((p) => ({
     id: p.id,
     name: p.name,
     envVar: p.envVar,
     ...(p.keyPrefix ? { keyPrefix: p.keyPrefix } : {}),
     defaultModel: p.defaultModel,
     description: p.description,
+    popular: p.popular,
   }));
   const q = query.trim().toLowerCase();
   if (!q) return all;
@@ -415,18 +525,35 @@ export function getConnectOptions(query: string): WizardProviderOption[] {
   );
 }
 
+/** Resolve the effective `/model` modal scope (auto-falls back to `free` when nothing is connected). */
+export function resolveModelModalScope(
+  opts?: { env?: NodeJS.ProcessEnv; currentProvider?: string; showAll?: boolean; scope?: ModelModalScope },
+): ModelModalScope {
+  if (opts?.scope) return opts.scope;
+  if (opts?.showAll === true) return "all";
+  const env = opts?.env ?? process.env;
+  const connected = connectedPickerModels(env, opts?.currentProvider);
+  if (connected.length > 0) return "connected";
+  if (!isFreeModelsDisabled(env) && freePickerModels(env).length > 0) return "free";
+  return "connected";
+}
+
 export function getModelModalOptions(
   query: string,
   favorites: ReadonlySet<string>,
   recent: readonly string[],
-  opts?: { env?: NodeJS.ProcessEnv; currentProvider?: string; showAll?: boolean },
+  opts?: { env?: NodeJS.ProcessEnv; currentProvider?: string; showAll?: boolean; scope?: ModelModalScope },
 ): CuratedModelOption[] {
   const q = query.trim().toLowerCase();
   const recentOrder = new Map(recent.map((id, i) => [id, i]));
   const env = opts?.env ?? process.env;
-  let list = opts?.showAll === true
-    ? [...allPickerModels()]
-    : connectedPickerModels(env, opts?.currentProvider);
+  const scope = resolveModelModalScope(opts);
+  let list =
+    scope === "all"
+      ? [...allPickerModels()]
+      : scope === "free"
+        ? freePickerModels(env)
+        : connectedPickerModels(env, opts?.currentProvider);
   if (q) {
     list = list
       .map((m) => ({ m, s: fuzzyScore(q, `${m.name} ${m.id} ${m.providerName} ${m.provider}`) }))
@@ -441,6 +568,19 @@ export function getModelModalOptions(
     });
   }
   return list;
+}
+
+export function getPickerFilteredItems(
+  items: readonly StudioPickerItem[],
+  query: string,
+): StudioPickerItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...items];
+  return items
+    .map((item) => ({ item, s: fuzzyScore(q, `${item.label} ${item.id} ${item.detail ?? ""}`) }))
+    .filter((x) => x.s >= 0)
+    .sort((a, b) => b.s - a.s)
+    .map((x) => x.item);
 }
 
 function buildTranscriptLines(
@@ -582,18 +722,21 @@ export function renderStudioFrame(
   putAt(composerTop + 2, padX, botRule);
 
   // 2-line Cursor-style footer below composer
-  const modePill = state.planMode
-    ? `${FG_AMBER}${BOLD}Plan Mode (Staged)`
-    : `${FG_TEAL}${BOLD}Build · Guarded`;
-  const modelLineLeft = `${FG_MUTED}${fitPlain(state.model, Math.max(14, contentW - 36))} ${FG_DIM}· ${state.provider} · ${state.effort}`;
+  const vimPill = state.vim?.enabled
+    ? state.vim.mode === "normal"
+      ? `${FG_AMBER}${BOLD}[VIM NORMAL]${RESET}${BG_CANVAS}  `
+      : `${FG_GREEN}${BOLD}[VIM INSERT]${RESET}${BG_CANVAS}  `
+    : "";
+  const modePill = `${vimPill}${state.planMode ? `${FG_AMBER}${BOLD}Plan Mode (Staged)` : `${FG_TEAL}${BOLD}Build · Guarded`}`;
+  const modelLineLeft = `${FG_MUTED}${fitPlain(state.model, Math.max(14, contentW - 44))} ${FG_DIM}· ${state.provider} · ${state.effort}`;
   const f1Gap = Math.max(1, contentW - visibleWidth(strip(modelLineLeft)) - visibleWidth(strip(modePill)));
   putAt(H - 2, padX, `${BG_CANVAS}${modelLineLeft}${" ".repeat(f1Gap)}${modePill}`);
 
   if (state.leaderHint) {
     putAt(H - 1, padX, `${BG_CANVAS}${FG_TEAL}${fitPlain(state.leaderHint, contentW)}`);
   } else {
-    const wsLeft = `${FG_DIM}${fitPlain(shortWorkspace(state.workspace, state.branch), Math.max(16, contentW - 36))}`;
-    const hintsRight = `${FG_DIM}shift+tab mode · ctrl+p commands · ctrl+t effort`;
+    const wsLeft = `${FG_DIM}${fitPlain(shortWorkspace(state.workspace, state.branch), Math.max(16, contentW - 42))}`;
+    const hintsRight = `${FG_DIM}shift+tab mode · ctrl+p cmds · @ mention · /vim`;
     const f2Gap = Math.max(1, contentW - visibleWidth(strip(wsLeft)) - visibleWidth(strip(hintsRight)));
     putAt(H - 1, padX, `${BG_CANVAS}${wsLeft}${" ".repeat(f2Gap)}${hintsRight}`);
   }
@@ -636,79 +779,241 @@ export function renderStudioFrame(
         }
       });
       putAt(popupTop + 1 + slice.length, padX, `${BG_CANVAS}${FG_BORDER}╰${"─".repeat(innerW)}╯`);
+    } else {
+      const mentionHit = extractMentionQuery(state.input);
+      if (mentionHit && state.mentionItems && state.mentionItems.length > 0) {
+        const mHits = filterMentionItems(state.mentionItems, mentionHit.query, 9);
+        if (mHits.length > 0) {
+          const maxRows = Math.min(9, mHits.length, Math.max(3, composerTop - viewTop));
+          const sel = Math.min(Math.max(0, state.mentionIndex ?? 0), mHits.length - 1);
+          const start = sel >= maxRows ? sel - maxRows + 1 : 0;
+          const slice = mHits.slice(start, start + maxRows);
+          const popupTop = Math.max(1, composerTop - slice.length - 2);
+          const tagCol = 10;
+
+          putAt(popupTop, padX, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(innerW)}╮`);
+          slice.forEach((item, i) => {
+            const isSel = start + i === sel;
+            const kindTag = padRight(`[${item.kind}]`, tagCol);
+            const labelStr = fitPlain(`@${item.label}`, Math.max(10, innerW - tagCol - 4));
+            if (isSel) {
+              const rowText = padRight(` ${kindTag}${labelStr}`, innerW);
+              putAt(popupTop + 1 + i, padX, `${BG_CANVAS}${FG_TEAL}│${BG_SEL}${FG_SEL}${rowText}${RESET}${BG_CANVAS}${FG_TEAL}│`);
+            } else {
+              const tagColor = item.kind === "skill" ? FG_AMBER : item.kind === "mcp" ? FG_GREEN : FG_TEAL;
+              const rowText = padRight(` ${tagColor}${kindTag}${FG_TEXT}${labelStr}`, innerW);
+              putAt(popupTop + 1 + i, padX, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${rowText}${BG_CANVAS}${FG_TEAL}│`);
+            }
+          });
+          putAt(popupTop + 1 + slice.length, padX, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(innerW)}╯`);
+        }
+      }
     }
   }
 
   // --- Centered Rounded Modal: Connect a Provider (/connect) ---
   if (state.modal.kind === "connect") {
-    const mW = Math.min(68, Math.max(44, W - 10));
-    const providers = getConnectOptions(state.modal.query);
-    const mH = state.modal.enteringKeyFor ? 10 : Math.min(H - 4, 9 + Math.min(14, Math.max(1, providers.length)));
-    const mx = Math.max(0, Math.floor((W - mW) / 2));
-    const my = Math.max(1, Math.floor((H - mH) / 2));
+    const mW = Math.min(72, Math.max(48, W - 8));
     const mInner = mW - 2;
+    const providers = getConnectOptions(state.modal.query);
+    const configProviders = readConfigProviders();
 
-    putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
-    for (let r = 1; r < mH - 1; r += 1) {
-      putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
-    }
-    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+    if (state.modal.oauthPending) {
+      const op = state.modal.oauthPending;
+      const mH = Math.min(H - 4, 13);
+      const mx = Math.max(0, Math.floor((W - mW) / 2));
+      const my = Math.max(1, Math.floor((H - mH) / 2));
+      putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+      for (let r = 1; r < mH - 1; r += 1) {
+        putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+      }
+      putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+      const titleLeft = `${FG_TEXT}${BOLD}${fitPlain(op.provider.name, mInner - 14)} ${FG_DIM}OAuth`;
+      const titleRight = `${FG_DIM}esc`;
+      const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+      putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
+      putAt(my + 3, mx + 3, `${BG_MODAL}${FG_TEAL}${BOLD}${fitPlain(op.method.label, mInner - 4)}`);
+      if (op.userCode) {
+        putAt(my + 5, mx + 3, `${BG_MODAL}${FG_MUTED}Code: ${BG_SEL}${FG_SEL} ${op.userCode} ${RESET}${BG_MODAL}`);
+      }
+      if (op.url) {
+        putAt(my + (op.userCode ? 7 : 5), mx + 3, `${BG_MODAL}${FG_TEXT}${fitPlain(op.url, mInner - 4)}`);
+      }
+      const statusColor = op.error ? FG_AMBER : FG_GREEN;
+      const spin = op.error ? "!" : SPINNER_UNICODE[state.spinnerTick % SPINNER_UNICODE.length]!;
+      putAt(
+        my + mH - 4,
+        mx + 3,
+        `${BG_MODAL}${statusColor}${spin} ${fitPlain(op.error ?? op.status, mInner - 6)}`,
+      );
+      putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_DIM}esc cancel`);
+    } else if (state.modal.choosingMethodFor) {
+      const target = state.modal.choosingMethodFor;
+      const methods = resolveProviderConnectMethods(target, { env, configProviders });
+      const mH = Math.min(H - 4, 8 + Math.min(10, Math.max(1, methods.length)));
+      const mx = Math.max(0, Math.floor((W - mW) / 2));
+      const my = Math.max(1, Math.floor((H - mH) / 2));
+      putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+      for (let r = 1; r < mH - 1; r += 1) {
+        putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+      }
+      putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+      const titleLeft = `${FG_TEXT}${BOLD}Connect ${fitPlain(target.name, mInner - 18)}`;
+      const titleRight = `${FG_DIM}esc back`;
+      const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 8);
+      putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
+      putAt(my + 3, mx + 3, `${BG_MODAL}${FG_DIM}Choose connection method:`);
 
-    const titleLeft = `${FG_TEXT}${BOLD}Connect Provider ${FG_DIM}(${providers.length} models.dev)`;
-    const titleRight = `${FG_DIM}esc`;
-    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
-    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
-
-    if (state.modal.enteringKeyFor) {
+      const sel = Math.min(Math.max(0, state.modal.methodIndex ?? 0), Math.max(0, methods.length - 1));
+      const rowW = mInner - 2;
+      methods.forEach((meth, i) => {
+        const isSel = i === sel;
+        const badge = !meth.ready ? "setup needed" : meth.kind === "device" || meth.kind === "pkce" ? "OAuth" : meth.kind === "free" ? "Free" : "";
+        const maxLeft = Math.max(14, rowW - badge.length - 4);
+        const label = fitPlain(meth.label, maxLeft);
+        if (isSel) {
+          const leftPlain = `  ${label}`;
+          const gap = Math.max(1, rowW - visibleWidth(leftPlain) - badge.length - 1);
+          putAt(my + 5 + i, mx + 2, `${BG_SEL}${FG_SEL}${leftPlain}${" ".repeat(gap)}${badge} `);
+        } else {
+          const leftColor = meth.ready ? FG_TEXT : FG_DIM;
+          const leftStr = `  ${leftColor}${label}`;
+          const gap = Math.max(1, rowW - visibleWidth(strip(leftStr)) - badge.length - 1);
+          putAt(my + 5 + i, mx + 2, `${BG_MODAL}${leftStr}${" ".repeat(gap)}${FG_MUTED}${badge} `);
+        }
+      });
+      const selMethod = methods[sel];
+      if (selMethod) {
+        putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_DIM}${fitPlain(selMethod.description, mInner - 4)}`);
+      }
+    } else if (state.modal.enteringKeyFor) {
       const target = state.modal.enteringKeyFor;
+      const mH = 10;
+      const mx = Math.max(0, Math.floor((W - mW) / 2));
+      const my = Math.max(1, Math.floor((H - mH) / 2));
+      putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+      for (let r = 1; r < mH - 1; r += 1) {
+        putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+      }
+      putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+      const titleLeft = `${FG_TEXT}${BOLD}Connect Provider ${FG_DIM}(${providers.length} models.dev)`;
+      const titleRight = `${FG_DIM}esc`;
+      const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+      putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
       const masked = state.modal.keyBuf ? "•".repeat(Math.min(34, state.modal.keyBuf.length)) : "";
       const envPathLabel = process.platform === "win32" ? "%USERPROFILE%\\.config\\horizon\\env" : "~/.config/horizon/env";
       putAt(my + 3, mx + 3, `${BG_MODAL}${FG_TEAL}${BOLD}${target.name} ${FG_MUTED}(${target.envVar})`);
       putAt(my + 5, mx + 3, `${BG_MODAL}${FG_TEXT}→ ${masked}${BG_SEL} ${BG_MODAL}`);
       putAt(my + 7, mx + 3, `${BG_MODAL}${FG_DIM}Enter saves to ${envPathLabel} (0600) & hot-swaps live · Esc back`);
     } else {
+      // Build sectioned rows: "Popular" header + popular providers, then "Services" header + remaining providers
+      type ConnectDisplayRow =
+        | { kind: "header"; label: string }
+        | { kind: "provider"; provider: ConnectProviderOption; providerIndex: number };
+      const displayRows: ConnectDisplayRow[] = [];
+      let addedPopular = false;
+      let addedServices = false;
+      providers.forEach((p, idx) => {
+        if (p.popular && !addedPopular) {
+          displayRows.push({ kind: "header", label: "Popular" });
+          addedPopular = true;
+        } else if (!p.popular && !addedServices) {
+          displayRows.push({ kind: "header", label: "Services" });
+          addedServices = true;
+        }
+        displayRows.push({ kind: "provider", provider: p, providerIndex: idx });
+      });
+
+      const mH = Math.min(H - 4, 8 + Math.min(16, Math.max(2, displayRows.length)));
+      const mx = Math.max(0, Math.floor((W - mW) / 2));
+      const my = Math.max(1, Math.floor((H - mH) / 2));
+
+      putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+      for (let r = 1; r < mH - 1; r += 1) {
+        putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+      }
+      putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+
+      const titleLeft = `${FG_TEXT}${BOLD}Connect Provider ${FG_DIM}(${providers.length} models.dev)`;
+      const titleRight = `${FG_DIM}esc`;
+      const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+      putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
+
       const searchStr =
         state.modal.query === ""
           ? `${BG_SEL}${FG_SEL}S${RESET}${BG_MODAL}${FG_DIM}earch providers…`
           : `${FG_TEXT}${fitPlain(state.modal.query, mInner - 6)}${BG_SEL} ${BG_MODAL}`;
       putAt(my + 3, mx + 3, `${BG_MODAL}${searchStr}`);
-      putAt(my + 5, mx + 3, `${BG_MODAL}${FG_TEAL}${BOLD}Providers`);
 
       const avail = new Set<string>([...detectAvailableProviders(env), ...detectConfiguredPresets(env)]);
-      const maxItems = Math.max(1, mH - 8);
+      const maxRows = Math.max(1, mH - 7);
       const sel = Math.min(Math.max(0, state.modal.index), Math.max(0, providers.length - 1));
-      const start = sel >= maxItems ? sel - maxItems + 1 : 0;
-      const slice = providers.slice(start, start + maxItems);
-      slice.forEach((p, i) => {
-        const isSel = start + i === sel;
-        const hasKey =
-          p.id === "ollama"
-            ? Boolean(env.OLLAMA_HOST?.trim()) || avail.has("ollama")
-            : Boolean(env[p.envVar]?.trim()) || avail.has(p.id);
-        const rightTag = hasKey ? `$${p.envVar}` : "";
-        const rowW = mInner - 2;
-        if (isSel) {
-          const leftPlain = ` ${hasKey ? "✓" : " "} ${p.name}`;
-          const gap = Math.max(1, rowW - leftPlain.length - rightTag.length - 1);
-          putAt(my + 6 + i, mx + 2, `${BG_SEL}${FG_SEL}${leftPlain}${" ".repeat(gap)}${rightTag} `);
-        } else {
-          const leftStr = ` ${hasKey ? `${FG_GREEN}✓` : " "} ${FG_TEXT}${p.name}`;
-          const gap = Math.max(1, rowW - visibleWidth(strip(leftStr)) - rightTag.length - 1);
-          putAt(my + 6 + i, mx + 2, `${BG_MODAL}${leftStr}${" ".repeat(gap)}${FG_MUTED}${rightTag} `);
-        }
-      });
+      const selRowIdx = Math.max(
+        0,
+        displayRows.findIndex((r) => r.kind === "provider" && r.providerIndex === sel),
+      );
+      const startRow = selRowIdx >= maxRows ? selRowIdx - maxRows + 1 : 0;
+      const visibleRows = displayRows.slice(startRow, startRow + maxRows);
+      const rowW = mInner - 2;
+
+      if (visibleRows.length === 0) {
+        putAt(my + 5, mx + 3, `${BG_MODAL}${FG_DIM}No matching providers`);
+      } else {
+        visibleRows.forEach((row, i) => {
+          if (row.kind === "header") {
+            putAt(my + 5 + i, mx + 3, `${BG_MODAL}${FG_TEAL}${BOLD}${row.label}`);
+            return;
+          }
+          const p = row.provider;
+          const isSel = row.providerIndex === sel;
+          const hasOAuth = hasStoredOAuthToken(p.id);
+          const hasKey =
+            p.id === "ollama"
+              ? Boolean(env.OLLAMA_HOST?.trim()) || avail.has("ollama")
+              : Boolean(env[p.envVar]?.trim()) || avail.has(p.id);
+          const connected = hasKey || hasOAuth;
+          const rightTag = hasKey
+            ? `$${p.envVar}`
+            : hasOAuth
+              ? "OAuth"
+              : p.id === "opencode" && !isFreeModelsDisabled(env)
+                ? "Free · API key"
+                : p.id === "github-copilot"
+                  ? "Device OAuth"
+                  : "";
+          const maxLeft = Math.max(14, rowW - rightTag.length - 4);
+          const nameFitted = fitPlain(p.name, maxLeft);
+          if (isSel) {
+            const leftPlain = ` ${connected ? "✓" : " "} ${nameFitted}`;
+            const gap = Math.max(1, rowW - visibleWidth(leftPlain) - rightTag.length - 1);
+            putAt(my + 5 + i, mx + 2, `${BG_SEL}${FG_SEL}${leftPlain}${" ".repeat(gap)}${rightTag} `);
+          } else {
+            const leftStr = ` ${connected ? `${FG_GREEN}✓` : " "} ${FG_TEXT}${nameFitted}`;
+            const gap = Math.max(1, rowW - visibleWidth(strip(leftStr)) - rightTag.length - 1);
+            putAt(my + 5 + i, mx + 2, `${BG_MODAL}${leftStr}${" ".repeat(gap)}${FG_MUTED}${rightTag} `);
+          }
+        });
+      }
+      putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_TEXT}enter ${FG_DIM}connect   ${FG_TEXT}↑↓ ${FG_DIM}navigate   ${FG_TEXT}esc ${FG_DIM}close`);
     }
   }
 
   // --- Centered Rounded Modal: Select Model (/model) ---
   if (state.modal.kind === "model") {
     const mW = Math.min(78, Math.max(52, W - 8));
-    const models = getModelModalOptions(state.modal.query, state.modal.favorites, state.modal.recent, {
+    const scope = resolveModelModalScope({
       env,
       currentProvider: state.provider,
       showAll: state.modal.showAll,
+      scope: state.modal.scope,
     });
-    const mH = Math.min(H - 4, 10 + Math.min(14, Math.max(1, models.length)));
+    const models = getModelModalOptions(state.modal.query, state.modal.favorites, state.modal.recent, {
+      env,
+      currentProvider: state.provider,
+      scope,
+    });
+    const hasSubtitle = scope === "free";
+    const mH = Math.min(H - 4, (hasSubtitle ? 12 : 11) + Math.min(13, Math.max(1, models.length)));
     const mx = Math.max(0, Math.floor((W - mW) / 2));
     const my = Math.max(1, Math.floor((H - mH) / 2));
     const mInner = mW - 2;
@@ -719,56 +1024,321 @@ export function renderStudioFrame(
     }
     putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
 
-    const scopeLabel = state.modal.showAll
-      ? `${FG_AMBER}[all · ${models.length}]`
-      : `${FG_GREEN}[connected · ${models.length}]`;
-    const titleLeft = `${FG_TEXT}${BOLD}Select Model ${scopeLabel}`;
+    const scopeLabel =
+      scope === "all"
+        ? `${FG_AMBER}[all · ${models.length}]`
+        : scope === "free"
+          ? `${FG_TEAL}[free · ${models.length}]`
+          : `${FG_GREEN}[connected · ${models.length}]`;
+    const titlePrefix = scope === "free" ? "Free models" : "Select Model";
+    const titleLeft = `${FG_TEXT}${BOLD}${titlePrefix} ${scopeLabel}`;
     const titleRight = `${FG_DIM}esc`;
     const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
     putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
+    if (hasSubtitle) {
+      putAt(my + 2, mx + 3, `${BG_MODAL}${FG_DIM}Connect a provider for access to more models`);
+    }
 
+    const searchRow = hasSubtitle ? my + 4 : my + 3;
+    const listTop = hasSubtitle ? my + 6 : my + 5;
     const searchStr =
       state.modal.query === ""
         ? `${BG_SEL}${FG_SEL}S${RESET}${BG_MODAL}${FG_DIM}earch models…`
         : `${FG_TEXT}${fitPlain(state.modal.query, mInner - 6)}${BG_SEL} ${BG_MODAL}`;
-    putAt(my + 3, mx + 3, `${BG_MODAL}${searchStr}`);
+    putAt(searchRow, mx + 3, `${BG_MODAL}${searchStr}`);
 
     const avail = new Set<string>([...detectAvailableProviders(env), ...detectConfiguredPresets(env)]);
-    const maxItems = Math.max(1, mH - 8);
+    const maxItems = Math.max(1, mH - (hasSubtitle ? 10 : 9));
     const sel = Math.min(Math.max(0, state.modal.index), Math.max(0, models.length - 1));
     const start = sel >= maxItems ? sel - maxItems + 1 : 0;
     const slice = models.slice(start, start + maxItems);
+    const selectedModel = models[sel];
     if (slice.length === 0) {
-      const emptyMsg = !state.modal.showAll
-        ? "No connected models — press Ctrl+A to /connect or Tab for all"
-        : "No matching models — press Ctrl+A to /connect";
-      putAt(my + 5, mx + 3, `${BG_MODAL}${FG_DIM}${fitPlain(emptyMsg, mInner - 4)}`);
+      const emptyMsg =
+        scope === "connected"
+          ? "No connected models — press Ctrl+A to /connect or Tab for free/all"
+          : "No matching models — press Ctrl+A to /connect";
+      putAt(listTop, mx + 3, `${BG_MODAL}${FG_DIM}${fitPlain(emptyMsg, mInner - 4)}`);
     } else {
       slice.forEach((m, i) => {
         const isSel = start + i === sel;
         const ready = isModelProviderConfigured(m, avail, env);
         const fav = state.modal.kind === "model" && state.modal.favorites.has(m.id) ? "★ " : "";
-        const rightTag = m.id === state.model ? "active" : ready ? m.providerName : `${m.providerName} (no key)`;
+        const rightTag =
+          m.id === state.model
+            ? "active"
+            : m.isFree && (m.wizardProviderId ?? m.provider) === "opencode"
+              ? "Free"
+              : ready
+                ? m.providerName
+                : `${m.providerName} (no key)`;
         const rowW = mInner - 2;
         const maxLeft = Math.max(12, rowW - rightTag.length - 4);
         const nameText = fitPlain(m.name, maxLeft);
         if (isSel) {
           const leftPlain = `  ${fav}${nameText}`;
           const gap = Math.max(1, rowW - visibleWidth(leftPlain) - rightTag.length - 1);
-          putAt(my + 5 + i, mx + 2, `${BG_SEL}${FG_SEL}${leftPlain}${" ".repeat(gap)}${rightTag} `);
+          putAt(listTop + i, mx + 2, `${BG_SEL}${FG_SEL}${leftPlain}${" ".repeat(gap)}${rightTag} `);
         } else {
           const mark = m.id === state.model ? `${FG_TEAL}● ` : ready ? `${FG_GREEN}✓ ` : `${FG_DIM}  `;
           const leftStr = `${mark}${FG_AMBER}${fav}${FG_TEXT}${nameText}`;
           const gap = Math.max(1, rowW - visibleWidth(strip(leftStr)) - rightTag.length - 1);
-          putAt(my + 5 + i, mx + 2, `${BG_MODAL}${leftStr}${" ".repeat(gap)}${FG_MUTED}${rightTag} `);
+          putAt(listTop + i, mx + 2, `${BG_MODAL}${leftStr}${" ".repeat(gap)}${FG_MUTED}${rightTag} `);
         }
       });
+    }
+    // Selected model capability/context strip (e.g. "Text, Image · 200K · Reasoning")
+    const capStrip = formatModelCapabilityStrip(selectedModel);
+    if (capStrip) {
+      putAt(my + mH - 3, mx + 3, `${BG_MODAL}${FG_MUTED}${fitPlain(capStrip, mInner - 4)}`);
     }
     putAt(
       my + mH - 2,
       mx + 3,
       `${BG_MODAL}${FG_TEXT}enter ${FG_DIM}select   ${FG_TEXT}tab ${FG_DIM}scope   ${FG_TEXT}ctrl+a ${FG_DIM}connect   ${FG_TEXT}ctrl+f ${FG_DIM}fav`,
     );
+  }
+
+  // --- Centered Rounded Modal: Generic Interactive Picker (/theme, /agent, /mode, /effort, /sessions) ---
+  if (state.modal.kind === "picker") {
+    const pm = state.modal;
+    const filtered = getPickerFilteredItems(pm.items, pm.query);
+    const mW = Math.min(72, Math.max(46, W - 10));
+    const mInner = mW - 2;
+    const hasSub = Boolean(pm.subtitle);
+    const mH = Math.min(H - 4, (hasSub ? 10 : 9) + Math.min(12, Math.max(1, filtered.length)));
+    const mx = Math.max(0, Math.floor((W - mW) / 2));
+    const my = Math.max(1, Math.floor((H - mH) / 2));
+
+    putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+    for (let r = 1; r < mH - 1; r += 1) {
+      putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+    }
+    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+
+    const titleLeft = `${FG_TEXT}${BOLD}${fitPlain(pm.title, mInner - 10)}`;
+    const titleRight = `${FG_DIM}esc`;
+    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${titleRight}`);
+    if (pm.subtitle) {
+      putAt(my + 2, mx + 3, `${BG_MODAL}${FG_DIM}${fitPlain(pm.subtitle, mInner - 4)}`);
+    }
+
+    const searchRow = hasSub ? my + 4 : my + 3;
+    const listTop = hasSub ? my + 6 : my + 5;
+    const searchStr =
+      pm.query === ""
+        ? `${BG_SEL}${FG_SEL}S${RESET}${BG_MODAL}${FG_DIM}earch…`
+        : `${FG_TEXT}${fitPlain(pm.query, mInner - 6)}${BG_SEL} ${BG_MODAL}`;
+    putAt(searchRow, mx + 3, `${BG_MODAL}${searchStr}`);
+
+    const maxItems = Math.max(1, mH - (hasSub ? 8 : 7));
+    const sel = Math.min(Math.max(0, pm.index), Math.max(0, filtered.length - 1));
+    const start = sel >= maxItems ? sel - maxItems + 1 : 0;
+    const slice = filtered.slice(start, start + maxItems);
+    const rowW = mInner - 2;
+
+    if (slice.length === 0) {
+      putAt(listTop, mx + 3, `${BG_MODAL}${FG_DIM}No matching options`);
+    } else {
+      slice.forEach((item, i) => {
+        const isSel = start + i === sel;
+        const rightTag = item.detail ? fitPlain(item.detail, Math.floor(rowW / 2)) : "";
+        const maxLeft = Math.max(12, rowW - rightTag.length - 4);
+        const labelText = fitPlain(item.label, maxLeft);
+        if (isSel) {
+          const leftPlain = ` ${item.active ? "●" : " "} ${labelText}`;
+          const gap = Math.max(1, rowW - visibleWidth(leftPlain) - rightTag.length - 1);
+          putAt(listTop + i, mx + 2, `${BG_SEL}${FG_SEL}${leftPlain}${" ".repeat(gap)}${rightTag} `);
+        } else {
+          const mark = item.active ? `${FG_TEAL}● ` : "  ";
+          const leftStr = ` ${mark}${FG_TEXT}${labelText}`;
+          const gap = Math.max(1, rowW - visibleWidth(strip(leftStr)) - rightTag.length - 1);
+          putAt(listTop + i, mx + 2, `${BG_MODAL}${leftStr}${" ".repeat(gap)}${FG_MUTED}${rightTag} `);
+        }
+      });
+    }
+    putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_TEXT}enter ${FG_DIM}select   ${FG_TEXT}↑↓ ${FG_DIM}navigate   ${FG_TEXT}esc ${FG_DIM}cancel`);
+  }
+
+  // --- Centered Rounded Modal: Interactive Diff Viewer (/diff) ---
+  if (state.modal.kind === "diff") {
+    const dm = state.modal;
+    const mW = Math.min(108, Math.max(58, W - 6));
+    const mH = Math.min(H - 4, Math.max(14, H - 6));
+    const mInner = mW - 2;
+    const mx = Math.max(0, Math.floor((W - mW) / 2));
+    const my = Math.max(1, Math.floor((H - mH) / 2));
+    putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+    for (let r = 1; r < mH - 1; r += 1) {
+      putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+    }
+    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+    const titleLeft = `${FG_TEXT}${BOLD}Workspace Diff ${FG_DIM}(${dm.files.length} file${dm.files.length === 1 ? "" : "s"})`;
+    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${FG_DIM}esc`);
+
+    const bodyH = Math.max(3, mH - 6);
+    if (dm.files.length === 0) {
+      putAt(my + 3, mx + 3, `${BG_MODAL}${FG_DIM}Working tree is clean — no git or staged plan diffs.`);
+    } else {
+      const treeW = Math.min(34, Math.max(20, Math.floor(mInner * 0.34)));
+      const hunkW = Math.max(16, mInner - treeW - 5);
+      const selIdx = Math.min(Math.max(0, dm.fileIndex), dm.files.length - 1);
+      const activeFile = dm.files[selIdx]!;
+      const fStart = selIdx >= bodyH ? selIdx - bodyH + 1 : 0;
+      dm.files.slice(fStart, fStart + bodyH).forEach((f, i) => {
+        const isSel = fStart + i === selIdx;
+        const stats = `+${f.additions}/-${f.deletions}`;
+        const nameStr = fitPlain(f.path, Math.max(8, treeW - stats.length - 3));
+        if (isSel) {
+          const row = padRight(` ${nameStr} ${stats}`, treeW);
+          putAt(my + 3 + i, mx + 2, `${BG_SEL}${FG_SEL}${row}`);
+        } else {
+          const gap = Math.max(1, treeW - nameStr.length - stats.length - 2);
+          putAt(my + 3 + i, mx + 2, `${BG_MODAL} ${FG_TEXT}${nameStr}${" ".repeat(gap)}${FG_MUTED}${stats}`);
+        }
+      });
+      for (let r = 0; r < bodyH; r += 1) {
+        putAt(my + 3 + r, mx + 2 + treeW + 1, `${BG_MODAL}${FG_BORDER}│`);
+      }
+      const hScroll = Math.max(0, Math.min(dm.hunkScroll, Math.max(0, activeFile.lines.length - bodyH)));
+      activeFile.lines.slice(hScroll, hScroll + bodyH).forEach((line, i) => {
+        const fitted = fitPlain(line, hunkW);
+        const color = line.startsWith("+") && !line.startsWith("+++")
+          ? FG_GREEN
+          : line.startsWith("-") && !line.startsWith("---")
+            ? FG_AMBER
+            : line.startsWith("@@")
+              ? FG_TEAL
+              : FG_TEXT;
+        putAt(my + 3 + i, mx + 2 + treeW + 3, `${BG_MODAL}${color}${fitted}`);
+      });
+    }
+    putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_TEXT}↑↓ ${FG_DIM}files   ${FG_TEXT}j/k ${FG_DIM}scroll hunk   ${FG_TEXT}esc ${FG_DIM}close`);
+  }
+
+  // --- Centered Rounded Modal: Conversation Timeline (/timeline) ---
+  if (state.modal.kind === "timeline") {
+    const tm = state.modal;
+    const mW = Math.min(78, Math.max(50, W - 8));
+    const mInner = mW - 2;
+    const mH = Math.min(H - 4, 8 + Math.min(12, Math.max(1, tm.entries.length)));
+    const mx = Math.max(0, Math.floor((W - mW) / 2));
+    const my = Math.max(1, Math.floor((H - mH) / 2));
+    putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+    for (let r = 1; r < mH - 1; r += 1) {
+      putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+    }
+    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+    const titleLeft = `${FG_TEXT}${BOLD}Timeline ${FG_DIM}(${tm.entries.length} turn${tm.entries.length === 1 ? "" : "s"})`;
+    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${FG_DIM}esc`);
+    const maxRows = Math.max(1, mH - 6);
+    if (tm.entries.length === 0) {
+      putAt(my + 3, mx + 3, `${BG_MODAL}${FG_DIM}No user turns yet in this session.`);
+    } else {
+      const sel = Math.min(Math.max(0, tm.index), tm.entries.length - 1);
+      const start = sel >= maxRows ? sel - maxRows + 1 : 0;
+      const rowW = mInner - 2;
+      tm.entries.slice(start, start + maxRows).forEach((entry, i) => {
+        const isSel = start + i === sel;
+        const right = entry.hasReply ? `${entry.replyChars} chars` : "pending";
+        const leftText = fitPlain(`#${entry.turnNumber} ${entry.prompt}`, Math.max(12, rowW - right.length - 4));
+        if (isSel) {
+          const gap = Math.max(1, rowW - visibleWidth(`  ${leftText}`) - right.length - 1);
+          putAt(my + 3 + i, mx + 2, `${BG_SEL}${FG_SEL}  ${leftText}${" ".repeat(gap)}${right} `);
+        } else {
+          const gap = Math.max(1, rowW - visibleWidth(`  ${leftText}`) - right.length - 1);
+          putAt(my + 3 + i, mx + 2, `${BG_MODAL}  ${FG_TEXT}${leftText}${" ".repeat(gap)}${FG_MUTED}${right} `);
+        }
+      });
+    }
+    putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_TEXT}enter ${FG_DIM}jump   ${FG_TEXT}f ${FG_DIM}fork   ${FG_TEXT}r ${FG_DIM}rewind   ${FG_TEXT}esc ${FG_DIM}close`);
+  }
+
+  // --- Centered Rounded Modal: Transcript Search (/find) ---
+  if (state.modal.kind === "find") {
+    const fm = state.modal;
+    const matches = searchTranscriptMessages(state.messages, fm.query);
+    const mW = Math.min(78, Math.max(50, W - 8));
+    const mInner = mW - 2;
+    const mH = Math.min(H - 4, 9 + Math.min(12, Math.max(1, matches.length)));
+    const mx = Math.max(0, Math.floor((W - mW) / 2));
+    const my = Math.max(1, Math.floor((H - mH) / 2));
+    putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+    for (let r = 1; r < mH - 1; r += 1) {
+      putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+    }
+    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+    const titleLeft = `${FG_TEXT}${BOLD}Find in Transcript ${FG_DIM}(${matches.length} match${matches.length === 1 ? "" : "es"})`;
+    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${FG_DIM}esc`);
+    const searchStr = fm.query === ""
+      ? `${BG_SEL}${FG_SEL}S${RESET}${BG_MODAL}${FG_DIM}earch transcript…`
+      : `${FG_TEXT}${fitPlain(fm.query, mInner - 6)}${BG_SEL} ${BG_MODAL}`;
+    putAt(my + 3, mx + 3, `${BG_MODAL}${searchStr}`);
+    const maxRows = Math.max(1, mH - 7);
+    if (matches.length === 0) {
+      putAt(my + 5, mx + 3, `${BG_MODAL}${FG_DIM}${fm.query ? "No matches" : "Type to search messages…"}`);
+    } else {
+      const sel = Math.min(Math.max(0, fm.index), matches.length - 1);
+      const start = sel >= maxRows ? sel - maxRows + 1 : 0;
+      const rowW = mInner - 2;
+      matches.slice(start, start + maxRows).forEach((m, i) => {
+        const isSel = start + i === sel;
+        const prefix = `[${m.role}] `;
+        const snip = fitPlain(m.snippet, Math.max(10, rowW - prefix.length - 3));
+        if (isSel) {
+          putAt(my + 5 + i, mx + 2, `${BG_SEL}${FG_SEL}${padRight(` ${prefix}${snip}`, rowW)}`);
+        } else {
+          putAt(my + 5 + i, mx + 2, `${BG_MODAL} ${FG_TEAL}${prefix}${FG_TEXT}${snip}`);
+        }
+      });
+    }
+    putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_TEXT}enter ${FG_DIM}jump   ${FG_TEXT}↑↓ ${FG_DIM}navigate   ${FG_TEXT}esc ${FG_DIM}close`);
+  }
+
+  // --- Centered Rounded Modal: External Agent Migration (/import) ---
+  if (state.modal.kind === "import") {
+    const im = state.modal;
+    const mW = Math.min(80, Math.max(52, W - 8));
+    const mInner = mW - 2;
+    const mH = Math.min(H - 4, 9 + Math.min(12, Math.max(1, im.items.length)));
+    const mx = Math.max(0, Math.floor((W - mW) / 2));
+    const my = Math.max(1, Math.floor((H - mH) / 2));
+    putAt(my, mx, `${BG_CANVAS}${FG_TEAL}╭${"─".repeat(mInner)}╮`);
+    for (let r = 1; r < mH - 1; r += 1) {
+      putAt(my + r, mx, `${BG_CANVAS}${FG_TEAL}│${BG_MODAL}${" ".repeat(mInner)}${BG_CANVAS}${FG_TEAL}│`);
+    }
+    putAt(my + mH - 1, mx, `${BG_CANVAS}${FG_TEAL}╰${"─".repeat(mInner)}╯`);
+    const titleLeft = `${FG_TEXT}${BOLD}Import External Agent Configs ${FG_DIM}(${im.selected.size}/${im.items.length} selected)`;
+    const tGap = Math.max(1, mInner - 4 - visibleWidth(strip(titleLeft)) - 3);
+    putAt(my + 1, mx + 3, `${BG_MODAL}${titleLeft}${" ".repeat(tGap)}${FG_DIM}esc`);
+    putAt(my + 2, mx + 3, `${BG_MODAL}${FG_DIM}Claude Code · Codex · OpenCode rules, MCP servers & skills`);
+    const maxRows = Math.max(1, mH - 7);
+    if (im.items.length === 0) {
+      putAt(my + 4, mx + 3, `${BG_MODAL}${FG_DIM}No external Claude Code, Codex, or OpenCode configs found.`);
+    } else {
+      const sel = Math.min(Math.max(0, im.index), im.items.length - 1);
+      const start = sel >= maxRows ? sel - maxRows + 1 : 0;
+      const rowW = mInner - 2;
+      im.items.slice(start, start + maxRows).forEach((item, i) => {
+        const idx = start + i;
+        const isSel = idx === sel;
+        const box = im.selected.has(idx) ? "[x]" : "[ ]";
+        const tag = `${item.source}/${item.kind}`;
+        const label = fitPlain(`${box} ${item.label}`, Math.max(12, rowW - tag.length - 4));
+        if (isSel) {
+          const gap = Math.max(1, rowW - visibleWidth(` ${label}`) - tag.length - 1);
+          putAt(my + 4 + i, mx + 2, `${BG_SEL}${FG_SEL} ${label}${" ".repeat(gap)}${tag} `);
+        } else {
+          const gap = Math.max(1, rowW - visibleWidth(` ${label}`) - tag.length - 1);
+          putAt(my + 4 + i, mx + 2, `${BG_MODAL} ${FG_TEXT}${label}${" ".repeat(gap)}${FG_MUTED}${tag} `);
+        }
+      });
+    }
+    putAt(my + mH - 2, mx + 3, `${BG_MODAL}${FG_TEXT}space ${FG_DIM}toggle   ${FG_TEXT}enter ${FG_DIM}import   ${FG_TEXT}esc ${FG_DIM}cancel`);
   }
 
   // --- Centered Rounded Modal: Tool Approval ---
@@ -873,7 +1443,10 @@ export async function runStudioTui(
     kernelMode?: string | (() => string);
     newSession?: () => unknown;
     setModel?: (m: string) => string;
-    connectProvider?: (p: string, o?: { model?: string; envVar?: string }) => { provider: string; model: string };
+    connectProvider?: (
+      p: string,
+      o?: { model?: string; envVar?: string; baseUrl?: string; apiKey?: string },
+    ) => { provider: string; model: string };
     setPlanMode?: (on: boolean) => void;
     setPermissionMode?: (mode: string) => void;
     permissionMode?: (() => string) | string;
@@ -1044,6 +1617,104 @@ export async function runStudioTui(
     paint();
   };
 
+  const openPickerModal = (
+    title: string,
+    items: readonly StudioPickerItem[],
+    onPick: (item: StudioPickerItem) => void,
+    subtitle?: string,
+    hooks?: { onHighlight?: (item: StudioPickerItem) => void; onCancel?: () => void },
+  ): void => {
+    const activeIdx = Math.max(
+      0,
+      items.findIndex((x) => x.active),
+    );
+    state.modal = {
+      kind: "picker",
+      title,
+      subtitle,
+      query: "",
+      index: activeIdx,
+      items,
+      onPick,
+      ...(hooks?.onHighlight ? { onHighlight: hooks.onHighlight } : {}),
+      ...(hooks?.onCancel ? { onCancel: hooks.onCancel } : {}),
+    };
+    paint();
+  };
+
+  const startOAuthConnect = (provider: ConnectProviderOption, method: ProviderConnectMethod): void => {
+    if (!method.ready || !method.oauthEntry) {
+      state.messages.push({
+        role: "notice",
+        text: method.setupHint ?? `OAuth not configured for ${provider.name}`,
+      });
+      state.modal = { kind: "none" };
+      paint();
+      return;
+    }
+    const abort = new AbortController();
+    const pending: OAuthPendingState = {
+      provider,
+      method,
+      status: method.kind === "device" ? "Requesting device code…" : "Opening browser for OAuth sign-in…",
+      abort,
+    };
+    state.modal = { kind: "connect", query: "", index: 0, oauthPending: pending };
+    paint();
+
+    const spinTimer = setInterval(() => {
+      state.spinnerTick += 1;
+      paint();
+    }, 120);
+
+    const run = async (): Promise<void> => {
+      try {
+        if (method.kind === "device" && method.oauthEntry!.oauth.deviceAuthorizationUrl) {
+          await runDeviceCodeLogin(
+            method.oauthEntry as Parameters<typeof runDeviceCodeLogin>[0],
+            {
+              signal: abort.signal,
+              onPrompt: ({ uri, userCode }) => {
+                pending.url = uri;
+                pending.userCode = userCode;
+                pending.status = "Authorize in browser, waiting for confirmation…";
+                if (uri) openUrlInBrowser(uri);
+                paint();
+              },
+            },
+          );
+        } else {
+          await runPkceLogin(method.oauthEntry!, undefined, {
+            signal: abort.signal,
+            onAuthorizeUrl: ({ url }) => {
+              pending.url = url;
+              pending.status = "Waiting for browser OAuth callback…";
+              openUrlInBrowser(url);
+              paint();
+            },
+          });
+        }
+        if (abort.signal.aborted) return;
+        if (rt.connectProvider) {
+          const live = rt.connectProvider(provider.id, { model: provider.defaultModel, envVar: provider.envVar });
+          state.provider = live.provider;
+          state.model = live.model;
+        }
+        state.messages.push({ role: "notice", text: `connected ${provider.name} via OAuth · model → ${state.model}` });
+        state.modal = { kind: "none" };
+        paint();
+      } catch (err) {
+        if (abort.signal.aborted) return;
+        pending.error = err instanceof Error ? err.message : String(err);
+        pending.status = "Authorization failed";
+        paint();
+      } finally {
+        clearInterval(spinTimer);
+      }
+    };
+    void run();
+  };
+
   const runPromptTurn = async (text: string): Promise<void> => {
     state.messages.push({ role: "user", text });
     const assistantMsg: StudioMessage = { role: "assistant", text: "" };
@@ -1185,10 +1856,37 @@ export async function runStudioTui(
         return;
       }
       if (verb === "/effort" || verb === "/variant") {
-        const next = applyReasoningEffort(cycleReasoningEffort(state.effort));
-        state.effort = next;
-        state.messages.push({ role: "notice", text: `reasoning effort → ${next}` });
-        paint();
+        const levels: ReasoningEffort[] = ["low", "medium", "high", "max"];
+        const requested = arg.toLowerCase() as ReasoningEffort;
+        if (arg && levels.includes(requested)) {
+          const next = applyReasoningEffort(requested);
+          state.effort = next;
+          state.messages.push({ role: "notice", text: `reasoning effort → ${next}` });
+          paint();
+          return;
+        }
+        openPickerModal(
+          "Reasoning Effort",
+          levels.map((lvl) => ({
+            id: lvl,
+            label: lvl,
+            detail:
+              lvl === "low"
+                ? "fastest, minimal thinking"
+                : lvl === "medium"
+                  ? "balanced speed & depth"
+                  : lvl === "high"
+                    ? "deep reasoning"
+                    : "maximum thinking budget",
+            active: state.effort === lvl,
+          })),
+          (picked) => {
+            const next = applyReasoningEffort(picked.id as ReasoningEffort);
+            state.effort = next;
+            state.messages.push({ role: "notice", text: `reasoning effort → ${next}` });
+          },
+          "Select thinking depth for reasoning-capable models",
+        );
         return;
       }
       if (verb === "/plan") {
@@ -1204,72 +1902,208 @@ export async function runStudioTui(
             typeof rt.permissionMode === "function"
               ? rt.permissionMode()
               : (rt.permissionMode ?? (state.planMode ? "plan" : "default"));
+          const modeOpts: Array<{ id: string; detail: string }> = [
+            { id: "default", detail: "ask before risky edits or shell commands" },
+            { id: "plan", detail: "read-only planning, stage diffs before applying" },
+            { id: "accept-edits", detail: "auto-approve file edits, ask for shell" },
+            { id: "full-auto", detail: "auto-approve workspace edits & safe commands" },
+            { id: "read-only", detail: "strictly read-only, block all writes" },
+            { id: "bypass-permissions", detail: "skip interactive prompts (guarded)" },
+          ];
+          openPickerModal(
+            "Permission Mode",
+            modeOpts.map((o) => ({ id: o.id, label: o.id, detail: o.detail, active: curMode === o.id })),
+            (picked) => {
+              const parsed = parsePermissionMode(picked.id);
+              if (parsed) {
+                rt.setPermissionMode?.(parsed);
+                state.planMode = parsed === "plan";
+                state.messages.push({ role: "notice", text: `permission mode → ${parsed}` });
+              }
+            },
+          );
+          return;
+        }
+        const parsed = parsePermissionMode(arg);
+        if (!parsed) {
           state.messages.push({
             role: "notice",
-            text: `mode: ${curMode} (use default|plan|accept-edits|full-auto|read-only|bypass-permissions)`,
+            text: `unknown permission mode "${arg}" — use default|plan|accept-edits|full-auto|read-only|bypass-permissions`,
           });
         } else {
-          const parsed = parsePermissionMode(arg);
-          if (!parsed) {
-            state.messages.push({
-              role: "notice",
-              text: `unknown permission mode "${arg}" — use default|plan|accept-edits|full-auto|read-only|bypass-permissions`,
-            });
-          } else {
-            rt.setPermissionMode?.(parsed);
-            state.planMode = parsed === "plan";
-            state.messages.push({ role: "notice", text: `permission mode → ${parsed}` });
-          }
+          rt.setPermissionMode?.(parsed);
+          state.planMode = parsed === "plan";
+          state.messages.push({ role: "notice", text: `permission mode → ${parsed}` });
         }
         paint();
         return;
       }
       if (verb === "/theme" || verb === "/themes") {
-        const order: ThemeMode[] = ["dark", "light", "auto", "mono"];
-        const requested = arg.toLowerCase() as ThemeMode;
-        const next: ThemeMode = order.includes(requested)
-          ? requested
-          : order[(order.indexOf(themeMode()) + 1) % order.length]!;
-        setThemeMode(next);
-        void persistThemeMode(next).catch(() => {});
-        state.messages.push({ role: "notice", text: `theme → ${next}` });
-        paint();
+        const themes = listStudioThemes({ workspace: state.workspace });
+        if (arg) {
+          const requested = arg.toLowerCase();
+          if (setActiveStudioTheme(requested)) {
+            if (requested === "dark" || requested === "light" || requested === "auto" || requested === "mono") {
+              void persistThemeMode(requested as ThemeMode).catch(() => {});
+            }
+            state.messages.push({ role: "notice", text: `theme → ${requested}` });
+          } else {
+            state.messages.push({ role: "notice", text: `unknown theme "${arg}" — run /theme to browse ${themes.length} themes` });
+          }
+          paint();
+          return;
+        }
+        const prevTheme = activeStudioThemeId();
+        openPickerModal(
+          `Theme (${themes.length})`,
+          themes.map((t) => ({
+            id: t.id,
+            label: t.name,
+            detail: t.detail,
+            active: prevTheme === t.id,
+          })),
+          (picked) => {
+            setActiveStudioTheme(picked.id);
+            if (picked.id === "dark" || picked.id === "light" || picked.id === "auto" || picked.id === "mono") {
+              void persistThemeMode(picked.id as ThemeMode).catch(() => {});
+            }
+            state.messages.push({ role: "notice", text: `theme → ${picked.label} (${picked.id})` });
+          },
+          "Arrow to live-preview · Enter to apply · Esc to revert",
+          {
+            onHighlight: (item) => {
+              setActiveStudioTheme(item.id);
+            },
+            onCancel: () => {
+              setActiveStudioTheme(prevTheme);
+            },
+          },
+        );
         return;
       }
       if (verb === "/agent") {
         if (!arg) {
-          state.messages.push({ role: "notice", text: formatAgentProfileList(currentAgentProfile()) });
+          const curProf = currentAgentProfile();
+          const profiles = [
+            { id: "default", detail: "balanced coding & tool execution" },
+            { id: "explore", detail: "fast read-only codebase exploration" },
+            { id: "plan", detail: "architectural planning (enables Plan mode)" },
+            { id: "review", detail: "focused code & security review" },
+            { id: "never", detail: "disable autonomous subagent delegation" },
+          ];
+          openPickerModal(
+            "Agent Profile",
+            profiles.map((p) => ({ id: p.id, label: p.id, detail: p.detail, active: curProf === p.id })),
+            (picked) => {
+              const prof = parseAgentProfile(picked.id);
+              if (prof) {
+                applyAgentProfile(prof);
+                if (prof === "plan") {
+                  state.planMode = true;
+                  rt.setPlanMode?.(true);
+                }
+                state.messages.push({ role: "notice", text: `agent profile → ${prof}` });
+              }
+            },
+          );
+          return;
+        }
+        const prof = parseAgentProfile(arg);
+        if (!prof) {
+          state.messages.push({ role: "notice", text: `unknown agent profile "${arg}" — use default|explore|plan|review|never` });
         } else {
-          const prof = parseAgentProfile(arg);
-          if (!prof) {
-            state.messages.push({ role: "notice", text: `unknown agent profile "${arg}" — use default|explore|plan|review|never` });
-          } else {
-            applyAgentProfile(prof);
-            if (prof === "plan") {
-              state.planMode = true;
-              rt.setPlanMode?.(true);
-            }
-            state.messages.push({ role: "notice", text: `agent profile → ${prof}` });
+          applyAgentProfile(prof);
+          if (prof === "plan") {
+            state.planMode = true;
+            rt.setPlanMode?.(true);
           }
+          state.messages.push({ role: "notice", text: `agent profile → ${prof}` });
         }
         paint();
         return;
       }
       if (verb === "/config" || verb === "/settings") {
+        const summary = formatConfigSummary({
+          provider: state.provider,
+          model: state.model,
+          effort: state.effort,
+          theme: themeMode(),
+          agentProfile: currentAgentProfile(),
+          effectHostMode: effectHostKernelMode(),
+          workspace: state.workspace,
+          configPath: "~/.config/horizon/config.json",
+          mcpCount: state.mcpCount,
+        });
+        if (arg === "show" || verb === "/settings") {
+          state.messages.push({ role: "notice", text: summary });
+          paint();
+          return;
+        }
+        const kr = osKeyringStatus();
+        openPickerModal(
+          "Configuration",
+          [
+            { id: "theme", label: "Theme", detail: activeStudioThemeId() },
+            { id: "model", label: "Model", detail: `${state.model} (${state.provider})` },
+            { id: "effort", label: "Reasoning Effort", detail: state.effort },
+            { id: "mode", label: "Permission Mode", detail: state.planMode ? "plan" : "default" },
+            { id: "agent", label: "Agent Profile", detail: currentAgentProfile() },
+            { id: "vim", label: "Composer Vim Mode", detail: state.vim?.enabled ? `on (${state.vim.mode})` : "off", active: Boolean(state.vim?.enabled) },
+            { id: "keyring", label: "OS Keyring Backend", detail: `${kr.backend} (${kr.active ? "active" : "fallback"})` },
+            { id: "import", label: "Import External Configs", detail: "Claude Code / Codex / OpenCode" },
+            { id: "dump", label: "Print Full Summary", detail: "~/.config/horizon/config.json" },
+          ],
+          (picked) => {
+            if (picked.id === "theme") executeSlash("/theme");
+            else if (picked.id === "model") executeSlash("/model");
+            else if (picked.id === "effort") executeSlash("/effort");
+            else if (picked.id === "mode") executeSlash("/mode");
+            else if (picked.id === "agent") executeSlash("/agent");
+            else if (picked.id === "vim") executeSlash("/vim");
+            else if (picked.id === "import") executeSlash("/import");
+            else if (picked.id === "keyring") {
+              state.messages.push({ role: "notice", text: `OS keyring: ${kr.backend} · ${kr.active ? "active" : "fallback (SQLite 0600)"}` });
+            } else {
+              state.messages.push({ role: "notice", text: summary });
+            }
+          },
+          `workspace ${shortWorkspace(state.workspace, state.branch)}`,
+        );
+        return;
+      }
+      if (verb === "/vim") {
+        const nextEnabled = arg === "on" ? true : arg === "off" ? false : !state.vim?.enabled;
+        state.vim = createVimComposerState(nextEnabled);
+        state.vim.cursor = state.input.length;
         state.messages.push({
           role: "notice",
-          text: formatConfigSummary({
-            provider: state.provider,
-            model: state.model,
-            effort: state.effort,
-            theme: themeMode(),
-            agentProfile: currentAgentProfile(),
-            effectHostMode: effectHostKernelMode(),
-            workspace: state.workspace,
-            configPath: "~/.config/horizon/config.json",
-            mcpCount: state.mcpCount,
-          }),
+          text: nextEnabled ? "Vim mode → ON (Esc for NORMAL, i/a/A/I for INSERT)" : "Vim mode → OFF",
         });
+        paint();
+        return;
+      }
+      if (verb === "/diff") {
+        const staged = rt.stagedChanges?.() ?? [];
+        const files = collectWorkspaceDiff(state.workspace, staged);
+        state.modal = { kind: "diff", files, fileIndex: 0, hunkScroll: 0 };
+        paint();
+        return;
+      }
+      if (verb === "/timeline") {
+        const entries = buildTimelineEntries(state.messages);
+        state.modal = { kind: "timeline", entries, index: Math.max(0, entries.length - 1) };
+        paint();
+        return;
+      }
+      if (verb === "/find") {
+        state.modal = { kind: "find", query: arg, index: 0 };
+        paint();
+        return;
+      }
+      if (verb === "/import") {
+        const items = discoverExternalAgentItems(state.workspace);
+        const selected = new Set<number>(items.map((_, i) => i));
+        state.modal = { kind: "import", items, selected, index: 0 };
         paint();
         return;
       }
@@ -1364,6 +2198,25 @@ export async function runStudioTui(
           }
         } else if (sorted.length === 0) {
           state.messages.push({ role: "notice", text: "no saved sessions" });
+        } else if (!arg && rt.switchSession) {
+          openPickerModal(
+            "Sessions",
+            sorted.slice(0, 25).map((s) => ({
+              id: s.id,
+              label: s.title ?? "(untitled)",
+              detail: s.id.slice(0, 8),
+              active: s.id === runtime.sessionId,
+            })),
+            (picked) => {
+              rt.switchSession?.(picked.id);
+              state.messages.push({
+                role: "notice",
+                text: `switched session → ${picked.id.slice(0, 8)} (${picked.label})`,
+              });
+            },
+            `${sorted.length} saved session${sorted.length === 1 ? "" : "s"} · /sessions delete <id> to remove`,
+          );
+          return;
         } else {
           const lines = sorted.slice(0, 10).map((s) => `  ${s.id === runtime.sessionId ? "●" : " "} ${s.id.slice(0, 8)}  ${s.title ?? "(untitled)"}`);
           state.messages.push({ role: "notice", text: `sessions (${sorted.length}, switch via /sessions <id>):\n${lines.join("\n")}` });
@@ -1604,15 +2457,315 @@ export async function runStudioTui(
         return;
       }
 
+      if (state.modal.kind === "picker") {
+        const pm = state.modal;
+        const filtered = getPickerFilteredItems(pm.items, pm.query);
+        if (key.name === "escape") {
+          const cancelCb = pm.onCancel;
+          state.modal = { kind: "none" };
+          if (cancelCb) cancelCb();
+          paint();
+          return;
+        }
+        if (key.name === "up" || (key.ctrl && key.name === "p")) {
+          if (filtered.length > 0) {
+            pm.index = (pm.index - 1 + filtered.length) % filtered.length;
+            const hi = filtered[pm.index];
+            if (hi && pm.onHighlight) pm.onHighlight(hi);
+          }
+          paint();
+          return;
+        }
+        if (key.name === "down" || (key.ctrl && key.name === "n")) {
+          if (filtered.length > 0) {
+            pm.index = (pm.index + 1) % filtered.length;
+            const hi = filtered[pm.index];
+            if (hi && pm.onHighlight) pm.onHighlight(hi);
+          }
+          paint();
+          return;
+        }
+        if (key.name === "return" || key.name === "enter") {
+          const picked = filtered[pm.index];
+          const cb = pm.onPick;
+          state.modal = { kind: "none" };
+          if (picked && cb) cb(picked);
+          paint();
+          return;
+        }
+        if (key.name === "backspace") {
+          pm.query = pm.query.slice(0, -1);
+          pm.index = 0;
+          const nextFiltered = getPickerFilteredItems(pm.items, pm.query);
+          if (nextFiltered[0] && pm.onHighlight) pm.onHighlight(nextFiltered[0]);
+          paint();
+          return;
+        }
+        if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
+          pm.query += key.sequence;
+          pm.index = 0;
+          const nextFiltered = getPickerFilteredItems(pm.items, pm.query);
+          if (nextFiltered[0] && pm.onHighlight) pm.onHighlight(nextFiltered[0]);
+          paint();
+        }
+        return;
+      }
+
+      if (state.modal.kind === "diff") {
+        const dm = state.modal;
+        if (key.name === "escape" || key.sequence === "q") {
+          state.modal = { kind: "none" };
+          paint();
+          return;
+        }
+        if (key.name === "up") {
+          if (dm.files.length > 0) {
+            dm.fileIndex = (dm.fileIndex - 1 + dm.files.length) % dm.files.length;
+            dm.hunkScroll = 0;
+          }
+          paint();
+          return;
+        }
+        if (key.name === "down") {
+          if (dm.files.length > 0) {
+            dm.fileIndex = (dm.fileIndex + 1) % dm.files.length;
+            dm.hunkScroll = 0;
+          }
+          paint();
+          return;
+        }
+        if (key.sequence === "j" || key.name === "pagedown") {
+          dm.hunkScroll += key.name === "pagedown" ? 8 : 2;
+          paint();
+          return;
+        }
+        if (key.sequence === "k" || key.name === "pageup") {
+          dm.hunkScroll = Math.max(0, dm.hunkScroll - (key.name === "pageup" ? 8 : 2));
+          paint();
+          return;
+        }
+        return;
+      }
+
+      if (state.modal.kind === "timeline") {
+        const tm = state.modal;
+        if (key.name === "escape") {
+          state.modal = { kind: "none" };
+          paint();
+          return;
+        }
+        if (key.name === "up" && tm.entries.length > 0) {
+          tm.index = (tm.index - 1 + tm.entries.length) % tm.entries.length;
+          paint();
+          return;
+        }
+        if (key.name === "down" && tm.entries.length > 0) {
+          tm.index = (tm.index + 1) % tm.entries.length;
+          paint();
+          return;
+        }
+        const picked = tm.entries[tm.index];
+        if (picked && (key.name === "return" || key.name === "enter")) {
+          const ratio = state.messages.length > 1 ? 1 - picked.messageIndex / state.messages.length : 0;
+          const maxScroll = computeMaxScrollOffset(state, stdout.columns || 120, stdout.rows || 36);
+          state.scrollOffset = Math.round(maxScroll * ratio);
+          state.modal = { kind: "none" };
+          paint();
+          return;
+        }
+        if (picked && key.sequence === "r") {
+          state.messages = state.messages.slice(0, picked.messageIndex + 2);
+          state.scrollOffset = 0;
+          state.modal = { kind: "none" };
+          state.messages.push({ role: "notice", text: `rewound transcript to turn #${picked.turnNumber}` });
+          paint();
+          return;
+        }
+        if (picked && key.sequence === "f") {
+          state.modal = { kind: "none" };
+          executeSlash("/fork");
+          return;
+        }
+        return;
+      }
+
+      if (state.modal.kind === "find") {
+        const fm = state.modal;
+        const matches = searchTranscriptMessages(state.messages, fm.query);
+        if (key.name === "escape") {
+          state.modal = { kind: "none" };
+          paint();
+          return;
+        }
+        if (key.name === "up" && matches.length > 0) {
+          fm.index = (fm.index - 1 + matches.length) % matches.length;
+          paint();
+          return;
+        }
+        if (key.name === "down" && matches.length > 0) {
+          fm.index = (fm.index + 1) % matches.length;
+          paint();
+          return;
+        }
+        if (key.name === "return" || key.name === "enter") {
+          const hit = matches[fm.index];
+          if (hit) {
+            const ratio = state.messages.length > 1 ? 1 - hit.messageIndex / state.messages.length : 0;
+            const maxScroll = computeMaxScrollOffset(state, stdout.columns || 120, stdout.rows || 36);
+            state.scrollOffset = Math.round(maxScroll * ratio);
+          }
+          state.modal = { kind: "none" };
+          paint();
+          return;
+        }
+        if (key.name === "backspace") {
+          fm.query = fm.query.slice(0, -1);
+          fm.index = 0;
+          paint();
+          return;
+        }
+        if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
+          fm.query += key.sequence;
+          fm.index = 0;
+          paint();
+        }
+        return;
+      }
+
+      if (state.modal.kind === "import") {
+        const im = state.modal;
+        if (key.name === "escape") {
+          state.modal = { kind: "none" };
+          paint();
+          return;
+        }
+        if (key.name === "up" && im.items.length > 0) {
+          im.index = (im.index - 1 + im.items.length) % im.items.length;
+          paint();
+          return;
+        }
+        if (key.name === "down" && im.items.length > 0) {
+          im.index = (im.index + 1) % im.items.length;
+          paint();
+          return;
+        }
+        if (key.name === "space" || key.sequence === " ") {
+          if (im.items.length > 0) {
+            if (im.selected.has(im.index)) im.selected.delete(im.index);
+            else im.selected.add(im.index);
+          }
+          paint();
+          return;
+        }
+        if (key.name === "return" || key.name === "enter") {
+          const chosen = im.items.filter((_, idx) => im.selected.has(idx));
+          state.modal = { kind: "none" };
+          if (chosen.length === 0) {
+            state.messages.push({ role: "notice", text: "import skipped — no items selected" });
+          } else {
+            const res = applyExternalAgentMigration(chosen, state.workspace);
+            state.messages.push({
+              role: "notice",
+              text: `imported ${res.imported.length} item(s), skipped ${res.skipped.length}${res.errors.length ? `, errors ${res.errors.length}` : ""}`,
+            });
+          }
+          paint();
+          return;
+        }
+        return;
+      }
+
       if (state.modal.kind === "connect") {
         const m = state.modal;
+        if (m.oauthPending) {
+          if (key.name === "escape") {
+            m.oauthPending.abort?.abort();
+            state.modal = { kind: "none" };
+            state.messages.push({ role: "notice", text: `cancelled OAuth sign-in for ${m.oauthPending.provider.name}` });
+            paint();
+          }
+          return;
+        }
         if (key.name === "escape") {
           if (m.enteringKeyFor) {
             m.enteringKeyFor = undefined;
             m.keyBuf = "";
             paint();
+          } else if (m.choosingMethodFor) {
+            m.choosingMethodFor = undefined;
+            m.methodIndex = 0;
+            paint();
           } else {
             state.modal = { kind: "none" };
+            paint();
+          }
+          return;
+        }
+        if (m.choosingMethodFor) {
+          const target = m.choosingMethodFor;
+          const configProviders = readConfigProviders();
+          const methods = resolveProviderConnectMethods(target, { env: process.env, configProviders });
+          if (key.name === "up" || (key.ctrl && key.name === "p")) {
+            if (methods.length > 0) m.methodIndex = ((m.methodIndex ?? 0) - 1 + methods.length) % methods.length;
+            paint();
+            return;
+          }
+          if (key.name === "down" || (key.ctrl && key.name === "n")) {
+            if (methods.length > 0) m.methodIndex = ((m.methodIndex ?? 0) + 1) % methods.length;
+            paint();
+            return;
+          }
+          if (key.name === "return" || key.name === "enter") {
+            const meth = methods[m.methodIndex ?? 0];
+            if (!meth) return;
+            if (meth.kind === "device" || meth.kind === "pkce") {
+              startOAuthConnect(target, meth);
+              return;
+            }
+            if (meth.kind === "free") {
+              const freeModels = freePickerModels(process.env);
+              const firstFree = freeModels[0];
+              if (rt.connectProvider) {
+                const live = rt.connectProvider("opencode", {
+                  model: firstFree?.id ?? "big-pickle",
+                  apiKey: "public",
+                  baseUrl: firstFree?.baseUrl ?? "https://opencode.ai/inference/openai/v1",
+                });
+                state.provider = live.provider;
+                state.model = live.model;
+              }
+              state.messages.push({
+                role: "notice",
+                text: `connected OpenCode Free models · model → ${state.model}`,
+              });
+              state.modal = { kind: "none" };
+              paint();
+              return;
+            }
+            if (meth.kind === "local") {
+              saveUserEnvVar("OLLAMA_HOST", "http://localhost:11434");
+              if (rt.connectProvider) {
+                const live = rt.connectProvider("ollama", { model: target.defaultModel, envVar: "OLLAMA_HOST" });
+                state.provider = live.provider;
+                state.model = live.model;
+              }
+              state.messages.push({ role: "notice", text: `connected Ollama · model → ${state.model}` });
+              state.modal = { kind: "none" };
+              paint();
+              return;
+            }
+            if (meth.kind === "disconnect") {
+              deleteOAuthToken(target.id);
+              state.messages.push({ role: "notice", text: `disconnected OAuth token for ${target.name}` });
+              m.choosingMethodFor = undefined;
+              m.methodIndex = 0;
+              paint();
+              return;
+            }
+            // Default: API key entry
+            m.choosingMethodFor = undefined;
+            m.enteringKeyFor = target;
+            m.keyBuf = "";
             paint();
           }
           return;
@@ -1659,7 +2812,12 @@ export async function runStudioTui(
         if (key.name === "return" || key.name === "enter") {
           const picked = options[m.index];
           if (picked) {
-            if (picked.id === "ollama") {
+            const configProviders = readConfigProviders();
+            const methods = resolveProviderConnectMethods(picked, { env: process.env, configProviders });
+            if (methods.length > 1) {
+              m.choosingMethodFor = picked;
+              m.methodIndex = 0;
+            } else if (picked.id === "ollama") {
               saveUserEnvVar("OLLAMA_HOST", "http://localhost:11434");
               if (rt.connectProvider) {
                 const live = rt.connectProvider("ollama", { model: picked.defaultModel, envVar: "OLLAMA_HOST" });
@@ -1691,10 +2849,16 @@ export async function runStudioTui(
 
       if (state.modal.kind === "model") {
         const m = state.modal;
-        const options = getModelModalOptions(m.query, m.favorites, m.recent, {
+        const scope = resolveModelModalScope({
           env: process.env,
           currentProvider: state.provider,
           showAll: m.showAll,
+          scope: m.scope,
+        });
+        const options = getModelModalOptions(m.query, m.favorites, m.recent, {
+          env: process.env,
+          currentProvider: state.provider,
+          scope,
         });
         if (key.name === "escape") {
           state.modal = { kind: "none" };
@@ -1702,7 +2866,11 @@ export async function runStudioTui(
           return;
         }
         if (key.name === "tab") {
-          m.showAll = !m.showAll;
+          const hasFree = !isFreeModelsDisabled(process.env) && freePickerModels(process.env).length > 0;
+          const order: ModelModalScope[] = hasFree ? ["connected", "free", "all"] : ["connected", "all"];
+          const nextScope = order[(order.indexOf(scope) + 1) % order.length]!;
+          m.scope = nextScope;
+          m.showAll = nextScope === "all";
           m.index = 0;
           paint();
           return;
@@ -1740,10 +2908,18 @@ export async function runStudioTui(
               return;
             }
             recordRecentModel(picked.id);
-            if (rt.connectProvider && state.provider !== picked.provider) {
+            const pid = (picked.wizardProviderId ?? picked.provider).toLowerCase();
+            const isPublicOpenCodeFree =
+              pid === "opencode" &&
+              picked.isFree === true &&
+              !process.env.OPENCODE_API_KEY?.trim() &&
+              !hasStoredOAuthToken("opencode");
+            if (rt.connectProvider && (state.provider !== picked.provider || isPublicOpenCodeFree)) {
               const live = rt.connectProvider(picked.wizardProviderId ?? picked.provider, {
                 model: picked.id,
                 envVar: picked.envVar,
+                ...(picked.baseUrl ? { baseUrl: picked.baseUrl } : {}),
+                ...(isPublicOpenCodeFree ? { apiKey: "public" } : {}),
               });
               state.provider = live.provider;
               state.model = live.model;
@@ -1880,10 +3056,85 @@ export async function runStudioTui(
         }
       }
 
+      // Unified `@` mention popup (files + skills + MCP servers/tools)
+      const mentionQuery = extractMentionQuery(state.input);
+      if (mentionQuery) {
+        if (!state.mentionItems) {
+          state.mentionItems = collectMentionItems({ workspace: state.workspace, mcpServers: mcpObj });
+        }
+        const mHits = filterMentionItems(state.mentionItems, mentionQuery.query, 9);
+        if (mHits.length > 0) {
+          if (key.name === "down" || (key.ctrl && key.name === "n")) {
+            state.mentionIndex = ((state.mentionIndex ?? 0) + 1) % mHits.length;
+            paint();
+            return;
+          }
+          if (key.name === "up") {
+            state.mentionIndex = ((state.mentionIndex ?? 0) - 1 + mHits.length) % mHits.length;
+            paint();
+            return;
+          }
+          if (key.name === "tab" || key.name === "return" || key.name === "enter") {
+            const picked = mHits[Math.min(state.mentionIndex ?? 0, mHits.length - 1)];
+            if (picked) {
+              state.input = applyMentionSelection(state.input, picked);
+              if (state.vim?.enabled) state.vim.cursor = state.input.length;
+              state.mentionIndex = 0;
+              paint();
+              return;
+            }
+          }
+          if (key.name === "escape" && (!state.vim?.enabled || state.vim.mode !== "insert")) {
+            state.mentionItems = undefined;
+            state.mentionIndex = 0;
+            paint();
+            return;
+          }
+        }
+      }
+
+      // Composer Vim mode state machine when enabled via `/vim`
+      if (state.vim?.enabled) {
+        const vimRes = handleVimComposerKey(state.input, state.vim, {
+          name: key.name,
+          ctrl: key.ctrl,
+          meta: key.meta,
+          shift: key.shift,
+          sequence: key.sequence ?? _s,
+        });
+        if (vimRes.handled) {
+          state.input = vimRes.text;
+          state.vim = vimRes.state;
+          state.slashIndex = 0;
+          state.mentionIndex = 0;
+          if (vimRes.submit) {
+            const submitted = state.input.trim();
+            state.input = "";
+            if (submitted.startsWith("/")) {
+              executeSlash(submitted);
+            } else if (submitted && !state.busy) {
+              void runPromptTurn(submitted).catch((err) => {
+                state.messages.push({ role: "notice", text: `turn failed: ${err instanceof Error ? err.message : String(err)}` });
+                paint();
+              });
+            } else {
+              paint();
+            }
+            return;
+          }
+          if (extractMentionQuery(state.input) && !state.mentionItems) {
+            state.mentionItems = collectMentionItems({ workspace: state.workspace, mcpServers: mcpObj });
+          }
+          paint();
+          return;
+        }
+      }
+
       if (key.name === "return" || key.name === "enter") {
         const submitted = state.input.trim();
         state.input = "";
         state.slashIndex = 0;
+        state.mentionIndex = 0;
         if (!submitted) {
           paint();
           return;
@@ -1904,12 +3155,17 @@ export async function runStudioTui(
       if (key.name === "backspace") {
         state.input = state.input.slice(0, -1);
         state.slashIndex = 0;
+        state.mentionIndex = 0;
         paint();
         return;
       }
       if (typeof key.sequence === "string" && key.sequence.length > 0 && !key.ctrl && !key.meta && !/[\x00-\x1f\x7f]/.test(key.sequence)) {
         state.input += key.sequence;
         state.slashIndex = 0;
+        state.mentionIndex = 0;
+        if (key.sequence.includes("@") && !state.mentionItems) {
+          state.mentionItems = collectMentionItems({ workspace: state.workspace, mcpServers: mcpObj });
+        }
         paint();
       }
     };

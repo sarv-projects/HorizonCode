@@ -1032,6 +1032,91 @@ fn set_stdin_nonblocking_best_effort() {
     }
 }
 
+const WSL_INTEROP_DIR: &str = "/run/WSL";
+const WSLG_DISTRO_ROOT: &str = "/mnt/wslg/distro";
+
+fn bwrap_requested() -> bool {
+    env::var("HZ_SANDBOX_USE_BWRAP")
+        .ok()
+        .is_some_and(|raw| env_flag_is_on(&raw))
+}
+
+fn resolve_bwrap_binary() -> Option<PathBuf> {
+    if let Ok(explicit) = env::var("HZ_SANDBOX_BWRAP_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    for candidate in ["/usr/bin/bwrap", "/bin/bwrap", "/usr/local/bin/bwrap"] {
+        let p = PathBuf::from(candidate);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Build Codex-parity Bubblewrap (`bwrap`) argv for Linux mount/PID/network confinement:
+/// - Read-only root (`--ro-bind / /`), isolated `/dev`, `/proc`, `/tmp`
+/// - `--die-with-parent`, `--new-session`, `--unshare-pid`, optional `--unshare-net`
+/// - In `WorkspaceWrite`, layers `--bind <fs_root> <fs_root>` and re-masks protected
+///   read-only subpaths (`.git/hooks`, `.git/config`, `.github/workflows`, `.hz`,
+///   `.mcp.json`, `.vscode`, and `HZ_SANDBOX_FS_RO_PATHS`) via `--ro-bind`
+/// - Masks `/run/WSL` and `/mnt/wslg/distro` with `--tmpfs` when present.
+fn build_bwrap_args(
+    fs_root: &Path,
+    fs_mode: FsMode,
+    ro_paths: &[PathBuf],
+    deny_net: bool,
+    mask_wsl_interop: bool,
+    mask_wslg_distro: bool,
+    program: &str,
+    prog_args: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = vec![
+        "--die-with-parent".to_string(),
+        "--new-session".to_string(),
+        "--unshare-pid".to_string(),
+    ];
+    if deny_net {
+        out.push("--unshare-net".to_string());
+    }
+    out.extend([
+        "--ro-bind".to_string(),
+        "/".to_string(),
+        "/".to_string(),
+        "--dev".to_string(),
+        "/dev".to_string(),
+        "--proc".to_string(),
+        "/proc".to_string(),
+        "--tmpfs".to_string(),
+        "/tmp".to_string(),
+    ]);
+    if mask_wsl_interop {
+        out.extend(["--tmpfs".to_string(), WSL_INTEROP_DIR.to_string()]);
+    }
+    if mask_wslg_distro {
+        out.extend(["--tmpfs".to_string(), WSLG_DISTRO_ROOT.to_string()]);
+    }
+    let root_str = fs_root.to_string_lossy().to_string();
+    if fs_mode == FsMode::WorkspaceWrite {
+        out.extend(["--bind".to_string(), root_str.clone(), root_str.clone()]);
+        for ro in ro_paths {
+            if path_is_or_under(ro, fs_root) {
+                let ro_str = ro.to_string_lossy().to_string();
+                out.extend(["--ro-bind".to_string(), ro_str.clone(), ro_str]);
+            }
+        }
+    }
+    out.extend(["--chdir".to_string(), root_str, "--".to_string(), program.to_string()]);
+    out.extend(prog_args.iter().cloned());
+    out
+}
+
 fn pre_exec_confine() -> io::Result<()> {
     if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
         return Err(io::Error::last_os_error());
@@ -1064,6 +1149,43 @@ pub fn entry() {
     if CString::new(program.as_str()).is_err() {
         eprintln!("hz-sandbox-exec: program name contains NUL");
         std::process::exit(2);
+    }
+    if bwrap_requested() {
+        let Some(bwrap_bin) = resolve_bwrap_binary() else {
+            eprintln!("hz-sandbox-exec: HZ_SANDBOX_USE_BWRAP=1 requested but bwrap binary not found");
+            std::process::exit(2);
+        };
+        let fs_root = match resolve_fs_root() {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("hz-sandbox-exec: {e}");
+                std::process::exit(2);
+            }
+        };
+        let fs_mode = match resolve_fs_mode() {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("hz-sandbox-exec: {e}");
+                std::process::exit(2);
+            }
+        };
+        let ro_paths = resolve_ro_paths(&fs_root);
+        let deny_net = child_network_isolation_requested();
+        let bwrap_args = build_bwrap_args(
+            &fs_root,
+            fs_mode,
+            &ro_paths,
+            deny_net,
+            Path::new(WSL_INTEROP_DIR).exists(),
+            Path::new(WSLG_DISTRO_ROOT).exists(),
+            program,
+            &args[idx + 1..],
+        );
+        let mut cmd = Command::new(&bwrap_bin);
+        cmd.args(&bwrap_args);
+        let err = cmd.exec();
+        eprintln!("hz-sandbox-exec: exec bwrap {}: {}", bwrap_bin.display(), err);
+        std::process::exit(1);
     }
     let mut cmd = Command::new(program);
     cmd.args(&args[idx + 1..]);
@@ -1201,5 +1323,33 @@ mod tests {
         assert_eq!(handled_access_net_for_abi(4, false), 0);
         assert_eq!(handled_access_net_for_abi(5, true), HANDLED_ACCESS_NET);
         assert_eq!(handled_access_net_for_abi(5, false), 0);
+    }
+
+    #[test]
+    fn bwrap_args_enforce_ro_root_writable_workspace_and_wsl_masks() {
+        let ws = PathBuf::from("/tmp/hz-ws");
+        let ro = vec![ws.join(".git/hooks"), ws.join(".hz")];
+        let args = build_bwrap_args(
+            &ws,
+            FsMode::WorkspaceWrite,
+            &ro,
+            true,
+            true,
+            true,
+            "/bin/sh",
+            &["-c".to_string(), "echo hi".to_string()],
+        );
+        assert!(args.contains(&"--die-with-parent".to_string()));
+        assert!(args.contains(&"--unshare-pid".to_string()));
+        assert!(args.contains(&"--unshare-net".to_string()));
+        assert!(args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
+        assert!(args.windows(3).any(|w| w == ["--bind", "/tmp/hz-ws", "/tmp/hz-ws"]));
+        assert!(args.windows(3).any(|w| w == ["--ro-bind", "/tmp/hz-ws/.git/hooks", "/tmp/hz-ws/.git/hooks"]));
+        assert!(args.windows(2).any(|w| w == ["--tmpfs", "/run/WSL"]));
+        assert!(args.windows(2).any(|w| w == ["--tmpfs", "/mnt/wslg/distro"]));
+
+        let ro_args = build_bwrap_args(&ws, FsMode::ReadOnly, &ro, false, false, false, "/bin/true", &[]);
+        assert!(!ro_args.contains(&"--unshare-net".to_string()));
+        assert!(!ro_args.contains(&"--bind".to_string()));
     }
 }
