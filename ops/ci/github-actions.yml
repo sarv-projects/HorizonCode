@@ -10,7 +10,7 @@
 # `container-overlayfs` job runs Rust kernel tests and `--selftest` inside an
 # `ubuntu:24.04` container to catch overlayfs EXDEV/rename regressions. The
 # `cross-platform` matrix verifies Rust kernel tests/builds, Bun typecheck,
-# and core/tools/tui/ops unit tests on macOS and Windows. Kernel release builds
+# and core/providers/tools/tui/ops unit tests on macOS and Windows. Kernel release builds
 # enable reproducible flags (CARGO_INCREMENTAL=0, --remap-path-prefix). No
 # secrets and no network beyond the toolchain/dev-type installs.
 
@@ -79,8 +79,13 @@ jobs:
       - name: Install the Rust toolchain (stable)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install bun
-        uses: oven-sh/setup-bun@v2
+      - name: Build hz-sandbox-exec helper (release)
+        working-directory: kernel
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked --bin hz-sandbox-exec
+          echo "HZ_SANDBOX_EXEC_BIN=$PWD/target/release/hz-sandbox-exec" >> "$GITHUB_ENV"
 
       - name: Test Rust kernel on container overlayfs
         working-directory: kernel
@@ -117,6 +122,20 @@ jobs:
       - name: Install bun
         uses: oven-sh/setup-bun@v2
 
+      - name: Build hz-sandbox-exec helper (release)
+        working-directory: kernel
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: |
+          RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked --bin hz-sandbox-exec
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            SANDBOX_BIN="$(cygpath -w "$PWD/target/release/hz-sandbox-exec.exe")"
+          else
+            SANDBOX_BIN="$PWD/target/release/hz-sandbox-exec"
+          fi
+          echo "HZ_SANDBOX_EXEC_BIN=$SANDBOX_BIN" >> "$GITHUB_ENV"
+
       - name: Test Rust kernel
         working-directory: kernel
         run: cargo test --locked
@@ -128,6 +147,23 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked
 
+      - name: Export freshly built kernel SHA-256 pin
+        working-directory: kernel
+        shell: bash
+        run: |
+          if [ "${RUNNER_OS:-}" = "Windows" ]; then
+            KERNEL_BIN="target/release/hz-kernel.exe"
+          else
+            KERNEL_BIN="target/release/hz-kernel"
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            KERNEL_SHA256="$(sha256sum "$KERNEL_BIN" | awk '{print $1}')"
+          else
+            KERNEL_SHA256="$(shasum -a 256 "$KERNEL_BIN" | awk '{print $1}')"
+          fi
+          echo "HZ_KERNEL_SHA256=$KERNEL_SHA256" >> "$GITHUB_ENV"
+          echo "HZ_KERNEL_PIN_SOURCE=ci" >> "$GITHUB_ENV"
+
       - name: Install the app's dev type definitions
         working-directory: app
         run: bun install --frozen-lockfile
@@ -136,7 +172,7 @@ jobs:
         working-directory: app
         run: bun run typecheck
 
-      - name: Run core, tools, TUI, and ops unit tests
+      - name: Run core, providers, tools, TUI, and ops unit tests
         working-directory: app
         shell: bash
-        run: bun test --timeout 30000 tests/core/ tests/tools/ tests/tui/ tests/ops/
+        run: bun test --timeout 30000 tests/core/ tests/providers/ tests/tools/ tests/tui/ tests/ops/

@@ -142,13 +142,19 @@ impl PipeControlServer {
     /// Block until one client connects, prove its pid, then read the credential.
     pub fn accept_and_read(&self, expected_pid: u32) -> Result<String, String> {
         use windows_sys::Win32::Foundation::{
-            GetLastError, ERROR_BROKEN_PIPE, ERROR_PIPE_CONNECTED,
+            GetLastError, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
         };
         use windows_sys::Win32::Storage::FileSystem::ReadFile;
         use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, GetNamedPipeClientProcessId};
+        let mut client_closed_early = false;
         if unsafe { ConnectNamedPipe(self.handle, std::ptr::null_mut()) } == 0 {
             let err = unsafe { GetLastError() };
-            if err != ERROR_PIPE_CONNECTED {
+            if err == ERROR_NO_DATA {
+                // Parent already opened the pipe, wrote the secret into the
+                // 256-byte pipe buffer, and closed its handle before
+                // ConnectNamedPipe ran. Proceed to ReadFile on buffered bytes.
+                client_closed_early = true;
+            } else if err != ERROR_PIPE_CONNECTED {
                 return Err(format!(
                     "HZ_PRECONDITION_FAILED: control pipe connect failed: {}",
                     std::io::Error::from_raw_os_error(err as i32)
@@ -156,11 +162,14 @@ impl PipeControlServer {
             }
         }
         let mut client_pid: u32 = 0;
-        if unsafe { GetNamedPipeClientProcessId(self.handle, &mut client_pid) } == 0 {
+        if unsafe { GetNamedPipeClientProcessId(self.handle, &mut client_pid) } != 0 {
+            if client_pid != expected_pid {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: control pipe client pid {client_pid} is not the expected {expected_pid}"
+                ));
+            }
+        } else if !client_closed_early {
             return Err("HZ_PRECONDITION_FAILED: control pipe client pid unavailable".into());
-        }
-        if client_pid != expected_pid {
-            return Err(format!("HZ_PRECONDITION_FAILED: control pipe client pid {client_pid} is not the expected {expected_pid}"));
         }
         let max_len = SECRET_BYTES + 3;
         let mut buf = Vec::with_capacity(max_len);
@@ -179,7 +188,7 @@ impl PipeControlServer {
             };
             if ok == 0 {
                 let err = unsafe { GetLastError() };
-                if err == ERROR_BROKEN_PIPE {
+                if err == ERROR_BROKEN_PIPE || (client_closed_early && err == ERROR_NO_DATA) {
                     break;
                 }
                 return Err(format!(

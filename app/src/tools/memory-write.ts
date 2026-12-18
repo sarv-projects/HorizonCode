@@ -151,13 +151,14 @@ export const memoryForgetTool: Tool = {
     }
     const deniedDb = await admitMemoryBankDbWrite(ctx, bank, "Forget memory facts");
     if (deniedDb) return fail(deniedDb);
-    const { deleted, removed } = await withBunMutationDiskCriticalSection(
+    const { deleted, removed, trashIds } = await withBunMutationDiskCriticalSection(
       ctx.workspace,
       memoryDbPathForBank(ctx.workspace, bank),
       async () => forgetMemoryFacts(ctx.workspace, { bank, content, query, limit }),
     );
     if (deleted === 0) return { ok: true, output: `no matching facts in bank ${bank}` };
     const preview = removed.map((r) => `- ${r.slice(0, 120)}${r.length > 120 ? "…" : ""}`).join("\n");
-    return { ok: true, output: `forgot ${deleted} fact(s) in bank ${bank}:\n${preview}` };
+    const trashLine = trashIds && trashIds.length > 0 ? `\ntrash_ids: ${trashIds.join(", ")}` : "";
+    return { ok: true, output: `forgot ${deleted} fact(s) in bank ${bank}:\n${preview}${trashLine}` };
   },
 };

@@ -458,6 +458,20 @@ fn spawn_session_child(
 
 /* ------------------------------ handlers ------------------------------ */
 
+fn validate_session_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "invalid sessionId {id:?}: must match [A-Za-z0-9_-]{{1,128}}"
+        ));
+    }
+    Ok(())
+}
+
 fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let command = params
         .get("command")
@@ -473,20 +487,21 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
     if !cwd.is_dir() {
         return Err(format!("create cwd is not a directory: {cwd_raw}"));
     }
-    {
-        let map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_SESSIONS {
-            return Err(format!("session limit reached ({MAX_SESSIONS})"));
-        }
-    }
     let id = params
         .get("sessionId")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if id.contains('/') || id.contains('\\') || id.contains("..") {
-        return Err("create sessionId contains path separators".to_string());
+    validate_session_id(&id)?;
+    {
+        let map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_SESSIONS {
+            return Err(format!("session limit reached ({MAX_SESSIONS})"));
+        }
+        if map.contains_key(&id) {
+            return Err(format!("duplicate sessionId {id}"));
+        }
     }
     let cols = clamp_dim(params.get("cols").and_then(Value::as_u64), 80);
     let rows = clamp_dim(params.get("rows").and_then(Value::as_u64), 24);
@@ -495,7 +510,7 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let prefer_script = params.get("backendForce").and_then(Value::as_str) == Some("script");
     let log_path = state.log_path(&id);
     std::fs::write(&log_path, []).map_err(|e| format!("cannot create ring log: {e}"))?;
-    let (child, stdin, backend, truncated) =
+    let (mut child, stdin, backend, truncated) =
         spawn_session_child(command, cwd, &log_path, force_pipe, prefer_script, cols, rows)?;
     let pid = child.id();
     let rec = SessionRecord {
@@ -510,11 +525,13 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
         truncated: false,
         closed: false,
     };
-    state.persist(&rec);
     let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
     if map.contains_key(&id) {
+        let _ = child.kill();
+        let _ = child.wait();
         return Err(format!("duplicate sessionId {id}"));
     }
+    state.persist(&rec);
     map.insert(
         id.clone(),
         Session {
@@ -534,6 +551,7 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_write(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     let text = params.get("text").and_then(Value::as_str).unwrap_or("");
     if text.len() > WRITE_CAP_BYTES {
         return Err("write exceeds 64 KiB cap".to_string());
@@ -547,6 +565,7 @@ fn handle_write(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_resize(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     let cols = clamp_dim(params.get("cols").and_then(Value::as_u64), 80);
     let rows = clamp_dim(params.get("rows").and_then(Value::as_u64), 24);
     let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -569,6 +588,7 @@ fn handle_resize(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_read(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     state.refresh_exit(id);
     let rec = state.load_record(id).ok_or_else(|| format!("unknown sessionId {id}"))?;
     let after = params.get("afterOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -587,6 +607,7 @@ fn handle_read(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_close(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut session) = map.remove(id) else {
         return Err(format!("unknown sessionId {id}"));

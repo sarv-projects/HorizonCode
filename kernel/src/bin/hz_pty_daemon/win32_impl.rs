@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Console::{
     ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON,
 };
@@ -545,7 +545,7 @@ fn spawn_conpty_cmdline(
             list_ptr,
             0,
             PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-            (&hpc as *const isize).cast(),
+            (hpc as *mut std::ffi::c_void).cast(),
             std::mem::size_of::<HPCON>(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -685,6 +685,20 @@ fn spawn_session_child(
 
 /* ------------------------------ handlers ------------------------------ */
 
+fn validate_session_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "invalid sessionId {id:?}: must match [A-Za-z0-9_-]{{1,128}}"
+        ));
+    }
+    Ok(())
+}
+
 fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let command = params
         .get("command")
@@ -700,20 +714,21 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
     if !cwd.is_dir() {
         return Err(format!("create cwd is not a directory: {cwd_raw}"));
     }
-    {
-        let map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if map.len() >= MAX_SESSIONS {
-            return Err(format!("session limit reached ({MAX_SESSIONS})"));
-        }
-    }
     let id = params
         .get("sessionId")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    if id.contains('/') || id.contains('\\') || id.contains("..") {
-        return Err("create sessionId contains path separators".to_string());
+    validate_session_id(&id)?;
+    {
+        let map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_SESSIONS {
+            return Err(format!("session limit reached ({MAX_SESSIONS})"));
+        }
+        if map.contains_key(&id) {
+            return Err(format!("duplicate sessionId {id}"));
+        }
     }
     let cols = clamp_dim(params.get("cols").and_then(Value::as_u64), 80);
     let rows = clamp_dim(params.get("rows").and_then(Value::as_u64), 24);
@@ -721,7 +736,7 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
         || std::env::var("HZ_NO_PTY").map(|v| v.trim() == "1").unwrap_or(false);
     let log_path = state.log_path(&id);
     std::fs::write(&log_path, []).map_err(|e| format!("cannot create ring log: {e}"))?;
-    let (child, stdin, backend, pid, truncated) =
+    let (mut child, stdin, backend, pid, truncated) =
         spawn_session_child(command, cwd, &log_path, force_pipe, cols, rows)?;
     let rec = SessionRecord {
         id: id.clone(),
@@ -735,11 +750,12 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
         truncated: false,
         closed: false,
     };
-    state.persist(&rec);
     let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
     if map.contains_key(&id) {
+        child.terminate();
         return Err(format!("duplicate sessionId {id}"));
     }
+    state.persist(&rec);
     map.insert(
         id.clone(),
         WinSession {
@@ -758,6 +774,7 @@ fn handle_create(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_write(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     let text = params.get("text").and_then(Value::as_str).unwrap_or("");
     if text.len() > WRITE_CAP_BYTES {
         return Err("write exceeds 64 KiB cap".to_string());
@@ -771,6 +788,7 @@ fn handle_write(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_resize(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     let cols = clamp_dim(params.get("cols").and_then(Value::as_u64), 80);
     let rows = clamp_dim(params.get("rows").and_then(Value::as_u64), 24);
     let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -794,6 +812,7 @@ fn handle_resize(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_read(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     let mut rec = state.load_record(id).ok_or_else(|| format!("unknown sessionId {id}"))?;
     {
         let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -848,6 +867,7 @@ fn handle_read(state: &DaemonState, params: &Value) -> Result<Value, String> {
 
 fn handle_close(state: &DaemonState, params: &Value) -> Result<Value, String> {
     let id = params.get("sessionId").and_then(Value::as_str).unwrap_or("");
+    validate_session_id(id)?;
     let mut map = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
     let Some(mut session) = map.remove(id) else {
         return Err(format!("unknown sessionId {id}"));
@@ -1071,7 +1091,7 @@ pub fn main() {
                 std::ptr::null_mut(),
             )
         };
-        if pipe_handle.is_null() {
+        if pipe_handle == INVALID_HANDLE_VALUE || pipe_handle.is_null() {
             // Grace exit also applies between pipe instances.
             if idle_should_exit(
                 state.last_activity_ms.load(Ordering::SeqCst),
@@ -1157,7 +1177,7 @@ mod tests {
         assert_eq!(created.get("backend").unwrap().as_str(), Some("pipe"));
         handle_write(&state, &json!({ "sessionId": id, "text": "hello-win32\n" })).unwrap();
         let mut found = false;
-        for _ in 0..50 {
+        for _ in 0..200 {
             let read = handle_read(&state, &json!({ "sessionId": id, "afterOffset": 0 })).unwrap();
             let text = String::from_utf8_lossy(&b64_decode_for_test(read.get("dataB64").unwrap().as_str().unwrap())).to_string();
             if text.contains("hello-win32") {
@@ -1190,7 +1210,7 @@ mod tests {
         let expected = if probed { "conpty" } else { "pipe" };
         assert_eq!(backend, expected, "backend must match the conpty self-probe");
         let mut found = false;
-        for _ in 0..50 {
+        for _ in 0..200 {
             let read = handle_read(&state, &json!({ "sessionId": id, "afterOffset": 0 })).unwrap();
             let text = String::from_utf8_lossy(&b64_decode_for_test(read.get("dataB64").unwrap().as_str().unwrap())).to_string();
             if text.contains("conpty-real-ok") {
@@ -1220,7 +1240,7 @@ mod tests {
         let id = created.get("sessionId").unwrap().as_str().unwrap().to_string();
         let backend = created.get("backend").unwrap().as_str().unwrap().to_string();
         let mut found = false;
-        for _ in 0..50 {
+        for _ in 0..200 {
             let read = handle_read(&state, &json!({ "sessionId": id, "afterOffset": 0 })).unwrap();
             let text = String::from_utf8_lossy(&b64_decode_for_test(read.get("dataB64").unwrap().as_str().unwrap())).to_string();
             let _ = &text;
@@ -1245,5 +1265,24 @@ mod tests {
         assert!(idle_should_exit(0, 0, 60, 61_000));
         assert!(!idle_should_exit(0, 1, 60, 3_600_000));
         assert!(!idle_should_exit(0, 0, 0, 3_600_000));
+    }
+
+    #[test]
+    fn validate_session_id_enforces_strict_charset_and_length() {
+        assert!(validate_session_id("abc_123-XYZ").is_ok());
+        assert!(validate_session_id(&"a".repeat(128)).is_ok());
+        assert!(validate_session_id("").is_err());
+        assert!(validate_session_id(&"a".repeat(129)).is_err());
+        assert!(validate_session_id("../evil").is_err());
+        assert!(validate_session_id(r"foo\bar").is_err());
+        assert!(validate_session_id("foo/bar").is_err());
+        assert!(validate_session_id("bad id").is_err());
+        assert!(validate_session_id("sess.1").is_err());
+
+        let (state, dir) = test_state("validate-id");
+        assert!(handle_read(&state, &json!({ "sessionId": "../escape" })).is_err());
+        assert!(handle_write(&state, &json!({ "sessionId": "bad/id", "text": "x" })).is_err());
+        assert!(handle_close(&state, &json!({ "sessionId": "" })).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

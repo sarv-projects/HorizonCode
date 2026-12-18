@@ -554,22 +554,26 @@ function readRecentSessionTurns(
        WHERE session_id = ? AND role IN ('user', 'assistant') AND content IS NOT NULL
        ORDER BY seq DESC LIMIT ?`,
     );
-    for (const s of sessions) {
-      const rows = msgStmt.all(s.id, maxTurnsPerSession) as Array<{
-        role: string;
-        content: string;
-        ts: string;
-      }>;
-      for (const row of rows.reverse()) {
-        const text = extractTextFromStoredMessage(row.content);
-        if (text === "") continue;
-        turns.push({
-          sessionId: s.id,
-          role: row.role === "assistant" ? "assistant" : "user",
-          content: text.slice(0, MAX_TURN_SCAN_CHARS),
-          timestampIso: row.ts || s.updated || new Date().toISOString(),
-        });
+    try {
+      for (const s of sessions) {
+        const rows = msgStmt.all(s.id, maxTurnsPerSession) as Array<{
+          role: string;
+          content: string;
+          ts: string;
+        }>;
+        for (const row of rows.reverse()) {
+          const text = extractTextFromStoredMessage(row.content);
+          if (text === "") continue;
+          turns.push({
+            sessionId: s.id,
+            role: row.role === "assistant" ? "assistant" : "user",
+            content: text.slice(0, MAX_TURN_SCAN_CHARS),
+            timestampIso: row.ts || s.updated || new Date().toISOString(),
+          });
+        }
       }
+    } finally {
+      msgStmt.finalize();
     }
     return turns;
   } catch {

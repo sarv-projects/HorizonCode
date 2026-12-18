@@ -28,15 +28,21 @@ export interface DreamPlanResult {
 function listIndexedFacts(workspace: string, limit = 40): string[] {
   const dbPath = memoryDbPath(workspace);
   if (!existsSync(dbPath)) return [];
+  let db: Database | undefined;
   try {
-    const db = new Database(dbPath, { readonly: true });
+    db = new Database(dbPath, { readonly: true });
     const rows = db
       .query(`SELECT content FROM memory_fts LIMIT ?`)
       .all(limit) as Array<{ content: string }>;
-    db.close();
     return rows.map((r) => r.content.trim()).filter((c) => c.length > 0);
   } catch {
     return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
   }
 }
 

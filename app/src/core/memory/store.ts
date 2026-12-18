@@ -27,14 +27,32 @@ import { assertSqliteReconcileBarrierClear } from "../session";
 import { metricContract } from "../metrics";
 import { sha256Hex } from "../canon";
 import { reciprocalRankFusion } from "./rrf";
-import { storeDayDecay } from "./decay";
-import { applySupersession, factKey, type MemoryFactRow } from "./supersession";
+import {
+  activeStoreDayDecay,
+  applyUsageBoost,
+  PINNED_SCORE_CAP,
+  storeDayDecay,
+  utcDayFromMs,
+} from "./decay";
+import {
+  applySupersession,
+  factKey,
+  redirectSupersededMatches,
+  type MemoryFactRow,
+  type SupersessionNode,
+} from "./supersession";
+import {
+  ensureTrashTable,
+  snapshotExistingFactToTrash,
+} from "./trash";
 
 const TABLE = "memory_fts";
 
 export type MemoryHit = {
   bank: MemoryBankId;
   content: string;
+  /** Original matched memory id when redirected from a superseded memory to its terminal active successor. */
+  matched_via?: string;
 };
 
 export type MemorySearchOptions = {
@@ -92,7 +110,7 @@ function migrateLegacyFtsIfNeeded(db: Database): void {
     `CREATE VIRTUAL TABLE ${TABLE} USING fts5(content, bank UNINDEXED, tokenize='porter');`,
   );
   if (legacy.length === 0) return;
-  const insert = db.prepare(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
+  const insert = db.query(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
   const tx = db.transaction((rows: Array<{ content: string }>) => {
     for (const r of rows) {
       const text = r.content.trim();
@@ -100,6 +118,45 @@ function migrateLegacyFtsIfNeeded(db: Database): void {
     }
   });
   tx(legacy);
+}
+
+function migrateFactMetaColumns(db: Database): void {
+  const cols = new Set(
+    (db.query(`PRAGMA table_info(memory_fact_meta)`).all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  const additions: Array<[string, string]> = [
+    ["store_day", "TEXT"],
+    ["source", "TEXT NOT NULL DEFAULT 'user'"],
+    ["access_count", "INTEGER NOT NULL DEFAULT 0"],
+    ["pinned", "INTEGER NOT NULL DEFAULT 0"],
+    ["superseded_by", "TEXT"],
+    ["dead", "INTEGER NOT NULL DEFAULT 0"],
+    ["metadata_json", "TEXT"],
+    ["embedding", "BLOB"],
+  ];
+  for (const [col, def] of additions) {
+    if (!cols.has(col)) {
+      db.exec(`ALTER TABLE memory_fact_meta ADD COLUMN ${col} ${def};`);
+    }
+  }
+}
+
+function recordStoreDayInDb(db: Database, storedAtIso: string, source?: string): string {
+  const parsed = Date.parse(storedAtIso);
+  const dayUtc = Number.isNaN(parsed) ? storedAtIso.slice(0, 10) : utcDayFromMs(parsed);
+  if (source !== "hook" && dayUtc.length === 10) {
+    db.query(`INSERT OR IGNORE INTO memory_store_days (day_utc) VALUES (?)`).run(dayUtc);
+  }
+  return dayUtc;
+}
+
+function countActiveStoreDaysAfter(db: Database, storeDayUtc: string): number {
+  const row = db
+    .query(`SELECT COUNT(*) AS n FROM memory_store_days WHERE day_utc > ?`)
+    .get(storeDayUtc) as { n: number } | null;
+  return row ? Number(row.n) : 0;
 }
 
 function openDbAt(dbPath: string): Database {
@@ -116,11 +173,16 @@ function openDbAt(dbPath: string): Database {
   } else {
     migrateLegacyFtsIfNeeded(db);
   }
-  // ADDITIVE (plan Task 24): optional store-day metadata. No backfill of
-  // existing FTS rows; an absent row means "unknown age" = no decay.
+  // ADDITIVE (plan Task 24 + Track D): store-day metadata, access count, pinning,
+  // supersession pointers, dead flag, optional metadata/embedding blob.
   db.exec(
     `CREATE TABLE IF NOT EXISTS memory_fact_meta (content_sha256 TEXT PRIMARY KEY, stored_at TEXT NOT NULL);`,
   );
+  migrateFactMetaColumns(db);
+  // Track D: true active store-day clock (only non-hook stores advance this table).
+  db.exec(`CREATE TABLE IF NOT EXISTS memory_store_days (day_utc TEXT PRIMARY KEY);`);
+  // Track D: transactional trash snapshots with 30-day retention.
+  ensureTrashTable(db);
   // V-20: per-bank freshness watermark for a fully rebuilt recall index.
   db.exec(
     `CREATE TABLE IF NOT EXISTS memory_index_meta (bank TEXT PRIMARY KEY, watermark TEXT NOT NULL, model_fingerprint TEXT NOT NULL);`,
@@ -204,40 +266,56 @@ function refreshIndexWatermark(db: Database, bank: MemoryBankId): void {
   const rows = db
     .query(`SELECT content FROM ${TABLE} WHERE bank=?`)
     .all(bank) as Array<{ content: string }>;
-  db.prepare(
+  db.query(
     `INSERT INTO memory_index_meta(bank, watermark, model_fingerprint) VALUES (?, ?, ?)
      ON CONFLICT(bank) DO UPDATE SET watermark=excluded.watermark, model_fingerprint=excluded.model_fingerprint`,
   ).run(bank, memoryIndexWatermark(rows.map((row) => row.content), fingerprint), fingerprint);
 }
 
-/** Test hook: replace one bank's facts in the appropriate db file. */
+/** Test hook: replace one bank's facts in the appropriate db file (snapshots replaced rows to trash). */
 export function replaceMemoryIndex(
   workspace: string,
   facts: readonly string[],
   bank: MemoryBankId = PROJECT_BANK,
   home?: string,
-  opts?: { modelFingerprint?: string },
+  opts?: { modelFingerprint?: string; nowMs?: number },
 ): void {
   assertSqliteReconcileBarrierClear("memory.store.replaceMemoryIndex");
   const dbPath = memoryDbPathForBank(workspace, bank, home);
   const db = dbForBank(workspace, bank, home);
-  db.prepare(`DELETE FROM ${TABLE} WHERE bank=?`).run(bank);
-  const insert = db.prepare(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
-  const tx = db.transaction((rows: readonly string[]) => {
-    for (const row of rows) {
-      const text = row.trim();
-      if (text !== "") insert.run(text, bank);
-    }
-  });
-  tx(facts);
-  const fingerprint =
-    opts?.modelFingerprint ??
-    modelVersionFingerprint(process.env.HZ_PROVIDER, process.env.HZ_MODEL);
-  db.prepare(
-    `INSERT INTO memory_index_meta(bank, watermark, model_fingerprint) VALUES (?, ?, ?)
-     ON CONFLICT(bank) DO UPDATE SET watermark=excluded.watermark, model_fingerprint=excluded.model_fingerprint`,
-  ).run(bank, memoryIndexWatermark(facts, fingerprint), fingerprint);
-  closeDb(db, dbPath);
+  try {
+    const nowMs = opts?.nowMs ?? Date.now();
+    const existing = db
+      .query(`SELECT content FROM ${TABLE} WHERE bank=?`)
+      .all(bank) as Array<{ content: string }>;
+    const insert = db.query(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
+    const delBank = db.query(`DELETE FROM ${TABLE} WHERE bank=?`);
+    const fingerprint =
+      opts?.modelFingerprint ??
+      modelVersionFingerprint(process.env.HZ_PROVIDER, process.env.HZ_MODEL);
+    const upsertWatermark = db.query(
+      `INSERT INTO memory_index_meta(bank, watermark, model_fingerprint) VALUES (?, ?, ?)
+       ON CONFLICT(bank) DO UPDATE SET watermark=excluded.watermark, model_fingerprint=excluded.model_fingerprint`,
+    );
+
+    const tx = db.transaction((rows: readonly string[]) => {
+      for (const oldRow of existing) {
+        const oldText = oldRow.content.trim();
+        if (oldText !== "") {
+          snapshotExistingFactToTrash(db, bank, oldText, "replace", nowMs);
+        }
+      }
+      delBank.run(bank);
+      for (const row of rows) {
+        const text = row.trim();
+        if (text !== "") insert.run(text, bank);
+      }
+      upsertWatermark.run(bank, memoryIndexWatermark(rows, fingerprint), fingerprint);
+    });
+    tx(facts);
+  } finally {
+    closeDb(db, dbPath);
+  }
 }
 
 function reindexProjectFromManifestIfEmpty(workspace: string, db: Database): void {
@@ -256,7 +334,7 @@ function reindexProjectFromManifestIfEmpty(workspace: string, db: Database): voi
   }
   for (const topic of loadMemoryTopicBodies(workspace)) facts.push(topic);
   if (facts.length === 0) return;
-  const insert = db.prepare(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
+  const insert = db.query(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
   const tx = db.transaction((rows: string[]) => {
     for (const line of rows) insert.run(line, PROJECT_BANK);
   });
@@ -328,32 +406,109 @@ export function memorySearchHits(
   return merged.slice(0, limit);
 }
 
-/** Store-day lookup by content hash; absent row or bad timestamp = unknown. */
-function metaStoredAt(
+type FactMetaRecord = {
+  storedAt: string;
+  storedAtMs: number;
+  storeDay: string;
+  source: string;
+  accessCount: number;
+  pinned: boolean;
+  supersededBy: string | null;
+  dead: boolean;
+};
+
+function loadBankMetaAndNodes(
   workspace: string,
   bank: MemoryBankId,
-  content: string,
   home?: string,
-): number | undefined {
+): {
+  metaByHash: Map<string, FactMetaRecord>;
+  nodes: Map<string, SupersessionNode & { bank: MemoryBankId }>;
+  storeDaysAfter: (dayUtc: string) => number;
+} {
+  const dbPath = memoryDbPathForBank(workspace, bank, home);
   const db = dbForBank(workspace, bank, home);
   try {
-    const row = db
-      .query("SELECT stored_at FROM memory_fact_meta WHERE content_sha256 = ?")
-      .get(sha256Hex(content)) as { stored_at: string } | null;
-    if (row === null) return undefined;
-    const ms = Date.parse(row.stored_at);
-    return Number.isNaN(ms) ? undefined : ms;
-  } catch {
-    return undefined;
+    const metaByHash = new Map<string, FactMetaRecord>();
+    const metaRows = db
+      .query(
+        `SELECT content_sha256, stored_at, store_day, source, access_count, pinned, superseded_by, dead FROM memory_fact_meta`,
+      )
+      .all() as Array<{
+      content_sha256: string;
+      stored_at: string;
+      store_day: string | null;
+      source: string | null;
+      access_count: number | null;
+      pinned: number | null;
+      superseded_by: string | null;
+      dead: number | null;
+    }>;
+    for (const m of metaRows) {
+      const parsed = Date.parse(m.stored_at);
+      const storedAtMs = Number.isNaN(parsed) ? 0 : parsed;
+      const storeDay =
+        m.store_day && m.store_day.length === 10
+          ? m.store_day
+          : Number.isNaN(parsed)
+            ? m.stored_at.slice(0, 10)
+            : utcDayFromMs(parsed);
+      metaByHash.set(m.content_sha256, {
+        storedAt: m.stored_at,
+        storedAtMs,
+        storeDay,
+        source: m.source ?? "user",
+        accessCount: Number(m.access_count ?? 0),
+        pinned: Number(m.pinned ?? 0) === 1,
+        supersededBy: m.superseded_by ?? null,
+        dead: Number(m.dead ?? 0) === 1,
+      });
+    }
+
+    const ftsRows = db
+      .query(`SELECT content FROM ${TABLE} WHERE bank=?`)
+      .all(bank) as Array<{ content: string }>;
+    const nodes = new Map<string, SupersessionNode & { bank: MemoryBankId }>();
+    for (const r of ftsRows) {
+      const content = r.content.trim();
+      if (content === "") continue;
+      const id = sha256Hex(content);
+      const meta = metaByHash.get(id);
+      nodes.set(id, {
+        id,
+        content,
+        bank,
+        supersededBy: meta?.supersededBy ?? null,
+        dead: meta?.dead ?? false,
+        storedAtMs: meta?.storedAtMs ?? 0,
+      });
+    }
+
+    const allDays = (
+      db.query(`SELECT day_utc FROM memory_store_days ORDER BY day_utc ASC`).all() as Array<{
+        day_utc: string;
+      }>
+    ).map((r) => r.day_utc);
+
+    const storeDaysAfter = (dayUtc: string): number => {
+      let count = 0;
+      for (const d of allDays) {
+        if (d > dayUtc) count += 1;
+      }
+      return count;
+    };
+
+    return { metaByHash, nodes, storeDaysAfter };
   } finally {
-    closeDb(db, memoryDbPathForBank(workspace, bank, home));
+    closeDb(db, dbPath);
   }
 }
 
 /**
- * Opt-in additive ranking (plan Task 24): RRF-fuse per-bank BM25 lists, apply
- * store-day decay and lexical supersession. `rank` absent/false delegates to
- * `memorySearchHits` byte-identically. No embeddings, no contract change.
+ * Opt-in additive ranking (plan Task 24 + Track D): RRF-fuse per-bank BM25 lists,
+ * apply active store-day decay + bounded usage boost, redirect superseded matches
+ * to their terminal active successor (`matched_via`), drop dead memories, and apply
+ * lexical supersession. `rank` absent/false delegates to `memorySearchHits` byte-identically.
  */
 export function memorySearchRanked(
   workspace: string,
@@ -370,39 +525,128 @@ export function memorySearchRanked(
 
   const rankings: string[][] = [];
   const bankByContent = new Map<string, MemoryBankId>();
+  const bankState = new Map<MemoryBankId, ReturnType<typeof loadBankMetaAndNodes>>();
+  const allNodes = new Map<string, SupersessionNode & { bank: MemoryBankId }>();
+
   for (const bank of banks) {
     const rows = searchOneBankScored(workspace, bank, match, perBank, home);
     rankings.push(rows.map((r) => r.content));
     for (const row of rows) {
       if (!bankByContent.has(row.content)) bankByContent.set(row.content, bank);
     }
+    const state = loadBankMetaAndNodes(workspace, bank, home);
+    bankState.set(bank, state);
+    for (const [id, node] of state.nodes) {
+      if (!allNodes.has(id)) allNodes.set(id, node);
+    }
   }
 
-  const nowMs = opts.nowMs ?? Date.now();
   const scored = reciprocalRankFusion(rankings)
     .map((fused) => {
-      const override = opts.storedAt?.get(fused.id);
-      const storedAtMs = override ?? metaStoredAt(
-        workspace,
-        bankByContent.get(fused.id) ?? PROJECT_BANK,
-        fused.id,
-        home,
-      );
-      const score = fused.score * (storedAtMs === undefined ? 1 : storeDayDecay(1, storedAtMs, nowMs));
-      return { id: fused.id, score, storedAtMs };
-    })
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+      const content = fused.id;
+      const factId = sha256Hex(content);
+      const bank = bankByContent.get(content) ?? PROJECT_BANK;
+      const state = bankState.get(bank);
+      const meta = state?.metaByHash.get(factId);
+      const overrideMs = opts.storedAt?.get(content);
+      const storedAtMs = overrideMs ?? meta?.storedAtMs;
+      const storeDay =
+        overrideMs !== undefined
+          ? utcDayFromMs(overrideMs)
+          : meta?.storeDay;
+      const activeDays =
+        storeDay !== undefined && state !== undefined
+          ? state.storeDaysAfter(storeDay)
+          : 0;
 
-  const factRows: MemoryFactRow[] = scored.map((s) => ({
-    id: s.id,
-    content: s.id,
-    storedAtMs: s.storedAtMs ?? 0,
-  }));
+      const decayed = activeStoreDayDecay(fused.score, activeDays);
+      const pinned = meta?.pinned === true;
+      const boosted = pinned
+        ? PINNED_SCORE_CAP
+        : applyUsageBoost(decayed, meta?.accessCount ?? 0, activeDays, { pinned: false });
+
+      if (!allNodes.has(factId)) {
+        allNodes.set(factId, {
+          id: factId,
+          content,
+          bank,
+          supersededBy: meta?.supersededBy ?? null,
+          dead: meta?.dead ?? false,
+          storedAtMs: storedAtMs ?? 0,
+        });
+      }
+
+      return { id: factId, content, bank, score: boosted, storedAtMs: storedAtMs ?? 0, pinned };
+    })
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.score - a.score || a.id.localeCompare(b.id));
+
+  // Track D: redirect superseded matches to terminal active successor, drop dead/cycles, deduplicate.
+  const redirected = redirectSupersededMatches(scored, allNodes);
+
+  // Build lexical supersession input while retaining redirected terminal metadata.
+  const metaByTerminalId = new Map<
+    string,
+    { bank: MemoryBankId; matched_via?: string; score: number }
+  >();
+  const factRows: MemoryFactRow[] = [];
+  for (const item of redirected) {
+    const termId = item.node.id;
+    const termNode = allNodes.get(termId);
+    const termBank = termNode?.bank ?? item.originalMatch.bank;
+    const termStoredAtMs =
+      opts.storedAt?.get(item.node.content) ??
+      termNode?.storedAtMs ??
+      item.originalMatch.storedAtMs;
+    metaByTerminalId.set(termId, {
+      bank: termBank,
+      ...(item.matched_via !== undefined ? { matched_via: item.matched_via } : {}),
+      score: item.score,
+    });
+    factRows.push({
+      id: termId,
+      content: item.node.content,
+      storedAtMs: termStoredAtMs,
+    });
+  }
+
   const { active } = applySupersession(factRows);
-  return active.slice(0, limit).map((fact) => ({
-    bank: bankByContent.get(fact.id) ?? PROJECT_BANK,
-    content: fact.content,
-  }));
+  const top = active.slice(0, limit);
+
+  // Best-effort access_count bump on recalled active facts.
+  const hitsByBank = new Map<MemoryBankId, string[]>();
+  const results: MemoryHit[] = top.map((fact) => {
+    const info = metaByTerminalId.get(fact.id);
+    const bank = info?.bank ?? PROJECT_BANK;
+    const list = hitsByBank.get(bank);
+    if (list) list.push(fact.id);
+    else hitsByBank.set(bank, [fact.id]);
+    return {
+      bank,
+      content: fact.content,
+      ...(info?.matched_via !== undefined ? { matched_via: info.matched_via } : {}),
+    };
+  });
+
+  for (const [bank, ids] of hitsByBank) {
+    try {
+      const dbPath = memoryDbPathForBank(workspace, bank, home);
+      const db = dbForBank(workspace, bank, home);
+      try {
+        const bump = db.query(
+          `UPDATE memory_fact_meta SET access_count = access_count + 1 WHERE content_sha256 = ?`,
+        );
+        db.transaction((hashes: string[]) => {
+          for (const h of hashes) bump.run(h);
+        })(ids);
+      } finally {
+        closeDb(db, dbPath);
+      }
+    } catch {
+      /* best-effort access count update */
+    }
+  }
+
+  return results;
 }
 
 /** Back-compat: content strings only (project bank). */
@@ -425,6 +669,19 @@ export function sharedMemorySearch(
   );
 }
 
+export interface RememberMemoryOptions {
+  /** Origin of the memory (e.g. "user", "agent", "hook"). `"hook"` captures do NOT advance `memory_store_days`. */
+  source?: string;
+  /** Optional ISO-8601 timestamp to store in `memory_fact_meta` (defaults to now). */
+  storedAt?: string;
+  /** Whether the memory is pinned (capped at 1.0; never outranked by usage boost). */
+  pinned?: boolean;
+  /** Optional structured metadata (edges, tags, etc.) preserved in trash snapshots. */
+  metadata?: Record<string, unknown>;
+  /** Optional embedding blob preserved in trash snapshots. */
+  embedding?: Uint8Array | null;
+}
+
 export type RememberMemoryResult =
   | { ok: true; bank: MemoryBankId; memoryIndex?: "appended" | "duplicate" | "skipped" }
   | { ok: false; reason: "empty" | "too_long" | "duplicate" };
@@ -435,6 +692,7 @@ export function rememberMemoryFact(
   content: string,
   bank: MemoryBankId = PROJECT_BANK,
   home?: string,
+  opts?: RememberMemoryOptions,
 ): RememberMemoryResult {
   assertSqliteReconcileBarrierClear("memory.store.rememberMemoryFact");
   const text = content.trim();
@@ -443,13 +701,33 @@ export function rememberMemoryFact(
   const db = dbForBank(workspace, bank, home);
   try {
     const dupe = db
-      .prepare(`SELECT 1 AS n FROM ${TABLE} WHERE bank=? AND content=? LIMIT 1`)
+      .query(`SELECT 1 AS n FROM ${TABLE} WHERE bank=? AND content=? LIMIT 1`)
       .get(bank, text) as { n: number } | null;
     if (dupe !== null) return { ok: false, reason: "duplicate" };
-    db.prepare(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`).run(text, bank);
-    db.prepare(
-      `INSERT INTO memory_fact_meta (content_sha256, stored_at) VALUES (?, ?) ON CONFLICT(content_sha256) DO NOTHING`,
-    ).run(sha256Hex(text), new Date().toISOString());
+
+    const storedAtIso = opts?.storedAt ?? new Date().toISOString();
+    const source = opts?.source ?? "user";
+    const pinned = opts?.pinned ? 1 : 0;
+    const metadataJson = opts?.metadata !== undefined ? JSON.stringify(opts.metadata) : null;
+    const embedding = opts?.embedding ?? null;
+
+    db.transaction(() => {
+      db.query(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`).run(text, bank);
+      const storeDay = recordStoreDayInDb(db, storedAtIso, source);
+      db.query(
+        `INSERT INTO memory_fact_meta (
+          content_sha256, stored_at, store_day, source, access_count,
+          pinned, superseded_by, dead, metadata_json, embedding
+        ) VALUES (?, ?, ?, ?, 0, ?, NULL, 0, ?, ?)
+        ON CONFLICT(content_sha256) DO UPDATE SET
+          stored_at = excluded.stored_at,
+          store_day = excluded.store_day,
+          source = excluded.source,
+          pinned = excluded.pinned,
+          metadata_json = excluded.metadata_json,
+          embedding = excluded.embedding`,
+      ).run(sha256Hex(text), storedAtIso, storeDay, source, pinned, metadataJson, embedding);
+    })();
     refreshIndexWatermark(db, bank);
     // MEMORY.md sync is opt-in and must be Guard-admitted by the tool layer
     // (`memory_remember`) — never append from the store path.
@@ -459,12 +737,12 @@ export function rememberMemoryFact(
   }
 }
 
-export type ForgetMemoryResult = { deleted: number; removed: string[] };
+export type ForgetMemoryResult = { deleted: number; removed: string[]; trashIds?: string[] };
 
-/** Remove facts by exact content and/or BM25 query (default limit 8 per call). */
+/** Remove facts by exact content and/or BM25 query (default limit 8 per call), snapshotting to `memory_trash`. */
 export function forgetMemoryFacts(
   workspace: string,
-  opts: { bank?: MemoryBankId; query?: string; content?: string; limit?: number },
+  opts: { bank?: MemoryBankId; query?: string; content?: string; limit?: number; reason?: string; nowMs?: number },
   home?: string,
 ): ForgetMemoryResult {
   assertSqliteReconcileBarrierClear("memory.store.forgetMemoryFacts");
@@ -472,7 +750,7 @@ export function forgetMemoryFacts(
   const limit = opts.limit ?? 8;
   const exact = opts.content?.trim() ?? "";
   const q = opts.query?.trim() ?? "";
-  if (exact === "" && q === "") return { deleted: 0, removed: [] };
+  if (exact === "" && q === "") return { deleted: 0, removed: [], trashIds: [] };
 
   const toDelete = new Set<string>();
   if (exact !== "") toDelete.add(exact);
@@ -484,27 +762,215 @@ export function forgetMemoryFacts(
       }
     }
   }
-  if (toDelete.size === 0) return { deleted: 0, removed: [] };
+  if (toDelete.size === 0) return { deleted: 0, removed: [], trashIds: [] };
 
+  const nowMs = opts.nowMs ?? Date.now();
+  const reason = opts.reason?.trim() || "delete";
   const db = dbForBank(workspace, bank, home);
   try {
-    const del = db.prepare(`DELETE FROM ${TABLE} WHERE bank=? AND content=?`);
+    const existsStmt = db.query(`SELECT 1 AS n FROM ${TABLE} WHERE bank=? AND content=? LIMIT 1`);
+    const del = db.query(`DELETE FROM ${TABLE} WHERE bank=? AND content=?`);
+    const delMeta = db.query(`DELETE FROM memory_fact_meta WHERE content_sha256=?`);
     const removed: string[] = [];
+    const trashIds: string[] = [];
     let deleted = 0;
     const tx = db.transaction((contents: string[]) => {
       for (const c of contents) {
+        const exists = existsStmt.get(bank, c) as { n: number } | null;
+        if (exists === null) continue;
+        const tid = snapshotExistingFactToTrash(db, bank, c, reason, nowMs);
         const r = del.run(bank, c);
         if (r.changes > 0) {
-          deleted += r.changes;
+          delMeta.run(sha256Hex(c));
+          deleted += 1;
           removed.push(c);
+          trashIds.push(tid);
         }
       }
     });
     tx([...toDelete]);
     if (deleted > 0) refreshIndexWatermark(db, bank);
-    return { deleted, removed };
+    return { deleted, removed, trashIds };
   } finally {
     closeDb(db, memoryDbPathForBank(workspace, bank, home));
+  }
+}
+
+/** Transactionally prune facts matching `predicate` from a bank, snapshotting each removed row to `memory_trash`. */
+export function pruneMemoryFacts(
+  workspace: string,
+  predicate: (fact: StoredMemoryFact) => boolean,
+  opts: { bank?: MemoryBankId; home?: string; reason?: string; nowMs?: number } = {},
+): { pruned: number; removed: string[]; trashIds: string[] } {
+  assertSqliteReconcileBarrierClear("memory.store.pruneMemoryFacts");
+  const bank = opts.bank ?? PROJECT_BANK;
+  const nowMs = opts.nowMs ?? Date.now();
+  const reason = opts.reason?.trim() || "prune";
+  const all = listMemoryFacts(workspace, bank, opts.home);
+  const targets = all.filter(predicate).map((f) => f.content);
+  if (targets.length === 0) return { pruned: 0, removed: [], trashIds: [] };
+
+  const dbPath = memoryDbPathForBank(workspace, bank, opts.home);
+  const db = dbForBank(workspace, bank, opts.home);
+  try {
+    const del = db.query(`DELETE FROM ${TABLE} WHERE bank=? AND content=?`);
+    const delMeta = db.query(`DELETE FROM memory_fact_meta WHERE content_sha256=?`);
+    const removed: string[] = [];
+    const trashIds: string[] = [];
+    let pruned = 0;
+    const tx = db.transaction((contents: string[]) => {
+      for (const c of contents) {
+        const tid = snapshotExistingFactToTrash(db, bank, c, reason, nowMs);
+        const r = del.run(bank, c);
+        if (r.changes > 0) {
+          delMeta.run(sha256Hex(c));
+          pruned += 1;
+          removed.push(c);
+          trashIds.push(tid);
+        }
+      }
+    });
+    tx(targets);
+    if (pruned > 0) refreshIndexWatermark(db, bank);
+    return { pruned, removed, trashIds };
+  } finally {
+    closeDb(db, dbPath);
+  }
+}
+
+/** Transactionally wipe all facts in a bank, snapshotting every row to `memory_trash`. */
+export function wipeMemoryBank(
+  workspace: string,
+  opts: { bank?: MemoryBankId; home?: string; reason?: string; nowMs?: number } = {},
+): { wiped: number; trashIds: string[] } {
+  assertSqliteReconcileBarrierClear("memory.store.wipeMemoryBank");
+  const bank = opts.bank ?? PROJECT_BANK;
+  const nowMs = opts.nowMs ?? Date.now();
+  const reason = opts.reason?.trim() || "wipe";
+  const dbPath = memoryDbPathForBank(workspace, bank, opts.home);
+  const db = dbForBank(workspace, bank, opts.home);
+  try {
+    const rows = db
+      .query(`SELECT content FROM ${TABLE} WHERE bank=?`)
+      .all(bank) as Array<{ content: string }>;
+    if (rows.length === 0) return { wiped: 0, trashIds: [] };
+
+    const del = db.query(`DELETE FROM ${TABLE} WHERE bank=?`);
+    const delMeta = db.query(`DELETE FROM memory_fact_meta WHERE content_sha256=?`);
+    const trashIds: string[] = [];
+    const tx = db.transaction(() => {
+      for (const r of rows) {
+        const c = r.content.trim();
+        if (c === "") continue;
+        trashIds.push(snapshotExistingFactToTrash(db, bank, c, reason, nowMs));
+        delMeta.run(sha256Hex(c));
+      }
+      del.run(bank);
+    });
+    tx();
+    refreshIndexWatermark(db, bank);
+    return { wiped: trashIds.length, trashIds };
+  } finally {
+    closeDb(db, dbPath);
+  }
+}
+
+function resolveFactHash(db: Database, bank: MemoryBankId, contentOrId: string): string | null {
+  const trimmed = contentOrId.trim();
+  if (trimmed === "") return null;
+  if (/^[0-9a-f]{64}$/i.test(trimmed)) return trimmed.toLowerCase();
+  const exists = db
+    .query(`SELECT 1 AS n FROM ${TABLE} WHERE bank=? AND content=? LIMIT 1`)
+    .get(bank, trimmed) as { n: number } | null;
+  if (exists !== null) return sha256Hex(trimmed);
+  return sha256Hex(trimmed);
+}
+
+/** Mark an existing memory as superseded by another memory (explicit supersession edge). */
+export function markMemorySuperseded(
+  workspace: string,
+  oldContentOrId: string,
+  newContentOrId: string,
+  opts: { bank?: MemoryBankId; home?: string } = {},
+): boolean {
+  assertSqliteReconcileBarrierClear("memory.store.markMemorySuperseded");
+  const bank = opts.bank ?? PROJECT_BANK;
+  const dbPath = memoryDbPathForBank(workspace, bank, opts.home);
+  const db = dbForBank(workspace, bank, opts.home);
+  try {
+    const oldHash = resolveFactHash(db, bank, oldContentOrId);
+    const newHash = resolveFactHash(db, bank, newContentOrId);
+    if (!oldHash || !newHash) return false;
+    const nowIso = new Date().toISOString();
+    db.query(
+      `INSERT INTO memory_fact_meta (content_sha256, stored_at, store_day, superseded_by)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(content_sha256) DO UPDATE SET superseded_by = excluded.superseded_by`,
+    ).run(oldHash, nowIso, nowIso.slice(0, 10), newHash);
+    return true;
+  } finally {
+    closeDb(db, dbPath);
+  }
+}
+
+/** Mark an existing memory as dead (excluded from recall and drops chains terminating in it). */
+export function markMemoryDead(
+  workspace: string,
+  contentOrId: string,
+  opts: { bank?: MemoryBankId; home?: string } = {},
+): boolean {
+  assertSqliteReconcileBarrierClear("memory.store.markMemoryDead");
+  const bank = opts.bank ?? PROJECT_BANK;
+  const dbPath = memoryDbPathForBank(workspace, bank, opts.home);
+  const db = dbForBank(workspace, bank, opts.home);
+  try {
+    const hash = resolveFactHash(db, bank, contentOrId);
+    if (!hash) return false;
+    const nowIso = new Date().toISOString();
+    db.query(
+      `INSERT INTO memory_fact_meta (content_sha256, stored_at, store_day, dead)
+       VALUES (?, ?, ?, 1)
+       ON CONFLICT(content_sha256) DO UPDATE SET dead = 1`,
+    ).run(hash, nowIso, nowIso.slice(0, 10));
+    return true;
+  } finally {
+    closeDb(db, dbPath);
+  }
+}
+
+/** Count distinct non-hook active store-days recorded for a bank. */
+export function countStoreDays(
+  workspace: string,
+  bank: MemoryBankId = PROJECT_BANK,
+  home?: string,
+): number {
+  const dbPath = memoryDbPathForBank(workspace, bank, home);
+  if (!existsSync(dbPath)) return 0;
+  const db = dbForBank(workspace, bank, home);
+  try {
+    const row = db
+      .query(`SELECT COUNT(*) AS n FROM memory_store_days`)
+      .get() as { n: number } | null;
+    return row ? Number(row.n) : 0;
+  } finally {
+    closeDb(db, dbPath);
+  }
+}
+
+/** Count distinct active store-days strictly after a given UTC day (`YYYY-MM-DD`). */
+export function activeStoreDaysElapsed(
+  workspace: string,
+  storeDayUtc: string,
+  bank: MemoryBankId = PROJECT_BANK,
+  home?: string,
+): number {
+  const dbPath = memoryDbPathForBank(workspace, bank, home);
+  if (!existsSync(dbPath)) return 0;
+  const db = dbForBank(workspace, bank, home);
+  try {
+    return countActiveStoreDaysAfter(db, storeDayUtc);
+  } finally {
+    closeDb(db, dbPath);
   }
 }
 
@@ -542,13 +1008,15 @@ export function inspectMemoryBanks(workspace: string, home?: string): MemoryBank
       out.push({ bank, status: "missing" });
       continue;
     }
+    let db: Database | undefined;
     try {
-      const db = dbForBank(workspace, bank, home);
+      db = dbForBank(workspace, bank, home);
       const row = db.query(`SELECT count(*) as n FROM ${TABLE} WHERE bank=?`).get(bank) as { n: number };
-      closeDb(db, dbPath);
       out.push({ bank, status: "ok", facts: row.n });
     } catch {
       out.push({ bank, status: "unreadable" });
+    } finally {
+      if (db) closeDb(db, dbPath);
     }
   }
   return out;
@@ -672,6 +1140,8 @@ export interface MemoryDelta {
   replaces?: string;
   /** Optional ISO-8601 timestamp to store in `memory_fact_meta`. */
   storedAt?: string;
+  /** Optional source tag; `"hook"` does not advance `memory_store_days`. */
+  source?: string;
 }
 
 export interface ApplyMemoryDeltasResult {
@@ -680,43 +1150,46 @@ export interface ApplyMemoryDeltasResult {
   superseded: number;
   deleted: number;
   skipped: number;
+  trashIds?: string[];
 }
 
 /**
  * Apply itemized SQLite memory deltas (`UPSERT` | `SUPERSEDE` | `DELETE`)
  * atomically in a single transaction, respecting `HZ_R170_SQLITE_BARRIER=1`.
- * Never rewrites monolithic Markdown files.
+ * Snapshots replaced/deleted rows into `memory_trash`. Never rewrites monolithic Markdown files.
  */
 export function applyMemoryDeltas(
   workspace: string,
   deltas: readonly MemoryDelta[],
-  opts: { bank?: MemoryBankId; home?: string; nowIso?: string } = {},
+  opts: { bank?: MemoryBankId; home?: string; nowIso?: string; nowMs?: number } = {},
 ): ApplyMemoryDeltasResult {
   assertSqliteReconcileBarrierClear("memory.store.applyMemoryDeltas");
   if (deltas.length === 0) {
-    return { applied: 0, upserted: 0, superseded: 0, deleted: 0, skipped: 0 };
+    return { applied: 0, upserted: 0, superseded: 0, deleted: 0, skipped: 0, trashIds: [] };
   }
   const bank = opts.bank ?? PROJECT_BANK;
   const nowIso = opts.nowIso ?? new Date().toISOString();
+  const nowMs = opts.nowMs ?? (Number.isNaN(Date.parse(nowIso)) ? Date.now() : Date.parse(nowIso));
   const dbPath = memoryDbPathForBank(workspace, bank, opts.home);
   const db = dbForBank(workspace, bank, opts.home);
 
   try {
-    const selectAll = db.prepare(`SELECT content FROM ${TABLE} WHERE bank=?`);
-    const existsStmt = db.prepare(`SELECT 1 AS n FROM ${TABLE} WHERE bank=? AND content=? LIMIT 1`);
-    const insertFts = db.prepare(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
-    const deleteFts = db.prepare(`DELETE FROM ${TABLE} WHERE bank=? AND content=?`);
-    const upsertMeta = db.prepare(
-      `INSERT INTO memory_fact_meta (content_sha256, stored_at) VALUES (?, ?)
-       ON CONFLICT(content_sha256) DO UPDATE SET stored_at=excluded.stored_at`,
+    const selectAll = db.query(`SELECT content FROM ${TABLE} WHERE bank=?`);
+    const existsStmt = db.query(`SELECT 1 AS n FROM ${TABLE} WHERE bank=? AND content=? LIMIT 1`);
+    const insertFts = db.query(`INSERT INTO ${TABLE}(content, bank) VALUES (?, ?)`);
+    const deleteFts = db.query(`DELETE FROM ${TABLE} WHERE bank=? AND content=?`);
+    const upsertMeta = db.query(
+      `INSERT INTO memory_fact_meta (content_sha256, stored_at, store_day, source) VALUES (?, ?, ?, ?)
+       ON CONFLICT(content_sha256) DO UPDATE SET stored_at=excluded.stored_at, store_day=excluded.store_day, source=excluded.source`,
     );
-    const deleteMeta = db.prepare(`DELETE FROM memory_fact_meta WHERE content_sha256=?`);
+    const deleteMeta = db.query(`DELETE FROM memory_fact_meta WHERE content_sha256=?`);
 
     let applied = 0;
     let upserted = 0;
     let superseded = 0;
     let deleted = 0;
     let skipped = 0;
+    const trashIds: string[] = [];
 
     const findById = (id: string): string[] => {
       const rows = selectAll.all(bank) as Array<{ content: string }>;
@@ -735,6 +1208,7 @@ export function applyMemoryDeltas(
       for (const delta of items) {
         const text = delta.text.trim();
         const ts = delta.storedAt ?? nowIso;
+        const source = delta.source ?? "user";
 
         if (delta.op === "UPSERT") {
           if (text === "" || [...text].length > MEMORY_FACT_MAX_CHARS) {
@@ -747,7 +1221,8 @@ export function applyMemoryDeltas(
             continue;
           }
           insertFts.run(text, bank);
-          upsertMeta.run(sha256Hex(text), ts);
+          const storeDay = recordStoreDayInDb(db, ts, source);
+          upsertMeta.run(sha256Hex(text), ts, storeDay, source);
           upserted += 1;
           applied += 1;
           continue;
@@ -768,6 +1243,12 @@ export function applyMemoryDeltas(
           }
           for (const oldContent of targets) {
             if (oldContent === text) continue;
+            const existsOld = existsStmt.get(bank, oldContent) as { n: number } | null;
+            if (existsOld !== null) {
+              trashIds.push(
+                snapshotExistingFactToTrash(db, bank, oldContent, delta.reason || "merge", nowMs),
+              );
+            }
             deleteFts.run(bank, oldContent);
             deleteMeta.run(sha256Hex(oldContent));
           }
@@ -775,7 +1256,8 @@ export function applyMemoryDeltas(
           if (dupe === null) {
             insertFts.run(text, bank);
           }
-          upsertMeta.run(sha256Hex(text), ts);
+          const storeDay = recordStoreDayInDb(db, ts, source);
+          upsertMeta.run(sha256Hex(text), ts, storeDay, source);
           superseded += 1;
           applied += 1;
           continue;
@@ -789,9 +1271,13 @@ export function applyMemoryDeltas(
           }
           let removedHere = 0;
           for (const target of targets) {
+            const existsTarget = existsStmt.get(bank, target) as { n: number } | null;
+            if (existsTarget === null) continue;
+            const tid = snapshotExistingFactToTrash(db, bank, target, delta.reason || "delete", nowMs);
             const res = deleteFts.run(bank, target);
             if (res.changes > 0) {
-              removedHere += res.changes;
+              removedHere += 1;
+              trashIds.push(tid);
               deleteMeta.run(sha256Hex(target));
             }
           }
@@ -807,11 +1293,22 @@ export function applyMemoryDeltas(
 
     tx(deltas);
     if (applied > 0) refreshIndexWatermark(db, bank);
-    return { applied, upserted, superseded, deleted, skipped };
+    return { applied, upserted, superseded, deleted, skipped, trashIds };
   } finally {
     closeDb(db, dbPath);
   }
 }
+
+export {
+  listTrash,
+  restoreFromTrash,
+  sweepExpiredTrash,
+  TRASH_RETENTION_DAYS,
+  TRASH_RETENTION_MS,
+  type MemoryTrashRow,
+  type RestoreFromTrashResult,
+  type SweepTrashResult,
+} from "./trash";
 
 export {
   buildStartupMemoryMap,

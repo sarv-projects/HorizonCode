@@ -4,32 +4,32 @@ const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 
 const providers = [
-  { name: "Anthropic", env: "ANTHROPIC_API_KEY", badge: "Native", desc: "Prompt caching, extended thinking effort, and strict tool schemas." },
-  { name: "OpenAI", env: "OPENAI_API_KEY", badge: "Native", desc: "Responses & Chat Completions adapters with reasoning effort and apply_patch routing." },
-  { name: "Google Gemini", env: "GEMINI_API_KEY", badge: "Native", desc: "Long-context Gemini models with thinking controls and structured tool calls." },
-  { name: "NVIDIA NIM", env: "NVIDIA_API_KEY", badge: "Preset", desc: "Fast OpenAI-compatible catalog including MiniMax, Mistral Large, DeepSeek, and Llama." },
-  { name: "OpenRouter", env: "OPENROUTER_API_KEY", badge: "Preset", desc: "Unified routing across hundreds of frontier and open-weight coding models." },
-  { name: "Groq", env: "GROQ_API_KEY", badge: "Preset", desc: "Ultra-low-latency inference for fast repo exploration and subagent tasks." },
-  { name: "AWS Bedrock", env: "AWS_ACCESS_KEY_ID", badge: "Native", desc: "Native Bedrock Converse API adapter for enterprise cloud deployments." },
-  { name: "Azure OpenAI", env: "AZURE_OPENAI_API_KEY", badge: "Native", desc: "Native Azure OpenAI endpoint adapter with deployment-scoped routing." },
-  { name: "Ollama & Local", env: "OLLAMA_HOST / OPENAI_BASE_URL", badge: "Local", desc: "Run local open-weight models or any OpenAI-compatible server with zero cloud lock-in." },
+  { name: "Anthropic", env: "ANTHROPIC_API_KEY", badge: "Built-in", desc: "Prompt caching, extended thinking effort, and strict tool schemas." },
+  { name: "OpenAI", env: "OPENAI_API_KEY", badge: "Built-in", desc: "Responses & Chat Completions adapters with reasoning effort and apply_patch routing." },
+  { name: "Azure OpenAI", env: "AZURE_OPENAI_API_KEY / AZURE_OPENAI_ENDPOINT", badge: "Built-in", desc: "Native Azure OpenAI endpoint adapter with deployment-scoped routing." },
+  { name: "Google Gemini", env: "GEMINI_API_KEY", badge: "Built-in", desc: "Long-context Gemini models with thinking controls and structured tool calls." },
+  { name: "Google Vertex AI", env: "GOOGLE_VERTEX_PROJECT / GOOGLE_VERTEX_LOCATION", badge: "Built-in", desc: "Native Google Vertex AI adapter with ADC / OAuth2 credentials and regional routing." },
+  { name: "AWS Bedrock & Mantle", env: "AWS_ACCESS_KEY_ID / AWS_REGION / BEDROCK_MANTLE_API_KEY", badge: "Built-in", desc: "Native Bedrock Converse API and Bedrock Mantle adapters for enterprise cloud deployments." },
+  { name: "OpenRouter", env: "OPENROUTER_API_KEY", badge: "Built-in", desc: "Unified routing across hundreds of frontier and open-weight coding models." },
+  { name: "Ollama & Local", env: "OLLAMA_HOST / OPENAI_BASE_URL", badge: "Built-in", desc: "Run local open-weight models or any OpenAI-compatible server with zero cloud lock-in." },
+  { name: "32 Curated Presets", env: "NVIDIA_API_KEY · GROQ_API_KEY · BYTEPLUS_API_KEY · VOLCENGINE_API_KEY …", badge: "32 Presets", desc: "Pre-configured OpenAI-compatible presets including NVIDIA NIM, Groq, DeepSeek, Fireworks, Together, xAI, BytePlus, and Volcengine." },
 ];
 ---
 <MarketingLayout
   title="Models & Providers — HorizonCode"
-  description="Bring your own API key across Anthropic, OpenAI, Google Gemini, NVIDIA NIM, OpenRouter, Groq, AWS Bedrock, Azure OpenAI, Ollama, or test offline with --mock."
+  description="Bring your own API key across 8 built-in adapters (Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, AWS Bedrock & Mantle, OpenRouter, Ollama) plus 32 curated presets, or test offline with HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock."
   active="models"
 >
   <section class="page-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> Provider-Agnostic · BYOK · Built-In Offline --mock</div>
+      <div class="pill"><span class="pulse-dot"></span> 8 Built-In Adapters · 32 Curated Presets · Gated Offline --mock</div>
       <h1>Every frontier model, <span class="grad">zero lock-in</span></h1>
       <p class="sub">
-        Connect any cloud or local provider via <code class="inline">/connect</code> or standard environment variables. HorizonCode automatically applies per-provider quirk shims, reasoning timeouts, and cross-model fallback chains.
+        Connect any cloud or local provider via <code class="inline">/connect</code> or standard environment variables. HorizonCode automatically applies per-provider quirk shims, reasoning timeouts, and cross-model fallback chains. For offline demos/tests, run <code class="inline">HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code>.
       </p>
       <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
         <a class="btn btn-primary" href={`${base}/everyday-use/models-and-providers/`}>Provider Docs</a>
-        <a class="btn btn-ghost" href={`${base}/install/`}>Try Offline with --mock</a>
+        <a class="btn btn-ghost" href={`${base}/install/`}>Try Offline (Gated --mock)</a>
       </div>
     </div>
   </section>
@@ -41,7 +41,7 @@ const providers = [
           <div class="card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
               <h3 style="font-size:1.05rem;">{p.name}</h3>
-              <span class={`chip ${p.badge === "Native" ? "chip-cyan" : "chip-green"}`}>{p.badge}</span>
+              <span class={`chip ${p.badge === "Built-in" ? "chip-cyan" : "chip-green"}`}>{p.badge}</span>
             </div>
             <p style="color:var(--text-muted);font-size:0.89rem;margin-bottom:14px;">{p.desc}</p>
             <div class="mono" style="font-size:0.75rem;color:var(--text-dim);">{p.env}</div>

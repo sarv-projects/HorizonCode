@@ -178,6 +178,7 @@ import {
   effectReconcileBlockObservationHookRefusal,
   effectReconcileBlockPreToolHookRefusal,
 } from "./effect-reconcile-block";
+import { effectHostRequireSuppressHooks } from "./effect-host-posture";
 
 /** Per-hook budget when `timeoutMs` is absent; the ratified default is 10 s, v1's is 5 s. */
 export const DEFAULT_HOOK_TIMEOUT_MS = 5_000;
@@ -1154,6 +1155,9 @@ export async function runPostToolHooks(config: HooksConfig, ctx: PostToolHookCon
 export async function runLifecycleHooks(config: HooksConfig, ctx: LifecycleHookContext): Promise<HookContextFragment[]> {
   const fragments: HookContextFragment[] = [];
   if (config.state !== "ready") return fragments;
+  if (ctx.kernelExec === undefined && effectHostRequireSuppressHooks(config).suppressed) {
+    return fragments;
+  }
   if ((DECIDING_POINTS as readonly HookPoint[]).includes(ctx.point)) {
     // A lifecycle point is never a deciding point in v1; calling this for
     // preTool would be a programming error. Fail closed by doing nothing.

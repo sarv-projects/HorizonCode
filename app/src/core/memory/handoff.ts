@@ -22,6 +22,7 @@ import {
 import { metricContract } from "../metrics";
 import { assertSqliteReconcileBarrierClear } from "../session";
 import { mmrLiteSelect, type ScoredMemoryCandidate } from "./mmr-lite";
+import { listOpenTodos, type MemoryTodo } from "./todos";
 
 export const SECTION_SOFT_CAP_CHARS = 5000;
 export const SECTION_ITEM_SOFT_CAP_CHARS = 1000;
@@ -73,6 +74,8 @@ export type HandoffResumeResult = {
   open_blockers: string[];
   /** Open session todos snapshotted when the latest handoff was created (informational; not live todos). */
   snapshotted_todos: string[];
+  /** Live open todos from the standalone `memory_todos` sidecar, returned verbatim outside similarity ranking. */
+  open_todos: MemoryTodo[];
   /** Session that authored the resumed handoff row, when recorded. */
   source_session_id: string | null;
   message: string | null;
@@ -382,9 +385,13 @@ function indexHandoffSections(
   const insert = db.prepare(
     `INSERT INTO ${FTS} (handoff_id, branch, section_name, section_text) VALUES (?, ?, ?, ?)`,
   );
-  for (const { name, text } of listSectionTexts(sections)) {
-    if (text.trim() === "") continue;
-    insert.run(handoffId, branch, name, text);
+  try {
+    for (const { name, text } of listSectionTexts(sections)) {
+      if (text.trim() === "") continue;
+      insert.run(handoffId, branch, name, text);
+    }
+  } finally {
+    insert.finalize();
   }
 }
 
@@ -605,6 +612,7 @@ export function resumeHandoff(
   },
 ): HandoffResumeResult {
   const { branch, detached } = resolveHandoffBranch(workspace, opts?.branch);
+  const open_todos = listOpenTodos(workspace, { branch });
   const maxSections = opts?.max_sections ?? 5;
   const charCap = opts?.max_chars_per_section ?? DEFAULT_RESUME_SECTION_CHARS;
   const db = openDb(workspace, true);
@@ -616,6 +624,7 @@ export function resumeHandoff(
       top_sections: [],
       open_blockers: [],
       snapshotted_todos: [],
+      open_todos,
       source_session_id: null,
       message: detached
         ? "No git branch; using detached workspace scope. No handoffs found yet."
@@ -635,6 +644,7 @@ export function resumeHandoff(
         top_sections: [],
         open_blockers: [],
         snapshotted_todos: [],
+        open_todos,
         source_session_id: null,
         message: detached
           ? "No git branch; using detached workspace scope. No handoffs found yet."
@@ -670,6 +680,7 @@ export function resumeHandoff(
       top_sections,
       open_blockers,
       snapshotted_todos: start.todos,
+      open_todos,
       source_session_id: start.session_id,
       message: detached ? "No git branch; using detached workspace scope." : null,
     };

@@ -1675,13 +1675,14 @@ export function loadConfig(
     unknownFileId ??
     detected ??
     "openai";
-  const providerSource: HzConfig["sources"]["provider"] = envProvider || envRegistered || envCatalogProvider
-    ? "env"
-    : fileProvider || fileRegistered || fileCatalogProvider
-      ? "file"
-      : detected
-        ? "detected"
-        : "default";
+  const providerSource: HzConfig["sources"]["provider"] =
+    envProvider || envRegistered || envCatalogProvider || unknownEnvId === "google-vertex"
+      ? "env"
+      : fileProvider || fileRegistered || fileCatalogProvider || unknownFileId === "google-vertex"
+        ? "file"
+        : detected
+          ? "detected"
+          : "default";
 
   // A registered or catalog-backed provider carries its own endpoint, protocol,
   // and credential; `makeProvider` dispatches on `resolved.protocol`.
@@ -1743,7 +1744,11 @@ export function loadConfig(
   const registryModel = selectedEntry?.models?.[0];
   const catalogModelDefault = selectedCatalogProvider?.defaultModel;
   const builtinModel =
-    selectedEntry || selectedCatalogProvider ? "" : builtinDefaultModel(provider as ProviderName, catalog);
+    selectedEntry || selectedCatalogProvider
+      ? ""
+      : provider === "google-vertex"
+        ? "gemini-2.5-flash"
+        : builtinDefaultModel(provider as ProviderName, catalog);
   const model =
     envModel ??
     fileModel ??
@@ -1795,14 +1800,30 @@ export function loadConfig(
         ? `https://${str(env.AZURE_RESOURCE_NAME)}.openai.azure.com`
         : undefined
       : undefined;
+  const bedrockMantle = str(env.HZ_BEDROCK_MANTLE)?.toLowerCase();
+  const bedrockUseMantle = bedrockMantle === "1" || bedrockMantle === "true" || bedrockMantle === "yes";
+  const bedrockRegion = str(env.AWS_REGION) ?? str(env.AWS_DEFAULT_REGION) ?? "us-east-1";
   const bedrockRegionBase =
     provider === "bedrock"
-      ? `https://bedrock-runtime.${str(env.AWS_REGION) ?? str(env.AWS_DEFAULT_REGION) ?? "us-east-1"}.amazonaws.com`
+      ? bedrockUseMantle
+        ? `https://bedrock-mantle.${bedrockRegion}.api.aws`
+        : `https://bedrock-runtime.${bedrockRegion}.amazonaws.com`
       : undefined;
-  const baseUrl = envBase ?? openAiBase ?? fileBase ?? azureResourceBase ?? bedrockRegionBase ?? defaultBase;
+  const vertexLocation = (str(env.GOOGLE_VERTEX_LOCATION) ?? str(env.CLOUD_ML_REGION) ?? "us-central1").toLowerCase();
+  const vertexBase =
+    provider === "google-vertex"
+      ? vertexLocation === "global"
+        ? "https://aiplatform.googleapis.com"
+        : `https://${vertexLocation}-aiplatform.googleapis.com`
+      : undefined;
+  const baseUrl = envBase ?? openAiBase ?? fileBase ?? azureResourceBase ?? bedrockRegionBase ?? vertexBase ?? defaultBase;
 
   const envKey = str(env.HZ_API_KEY);
-  const detectedKey = selectedEntry || selectedCatalogProvider ? undefined : providerKey(provider as ProviderName, env);
+  const detectedKey = selectedEntry || selectedCatalogProvider
+    ? undefined
+    : provider === "google-vertex"
+      ? (str(env.GOOGLE_VERTEX_ACCESS_TOKEN) ?? str(env.GOOGLE_APPLICATION_CREDENTIALS))
+      : providerKey(provider as ProviderName, env);
   const registryKey = resolved?.credential.kind === "apiKey" ? resolved.credential.value : undefined;
   // Provider-specific env key beats the generic HZ_API_KEY (ruling **1269**):
   // a multi-provider host must never cross-send one vendor's key to another.

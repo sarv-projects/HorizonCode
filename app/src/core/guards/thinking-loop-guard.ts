@@ -20,8 +20,8 @@ const CONCRETE_ANCHOR =
   /`[^`]+`|\b\w{2,}\.[a-zA-Z]\w{0,4}\b|[\w-]+(?:\/[\w-]+){2,}|\b\w+_\w+\b|\b[a-z]+[A-Z]\w*\b|\b[A-Z][a-z]+[A-Z]\w*\b/g;
 
 const STOP_WORDS = new Set([
-  "the", "a", "an", "and", "or", "but", "if", "while", "while", "in", "on", "at", "to", "for",
-  "of", "with", "is", "are", "was", "we", "it", "this", "that", "and", "in", "the", "with",
+  "the", "a", "an", "and", "or", "but", "if", "while", "in", "on", "at", "to", "for",
+  "of", "with", "is", "are", "was", "we", "it", "this", "that",
 ]);
 
 function words(segment: string): string[] {

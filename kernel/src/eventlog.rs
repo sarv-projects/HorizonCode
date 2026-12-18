@@ -166,9 +166,32 @@ pub struct EventLog {
 
 impl EventLog {
     pub fn new_with_anchor(state_dir: &Path, anchor: AnchorConfig) -> Self {
-        EventLog {
+        let log = EventLog {
             state_dir: state_dir.to_path_buf(),
             anchor,
+        };
+        log.recover_existing_streams();
+        log
+    }
+
+    fn recover_existing_streams(&self) {
+        let dir = self.events_dir();
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_jsonl = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.ends_with(STREAM_FILE_SUFFIX))
+                .unwrap_or(false);
+            if !is_jsonl || !path.is_file() {
+                continue;
+            }
+            if let Ok(_lock) = LockFile::acquire(&path) {
+                let _ = recover_torn_tail(&path);
+            }
         }
     }
 
@@ -492,7 +515,88 @@ pub fn head_path(path: &Path) -> PathBuf {
     PathBuf::from(format!("{}.head", path.display()))
 }
 
-/// Persist the anchor after each append (write + sync_data + rename, so it is durable and never torn).
+/// Atomically publish a temp file `tmp` to `dst` using `std::fs::hard_link` +
+/// unlink of `tmp`, falling back safely to `std::fs::rename` on `EXDEV`,
+/// `AlreadyExists`, or Windows/unsupported filesystems, followed by a
+/// best-effort parent-directory fsync on Unix.
+pub fn publish_atomic_link(tmp: &Path, dst: &Path) -> Result<(), String> {
+    if let Ok(f) = fs::File::open(tmp) {
+        let _ = f.sync_data();
+    }
+    match fs::hard_link(tmp, dst) {
+        Ok(()) => {
+            let _ = fs::remove_file(tmp);
+            crate::jsonl_append::sync_jsonl_parent_dir_best_effort(dst);
+            Ok(())
+        }
+        Err(_) => {
+            // Safe fallback on EXDEV (cross-device), AlreadyExists (replacing
+            // an existing target like `.head`), or Windows/FS restrictions.
+            fs::rename(tmp, dst)
+                .map_err(|e| format!("cannot move {} to {}: {}", tmp.display(), dst.display(), e))?;
+            crate::jsonl_append::sync_jsonl_parent_dir_best_effort(dst);
+            Ok(())
+        }
+    }
+}
+
+/// Detect and truncate an incomplete or non-JSON final line in a JSONL file
+/// (e.g. from a crash mid-write) while preserving all valid prior lines.
+///
+/// Returns `Ok(true)` if a torn tail was truncated, `Ok(false)` if the file
+/// does not exist, is empty, or already ends cleanly with a valid JSON line.
+pub fn recover_torn_tail(path: &Path) -> Result<bool, String> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+    };
+    if bytes.is_empty() {
+        return Ok(false);
+    }
+
+    let truncate_to: Option<usize> = if !bytes.ends_with(b"\n") {
+        // Incomplete final line (missing trailing newline): truncate back to
+        // just after the last newline (or 0 if no newline exists).
+        let last_nl = bytes.iter().rposition(|&b| b == b'\n');
+        Some(last_nl.map(|idx| idx + 1).unwrap_or(0))
+    } else {
+        // Ends with `\n`: inspect the final line to ensure it is valid UTF-8
+        // and valid JSON.
+        let without_last_nl = &bytes[..bytes.len() - 1];
+        let prev_nl = without_last_nl.iter().rposition(|&b| b == b'\n');
+        let line_start = prev_nl.map(|idx| idx + 1).unwrap_or(0);
+        let final_line = &without_last_nl[line_start..];
+        let trimmed = final_line.strip_suffix(b"\r").unwrap_or(final_line);
+        let is_valid = std::str::from_utf8(trimmed)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .is_some();
+        if is_valid {
+            None
+        } else {
+            Some(line_start)
+        }
+    };
+
+    let Some(new_len) = truncate_to else {
+        return Ok(false);
+    };
+
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("cannot open {} for torn-tail recovery: {}", path.display(), e))?;
+    file.set_len(new_len as u64)
+        .map_err(|e| format!("cannot truncate {}: {}", path.display(), e))?;
+    file.sync_data()
+        .map_err(|e| format!("cannot fsync {}: {}", path.display(), e))?;
+    crate::jsonl_append::sync_jsonl_parent_dir_best_effort(path);
+    cache_drop(path);
+    Ok(true)
+}
+
+/// Persist the anchor after each append (write + sync_data + atomic publish, so it is durable and never torn).
 pub fn write_head(path: &Path, seq: u64, hash: &str) -> Result<(), String> {
     let head = head_path(path);
     let tmp = PathBuf::from(format!("{}.tmp", head.display()));
@@ -500,11 +604,7 @@ pub fn write_head(path: &Path, seq: u64, hash: &str) -> Result<(), String> {
         .map_err(|e| format!("cannot serialize anchor: {}", e))?;
     permm::write_new(&tmp, format!("{}\n", body).as_bytes())
         .map_err(|e| format!("cannot write {}: {}", tmp.display(), e))?;
-    // permm::write_new already calls sync_data(); belt-and-braces ensure tmp is synced before rename.
-    if let Ok(f) = fs::File::open(&tmp) {
-        let _ = f.sync_data();
-    }
-    fs::rename(&tmp, &head).map_err(|e| format!("cannot move {}: {}", head.display(), e))
+    publish_atomic_link(&tmp, &head)
 }
 
 /// Read a chain file's anchor.
@@ -1364,6 +1464,57 @@ mod tests {
         let report = log.verify(stream).expect("verify");
         assert!(!report.ok);
         assert_eq!(report.broken_at, Some(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn publish_atomic_link_creates_and_replaces_target_cleaning_tmp() {
+        let dir = scratch("atomic-link");
+        let tmp1 = dir.join("anchor.tmp");
+        let dst = dir.join("anchor.head");
+
+        // Initial publish (hard_link + unlink path)
+        fs::write(&tmp1, b"{\"seq\":1}\n").unwrap();
+        publish_atomic_link(&tmp1, &dst).expect("initial atomic publish");
+        assert!(!tmp1.exists(), "tmp should be unlinked after publish");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "{\"seq\":1}\n");
+
+        // Replacement publish (dst exists -> safe rename fallback)
+        let tmp2 = dir.join("anchor2.tmp");
+        fs::write(&tmp2, b"{\"seq\":2}\n").unwrap();
+        publish_atomic_link(&tmp2, &dst).expect("replacement atomic publish");
+        assert!(!tmp2.exists(), "tmp2 should be moved/unlinked after publish");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "{\"seq\":2}\n");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recover_torn_tail_truncates_incomplete_or_non_json_final_line_preserving_prior() {
+        let dir = scratch("torn-tail");
+        let path = dir.join("stream.jsonl");
+
+        // Missing file -> Ok(false)
+        assert!(!recover_torn_tail(&path).unwrap());
+
+        // Clean file -> Ok(false), untouched
+        let clean = "{\"seq\":1,\"ok\":true}\n{\"seq\":2,\"ok\":true}\n";
+        fs::write(&path, clean).unwrap();
+        assert!(!recover_torn_tail(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), clean);
+
+        // Incomplete final line (missing trailing newline) -> truncated, prior lines intact
+        let torn_no_nl = format!("{}{}", clean, "{\"seq\":3,\"partial\":");
+        fs::write(&path, &torn_no_nl).unwrap();
+        assert!(recover_torn_tail(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), clean);
+
+        // Non-JSON final line ending with newline -> truncated, prior lines intact
+        let torn_bad_json = format!("{}not-valid-json\n", clean);
+        fs::write(&path, &torn_bad_json).unwrap();
+        assert!(recover_torn_tail(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), clean);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

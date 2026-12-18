@@ -697,7 +697,7 @@ async function startSession(args: Record<string, unknown>, ctx: ToolContext): Pr
         // differs from shell.ts (which ignores stdin) but it is still a
         // foreground owned spawn (longLived:false), its own process group.
         stdio: { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
-        detached: true,
+        detached: process.platform !== "win32",
         longLived: false,
         sandboxWrap: ctx.sandboxMode === "danger-full-access" ? false : "auto",
         sandboxMode: ctx.sandboxMode ?? "workspace-write",

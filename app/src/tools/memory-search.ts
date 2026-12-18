@@ -3,7 +3,7 @@
  */
 
 import type { Tool, ToolContext, ToolResult } from "../contracts";
-import { parseMemoryBankId, PROJECT_BANK, type MemoryBankId } from "../core/memory/banks";
+import { MEMORY_BANKS, parseMemoryBankId, PROJECT_BANK, type MemoryBankId } from "../core/memory/banks";
 import { memorySearchHits, memorySearchRanked, sharedMemorySearch } from "../core/memory/store";
 
 function fail(message: string): ToolResult {
@@ -89,20 +89,27 @@ export const memorySearchTool: Tool = {
 
     const rankOpt = args.rank === true;
     let hits;
-    if (sharedScope) {
+    if (sharedScope && !rankOpt) {
       hits = sharedMemorySearch(ctx.workspace, query, limit ?? 8);
     } else if (rankOpt) {
       // ADDITIVE (rulings 799–802): opt-in non-embedding ranking fusion over
-      // the selected banks; default path (BM25/MMR-lite) is byte-identical.
-      const banks = Array.isArray(banksArg)
-        ? banksArg
-        : scopeRaw === "user" || scopeRaw === "shared"
-          ? (() => {
-              const b = parseMemoryBankId(scopeRaw);
-              return b === undefined ? [PROJECT_BANK] : [b];
-            })()
-          : [PROJECT_BANK];
-      hits = memorySearchRanked(ctx.workspace, query, { banks, limit, rank: true });
+      // the selected banks (including shared_recall / all); default path
+      // (BM25/MMR-lite) is byte-identical.
+      const banks = sharedScope
+        ? [...MEMORY_BANKS]
+        : Array.isArray(banksArg)
+          ? banksArg
+          : scopeRaw === "user" || scopeRaw === "shared"
+            ? (() => {
+                const b = parseMemoryBankId(scopeRaw);
+                return b === undefined ? [PROJECT_BANK] : [b];
+              })()
+            : [PROJECT_BANK];
+      hits = memorySearchRanked(ctx.workspace, query, {
+        banks,
+        limit: sharedScope ? (limit ?? 8) : limit,
+        rank: true,
+      });
     } else if (Array.isArray(banksArg)) {
       const diversify =
         diversifyExplicit ?? (banksArg.length > 1 ? true : false);

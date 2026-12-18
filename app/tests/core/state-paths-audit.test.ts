@@ -126,12 +126,15 @@ describe("legacy state stays readable", () => {
     const legacy = path.join(stateRoot(workspace), "memory.db");
     mkdirSync(path.dirname(legacy), { recursive: true });
     const db = new Database(legacy, { create: true });
-    db.exec(`CREATE VIRTUAL TABLE memory_fts USING fts5(content, bank UNINDEXED, tokenize='porter');`);
-    db.prepare(`INSERT INTO memory_fts(content, bank) VALUES (?, ?)`).run(
-      "legacy fact about landlock",
-      "project",
-    );
-    db.close();
+    try {
+      db.exec(`CREATE VIRTUAL TABLE memory_fts USING fts5(content, bank UNINDEXED, tokenize='porter');`);
+      db.query(`INSERT INTO memory_fts(content, bank) VALUES (?, ?)`).run(
+        "legacy fact about landlock",
+        "project",
+      );
+    } finally {
+      db.close();
+    }
 
     const hits = memorySearch(workspace, "landlock");
     expect(hits.some((hit) => hit.includes("landlock"))).toBe(true);

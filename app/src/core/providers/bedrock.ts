@@ -36,8 +36,10 @@ export interface BedrockProviderOptions {
   name?: string;
   credentials: BedrockCredentials;
   region?: string;
-  /** Endpoint root override; default `https://bedrock-runtime.{region}.amazonaws.com`. */
+  /** Endpoint root override; default `https://bedrock-runtime.{region}.amazonaws.com` (or Mantle when enabled). */
   endpoint?: string;
+  /** Enable Amazon Bedrock Mantle endpoint routing (`HZ_BEDROCK_MANTLE=1` or `bedrock-mantle` endpoint prefix). */
+  mantle?: boolean;
   maxTokens?: number;
   /** Clock seam for SigV4 tests. */
   now?: () => Date;
@@ -46,8 +48,36 @@ export interface BedrockProviderOptions {
   timeouts?: ProviderTimeoutOptions;
 }
 
+/** True when Amazon Bedrock Mantle routing is enabled via option, env (`HZ_BEDROCK_MANTLE=1`), or endpoint prefix. */
+export function isBedrockMantleEnabled(opts: {
+  mantle?: boolean;
+  endpoint?: string;
+  env?: Record<string, string | undefined>;
+} = {}): boolean {
+  if (opts.mantle === true) return true;
+  if (opts.endpoint && /(?:^https?:\/\/)?bedrock-mantle[./]/i.test(opts.endpoint.trim())) return true;
+  const envVal = (opts.env ?? process.env).HZ_BEDROCK_MANTLE?.trim().toLowerCase();
+  return envVal === "1" || envVal === "true" || envVal === "yes";
+}
+
+/** Resolve the Bedrock endpoint root for a region (standard runtime or Mantle). */
+export function bedrockEndpointForRegion(
+  region: string,
+  opts: { mantle?: boolean; env?: Record<string, string | undefined> } = {},
+): string {
+  const cleanRegion = region.trim() || "us-east-1";
+  if (isBedrockMantleEnabled(opts)) {
+    return `https://bedrock-mantle.${cleanRegion}.api.aws`;
+  }
+  return `https://bedrock-runtime.${cleanRegion}.amazonaws.com`;
+}
+
 export function bedrockConverseUrl(endpoint: string, modelId: string): string {
-  return `${endpoint.replace(/\/+$/, "")}/model/${encodeURIComponent(modelId)}/converse-stream`;
+  const clean = endpoint.replace(/\/+$/, "");
+  if (clean.startsWith("bedrock-mantle")) {
+    return `https://${clean}/model/${encodeURIComponent(modelId)}/converse-stream`;
+  }
+  return `${clean}/model/${encodeURIComponent(modelId)}/converse-stream`;
 }
 
 function sha256Hex(data: string | Uint8Array): string {
@@ -291,7 +321,10 @@ interface OpenToolBlock {
 export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
   const name = opts.name !== undefined && opts.name !== "" ? opts.name : "bedrock";
   const region = opts.region ?? "us-east-1";
-  const endpoint = (opts.endpoint ?? `https://bedrock-runtime.${region}.amazonaws.com`).replace(/\/+$/, "");
+  const rawEndpoint = opts.endpoint ?? bedrockEndpointForRegion(region, { mantle: opts.mantle });
+  const endpoint = rawEndpoint.startsWith("bedrock-mantle")
+    ? `https://${rawEndpoint.replace(/\/+$/, "")}`
+    : rawEndpoint.replace(/\/+$/, "");
   return {
     name,
     stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {

@@ -19,7 +19,13 @@ class Hzcode < Formula
     kernel_sha256 = Digest::SHA256.file(kernel_bin).hexdigest
     (buildpath/"kernel/kernel.sha256.darwin").write("#{kernel_sha256}  hz-kernel\n")
 
-    libexec.install "app", "kernel", "bin"
+    libexec.install "app", "bin"
+    (libexec/"kernel/target/release").install(
+      buildpath/"kernel/target/release/hz-kernel",
+      buildpath/"kernel/target/release/hz-sandbox-exec",
+      buildpath/"kernel/target/release/hz-pty-daemon",
+    )
+    (libexec/"kernel").install buildpath/"kernel/kernel.sha256.darwin"
     bin.install_symlink libexec/"bin/hzcode"
     bin.install_symlink libexec/"kernel/target/release/hz-kernel"
     bin.install_symlink libexec/"kernel/target/release/hz-sandbox-exec"

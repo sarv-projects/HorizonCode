@@ -2,7 +2,7 @@
 
 > **Taking over?** [`AGENTS.md`](AGENTS.md) → [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md). Build: [`docs/33-handoff.md`](docs/33-handoff.md). LICENSE deferred.
 >
-> ## Live (2026-12-16) — Security & OwnerLog Remediation + Superset Digest Waves 1–5 through ruling **1402**
+> ## Live (2026-12-18) — Security & OwnerLog Remediation + Superset Digest Waves 1–5 + Tracks A–E through ruling **1403**
 >
 > **Goal: NOT COMPLETE.** Authoritative rulings through **1403** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
 >
@@ -18,7 +18,7 @@
 >   - *Wave 2:* split drop/cold-start MCP backoff + 30-day canonical listing cache (`mcp/resilience.ts`), Code Mode output schemas for code-intel/git/jj tools, `Bun.Transpiler` TS erasure, empty-output notice, and revisioned catalog admission (`codemode-stubs.ts`).
 >   - *Wave 3:* symbol-graph queries (`exportsOfFile`/`referencesOfFile`/`searchSymbols`/`symbolBlastRadius` in `symbol-graph.ts`), deferred read-only Jujutsu tools (`jj_status`, `jj_diff`, `jj_log` in `jj-read.ts`), and `agent`/`external`/`mixed` hunk attribution (`hunk-review.ts`).
 >   - *Wave 4:* Accessibility-Tree snapshot + diff-only CDP reads (`browser-cdp.ts`) and DeepSeek-harness-inspired `AgentLoopMonitor` (TTFT, decode tok/s, prototype-safe tool latency, escalating `[3,5,8]` repeat-tool guard in `loop-monitor.ts`).
-> - **Ruling 1402 (Wave 5 live runtime wiring & live monitored verification):** Wired `repairToolInput` + `prependToolRepairNote` into `loop.ts` (`runToolCall` before kernel guard/receipt), wired `AgentLoopMonitor` into `runTurn` (live `[loop-monitor]` telemetry before `turn.done`), wired `eraseTypeScriptForCodemode` + `CODEMODE_REPL_EMPTY_NOTICE` into `codemode.ts`, and updated `.env` defaults (`HZ_PROVIDER=nvidia`, `HZ_MODEL=minimaxai/minimax-m3.1-flash`). Measured on Windows (`DESKTOP-SARV`, Bun 1.3.14): **610** TS source files, **878** TS test files, **52** Rust source files, **44** registered tools; `bun run typecheck` 0 errors; **81/81** Wave 1–5 + regression tests pass (836 assertions); `hzcode doctor` 41 ok / 35 warn / 0 fail; live headless (`[loop-monitor] turns=1 steps=2 tools=2(err=0) llm=9973ms tool=5447ms avgTtft=1724ms decode=45.1tok/s`) and interactive TUI (`[loop-monitor] turns=1 steps=2 tools=1(err=0) llm=8833ms tool=1361ms avgTtft=1780ms decode=25.6tok/s`) runs verified against NVIDIA NIM with trusted `hz-kernel.exe`.
+> - **Ruling 1402 (Wave 5 live runtime wiring & live monitored verification):** Wired `repairToolInput` + `prependToolRepairNote` into `loop.ts` (`runToolCall` before kernel guard/receipt), wired `AgentLoopMonitor` into `runTurn` (live `[loop-monitor]` telemetry before `turn.done`), wired `eraseTypeScriptForCodemode` + `CODEMODE_REPL_EMPTY_NOTICE` into `codemode.ts`, and updated `.env` defaults (`HZ_PROVIDER=nvidia`, `HZ_MODEL=minimaxai/minimax-m3.1-flash`). Measured on Windows 11 x64 (Bun 1.3.14): **610** TS source files, **878** TS test files, **52** Rust source files, **46** statically registered tools; `bun run typecheck` 0 errors; **81/81** Wave 1–5 + regression tests pass (836 assertions); `hzcode doctor` 41 ok / 35 warn / 0 fail; live headless (`[loop-monitor] turns=1 steps=2 tools=2(err=0) llm=9973ms tool=5447ms avgTtft=1724ms decode=45.1tok/s`) and interactive TUI (`[loop-monitor] turns=1 steps=2 tools=1(err=0) llm=8833ms tool=1361ms avgTtft=1780ms decode=25.6tok/s`) runs verified against NVIDIA NIM with trusted `hz-kernel.exe`.
 > - **Prior P0 spine reduce (rulings 997–1399):** ambient Bun refuse/skip sweep (**1167–1209**+), `code_mode` OwnerLog detach/framed/write-chain/Landlock (**1223–1229**), MCP catalog retention + subscribe honesty pins (**1230**/**1239**/**1240**/**1246**/**1250**), reduced `tee`/`sponge` in-kernel + postimage + stdin ferry (**1232–1259**), kernel routes for memory/journal/checkpoint/transcript/blob/KV/spend/postmortem/sqlite.exec/CDP/user-config (**1357–1399**).
 >
 > ### Not done (hard bars still OPEN)
@@ -57,7 +57,7 @@ Two-language trust stack:
    app/src/tui  ----------> app/src/core (Bun/TS runtime)
       |                         |  agent loop: provider -> guard -> tools -> receipts
       |                         v
-      |                      app/src/tools  (18 tools, guard-aware)
+      |                      app/src/tools  (46 tools, guard-aware)
       |                         |
       |                         v
       +-- bin/hzcode       kernel/  (Rust `hz-kernel`)
@@ -81,7 +81,7 @@ Every row below is backed by commands the integrator ran in this workspace (meth
 | Contracts / Rust<->TS hash interop | **VERIFIED** | both directions verify each other's files (`log.verify`/`receipt.verify` → ok) |
 | Runtime core (loop, guard gate, sessions, providers, budget rails, output budget) | **VERIFIED** | `bun test tests/core` (84 files, 943 tests in 2026-11-10; was 23 files at the first snapshot, incl. NF-073 rails, NF-074 output budget, the wave-10 audit-response suite, the wave-11 suites, and the wave-12 kernel-hardening / logging-hardening / durability-perms suites); live e2e `printf 'list files' \| ./bin/hzcode` → tool card + receipt; `kernelMode=trusted` |
 | Providers (Anthropic/OpenAI SSE + mock) | **VERIFIED** | `bun test tests/providers` → 102 pass in 9 files (2026-11-10; 72 at the first snapshot); two fixes (empty `arguments`) |
-| Tools (base 7 + repo_map/agent/code_mode/preview = 11) | **VERIFIED** | `bun test tests/tools` (13 files); `shell.ts` detached process-group + drain fix; `shell` is an `exclusive` batch class since wave 10; wave-12 tools-hardening suite (minimiser CRLF/bidi, cat quoting, wrappers, Code Mode frames, edit preimage, preview confinement, TOCTOU write/edit, the code_mode approval e2e) |
+| Tools (46 statically registered tools) | **VERIFIED** | `bun test tests/tools` (13 files); `shell.ts` detached process-group + drain fix; `shell` is an `exclusive` batch class since wave 10; wave-12 tools-hardening suite (minimiser CRLF/bidi, cat quoting, wrappers, Code Mode frames, edit preimage, preview confinement, TOCTOU write/edit, the code_mode approval e2e) |
 | **Tool batch scheduling** (NF-072 + wave 10) | **VERIFIED** | `bun test tests/core/batch.test.ts`; two shared reads overlap; two `sleep 0.4` shell calls serialize (marker order, 1353.63 ms); `docs/28` §1 + rulings 14, 24 |
 | **Loop safety rails** (NF-073) | **VERIFIED** | `bun test tests/core/rails.test.ts` → 11 pass; live: `HZ_MAX_STEPS=1` → budget notice + **exit 5**; `--max-steps 0` → exit 0; `--max-steps nope` → exit 2; `docs/28` §1 + ruling 15; acceptance `docs/24` §12.2 #65 |
 | **Edit-application ladder** (NF-069/052, A-1…A-5) | **VERIFIED** | `bun test tests/tools/edit-ladder.test.ts` → 12 pass incl. byte-identical error fixtures; wave 12 adds the stale-preimage refusal before any write; `docs/28` §1 + ruling 16 |

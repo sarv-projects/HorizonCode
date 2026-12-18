@@ -49,7 +49,11 @@ export interface MarkdownStream {
 export function hyperlinksEnabled(env: Record<string, string | undefined> = process.env): boolean {
   if (env.HZ_HYPERLINKS === "1") return true;
   if (env.HZ_HYPERLINKS === "0") return false;
-  return ["iTerm.app", "WezTerm", "vscode", "ghostty"].includes(env.TERM_PROGRAM ?? "") || Boolean(env.KITTY_WINDOW_ID);
+  return (
+    ["iTerm.app", "WezTerm", "vscode", "ghostty"].includes(env.TERM_PROGRAM ?? "") ||
+    Boolean(env.KITTY_WINDOW_ID) ||
+    Boolean(env.WT_SESSION)
+  );
 }
 
 const ESC = "\u001b[";

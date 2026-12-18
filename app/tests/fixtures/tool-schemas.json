@@ -1185,28 +1185,73 @@
   },
   {
     "concurrencyClass": "exclusive",
-    "description": "Poll, read output from, or kill a long-running command the shell tool auto-backgrounded. Use poll for running/exited status, output for the latest captured lines, kill to SIGTERM then SIGKILL.",
+    "description": "Start, poll, wait on declarative wake_on triggers, read output from, or kill background shell commands. Use start with optional wake_on (exit, match, silenceMs, everyNMatches), poll for running/exited status, output for the latest captured lines, wait/events for wake events, kill/stop to terminate, or list for session jobs.",
     "exposure": "direct",
     "name": "shell_bg",
     "parameters": {
       "properties": {
+        "command": {
+          "description": "Shell command to run in the background (required for op=start).",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "Working directory for op=start (defaults to tool context cwd).",
+          "type": "string"
+        },
+        "job_id": {
+          "description": "Background job id returned by op=start (alternative to pid).",
+          "type": "string"
+        },
         "lines": {
           "description": "Lines of output to return for op=output (default 80, max 500).",
           "type": "number"
         },
         "op": {
-          "description": "Operation: poll status, tail output, kill the process, or list known jobs.",
+          "description": "Operation: start a background command, poll status, tail output, wait for or drain wake events, kill/stop the process, or list known jobs.",
           "enum": [
+            "start",
             "poll",
             "output",
             "kill",
-            "list"
+            "stop",
+            "list",
+            "wait",
+            "events"
           ],
           "type": "string"
         },
         "pid": {
-          "description": "Process id from the shell auto-background notice (required except for list).",
+          "description": "Process id from the shell auto-background notice or op=start (required except for list/start).",
           "type": "number"
+        },
+        "timeout_ms": {
+          "description": "Maximum milliseconds to wait for a wake event when op=wait.",
+          "type": "number"
+        },
+        "wake_on": {
+          "description": "Optional declarative wake triggers for op=start.",
+          "properties": {
+            "everyNMatches": {
+              "description": "Fire every Nth match of `match` (defaults to 1 when `match` is set and omitted).",
+              "type": "number"
+            },
+            "exit": {
+              "description": "Fire a wake event when the background process exits.",
+              "type": "boolean"
+            },
+            "match": {
+              "description": "Regex patterns (with literal fallback if invalid regex) matched against stdout/stderr lines/chunks.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "silenceMs": {
+              "description": "Fire a wake event once output has been silent for at least silenceMs milliseconds.",
+              "type": "number"
+            }
+          },
+          "type": "object"
         }
       },
       "required": [

@@ -44,18 +44,24 @@ function normalizeSnippet(raw: string): string {
 function recentHandoffSnippets(workspace: string, limit = 5): string[] {
   const dbPath = handoffDbPath(workspace);
   if (!existsSync(dbPath)) return [];
+  let db: Database | undefined;
   try {
-    const db = new Database(dbPath, { readonly: true });
+    db = new Database(dbPath, { readonly: true });
     const rows = db
       .query(`SELECT summary FROM handoffs ORDER BY created_at DESC, id DESC LIMIT ?`)
       .all(limit) as Array<{ summary: string }>;
-    db.close();
     return rows
       .map((r) => normalizeSnippet(r.summary))
       .filter((s) => s.length > 0)
       .map((s) => `handoff: ${s}`);
   } catch {
     return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore */
+    }
   }
 }
 

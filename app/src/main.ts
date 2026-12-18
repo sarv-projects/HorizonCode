@@ -133,6 +133,11 @@ const HELP = [
   "hzcode \u2014 chat with a coding assistant in your terminal",
   "",
   "  hzcode [message]     start chatting (optionally with an opening message)",
+  "  hzcode run <prompt>  run one non-interactive prompt (alias for -p)",
+  "  hzcode login <provider>  authenticate a provider (also: hzcode logout, hzcode auth)",
+  "  hzcode models refresh    refresh provider model catalog cache (models.dev)",
+  "  hzcode tasks         list or manage tracked tasks",
+  "  hzcode daemon [--port <n>] [--host <addr>]  start local HTTP/WS daemon server",
   "  hzcode serve         run the single-attach server (NDJSON JSON-RPC on stdio)",
   "  hzcode acp           ACP v2 agent on stdio (Zed/JetBrains/VS Code/Neovim hosts)",
   "  hzcode h2h [--live] [--tasks N]  head-to-head bench scaffold (dry-run default)",
@@ -169,8 +174,9 @@ const HELP = [
   "  --allow-untrusted    explicit dev opt-in: keep write/execution tools when the Rust kernel is absent or unverified (default: read-only)",
   "  --max-steps <n>      cap model steps per turn (0 = unlimited)",
   "  --max-tokens <n>     cap tokens per turn    --max-wall-ms <n>  cap wall clock per turn",
+  "  --studio             launch full-canvas Studio TUI (or --tui-mode studio)",
   "  --fullscreen         reduced alt-screen chat (docs/33 §5.17; residuals remain)",
-  "  --tui-mode <m>       scrollback (default) | fullscreen | fullscreen-experimental",
+  "  --tui-mode <m>       scrollback (default) | fullscreen | fullscreen-experimental | studio",
 ].join("\n");
 
 export interface CliOptions {
@@ -194,6 +200,7 @@ export interface CliOptions {
   allowUntrusted: boolean;
   worktree?: string;
   tuiScreenMode?: TuiScreenMode;
+  studio?: boolean;
   listModels: boolean;
   listModelsFilter?: string;
   showPrompts: boolean;
@@ -290,12 +297,13 @@ export function parseArgs(argv: string[]): CliOptions {
         break;
       }
       case "--session": {
-        const val = inline ?? argv[++i];
-        if (!val || String(val).startsWith("-")) {
-          throw new Error("--session requires a session id or prefix");
+        const value = nextValue();
+        if (value === undefined || value.trim() === "") {
+          opts.errors.push("--session requires a session id or prefix");
+        } else {
+          opts.sessionId = value.trim();
+          opts.continueSession = true;
         }
-        opts.sessionId = String(val).trim();
-        opts.continueSession = true;
         break;
       }
       case "--restore": {
@@ -396,14 +404,18 @@ export function parseArgs(argv: string[]): CliOptions {
       case "--tui-mode": {
         const value = nextValue();
         if (value === undefined || value.trim() === "") {
-          opts.errors.push("--tui-mode needs scrollback or fullscreen");
+          opts.errors.push("--tui-mode needs scrollback, fullscreen, fullscreen-experimental, or studio");
           break;
         }
         const key = value.trim().toLowerCase();
         if (key === "scrollback" || key === "default" || key === "minimal") opts.tuiScreenMode = "scrollback";
         else if (key === "fullscreen-experimental" || key === "fullscreen_experimental") opts.tuiScreenMode = "fullscreen-experimental";
         else if (key === "fullscreen" || key === "full" || key === "alt") opts.tuiScreenMode = "fullscreen";
-        else opts.errors.push("--tui-mode needs scrollback, fullscreen, or fullscreen-experimental");
+        else if (key === "studio") {
+          opts.studio = true;
+          opts.tuiScreenMode = "scrollback";
+        }
+        else opts.errors.push("--tui-mode needs scrollback, fullscreen, fullscreen-experimental, or studio");
         break;
       }
       case "--worktree": {
@@ -2567,9 +2579,15 @@ export async function main(): Promise<number> {
           opts.continueSession || (opts.initialMessage !== undefined && opts.initialMessage.trim() !== ""),
         onboardingNotice,
       };
-      if (wantsStudio) {
+      if (wantsStudio || opts.studio) {
         const { runStudioTui } = await import("./tui/studio-tui");
-        return signals.resolveExitCode(await runStudioTui(runtime, { version: VERSION, workspace }));
+        return signals.resolveExitCode(
+          await runStudioTui(runtime, {
+            version: VERSION,
+            workspace,
+            initialMessage: opts.initialMessage,
+          }),
+        );
       }
       if (isFullscreenChatMode(screenMode)) {
         return signals.resolveExitCode(await runFullscreenExperimentalChat(interactiveOpts));

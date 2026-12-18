@@ -769,7 +769,14 @@ export class McpManager {
         maxInFlight: this.opts.maxInFlight,
         onTools: (_serverId, tools) => {
           const sortedTools = sortMcpToolCatalog(tools);
-          registerMcpTools(server.id, sortedTools, client);
+          registerMcpTools(
+            server.id,
+            sortedTools,
+            client,
+            this.opts.piiDetokenizeAllowlist
+              ? { piiDetokenizeAllowlist: this.opts.piiDetokenizeAllowlist }
+              : undefined,
+          );
           if (record.cacheKey !== undefined) {
             this.resilienceCache.setListing(record.cacheKey, {
               updated: Date.now(),

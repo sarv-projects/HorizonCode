@@ -299,7 +299,19 @@ fn symbol_kind_for_node(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn collect_ast_symbols(node: Node, src: &[u8], file: &str, out: &mut Vec<AstSymbol>) {
+const MAX_AST_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_AST_RECURSION_DEPTH: usize = 256;
+
+fn collect_ast_symbols(
+    node: Node,
+    src: &[u8],
+    file: &str,
+    depth: usize,
+    out: &mut Vec<AstSymbol>,
+) {
+    if depth > MAX_AST_RECURSION_DEPTH {
+        return;
+    }
     if let Some(sym_kind) = symbol_kind_for_node(node.kind()) {
         if let Some(name) = extract_node_name(node, src) {
             let line = node.start_position().row + 1;
@@ -325,7 +337,7 @@ fn collect_ast_symbols(node: Node, src: &[u8], file: &str, out: &mut Vec<AstSymb
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        collect_ast_symbols(child, src, file, out);
+        collect_ast_symbols(child, src, file, depth + 1, out);
     }
 }
 
@@ -333,6 +345,15 @@ fn parse_file_symbols(path: &Path, display_name: &str) -> Result<(String, Vec<As
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     let (lang, lang_name) = language_for_ext(ext)
         .ok_or_else(|| format!("unsupported tree-sitter extension: .{ext}"))?;
+    let meta = fs::metadata(path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+    if meta.len() > MAX_AST_FILE_BYTES {
+        return Err(format!(
+            "file {} exceeds {} byte AST size cap ({} bytes)",
+            path.display(),
+            MAX_AST_FILE_BYTES,
+            meta.len()
+        ));
+    }
     let source = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut parser = Parser::new();
     parser
@@ -342,7 +363,7 @@ fn parse_file_symbols(path: &Path, display_name: &str) -> Result<(String, Vec<As
         .parse(&source, None)
         .ok_or_else(|| "tree-sitter parse returned None".to_string())?;
     let mut out = Vec::new();
-    collect_ast_symbols(tree.root_node(), source.as_bytes(), display_name, &mut out);
+    collect_ast_symbols(tree.root_node(), source.as_bytes(), display_name, 0, &mut out);
     Ok((lang_name.to_string(), out))
 }
 

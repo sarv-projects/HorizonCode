@@ -390,19 +390,23 @@ export function setGlobalReconcileBarrierCheck(fn: ReconcileBarrierCheckFn | und
 
 /**
  * Enforce the R170 SQLite reconcile barrier before any direct SQLite write.
- * When `HZ_R170_SQLITE_BARRIER=1`, fails closed if no barrier check is registered
- * or if the registered check reports `{ blocked: true }`.
+ * When `HZ_R170_SQLITE_BARRIER !== "0"`, checks any registered reconcile barrier
+ * and throws `HZ_R170_LATCH_BLOCKED` if `{ blocked: true }`; when explicitly set
+ * to `"1"`, also fails closed if no barrier check is registered.
  */
 export function assertSqliteReconcileBarrierClear(
   operation: string,
   checkOverride?: ReconcileBarrierCheckFn,
 ): void {
-  if (process.env.HZ_R170_SQLITE_BARRIER !== "1") return;
+  if (process.env.HZ_R170_SQLITE_BARRIER === "0") return;
   const check = checkOverride ?? activeReconcileBarrierCheck;
   if (!check) {
-    throw new Error(
-      `HZ_R170_LATCH_BLOCKED: SQLite mutation '${operation}' refused because HZ_R170_SQLITE_BARRIER=1 is set with no reconcile barrier check registered`,
-    );
+    if (process.env.HZ_R170_SQLITE_BARRIER === "1") {
+      throw new Error(
+        `HZ_R170_LATCH_BLOCKED: SQLite mutation '${operation}' refused because HZ_R170_SQLITE_BARRIER=1 is set with no reconcile barrier check registered`,
+      );
+    }
+    return;
   }
   const status = check();
   if (status?.blocked) {
@@ -547,7 +551,13 @@ export class SessionStore {
   readonly workspace: string;
   readonly dbPath: string;
   private reconcileBarrierCheck?: ReconcileBarrierCheckFn;
+  private _lastWriteError?: Error;
   private pendingGen = 0;
+
+  /** Most recent async kernel-routed SQLite write failure, cleared on the next successful write. */
+  get lastWriteError(): Error | undefined {
+    return this._lastWriteError;
+  }
   private readonly pendingSessions = new Map<string, { info: SessionInfo; gen: number }>();
   private readonly pendingDeleted = new Map<string, number>();
   private readonly pendingMessages = new Map<string, { rows: RepairRow[]; gen: number }>();
@@ -713,13 +723,14 @@ export class SessionStore {
       try {
         await executeSessionStoreStatements(k, ws, statements);
         settled = true;
+        this._lastWriteError = undefined;
       } catch (err) {
-        if (process.env.HZ_DEBUG_SESSION === "1") {
-          console.warn(
-            `[session] kernel sqlite write failed for ${sessionId}; keeping bounded pending in-memory view:`,
-            err instanceof Error ? err.message : String(err),
-          );
-        }
+        const writeErr = err instanceof Error ? err : new Error(String(err));
+        this._lastWriteError = writeErr;
+        console.error(
+          `[session] kernel sqlite write failed for ${sessionId}; keeping bounded pending in-memory view:`,
+          writeErr.message,
+        );
       } finally {
         if (settled) {
           if (this.pendingSessions.get(sessionId)?.gen === gen) {

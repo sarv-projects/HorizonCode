@@ -151,69 +151,6 @@ function mapFinishReason(reason: unknown): "end" | "max_tokens" {
   return reason === "MAX_TOKENS" ? "max_tokens" : "end";
 }
 
-/**
- * providers/retry.ts with the transport injected. Semantics are that file's
- * own: only the window before response headers is retried, `Retry-After` wins
- * over the backoff, and an abort throws at once.
- */
-async function requestWithRetry(
-  transport: FetchLike,
-  url: string,
-  init: RequestInit,
-  policy: Omit<RetryPolicy, "onRetry">,
-  onRetry: (info: RetryInfo) => void,
-  requestTimeoutMs: number,
-): Promise<Response> {
-  const attempts = Math.max(1, Math.floor(policy.attempts ?? DEFAULT_RETRY_ATTEMPTS));
-  const signal = init.signal ?? undefined;
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    if (signal?.aborted === true) throw lastError ?? new Error("aborted before request");
-    // One headers budget per attempt; the caller's signal (which already
-    // carries the total deadline) is merged in below.
-    const attemptDeadline = createProviderDeadline(signal, { requestMs: requestTimeoutMs, totalMs: 0 });
-    try {
-      const response = await transport(url, { ...init, signal: attemptDeadline.signal });
-      attemptDeadline.headersReceived();
-      attemptDeadline.dispose();
-      const lateTimeout = attemptDeadline.timedOut();
-      if (lateTimeout) {
-        try {
-          await response.body?.cancel();
-        } catch {
-          /* the body is already gone */
-        }
-        throw lateTimeout;
-      }
-      if (!isRetryableStatus(response.status) || attempt >= attempts) return response;
-      const waitMs = backoffDelay(attempt, {
-        baseDelayMs: policy.baseDelayMs,
-        maxDelayMs: policy.maxDelayMs,
-        retryAfterMs: parseRetryAfter(response.headers.get("retry-after")),
-      });
-      // Release the failed response before waiting, or an unread body holds the
-      // connection open for the whole backoff.
-      try {
-        await response.body?.cancel();
-      } catch {
-        /* a body that cannot be cancelled is not a reason to stop retrying */
-      }
-      onRetry({ attempt, status: response.status, delayMs: waitMs });
-      await delay(waitMs, signal);
-    } catch (err) {
-      attemptDeadline.dispose();
-      const timedOut = attemptDeadline.timedOut();
-      lastError = timedOut ?? err;
-      if (signal?.aborted || attempt >= attempts) throw lastError;
-      const waitMs = backoffDelay(attempt, { baseDelayMs: policy.baseDelayMs, maxDelayMs: policy.maxDelayMs, retryAfterMs: null });
-      onRetry({ attempt, error: lastError, delayMs: waitMs });
-      await delay(waitMs, signal);
-    }
-  }
-  throw lastError ?? new Error("request failed after retries");
-}
-
 async function* streamGoogle(
   settings: GoogleSettings,
   req: ProviderRequest,

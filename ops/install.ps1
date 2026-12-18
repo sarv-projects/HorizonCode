@@ -8,7 +8,7 @@ $ExePath = Join-Path $DistDir "hzcode.exe"
 
 if (Test-Path $ExePath) {
   Copy-Item -Force $ExePath (Join-Path $BinDir "hzcode.exe")
-  foreach ($artifact in @("hz-kernel.exe", "hz-sandbox-exec.exe", "hz-pty-daemon.exe", "kernel.sha256.win32", "kernel.sha256")) {
+  foreach ($artifact in @("hz-kernel.exe", "hz-sandbox-exec.exe", "hz-pty-daemon.exe", "kernel.sha256.win32")) {
     $candidates = @(
       (Join-Path $DistDir $artifact),
       (Join-Path $RepoRoot "kernel\target\release\$artifact"),
@@ -58,7 +58,7 @@ if (-not `$env:HZ_TUI_MODE) {
 exit `$LASTEXITCODE
 "@
   Set-Content -Path (Join-Path $BinDir "hzcode.cmd") -Value $CmdShim -Encoding ASCII
-  Set-Content -Path (Join-Path $BinDir "hzcode.ps1") -Value $Ps1Shim -Encoding UTF8
+  [System.IO.File]::WriteAllText((Join-Path $BinDir "hzcode.ps1"), "$Ps1Shim`n", [System.Text.UTF8Encoding]::new($false))
   Write-Host "Installed checkout-bound hzcode launchers to $BinDir (repo: $RepoRoot)"
 }
 Write-Host "Add $BinDir to your User PATH, then run: hzcode"

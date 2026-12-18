@@ -36,4 +36,4 @@ Every guarded tool call produces a receipt in the kernel ledger. Event-stream na
 
 ## Shell Egress Policy
 
-Shell commands are evaluated against the workspace egress policy (`egress:advisory` by default, or strict enforcement when configured), keeping network-touching shell commands visible and auditable.
+Shell commands are evaluated against the workspace egress policy in **`egress:advisory`** mode (auditing and surfacing network-touching commands). Note that HorizonCode does not currently enforce shell-level network egress via a routed MITM proxy — shell-net egress is reported honestly as advisory, never `enforced`.

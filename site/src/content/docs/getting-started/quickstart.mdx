@@ -9,7 +9,7 @@ import { Tabs, TabItem } from "@astrojs/starlight/components";
 
 - [Bun](https://bun.sh/) `1.3+`
 - Git (recommended for diffs, repo maps, and `--worktree`)
-- An API key for any supported provider—or use `--mock` to test offline without a key
+- An API key for any supported provider—or use `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` (gated for offline demos/tests) to test offline without a key
 
 ## 1. Clone and install
 
@@ -71,7 +71,8 @@ Or launch directly and run `/connect` in the chat bar, or export a provider key 
   </TabItem>
   <TabItem label="Offline Demo (--mock)">
     ```bash
-    bun run app/src/main.ts --mock
+    # Mock provider is gated for offline demos/tests
+    HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock
     ```
   </TabItem>
 </Tabs>

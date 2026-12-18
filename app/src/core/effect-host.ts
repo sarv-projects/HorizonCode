@@ -191,7 +191,13 @@ export class EffectHost {
     const rec = this.records.get(effectId);
     if (!rec) return "unknown";
     const phases = new Set(rec.steps.map((s) => s.phase));
-    const observe = rec.steps.find((s) => s.phase === "observe");
+    let observe: (typeof rec.steps)[number] | undefined;
+    for (let i = rec.steps.length - 1; i >= 0; i -= 1) {
+      if (rec.steps[i]!.phase === "observe") {
+        observe = rec.steps[i];
+        break;
+      }
+    }
     if (observe?.receiptSeq === undefined || observe.receiptId === undefined) return "unknown";
     if (observe.postimageObservationStable === false) return "unknown";
     if (observe.resultDigestEvidenceStable === false) return "unknown";

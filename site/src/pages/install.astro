@@ -13,7 +13,7 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
       <div class="pill"><span class="pulse-dot"></span> Bun 1.3+ · Rust 1.92+ · macOS / Linux / WSL / Windows</div>
       <h1>Up and running in <span class="grad">under two minutes</span></h1>
       <p class="sub">
-        Zero runtime npm dependencies. Build the compiled Rust kernel, run <code class="inline">bun install</code> for dev types, and test offline immediately with <code class="inline">--mock</code>.
+        Zero runtime npm dependencies. Build the compiled Rust kernel, run <code class="inline">bun install</code> for dev types, and test offline with <code class="inline">HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> (gated for offline demos/tests).
       </p>
     </div>
   </section>
@@ -109,7 +109,7 @@ cd HorizonCode
 cd kernel; cargo build --release --locked; cd ..
 cd app; bun install; cd ..
 bun run app/src/main.ts`,
-      mock: `bun run app/src/main.ts --mock -p "Map this repository and explain where the entry point lives"`,
+      mock: `# Mock provider is gated for offline demos/tests\nHZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock -p "Map this repository and explain where the entry point lives"`,
       ci: `git diff origin/main...HEAD | bun run app/src/main.ts \\
   --permission-mode plan \\
   -p "Review this diff for regressions, missing tests, or security issues"`,

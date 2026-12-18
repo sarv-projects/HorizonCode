@@ -25,27 +25,32 @@ if ($LASTEXITCODE -ne 0) {
 $KernelReleaseDir = Join-Path $RepoRoot "kernel\target\release"
 foreach ($bin in @("hz-kernel.exe", "hz-sandbox-exec.exe", "hz-pty-daemon.exe")) {
   $src = Join-Path $KernelReleaseDir $bin
-  if (Test-Path $src) {
-    Copy-Item -Force $src (Join-Path $DistDir $bin)
-    Write-Host "Copied: dist\$bin"
-  } else {
-    Write-Warning "Missing Rust binary: $src (build with: cargo build --release --locked --manifest-path kernel/Cargo.toml)"
+  if (-not (Test-Path $src)) {
+    throw "Missing required Rust binary: $src (build with: cargo build --release --locked --manifest-path kernel/Cargo.toml)"
   }
+  Copy-Item -Force $src (Join-Path $DistDir $bin)
+  Write-Host "Copied: dist\$bin"
 }
 
 $PinSrc = Join-Path $RepoRoot "kernel\kernel.sha256.win32"
 $PinDst = Join-Path $DistDir "kernel.sha256.win32"
 $DistKernel = Join-Path $DistDir "hz-kernel.exe"
+$ActualHash = (Get-FileHash -Algorithm SHA256 -Path $DistKernel).Hash.ToLowerInvariant()
+$Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
 if (Test-Path $PinSrc) {
-  Copy-Item -Force $PinSrc $PinDst
-  Write-Host "Copied: dist\kernel.sha256.win32"
-} elseif (Test-Path $DistKernel) {
-  $Hash = (Get-FileHash -Algorithm SHA256 -Path $DistKernel).Hash.ToLowerInvariant()
-  $Utf8NoBom = New-Object System.Text.UTF8Encoding $false
-  [System.IO.File]::WriteAllText($PinDst, "$Hash  hz-kernel.exe`n", $Utf8NoBom)
-  Write-Host "Generated: dist\kernel.sha256.win32 ($Hash)"
+  $PinnedHash = ((Get-Content -Raw -Path $PinSrc).Trim() -split '\s+')[0].ToLowerInvariant()
+  if ($PinnedHash -eq $ActualHash) {
+    Copy-Item -Force $PinSrc $PinDst
+    Write-Host "Copied: dist\kernel.sha256.win32 (verified $ActualHash)"
+  } else {
+    Write-Warning "Stale kernel\kernel.sha256.win32 ($PinnedHash != $ActualHash); regenerating dist\kernel.sha256.win32 from built binary"
+    [System.IO.File]::WriteAllText($PinDst, "$ActualHash  hz-kernel.exe`n", $Utf8NoBom)
+    Write-Host "Regenerated: dist\kernel.sha256.win32 ($ActualHash)"
+  }
 } else {
-  Write-Warning "Skipped dist\kernel.sha256.win32: neither kernel\kernel.sha256.win32 nor dist\hz-kernel.exe exists"
+  [System.IO.File]::WriteAllText($PinDst, "$ActualHash  hz-kernel.exe`n", $Utf8NoBom)
+  Write-Host "Generated: dist\kernel.sha256.win32 ($ActualHash)"
 }
 
 $SizeMB = [Math]::Round((Get-Item $OutFile).Length / 1MB, 2)

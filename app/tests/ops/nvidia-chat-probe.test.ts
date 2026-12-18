@@ -10,12 +10,14 @@ import * as path from "node:path";
 const repoRoot = path.join(import.meta.dir, "..", "..", "..");
 const probe = path.join(repoRoot, "ops", "nvidia-chat-probe.sh");
 
+const isWindows = process.platform === "win32";
+
 describe("nvidia chat probe", () => {
   test("script exists and is executable", () => {
     expect(existsSync(probe)).toBe(true);
   });
 
-  test("without a key it refuses before calling the API", () => {
+  test.skipIf(isWindows)("without a key it refuses before calling the API", () => {
     const result = spawnSync("bash", [probe], {
       encoding: "utf8",
       env: {

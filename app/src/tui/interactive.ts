@@ -183,7 +183,7 @@ export function needsOnboarding(config: OnboardingSignals, env: NodeJS.ProcessEn
 export function onboardingNoticeLines(): readonly string[] {
   return [
     "first run: no provider key or model configured — set credentials before live model calls",
-    "next: hzcode login <provider> (or set HZ_API_KEY / provider env key), then hzcode --list-models to pick a model id",
+    "next: /connect in chat or hzcode login <provider> (or set HZ_API_KEY / provider env key), then hzcode --list-models to pick a model id",
     `hide this notice: ${ONBOARDING_OPT_OUT_ENV}=1 hzcode`,
   ];
 }
@@ -2266,8 +2266,10 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
           if (!popped) {
             renderer.notice("prompt stash is empty");
           } else {
-            renderer.notice(`popped stashed prompt: ${popped.text}`);
-            await sendUserText(popped.text);
+            const rlState = rl as unknown as { line?: string; cursor?: number };
+            rlState.line = popped.text;
+            rlState.cursor = popped.text.length;
+            renderer.notice(`restored stashed prompt (${popped.text.length} chars) — press Enter to send`);
           }
         } else if (trimmed === "clear") {
           const n = promptStash.clear();
@@ -2626,10 +2628,15 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
           break;
         }
         const body = formatTranscriptPlain(h);
-        const pager = process.env.PAGER?.trim() || "less";
+        const defaultPager = process.platform === "win32" ? "more" : "less";
+        const pager = process.env.PAGER?.trim() || defaultPager;
         if (process.stdout.isTTY) {
           await withExclusiveStdin(async () => {
-            const r = spawnSync(pager, pager === "less" ? ["-R"] : [], { input: body, stdio: ["pipe", "inherit", "inherit"] });
+            const r = spawnSync(pager, pager === "less" ? ["-R"] : [], {
+              input: body,
+              stdio: ["pipe", "inherit", "inherit"],
+              shell: process.platform === "win32" && pager === "more",
+            });
             if (r.error) renderer.write(body);
           });
         } else {
@@ -3132,7 +3139,7 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
     process.stdin.on("keypress", onPasteKey);
   }
 
-  if (liveOn) {
+  if (process.stdin.isTTY) {
     const loaded = loadUserKeymap();
     for (const err of loaded.errors) renderer.notice(`keybind: ${err}`);
     const keymap = loaded.keymap;

@@ -18,7 +18,7 @@ ACT · eh:require · egress:advisory · minimaxai/minimax-m3.1-flash · nvidia �
 | `ACT` / `PLAN` / `ASK` / `AUTO` | Current permission mode (`/mode`). |
 | `BLOCK resource` | Shown when an effect-reconcile latch blocks mutating tools until cleared via `/unknown reconcile`. |
 | `eh:require` / `eh:off` | EffectHost kernel enforcement level. |
-| `egress:advisory` / `egress:enforce` | Shell network egress policy mode. |
+| `egress:advisory` | Shell network egress policy status (advisory/observe — shell-net egress is not kernel-enforced). |
 | Model & provider | Active model ID and provider name (`/model`). |
 | Context gauge (`◑ 4% · 12k/262k`) | Current token usage against the model's context window. |
 | `⑂ main` | Current Git branch in the workspace. |

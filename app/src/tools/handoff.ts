@@ -70,6 +70,12 @@ function formatResume(
   if (live.length > 0) {
     lines.push("open_todos (live session list):\n" + live.map((t) => `- [${t.id}] ${t.text}`).join("\n"));
   }
+  if (r.open_todos.length > 0) {
+    lines.push(
+      "open_todos (memory_todos sidecar):\n" +
+        r.open_todos.map((t) => `- [${t.id}] ${t.text}`).join("\n"),
+    );
+  }
   if (r.open_blockers.length > 0) {
     lines.push(`blockers:\n${r.open_blockers.map((b) => `- ${b}`).join("\n")}`);
   }

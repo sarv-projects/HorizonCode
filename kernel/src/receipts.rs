@@ -178,6 +178,7 @@ impl Receipts {
     }
 
     pub fn verify(&self) -> Result<VerifyReport, String> {
+        let _lock = LockFile::acquire(&self.path)?;
         let lines = crate::eventlog::read_lines(&self.path)?;
         let report = verify_chain(
             lines.clone(),

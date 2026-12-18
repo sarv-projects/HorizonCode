@@ -63,7 +63,12 @@ describe("Wave 33.2 — HorizonCode Cursor-Inspired Studio TUI + Markdown Render
     const hits = getSlashPopupMatches(state.input);
     expect(hits.some((h) => h.cmd === "/connect")).toBe(true);
 
-    const frame = renderStudioFrame(state, 120, 36, {});
+    // Unimplemented commands must not appear in Studio's slash popup
+    const allHits = getSlashPopupMatches("/");
+    expect(allHits.some((h) => h.cmd === "/doctor")).toBe(false);
+    expect(allHits.some((h) => h.cmd === "/compact")).toBe(false);
+
+    const frame = renderStudioFrame(state, 120, 36, { COLORTERM: "truecolor" });
     expect(frame).toContain("/connect");
     expect(frame).toContain("\x1b[48;2;20;184;166m"); // HorizonCode teal highlight bar
   });
@@ -107,13 +112,18 @@ describe("Wave 33.2 — HorizonCode Cursor-Inspired Studio TUI + Markdown Render
     expect(plainFrame).not.toContain("\x1b[48;2;");
     expect(plainFrame).not.toContain("\x1b[38;2;");
 
-    // themeMode switches visibly between dark, light, and mono
+    // Basic terminal without truecolor falls back cleanly without 24-bit RGB escapes
+    const basicFrame = renderStudioFrame(makeBaseState(), 100, 24, { TERM: "xterm" });
+    expect(basicFrame).not.toContain("\x1b[48;2;");
+    expect(basicFrame).not.toContain("\x1b[38;2;");
+
+    // themeMode switches visibly between dark, light, and mono on truecolor terminals
     setThemeMode("dark");
-    const darkBg = studioPalette({}).BG_CANVAS;
+    const darkBg = studioPalette({ COLORTERM: "truecolor" }).BG_CANVAS;
     setThemeMode("light");
-    const lightBg = studioPalette({}).BG_CANVAS;
+    const lightBg = studioPalette({ COLORTERM: "truecolor" }).BG_CANVAS;
     setThemeMode("mono");
-    const monoBg = studioPalette({}).BG_CANVAS;
+    const monoBg = studioPalette({ COLORTERM: "truecolor" }).BG_CANVAS;
     expect(darkBg).not.toBe(lightBg);
     expect(monoBg).toBe("");
 

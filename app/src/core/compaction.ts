@@ -44,6 +44,7 @@ import type { CompactionHoldBuffer, ElidedSummariser } from "./compaction-hold";
 import { summariseElidedWithHold } from "./compaction-hold";
 import { estimateTokens, FRAMING_CHARGE_TOKENS } from "./output-budget";
 import { sha256Hex } from "./canon";
+import { formatContextFragment, parseContextFragments, stripContextFragments } from "./context-fragments";
 import {
   GenerationWaitAborted,
   GenerationWaiters,
@@ -525,8 +526,8 @@ export function summariseElided(elided: readonly ChatMsg[], total: number, limit
   // Body lines are optional detail: each section is omitted when empty, and the
   // whole block is cut at MAX_SUMMARY_CHARS line by line (never mid-line).
   const body: string[] = [];
-  if (firstUser) body.push(`- first elided request: "${echo(textFromChatContent(firstUser.content))}"`);
-  if (lastUser && lastUser !== firstUser) body.push(`- last elided request: "${echo(textFromChatContent(lastUser.content))}"`);
+  if (firstUser) body.push(`- first elided request: "${echo(stripContextFragments(textFromChatContent(firstUser.content)))}"`);
+  if (lastUser && lastUser !== firstUser) body.push(`- last elided request: "${echo(stripContextFragments(textFromChatContent(lastUser.content)))}"`);
   if (activity.tools.length > 0) body.push(`- tools called in the elided turns: ${activity.tools.join(", ")}`);
   if (activity.files.size > 0) {
     const { shown, omitted } = newest([...activity.files], MAX_SUMMARY_FILES);
@@ -698,9 +699,23 @@ export function compactHistory(messages: ChatMsg[], options: CompactionOptions):
   const fallback = options.elidedSummariser ?? summariseElided;
   const { summary, holdSwap } = summariseElidedWithHold(prunedElided, list.length, limit, options.holdBuffer, fallback);
   const first = window[0] as ChatMsg;
+  // Preserve any marked <context-fragment> envelopes from elided messages across compaction.
+  const preservedFragments: string[] = [];
+  const seenFragmentRoles = new Set<string>();
+  for (const msg of elided) {
+    const content = textFromChatContent(msg.content);
+    for (const frag of parseContextFragments(content)) {
+      const key = `${frag.role}\0${frag.body}`;
+      if (seenFragmentRoles.has(key)) continue;
+      seenFragmentRoles.add(key);
+      preservedFragments.push(frag.raw);
+    }
+  }
+  const fragmentsBlock =
+    preservedFragments.length > 0 ? `${preservedFragments.join("\n")}${COMPACTION_SEPARATOR}` : "";
   // Merge rather than prepend: one user turn, so user/assistant alternation is
   // preserved and the pinned block is the first thing every request carries.
-  const prefix = `${renderPinnedBlock(pinned)}${COMPACTION_SEPARATOR}${summary}${COMPACTION_SEPARATOR}`;
+  const prefix = `${renderPinnedBlock(pinned)}${COMPACTION_SEPARATOR}${summary}${COMPACTION_SEPARATOR}${fragmentsBlock}`;
   const merged: ChatMsg = {
     ...first,
     content: Array.isArray(first.content)
@@ -733,4 +748,298 @@ export function compactHistory(messages: ChatMsg[], options: CompactionOptions):
   };
   result.notice = renderCompactionNotice(result);
   return result;
+}
+
+/* ------------------ post-compact re-injection budgets ------------------ */
+
+export const POST_COMPACT_MAX_FILES = 5;
+export const POST_COMPACT_MAX_FILE_TOKENS = 5_000;
+export const POST_COMPACT_MAX_FILES_TOTAL_TOKENS = 50_000;
+export const POST_COMPACT_MAX_SKILL_TOKENS = 5_000;
+export const POST_COMPACT_MAX_SKILLS_TOTAL_TOKENS = 25_000;
+export const POST_COMPACT_TRUNCATION_MARKER = "\n[...truncated to fit post-compact budget]";
+
+export interface PostCompactFileEntry {
+  path: string;
+  content: string;
+  /** Optional recency timestamp (ms); higher = more recent. */
+  lastAccessedAt?: number;
+}
+
+export interface PostCompactSkillEntry {
+  name: string;
+  content: string;
+  /** Optional recency timestamp (ms); higher = more recent. */
+  lastUsedAt?: number;
+}
+
+export interface PostCompactMcpDelta {
+  added?: readonly string[];
+  removed?: readonly string[];
+  activeServers?: readonly string[];
+}
+
+export interface PostCompactPlanMode {
+  active: boolean;
+  planPath?: string;
+  reminder?: string;
+}
+
+export interface PostCompactReinjectionOptions {
+  /** Candidate files to re-inject after compaction. */
+  files?: readonly PostCompactFileEntry[];
+  /** File paths already present in the preserved tail, which will be skipped. */
+  preservedTailFiles?: ReadonlySet<string> | readonly string[];
+  /** Optional preserved tail messages; paths touched by their tool calls are also skipped. */
+  preservedTailMessages?: readonly ChatMsg[];
+  /** Candidate skills to re-inject (most-recent-first). */
+  skills?: readonly PostCompactSkillEntry[];
+  /** Plan-mode reminder configuration. */
+  planMode?: boolean | PostCompactPlanMode;
+  /** Deferred tools to re-announce after compaction. */
+  deferredTools?: readonly string[];
+  /** MCP delta to re-announce after compaction. */
+  mcpDelta?: PostCompactMcpDelta;
+  /** Optional overrides (clamped to hard ceilings). */
+  maxFiles?: number;
+  maxFileTokens?: number;
+  maxFilesTotalTokens?: number;
+  maxSkillTokens?: number;
+  maxSkillsTotalTokens?: number;
+}
+
+export interface PostCompactReinjectionResult {
+  text: string;
+  sections: {
+    files: string;
+    skills: string;
+    planMode: string;
+    toolsDelta: string;
+  };
+  includedFiles: string[];
+  skippedTailFiles: string[];
+  truncatedFiles: string[];
+  includedSkills: string[];
+  truncatedSkills: string[];
+  omittedSkills: string[];
+  tokensUsed: {
+    files: number;
+    skills: number;
+    total: number;
+  };
+}
+
+function normalizeTailPath(p: string): string {
+  return p.trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+}
+
+function truncateToTokenBudget(
+  content: string,
+  maxTokens: number,
+  marker: string = POST_COMPACT_TRUNCATION_MARKER,
+): { text: string; truncated: boolean; tokens: number } {
+  const cap = Math.max(0, Math.floor(maxTokens));
+  const currentTokens = estimateTokens(content);
+  if (currentTokens <= cap) {
+    return { text: content, truncated: false, tokens: currentTokens };
+  }
+  if (cap <= 0) {
+    return { text: "", truncated: true, tokens: 0 };
+  }
+  const maxBytes = cap * 4;
+  const markerBytes = Buffer.byteLength(marker, "utf8");
+  if (maxBytes <= markerBytes) {
+    const sliced = Buffer.from(marker, "utf8").subarray(0, maxBytes).toString("utf8").replace(/\uFFFD+$/, "");
+    return { text: sliced, truncated: true, tokens: estimateTokens(sliced) };
+  }
+  const keepBytes = maxBytes - markerBytes;
+  const sliced = Buffer.from(content, "utf8").subarray(0, keepBytes).toString("utf8").replace(/\uFFFD+$/, "");
+  const text = `${sliced}${marker}`;
+  return { text, truncated: true, tokens: estimateTokens(text) };
+}
+
+function collectPreservedTailPaths(opts: PostCompactReinjectionOptions): Set<string> {
+  const set = new Set<string>();
+  if (opts.preservedTailFiles !== undefined) {
+    for (const p of opts.preservedTailFiles) {
+      if (typeof p === "string" && p.trim() !== "") set.add(normalizeTailPath(p));
+    }
+  }
+  if (Array.isArray(opts.preservedTailMessages) && opts.preservedTailMessages.length > 0) {
+    const tailActivity = elidedActivity(opts.preservedTailMessages);
+    for (const p of tailActivity.files.keys()) {
+      set.add(normalizeTailPath(p));
+    }
+  }
+  return set;
+}
+
+function clampBudget(override: number | undefined, hardMax: number): number {
+  if (typeof override !== "number" || !Number.isFinite(override) || override < 0) return hardMax;
+  return Math.min(hardMax, Math.floor(override));
+}
+
+/**
+ * Build the post-compaction re-injection block enforcing hard token budgets:
+ *  - Files: max 5 files x 5,000 tokens each, 50,000 tokens total, skipping files
+ *    already present in the preserved tail.
+ *  - Skills: 5,000 tokens each / 25,000 tokens total, most-recent-first with
+ *    explicit truncation markers.
+ *  - Plan-mode reminder when plan mode is active.
+ *  - Deferred-tools and MCP delta re-announcement.
+ */
+export function buildPostCompactReinjection(
+  opts: PostCompactReinjectionOptions = {},
+): PostCompactReinjectionResult {
+  const maxFiles = clampBudget(opts.maxFiles, POST_COMPACT_MAX_FILES);
+  const maxFileTokens = clampBudget(opts.maxFileTokens, POST_COMPACT_MAX_FILE_TOKENS);
+  const maxFilesTotalTokens = clampBudget(opts.maxFilesTotalTokens, POST_COMPACT_MAX_FILES_TOTAL_TOKENS);
+  const maxSkillTokens = clampBudget(opts.maxSkillTokens, POST_COMPACT_MAX_SKILL_TOKENS);
+  const maxSkillsTotalTokens = clampBudget(opts.maxSkillsTotalTokens, POST_COMPACT_MAX_SKILLS_TOTAL_TOKENS);
+
+  const tailPaths = collectPreservedTailPaths(opts);
+
+  // 1. Files (max 5 files x 5,000 tokens, 50,000 total, skipping preserved tail)
+  const rawFiles = Array.isArray(opts.files) ? [...opts.files] : [];
+  const hasFileTimestamps = rawFiles.some((f) => typeof f.lastAccessedAt === "number");
+  if (hasFileTimestamps) {
+    rawFiles.sort((a, b) => (b.lastAccessedAt ?? -Infinity) - (a.lastAccessedAt ?? -Infinity));
+  }
+
+  const includedFiles: string[] = [];
+  const skippedTailFiles: string[] = [];
+  const truncatedFiles: string[] = [];
+  const seenFileKeys = new Set<string>();
+  const fileBlocks: string[] = [];
+  let filesTokensUsed = 0;
+
+  for (const entry of rawFiles) {
+    if (!entry || typeof entry.path !== "string" || entry.path.trim() === "") continue;
+    const norm = normalizeTailPath(entry.path);
+    if (seenFileKeys.has(norm)) continue;
+    seenFileKeys.add(norm);
+
+    if (tailPaths.has(norm)) {
+      skippedTailFiles.push(entry.path);
+      continue;
+    }
+    if (includedFiles.length >= maxFiles) continue;
+
+    const remainingTotal = maxFilesTotalTokens - filesTokensUsed;
+    if (remainingTotal <= 0) break;
+
+    const budget = Math.min(maxFileTokens, remainingTotal);
+    const fitted = truncateToTokenBudget(entry.content ?? "", budget);
+    includedFiles.push(entry.path);
+    if (fitted.truncated) truncatedFiles.push(entry.path);
+    filesTokensUsed += fitted.tokens;
+    fileBlocks.push(`### File: ${entry.path}\n${fitted.text}`);
+  }
+
+  const filesSection =
+    fileBlocks.length > 0
+      ? formatContextFragment("compaction", "files", fileBlocks.join("\n\n"))
+      : "";
+
+  // 2. Skills (5,000 each / 25,000 total, most-recent-first with truncation marker)
+  const rawSkills = Array.isArray(opts.skills) ? [...opts.skills] : [];
+  const hasSkillTimestamps = rawSkills.some((s) => typeof s.lastUsedAt === "number");
+  if (hasSkillTimestamps) {
+    rawSkills.sort((a, b) => (b.lastUsedAt ?? -Infinity) - (a.lastUsedAt ?? -Infinity));
+  }
+
+  const includedSkills: string[] = [];
+  const truncatedSkills: string[] = [];
+  const omittedSkills: string[] = [];
+  const seenSkillNames = new Set<string>();
+  const skillBlocks: string[] = [];
+  let skillsTokensUsed = 0;
+  const markerMinTokens = estimateTokens(POST_COMPACT_TRUNCATION_MARKER) + 1;
+
+  for (const entry of rawSkills) {
+    if (!entry || typeof entry.name !== "string" || entry.name.trim() === "") continue;
+    const key = entry.name.trim().toLowerCase();
+    if (seenSkillNames.has(key)) continue;
+    seenSkillNames.add(key);
+
+    const remainingTotal = maxSkillsTotalTokens - skillsTokensUsed;
+    const rawTokens = estimateTokens(entry.content ?? "");
+    if (remainingTotal <= 0 || (rawTokens > remainingTotal && remainingTotal < markerMinTokens)) {
+      omittedSkills.push(entry.name);
+      continue;
+    }
+
+    const budget = Math.min(maxSkillTokens, remainingTotal);
+    const fitted = truncateToTokenBudget(entry.content ?? "", budget);
+    includedSkills.push(entry.name);
+    if (fitted.truncated) truncatedSkills.push(entry.name);
+    skillsTokensUsed += fitted.tokens;
+    skillBlocks.push(`### Skill: ${entry.name}\n${fitted.text}`);
+  }
+
+  const skillsSection =
+    skillBlocks.length > 0
+      ? formatContextFragment("compaction", "skills", skillBlocks.join("\n\n"))
+      : "";
+
+  // 3. Plan-mode reminder
+  let planModeSection = "";
+  const planActive =
+    opts.planMode === true || (typeof opts.planMode === "object" && opts.planMode !== null && opts.planMode.active);
+  if (planActive) {
+    const planObj = typeof opts.planMode === "object" && opts.planMode !== null ? opts.planMode : undefined;
+    const reminderLines: string[] = [
+      planObj?.reminder?.trim() ||
+        "Plan mode is currently ACTIVE. Do not make mutating edits until the plan is approved.",
+    ];
+    if (planObj?.planPath && planObj.planPath.trim() !== "") {
+      reminderLines.push(`Active plan file: ${planObj.planPath.trim()}`);
+    }
+    planModeSection = formatContextFragment("compaction", "plan-mode", reminderLines.join("\n"));
+  }
+
+  // 4. Deferred-tools / MCP delta re-announcement
+  const deltaLines: string[] = [];
+  const deferredTools = (opts.deferredTools ?? []).filter((t) => typeof t === "string" && t.trim() !== "");
+  if (deferredTools.length > 0) {
+    deltaLines.push(`Deferred tools available to load: ${deferredTools.join(", ")}`);
+  }
+  const mcp = opts.mcpDelta;
+  if (mcp) {
+    const added = (mcp.added ?? []).filter((x) => typeof x === "string" && x.trim() !== "");
+    const removed = (mcp.removed ?? []).filter((x) => typeof x === "string" && x.trim() !== "");
+    const active = (mcp.activeServers ?? []).filter((x) => typeof x === "string" && x.trim() !== "");
+    if (added.length > 0) deltaLines.push(`MCP added: ${added.join(", ")}`);
+    if (removed.length > 0) deltaLines.push(`MCP removed: ${removed.join(", ")}`);
+    if (active.length > 0) deltaLines.push(`MCP active servers: ${active.join(", ")}`);
+  }
+  const toolsDeltaSection =
+    deltaLines.length > 0
+      ? formatContextFragment("compaction", "tools-delta", deltaLines.join("\n"))
+      : "";
+
+  const text = [filesSection, skillsSection, planModeSection, toolsDeltaSection]
+    .filter((s) => s !== "")
+    .join("\n\n");
+
+  return {
+    text,
+    sections: {
+      files: filesSection,
+      skills: skillsSection,
+      planMode: planModeSection,
+      toolsDelta: toolsDeltaSection,
+    },
+    includedFiles,
+    skippedTailFiles,
+    truncatedFiles,
+    includedSkills,
+    truncatedSkills,
+    omittedSkills,
+    tokensUsed: {
+      files: filesTokensUsed,
+      skills: skillsTokensUsed,
+      total: estimateTokens(text),
+    },
+  };
 }

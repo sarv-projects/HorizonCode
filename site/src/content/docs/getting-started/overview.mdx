@@ -45,7 +45,7 @@ import { CardGrid, LinkCard } from "@astrojs/starlight/components";
 
 | Goal | Command or workflow |
 |---|---|
-| Try HorizonCode offline with no API key | `hzcode --mock` |
+| Try HorizonCode offline with no API key (gated for offline demos/tests) | `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` |
 | Connect a provider API key safely | `/connect` in chat, or `hzcode login` |
 | Review diffs before touching the working tree | `/plan` (or `--permission-mode plan`), then `/changes`, `/apply`, or `/discard` |
 | Auto-approve workspace file edits | `/mode accept-edits` |

@@ -129,16 +129,23 @@ function isBunRuntimeExecPath(execPath: string = process.execPath): boolean {
 
 function hardenWindowsOwnerOnlyFile(filePath: string): void {
   if (process.platform !== "win32") return;
-  try {
-    const user = process.env.USERNAME || os.userInfo().username;
-    if (!user) return;
-    const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
-    spawnSync("icacls", [filePath, "/inheritance:r", "/grant:r", `${principal}:(F)`], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-  } catch {
-    /* best-effort ACL hardening */
+  const user = process.env.USERNAME || os.userInfo().username;
+  if (!user) {
+    throw new Error(`hardenWindowsOwnerOnlyFile: unable to resolve Windows user for ${filePath}`);
+  }
+  const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
+  const res = spawnSync("icacls", [filePath, "/inheritance:r", "/grant:r", `${principal}:(F)`], {
+    stdio: "pipe",
+    windowsHide: true,
+  });
+  if (res.error) {
+    throw new Error(`hardenWindowsOwnerOnlyFile: icacls failed for ${filePath}: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    const detail = res.stderr?.toString("utf8").trim() || res.stdout?.toString("utf8").trim() || "";
+    throw new Error(
+      `hardenWindowsOwnerOnlyFile: icacls exited with status ${res.status} for ${filePath}${detail ? `: ${detail}` : ""}`,
+    );
   }
 }
 
@@ -147,11 +154,16 @@ async function writeWindowsControlPipeSecret(
   secret: string,
   child: ChildProcessWithoutNullStreams,
   timeoutMs: number,
+  getSpawnErr?: () => Error | undefined,
 ): Promise<void> {
   const deadline = Date.now() + Math.max(500, Math.min(timeoutMs, 5_000));
   const payload = Buffer.from(`${secret}\n`, "utf8");
   let lastErr: unknown;
   while (Date.now() < deadline) {
+    const earlySpawnErr = getSpawnErr?.();
+    if (earlySpawnErr) {
+      throw earlySpawnErr;
+    }
     if (child.exitCode !== null || child.killed) {
       throw new Error("kernel exited before accepting --control-pipe-serve secret");
     }
@@ -159,7 +171,11 @@ async function writeWindowsControlPipeSecret(
     try {
       fd = openSync(pipePath, "w");
       writeSync(fd, payload);
+      // Keep the pipe handle open briefly so the server's ConnectNamedPipe / ReadFile
+      // drains the secret before EOF is signaled by closeSync.
+      await new Promise((resolve) => setTimeout(resolve, 20));
       closeSync(fd);
+      fd = undefined;
       return;
     } catch (err) {
       if (fd !== undefined) {
@@ -476,6 +492,7 @@ export class KernelClient {
             controlSecret,
             child,
             this.timeoutMs,
+            () => spawnErr,
           );
           child.off("error", onEarlyError);
         } catch (pipeErr) {
@@ -494,10 +511,19 @@ export class KernelClient {
             `hzk.launch.${process.pid}.${randomUUID()}.control`,
           );
           // P0-3/1070: Bun R170 fence around one-shot Windows launch control seal.
+          // Create empty file and enforce owner-only ACLs BEFORE writing the secret.
+          withEffectR170BunMutationFenceSyncForStateFile(launchControlFile, () => {
+            writeFileSync(launchControlFile!, "", { mode: 0o600 });
+          });
+          try {
+            hardenWindowsOwnerOnlyFile(launchControlFile);
+          } catch (aclErr) {
+            safeUnlink(launchControlFile);
+            throw aclErr;
+          }
           withEffectR170BunMutationFenceSyncForStateFile(launchControlFile, () => {
             writeFileSync(launchControlFile!, `${controlSecret}\n`, { mode: 0o600 });
           });
-          hardenWindowsOwnerOnlyFile(launchControlFile);
           this.windowsLaunchControlFile = launchControlFile;
           const fallbackArgs = ["--state-dir", this.stateDir, "--control-file", launchControlFile];
           if (socketPath) fallbackArgs.push("--socket", socketPath);

@@ -8,6 +8,32 @@
  * eliminating the race between a drain's final eligibility check and idle teardown.
  */
 
+import {
+  DURABLE_MAX_RESUME_ATTEMPTS,
+  ExecutionClaimStore,
+  defaultIsPidAlive,
+  type AcquireClaimOptions,
+  type ExecutionClaimRow,
+  type ExecutionClaimState,
+  type ExecutionClaimStoreOptions,
+  type OrphanSweepEntry,
+  type OrphanSweepResult,
+  type PidAliveCheck,
+} from "./resume-attempts";
+
+export {
+  DURABLE_MAX_RESUME_ATTEMPTS,
+  ExecutionClaimStore,
+  defaultIsPidAlive,
+  type AcquireClaimOptions,
+  type ExecutionClaimRow,
+  type ExecutionClaimState,
+  type ExecutionClaimStoreOptions,
+  type OrphanSweepEntry,
+  type OrphanSweepResult,
+  type PidAliveCheck,
+};
+
 export type WakeScope = "turn" | "steer" | "background";
 
 export interface RunCoordinatorOptions<Key, Reason = string> {
@@ -17,6 +43,12 @@ export interface RunCoordinatorOptions<Key, Reason = string> {
   started?: (key: Key) => Promise<void> | void;
   /** Optional hook called on every exit (success, error, or interrupt) before waiters resolve. */
   settled?: (key: Key, outcome: { ok: boolean; error?: unknown; reason?: Reason }) => Promise<void> | void;
+  /** Optional durable SQLite claim store for write-ahead acquire/release/fail bracketing. */
+  claimStore?: ExecutionClaimStore;
+  /** Optional parent session resolver when `claimStore` is attached. */
+  parentSessionId?: (key: Key) => string | null | undefined;
+  /** Optional owner PID override for `claimStore` (defaults to `process.pid`). */
+  ownerPid?: number;
 }
 
 export interface SessionRunCoordinator<Key, Reason = string> {
@@ -85,8 +117,16 @@ export function createSessionRunCoordinator<Key, Reason = string>(
     void (async () => {
       let ok = true;
       let caught: unknown;
+      let claimAcquired = false;
       try {
         await Promise.resolve(); // yield one microtask so map state is observable before drain
+        if (options.claimStore) {
+          options.claimStore.acquireClaim(String(key), {
+            parentSessionId: options.parentSessionId ? options.parentSessionId(key) : undefined,
+            ownerPid: options.ownerPid,
+          });
+          claimAcquired = true;
+        }
         if (options.started) await options.started(key);
         let first = true;
         for (;;) {
@@ -109,6 +149,14 @@ export function createSessionRunCoordinator<Key, Reason = string>(
       }
 
       exec.settling = true;
+      if (options.claimStore && claimAcquired) {
+        try {
+          if (ok) options.claimStore.releaseClaim(String(key));
+          else options.claimStore.markFailed(String(key));
+        } catch {
+          /* durable claim settlement errors must not leak orphaned map entries */
+        }
+      }
       try {
         if (options.settled) {
           await options.settled(key, {

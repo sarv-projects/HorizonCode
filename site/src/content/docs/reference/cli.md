@@ -16,7 +16,7 @@ bun run app/src/main.ts [options]
 | `--permission-mode <mode>` | Initial permission mode: `default`, `plan`, `accept-edits`, `full-auto`, `read-only`, or `bypass-permissions`. |
 | `--dangerously-skip-permissions` | Alias for `--permission-mode bypass-permissions` (kernel hard denies stay enforced). |
 | `--allow-untrusted` | Explicit dev opt-in to keep write/exec tools when the Rust kernel is absent or unverified. |
-| `--mock` | Use the built-in deterministic `mock-1` provider (overrides `HZ_MODEL`). |
+| `--mock` | Use the built-in deterministic `mock-1` provider (overrides `HZ_MODEL`); gated behind `HZ_ALLOW_MOCK_PROVIDER=1` (`HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock`) for offline demos/tests. |
 | `--show-prompts` | Print the resolved system prompt (including `AGENTS.md` and skills) and exit. |
 | `--workspace <path>` | Set the workspace root directory. |
 | `--help` | Display CLI usage and available options. |
@@ -25,7 +25,8 @@ bun run app/src/main.ts [options]
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `HZ_MODEL` | Catalog / connected default | Override the active model ID (ignored when `--mock` is passed). |
+| `HZ_MODEL` | Catalog / connected default | Override the active model ID (ignored when `HZ_ALLOW_MOCK_PROVIDER=1` + `--mock` is passed). |
+| `HZ_ALLOW_MOCK_PROVIDER` | `0` | Gate required (`1`) to enable `--mock` (`HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock`) for offline demos and tests. |
 | `HZ_KERNEL_PIN` | `auto` | Kernel binary SHA-256 pin mode: `auto` (refuses `trusted` when unpinned), `require` (fail hard on missing pin), or `off` (explicit unpinned local dev). |
 | `HZ_KERNEL_SHA256` | Manifest (`kernel/kernel.sha256`) | Expected 64-hex SHA-256 digest for the Rust `hz-kernel` binary. |
 | `HZ_VERBOSE_NOTICES` | `0` | Show suppressed runtime and kernel diagnostic notices in the TUI (`HZ_DEBUG=1` also enables them). |
@@ -35,13 +36,15 @@ bun run app/src/main.ts [options]
 | `HZ_EFFECT_RECONCILE_BLOCK` | `resource` | Effect-reconcile mutating block policy when EffectHost is active. |
 | `HZ_MCP_LIST_CHANGED_POLL_MS` | `500` | Interval (ms) for polling MCP `list_changed` updates (`0` to disable). |
 
-## Provider API Key Variables
+## Provider API Key & Cloud Variables
 
-Set whichever provider key matches your chosen model (or configure via `/connect`):
+Set whichever provider credentials match your chosen model (or configure via `/connect`):
 
-- `OPENAI_API_KEY`
-- `ANTHROPIC_API_KEY`
-- `GEMINI_API_KEY`
-- `NVIDIA_API_KEY`
-- `OPENROUTER_API_KEY`
-- `GROQ_API_KEY`
+- **OpenAI:** `OPENAI_API_KEY` (optional `OPENAI_BASE_URL`)
+- **Anthropic:** `ANTHROPIC_API_KEY`
+- **Azure OpenAI:** `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT` (optional `AZURE_OPENAI_API_VERSION`)
+- **Google Gemini:** `GEMINI_API_KEY`
+- **Google Vertex AI:** `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION` (plus `GOOGLE_APPLICATION_CREDENTIALS` or ADC)
+- **Amazon Bedrock & Mantle:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` (or `AWS_PROFILE`), and `BEDROCK_MANTLE_API_KEY` / `BEDROCK_MANTLE_BASE_URL`
+- **OpenRouter & Ollama:** `OPENROUTER_API_KEY`, `OLLAMA_HOST`
+- **Curated Presets (32):** `NVIDIA_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `BYTEPLUS_API_KEY`, `VOLCENGINE_API_KEY`, and other preset keys listed in `/connect`

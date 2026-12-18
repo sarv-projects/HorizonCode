@@ -11,3 +11,9 @@
 - **Per-session run coordination** (`app/src/core/session-run-coordinator.ts`) serializes concurrent turn requests on the same session.
 - **Compaction** (`app/src/core/compaction-*.ts`) preserves recent turns, tool outputs, and active `todo` state while summarizing older context when approaching model limits.
 - **Session-scoped kernel reconciliation** (`app/src/core/session-kernel-reconcile.ts`, `effect-reconcile-probe.ts`): At turn boundaries, receipts are filtered strictly to the active session ID. Unpaired mutating receipts latch `HZ_EFFECT_RECONCILE_BLOCK=resource` until cleared via `/unknown reconcile`.
+
+## Context Composition, Memory Lifecycle & Execution Claims (Tracks C–D)
+
+- **Message & Prompt Pipeline**: `api-normalize` normalizes provider message turns, `content-replacement` performs bounded payload substitution/spilling, `context-fragments` assembles modular system/context blocks, and the `guardian` composer formats risk-review context for `GuardGate`.
+- **Memory Store Lifecycle**: Workspace memory tracks store-day decay (half-life weighting), soft-delete trash, fact supersession chains, and active `open_todos` state across turns.
+- **Execution Claims**: `ExecutionClaimStore` tracks in-flight and completed tool/subagent execution claims so concurrent or resumed sessions do not duplicate or lose side-effect ownership.

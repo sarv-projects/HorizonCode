@@ -69,7 +69,10 @@ import { memoryDbPath, memoryDbPathForBank, memorySearchReadTargets } from "./me
 import { previewQuirks } from "./providers/quirks";
 import { enrichUsageCost, estimateStepCostUsd, usageCostEventFields } from "./usage-cost";
 import { createAgentLoopMonitor } from "./loop-monitor";
-import { prependToolRepairNote, repairToolInput, type RepairJsonSchema } from "./tool-input-repair";
+import { buildSchemaNotSentHint, prependToolRepairNote, repairToolInput, type RepairJsonSchema } from "./tool-input-repair";
+import { normalizeMessagesForAPI, tombstonePartialAssistantMessage, type ApiMessageLike } from "./api-normalize";
+import { guardPostCompactLoop } from "./loop-compaction";
+import { onJobWake } from "../tools/shell-bg";
 import { checkUsageInvariant, formatUsageInvariantNotice } from "./providers/usage-invariant";
 import { defaultConfigPath, loadConfig } from "./config";
 import { homedir } from "node:os";
@@ -339,7 +342,7 @@ import { drainFormattedWithRows, formatInterjection, formatSystemInterruptSteer,
 import { interjectionLiveSteeringQueue, LiveSteeringChannel } from "./live-steering";
 import { cooperativeStop, type ToolRun } from "./cooperative-stop";
 import { drainSteering, pendingSteeringCount } from "./steering-drain";
-import { backgroundSteerNotice } from "./shell-auto-background";
+import { backgroundCapture, backgroundSteerNotice } from "./shell-auto-background";
 import { recordHookAuditLine } from "./hook-handoff-capture";
 
 // The symlink-aware resolution moved to paths.ts (the single state-path
@@ -2980,8 +2983,11 @@ async function collectAssistant(
       : undefined;
   // H-1 / ruling 472: strip unsupported optional settings (e.g. reasoning_effort)
   // when the catalog declares accepts_settings that omit them — warning, not 400.
+  const thinkingForcedOff = thinkingBudget?.isForcedOff() === true;
   const reasoningWire =
-    deps.thinkingEffort !== undefined ? toProviderReasoningEffort(deps.thinkingEffort) : undefined;
+    !thinkingForcedOff && deps.thinkingEffort !== undefined
+      ? toProviderReasoningEffort(deps.thinkingEffort)
+      : undefined;
   const negotiatedEffort = negotiateReasoningEffort(reasoningWire, deps.acceptsSettings, {
     modelName: deps.model,
     check: deps.checkAcceptsSettings !== false,
@@ -3002,6 +3008,9 @@ async function collectAssistant(
   if (rails?.finalStepPrompt !== undefined && rails.finalStepPrompt !== "") {
     wireHistory = [...wireHistory, { role: "user", content: rails.finalStepPrompt }];
   }
+  wireHistory = normalizeMessagesForAPI(
+    wireHistory as unknown as readonly ApiMessageLike[],
+  ) as unknown as ChatMsg[];
   const request: ProviderRequest = {
     model: deps.model,
     system: fullSystem,
@@ -3010,7 +3019,7 @@ async function collectAssistant(
     tools: specs,
     ...(rails?.toolChoice !== undefined ? { toolChoice: rails.toolChoice } : {}),
     signal: providerStreamSignal(deps.signal, streamCut),
-    ...(negotiatedEffort.effort !== undefined ? { reasoningEffort: negotiatedEffort.effort } : {}),
+    ...(!thinkingForcedOff && negotiatedEffort.effort !== undefined ? { reasoningEffort: negotiatedEffort.effort } : {}),
     ...(liveSteer !== undefined ? { liveSteering: liveSteer } : {}),
   };
   // Phase 2B: record 12-signal prompt state immediately before provider dispatch.
@@ -3044,8 +3053,12 @@ async function collectAssistant(
             const budgetRes = thinkingBudget.add(chunk);
             if (!budgetRes.admitted) {
               chunk = "";
-              if (budgetRes.reason !== undefined) {
-                emit(deps.callbacks, { type: "notice", message: budgetRes.reason });
+              const breach = thinkingBudget.breachAndForceOff(
+                deps.thinkingEffort ?? negotiatedEffort.effort ?? "medium",
+              );
+              emit(deps.callbacks, { type: "notice", message: breach.nudgeMessage });
+              if (breach.shouldAbort) {
+                streamCut.abort();
               }
             } else if (budgetRes.clamped === true && budgetRes.reason !== undefined) {
               emit(deps.callbacks, { type: "notice", message: budgetRes.reason });
@@ -3330,10 +3343,13 @@ async function executeTool(
 }> {
   if (call.toolInputError !== undefined) {
     const err = call.toolInputError;
+    const sentToolNames = new Set(toolSpecs(deps.sessionId).map((s) => s.name));
+    const schemaHint = buildSchemaNotSentHint(call.name, sentToolNames);
     const output =
       `Tool input error (${err.code}) for ${call.name}: ${err.message}\n` +
       `Raw arguments received: ${err.rawInput}\n` +
-      `Please re-issue the tool call with a valid JSON object matching the tool's parameter schema.`;
+      `Please re-issue the tool call with a valid JSON object matching the tool's parameter schema.` +
+      (schemaHint !== undefined ? `\n${schemaHint}` : "");
     return {
       result: {
         ok: false,
@@ -3343,8 +3359,15 @@ async function executeTool(
     };
   }
   if (parsed.error) {
+    const sentToolNames = new Set(toolSpecs(deps.sessionId).map((s) => s.name));
+    const schemaHint = buildSchemaNotSentHint(call.name, sentToolNames);
+    const suffix = schemaHint !== undefined ? `\n${schemaHint}` : "";
     return {
-      result: { ok: false, output: `Invalid arguments for ${call.name}: ${parsed.error}`, error: `invalid arguments: ${parsed.error}` },
+      result: {
+        ok: false,
+        output: `Invalid arguments for ${call.name}: ${parsed.error}${suffix}`,
+        error: `invalid arguments: ${parsed.error}${suffix}`,
+      },
     };
   }
   let deferredKernelMcpRefusal: string | undefined;
@@ -5166,6 +5189,7 @@ export async function runTurn(
   const prompt: ChatMsgContent =
     typeof userPrompt === "string" ? userPrompt.trim() : userPrompt;
   const promptFlat = chatContentText(prompt);
+  let unsubscribeJobWake: (() => void) | undefined;
   try {
     // Engineering Brain pre-flight (ruling 639): harness viability gate before
     // mutate ladder. Opt-in via HZ_ENGINEERING_BRAIN or autonomy compose.
@@ -5194,12 +5218,41 @@ export async function runTurn(
     // subagent with a fixed systemOverride still routes — the editing dialect
     // follows the model, not the prompt.
     const routing = resolveToolRoutingConfig({ model: deps.model, provider: deps.provider.name });
+    const envThinkingCap =
+      process.env.HZ_THINKING_BUDGET_TOKENS &&
+      Number.isFinite(parseInt(process.env.HZ_THINKING_BUDGET_TOKENS, 10)) &&
+      parseInt(process.env.HZ_THINKING_BUDGET_TOKENS, 10) > 0
+        ? parseInt(process.env.HZ_THINKING_BUDGET_TOKENS, 10)
+        : undefined;
+    const runThinkingBudget =
+      deps.thinkingBudget ?? (envThinkingCap !== undefined ? createThinkingBudget({ capTokens: envThinkingCap }) : undefined);
+    if (runThinkingBudget !== undefined) {
+      runThinkingBudget.resetOnUserTurn();
+    }
     deps = {
       ...deps,
       toolFilter: routing.toToolFilter(deps.toolFilter),
       effectHost: deps.effectHost ?? new EffectHost(),
+      ...(runThinkingBudget !== undefined ? { thinkingBudget: runThinkingBudget } : {}),
     };
     await beginUserTurn(deps, faults, prompt);
+    unsubscribeJobWake = onJobWake((wakeEvent) => {
+      const jobPid = /^\d+$/.test(wakeEvent.jobId) ? Number(wakeEvent.jobId) : undefined;
+      const ownerSession =
+        (wakeEvent as { sessionId?: string }).sessionId ??
+        (jobPid !== undefined ? backgroundCapture(jobPid)?.sessionId : undefined);
+      if (ownerSession !== undefined && ownerSession !== deps.sessionId) return;
+      const detail =
+        wakeEvent.trigger === "exit"
+          ? `exited (code ${wakeEvent.exitCode ?? "unknown"})`
+          : wakeEvent.trigger === "match" || wakeEvent.trigger === "every_n_matches"
+            ? `matched ${wakeEvent.matchedPattern ?? "pattern"}`
+            : `silent for ${wakeEvent.silenceMs ?? 0}ms`;
+      emit(deps.callbacks, {
+        type: "notice",
+        message: `background job ${wakeEvent.jobId} wake (${wakeEvent.trigger}): ${detail}`,
+      });
+    });
     // Read once per run, from the store: the task statement survives a trim and
     // a resume alike, and it is the FIRST user turn that is the task — not the
     // user turn this call is processing.
@@ -5419,6 +5472,7 @@ export async function runTurn(
     const microCompactGapThresholdMinutes = resolveMicroCompactGapThresholdMinutes(deps);
     let pendingEmergencyCompact = false;
     let autoCompactTripAnnounced = false;
+    let autoCompactionPaused = false;
     // NF-074(a): the newest provider usage anchor and the locally counted tail.
     let anchorBase: number | undefined;
     let anchorUsage: Usage | undefined;
@@ -5562,7 +5616,7 @@ export async function runTurn(
             );
       historyLimit =
         emergencyHistoryCap !== undefined ? Math.min(baseLimit, emergencyHistoryCap) : baseLimit;
-      const llmCompactionActive = llmCompactionEnabled(deps);
+      const llmCompactionActive = llmCompactionEnabled(deps) && !autoCompactionPaused;
       let elidedSummariser: Awaited<ReturnType<typeof resolveLlmCompactionSummariser>> = undefined;
       if (llmCompactionActive) {
         const autoCompactDecision = autoCompactBreaker.canAttempt();
@@ -5630,6 +5684,29 @@ export async function runTurn(
       historyLimit = fitted.limit;
       const tokenFitCompaction = fitted.tokenFitApplied;
       const view = fitted.result;
+      if (view.compacted) {
+        const postCompactTokens = tokensIn(view.history);
+        const preCompactTokens = view.elidedTokens + postCompactTokens;
+        const thresholdTokens = Math.floor(contextWindowForHistory * 0.85);
+        const guardDecision = guardPostCompactLoop({
+          breaker: compactionBreaker,
+          outcome: "compacted",
+          postCompactTokens,
+          thresholdTokens,
+          preCompactTokens,
+        });
+        if (guardDecision.disposition === "pause_auto_compaction") {
+          autoCompactionPaused = true;
+          autoCompactBreaker.recordFailure(guardDecision.reason ?? "futile compaction paused auto-compaction");
+          if (!autoCompactTripAnnounced) {
+            autoCompactTripAnnounced = true;
+            emit(deps.callbacks, {
+              type: "notice",
+              message: guardDecision.reason ?? "futile compaction detected; pausing auto-compaction",
+            });
+          }
+        }
+      }
       // B-5: sync rewritten provider view to the longest byte-stable prefix of
       // the previous dispatch (compact / emergency shrink / steer append).
       const synced = historySync.sync(view.history);
@@ -5949,6 +6026,17 @@ export async function runTurn(
             }
           : undefined;
       const hasThinkingFields = thinkingFields !== undefined && Object.keys(thinkingFields).length > 0;
+      if (turn.error && turn.thinkingText !== "" && !hasThinkingFields) {
+        const tombstoned = tombstonePartialAssistantMessage({
+          role: "assistant",
+          content: turn.text,
+          thinking: turn.thinkingText,
+        });
+        emit(deps.callbacks, {
+          type: "notice",
+          message: `streaming fallback: tombstoned partial assistant thinking (${tombstoned.metadata?.tombstoneReason ?? "partial_assistant_invalid_thinking"})`,
+        });
+      }
       if (turn.text !== "" || turn.toolCalls.length > 0) {
         deps.store.appendMessage(deps.sessionId, {
           role: "assistant",
@@ -6387,13 +6475,9 @@ export async function runTurn(
             const segmentPromises = segment.map((call) => {
               let parsedArgs: Record<string, unknown> | undefined;
               if (typeof call.arguments === "string" && call.arguments.trim() !== "") {
-                try {
-                  const rawParsed = JSON.parse(call.arguments) as unknown;
-                  if (rawParsed !== null && typeof rawParsed === "object" && !Array.isArray(rawParsed)) {
-                    parsedArgs = rawParsed as Record<string, unknown>;
-                  }
-                } catch {
-                  parsedArgs = undefined;
+                const repaired = parseToolArguments(call.arguments, call.name);
+                if (repaired.error === undefined) {
+                  parsedArgs = repaired.args;
                 }
               }
               const concurrencyClass = concurrencyClassOf(call.name, parsedArgs);
@@ -6678,6 +6762,8 @@ export async function runTurn(
     emit(deps.callbacks, { type: "error", message: `runtime error: ${errorMessage(err)}` });
     await logEvent(deps, faults, EventTypes.error, { message: errorMessage(err) });
     exit = { terminal: "failed", detail: "internal_error" };
+  } finally {
+    unsubscribeJobWake?.();
   }
   // Lecture 09: a run that changed files and verified nothing must not look
   // like a measured success. The blocking half: when the run ALSO marked its

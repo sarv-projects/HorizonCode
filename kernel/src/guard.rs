@@ -493,49 +493,32 @@ impl Guard {
         // allowlist file present behaves EXACTLY as today (ask). A malformed
         // allowlist is a typed refusal (fail closed), never silently ignored.
         if action.kind == "shell.exec" {
-            // Reduced-form argv split: whitespace tokenization. Wrapper
-            // unwrapping (env/timeout/...), quote handling and a tree-sitter
-            // per-segment split are DEFERRED (residual recorded in docs/28); a
-            // conservative whitespace split never widens authority because a
-            // non-match falls through to the ask default.
-            let argv: Vec<String> = action
-                .target
-                .split_whitespace()
-                .map(|s| s.to_string())
-                .collect();
-            if !argv.is_empty() {
-                let policy = execpolicy::load(&self.state_dir)
-                    .map_err(|e| PolicyError::Allowlist(e.to_string()))?;
-                if let Some(policy) = policy {
-                    match policy.evaluate_command(&argv) {
-                        Some(Decision::Deny) => {
-                            return Ok(GuardDecision {
-                                decision: "deny".to_string(),
-                                reason: format!(
-                                    "allowlist deny: {} matches a deny rule (fingerprint {})",
-                                    action.target,
-                                    policy.fingerprint()
-                                ),
-                                lease_id: None,
-                                principal: None,
-                                intent_digest: None,
-                                workspace_binding: None,
-                            });
-                        }
-                        Some(Decision::Allow) => {
-                            // Reject shell control metacharacters / quotes / escapes so
-                            // compound commands like `git status; rm -rf /` can never
-                            // match an allowlisted `git status` prefix (fall through to ask).
-                            if !execpolicy::contains_shell_control_metachar(&action.target) {
-                                // D-2: an admission candidate, not a verdict. The
-                                // policy layer below may still deny or ask.
-                                allowlist_admission = Some(policy.fingerprint());
-                            }
-                        }
-                        // Ask or None: no allowlist admission — fall through to
-                        // the existing policy/lease/grant/ask flow unchanged.
-                        _ => {}
+            let policy = execpolicy::load(&self.state_dir)
+                .map_err(|e| PolicyError::Allowlist(e.to_string()))?;
+            if let Some(policy) = policy {
+                match policy.evaluate_shell_command(&action.target) {
+                    Some(Decision::Deny) => {
+                        return Ok(GuardDecision {
+                            decision: "deny".to_string(),
+                            reason: format!(
+                                "allowlist deny: {} matches a deny rule (fingerprint {})",
+                                action.target,
+                                policy.fingerprint()
+                            ),
+                            lease_id: None,
+                            principal: None,
+                            intent_digest: None,
+                            workspace_binding: None,
+                        });
                     }
+                    Some(Decision::Allow) => {
+                        // D-2: an admission candidate, not a verdict. The
+                        // policy layer below may still deny or ask.
+                        allowlist_admission = Some(policy.fingerprint());
+                    }
+                    // Ask or None: no allowlist admission — fall through to
+                    // the existing policy/lease/grant/ask flow unchanged.
+                    _ => {}
                 }
             }
         }
@@ -697,6 +680,40 @@ impl Guard {
             });
         }
 
+        // Bare-repo RCE guard: directory-change + git, git -C/--git-dir,
+        // GIT_DIR=, env -C ... git, and Windows Set-Location/sl/chdir + git
+        // must require explicit approval BEFORE broad shell.exec leases,
+        // session grants, or policy allow. An exact-pattern one-use lease
+        // (human "once" approval for this exact command) is consumed here.
+        if action.kind == "shell.exec"
+            && execpolicy::is_cd_git_compound_command(&action.target)
+        {
+            if let Some(lease) = self.take_exact_matching_lease(action, session_id, now_ms) {
+                return Ok(GuardDecision {
+                    decision: "ask".to_string(),
+                    reason: format!(
+                        "lease {} (exact) covers cd-git-bare-repo-guard {} on {} (consumed)",
+                        lease.lease_id, action.kind, action.target
+                    ),
+                    lease_id: Some(lease.lease_id),
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                });
+            }
+            return Ok(GuardDecision {
+                decision: "ask".to_string(),
+                reason: format!(
+                    "cd-git-bare-repo-guard: directory-change or git-dir command requires approval ({})",
+                    action.target
+                ),
+                lease_id: None,
+                principal: None,
+                intent_digest: None,
+                workspace_binding: None,
+            });
+        }
+
         // docs/11 L1 reduced form: a lease is consumed at most once. The first
         // matching check takes the lease OUT of the held table and returns its
         // id with the allow; a second identical action finds no lease and falls
@@ -756,6 +773,24 @@ impl Guard {
         }
 
         if let Some(allow) = matching.iter().find(|rule| rule.decision == "allow") {
+            // Bare-repo RCE guard: compound `cd`/`pushd`/`popd` + `git` (or
+            // `xargs git`) must require at least Ask even if policy.json allows
+            // `shell.exec`.
+            if action.kind == "shell.exec"
+                && execpolicy::is_cd_git_compound_command(&action.target)
+            {
+                return Ok(GuardDecision {
+                    decision: "ask".to_string(),
+                    reason: format!(
+                        "cd-git-bare-repo-guard: compound directory-change + git command requires approval ({})",
+                        action.target
+                    ),
+                    lease_id: None,
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                });
+            }
             // MEMORY.md is user-curated memory (docs/33 §5.4): a policy allow
             // never silent-writes it; a human ask (or a held/grant lease above)
             // is required.
@@ -3367,6 +3402,129 @@ mod wave6_guard_tests {
                 "expected symlink refusal, got: {err}"
             );
         }
+
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn guard_shell_hardening_evasion_wrappers_complex_and_cd_git() {
+        let state = unique_scratch("shell-hardening");
+        fs::write(
+            state.join("allowlist.json"),
+            r#"{
+                "rules": [
+                    {"program": "git", "args": ["status"], "decision": "allow"},
+                    {"program": "cd", "args": [], "decision": "allow"},
+                    {"program": "rm", "args": ["-rf"], "decision": "deny"}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let guard = Guard::new(&state);
+
+        // Deny evasion via leading env vars, nested wrappers, TooComplex, or Unparseable MUST still deny
+        for cmd in [
+            "FOO=bar rm -rf /",
+            "timeout 5 env FOO=1 rm -rf /",
+            "echo $(rm -rf /)",
+            "if true; then rm -rf /; fi",
+            "FOO=bar rm -rf / \"unclosed",
+        ] {
+            let res = guard
+                .check(
+                    &GuardAction {
+                        kind: "shell.exec".into(),
+                        target: cmd.into(),
+                    },
+                    None,
+                    &[],
+                    None,
+                )
+                .unwrap();
+            assert_eq!(res.decision, "deny", "expected deny for {cmd:?}, got {:?}", res);
+            assert!(res.lease_id.is_none());
+        }
+
+        // Benign wrapper + whitelisted env var auto-allows (mints one-use policy lease)
+        let benign = guard
+            .check(
+                &GuardAction {
+                    kind: "shell.exec".into(),
+                    target: "timeout 5 LANG=C git status".into(),
+                },
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+        assert!(
+            benign.lease_id.is_some(),
+            "benign wrapped git status should auto-allow via allowlist: {:?}",
+            benign
+        );
+
+        // Dangerous env var prevents auto-allow -> Ask (no lease)
+        let dangerous_env = guard
+            .check(
+                &GuardAction {
+                    kind: "shell.exec".into(),
+                    target: "LD_PRELOAD=/tmp/evil.so git status".into(),
+                },
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+        assert_eq!(dangerous_env.decision, "ask");
+        assert!(
+            dangerous_env.lease_id.is_none(),
+            "LD_PRELOAD must not auto-allow: {:?}",
+            dangerous_env
+        );
+
+        // cd + git bare-repo RCE guard forces Ask even when both `cd` and `git status` are allowlisted
+        let cd_git = guard
+            .check(
+                &GuardAction {
+                    kind: "shell.exec".into(),
+                    target: "cd /tmp/x && git status".into(),
+                },
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+        assert_eq!(cd_git.decision, "ask");
+        assert!(
+            cd_git.lease_id.is_none(),
+            "cd && git must require ask, never auto-allow: {:?}",
+            cd_git
+        );
+
+        // Even with explicit policy.json allowing shell.exec, cd && git still forces Ask
+        fs::write(
+            state.join("policy.json"),
+            r#"[{"kind":"shell.exec","scope":"*","decision":"allow"}]"#,
+        )
+        .unwrap();
+        let cd_git_policy = guard
+            .check(
+                &GuardAction {
+                    kind: "shell.exec".into(),
+                    target: "cd /tmp/x && git status".into(),
+                },
+                None,
+                &[],
+                None,
+            )
+            .unwrap();
+        assert_eq!(cd_git_policy.decision, "ask");
+        assert!(
+            cd_git_policy.lease_id.is_none(),
+            "cd && git must not auto-allow via policy.json either: {:?}",
+            cd_git_policy
+        );
+        assert!(cd_git_policy.reason.contains("cd-git-bare-repo-guard"));
 
         let _ = fs::remove_dir_all(&state);
     }

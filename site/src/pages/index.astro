@@ -548,19 +548,18 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       <section class="section reveal" style="padding-top: 24px;">
         <div class="container" style="text-align:center;">
           <div class="eyebrow">Any Model · Zero Lock-In</div>
-          <p style="color:var(--text-muted);margin-bottom:20px;">Bring your own API key via <code>/connect</code> or environment variables — with automatic provider-quirk shims and a zero-key <code>--mock</code> mode.</p>
+          <p style="color:var(--text-muted);margin-bottom:20px;">8 built-in adapters + 32 curated OpenAI-compatible presets via <code>/connect</code> or environment variables — with automatic provider-quirk shims and gated offline <code>HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> for demos/tests.</p>
           <div class="providers">
             <span class="provider-pill">OpenAI</span>
             <span class="provider-pill">Anthropic</span>
             <span class="provider-pill">Google Gemini</span>
-            <span class="provider-pill">Amazon Bedrock</span>
+            <span class="provider-pill">Google Vertex AI</span>
+            <span class="provider-pill">Amazon Bedrock &amp; Mantle</span>
             <span class="provider-pill">Azure OpenAI</span>
-            <span class="provider-pill">Ollama</span>
-            <span class="provider-pill">NVIDIA NIM</span>
             <span class="provider-pill">OpenRouter</span>
-            <span class="provider-pill">Groq</span>
-            <span class="provider-pill">OpenAI-Compatible Local</span>
-            <span class="provider-pill">Built-in --mock</span>
+            <span class="provider-pill">Ollama</span>
+            <span class="provider-pill">32 Curated Presets (NVIDIA NIM · Groq · BytePlus · Volcengine…)</span>
+            <span class="provider-pill">Gated --mock</span>
           </div>
         </div>
       </section>
@@ -570,7 +569,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         <div class="container">
           <div class="cta-banner">
             <h2>Ready to run HorizonCode in your repo?</h2>
-            <p>Launch the interactive TUI, test offline with <code>--mock</code>, or drop read-only <code>--permission-mode plan</code> audits into CI in under two minutes.</p>
+            <p>Launch the interactive TUI, test offline with <code>HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> (gated for offline demos/tests), or drop read-only <code>--permission-mode plan</code> audits into CI in under two minutes.</p>
             <div class="hero-cta" style="margin-bottom:0;">
               <a href={`${base}/getting-started/quickstart/`} class="btn btn-primary">Start the Quickstart →</a>
               <a href={`${base}/reference/cli/`} class="btn btn-ghost">CLI &amp; Env Reference</a>
@@ -599,7 +598,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       // 1. Tabbed Install Bar + Copy
       const INSTALL_CMDS = {
         bun: 'bun run app/src/main.ts',
-        mock: 'bun run app/src/main.ts --mock -p "Map this repo and summarize key entrypoints"',
+        mock: 'HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock -p "Map this repo and summarize key entrypoints"',
         headless: 'git diff origin/main...HEAD | bun run app/src/main.ts --permission-mode plan -p "Review for security issues"'
       };
       const installText = document.getElementById('install-cmd-text');
@@ -663,7 +662,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         kernel: {
           title: 'hzcode — EffectHost Rust Kernel + Guard G1',
           mode: 'ASK',
-          left: 'kernel trusted · guard active · egress:enforce',
+          left: 'kernel trusted · guard active · egress:advisory',
           right: 'signed receipts · ⑂ main',
           lines: [
             { html: '<span class="c-cyan">❯</span> Run database migration script against local SQLite state', delay: 120 },

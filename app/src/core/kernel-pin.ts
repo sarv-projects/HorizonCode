@@ -265,7 +265,14 @@ export function verifyKernelPin(opts: KernelPinOptions): KernelPinResult {
     };
   }
 
-  if (namedFile !== undefined && basenameOf(namedFile) !== basenameOf(opts.binary)) {
+  const expectedBase = namedFile !== undefined ? basenameOf(namedFile) : undefined;
+  const actualBase = basenameOf(opts.binary);
+  const basenameMismatch =
+    expectedBase !== undefined &&
+    (process.platform === "win32"
+      ? expectedBase.toLowerCase() !== actualBase.toLowerCase()
+      : expectedBase !== actualBase);
+  if (basenameMismatch) {
     return {
       ok: false,
       status: "mismatch",
@@ -274,7 +281,7 @@ export function verifyKernelPin(opts: KernelPinOptions): KernelPinResult {
       expected,
       source,
       manifest,
-      reason: `${manifest} pins ${basenameOf(namedFile)}, not ${basenameOf(opts.binary)} (${opts.binary})`,
+      reason: `${manifest} pins ${expectedBase}, not ${actualBase} (${opts.binary})`,
     };
   }
 

@@ -844,23 +844,30 @@ fn is_trusted_bun_path(
     program_files_x86: Option<&str>,
     local_app_data: Option<&str>,
 ) -> bool {
-    let norm = normalize_win_path_lower(resolved);
+    let canonical = std::fs::canonicalize(resolved).unwrap_or_else(|_| resolved.to_path_buf());
+    let norm = normalize_win_path_lower(&canonical);
     let base = norm.rsplit('\\').next().unwrap_or("");
     if base != "bun.exe" && base != "bun" {
         return false;
     }
-    if norm.contains(r"\.bun\bin\") {
-        return true;
-    }
     if let Some(bi) = bun_install.map(str::trim).filter(|s| !s.is_empty()) {
-        let bi_norm = normalize_win_path_lower(std::path::Path::new(bi));
-        let prefix = format!("{}\\", bi_norm.trim_end_matches('\\'));
+        let bi_path = std::path::Path::new(bi);
+        let bi_canon = std::fs::canonicalize(bi_path).unwrap_or_else(|_| bi_path.to_path_buf());
+        let bi_norm = normalize_win_path_lower(&bi_canon);
+        let bi_trim = bi_norm.trim_end_matches('\\');
+        let prefix = if bi_trim.ends_with(r"\bin") {
+            format!(r"{bi_trim}\")
+        } else {
+            format!(r"{bi_trim}\bin\")
+        };
         if norm.starts_with(&prefix) {
             return true;
         }
     }
     if let Some(up) = user_profile.map(str::trim).filter(|s| !s.is_empty()) {
-        let up_norm = normalize_win_path_lower(std::path::Path::new(up));
+        let up_path = std::path::Path::new(up);
+        let up_canon = std::fs::canonicalize(up_path).unwrap_or_else(|_| up_path.to_path_buf());
+        let up_norm = normalize_win_path_lower(&up_canon);
         let up_trim = up_norm.trim_end_matches('\\');
         if norm.starts_with(&format!(r"{up_trim}\.bun\bin\"))
             || norm.starts_with(&format!(r"{up_trim}\scoop\apps\bun\"))
@@ -875,15 +882,19 @@ fn is_trusted_bun_path(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let r_norm = normalize_win_path_lower(std::path::Path::new(root));
+        let r_path = std::path::Path::new(root);
+        let r_canon = std::fs::canonicalize(r_path).unwrap_or_else(|_| r_path.to_path_buf());
+        let r_norm = normalize_win_path_lower(&r_canon);
         let prefix = format!("{}\\", r_norm.trim_end_matches('\\'));
         if norm.starts_with(&prefix) {
             return true;
         }
     }
     if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
-        let lad_norm = normalize_win_path_lower(std::path::Path::new(lad));
-        let prefix = format!(r"{}\programs\", lad_norm.trim_end_matches('\\'));
+        let lad_path = std::path::Path::new(lad);
+        let lad_canon = std::fs::canonicalize(lad_path).unwrap_or_else(|_| lad_path.to_path_buf());
+        let lad_norm = normalize_win_path_lower(&lad_canon);
+        let prefix = format!("{}\\", lad_norm.trim_end_matches('\\'));
         if norm.starts_with(&prefix) {
             return true;
         }

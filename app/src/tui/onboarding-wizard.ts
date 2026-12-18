@@ -282,8 +282,9 @@ export async function runAuthWizard(opts: {
     };
   }
 
+  const envPathLabel = process.platform === "win32" ? "%USERPROFILE%\\.config\\horizon\\env" : "~/.config/horizon/env";
   write("\n" + bold(cyan("◆ HorizonCode Setup Wizard")) + " · Configure your AI Provider\n");
-  write(dim("  Keys are stored securely in ~/.config/horizon/env (0600 permissions).\n\n"));
+  write(dim(`  Keys are stored securely in ${envPathLabel} (0600 permissions).\n\n`));
 
   if (!selected) {
     WIZARD_PROVIDERS.forEach((prov, idx) => {

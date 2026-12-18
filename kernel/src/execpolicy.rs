@@ -126,6 +126,7 @@ fn token_eq(pattern: &str, arg: &str, canonical_matching: bool) -> bool {
 /// Returns `true` if `command` contains any shell control metacharacter,
 /// quote, or escape that could chain, redirect, substitute, or split beyond
 /// the conservative whitespace-tokenized `execpolicy` prefix match.
+#[allow(dead_code)]
 pub fn contains_shell_control_metachar(command: &str) -> bool {
     command.chars().any(|c| {
         matches!(
@@ -145,6 +146,873 @@ pub fn contains_shell_control_metachar(command: &str) -> bool {
                 | '\\'
         )
     })
+}
+
+/* ------------------ Structured Shell Command Classifier -------------------- */
+
+/// A single simple shell command (after splitting compound `&&`, `||`, `;`, `|`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleCommand {
+    pub tokens: Vec<String>,
+}
+
+/// Tri-state shell command classification.
+///
+/// - `Simple(cmds)`: parsed cleanly into one or more simple commands with no
+///   command substitution, redirections, heredocs, or control-flow constructs.
+/// - `TooComplex`: contains command substitution (`$(...)`, backticks),
+///   process substitution, redirections/heredocs, subshells/grouping,
+///   backgrounding (`&`), newlines, or shell control-flow keywords.
+/// - `Unparseable`: unclosed quotes, trailing dangling escape, or malformed
+///   operator sequences.
+///
+/// Both `TooComplex` and `Unparseable` MUST still evaluate deny rules first and
+/// can NEVER be auto-allowed or downgrade a `Deny` to `Ask`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellCommandClassification {
+    Simple(Vec<SimpleCommand>),
+    TooComplex,
+    Unparseable,
+}
+
+const SHELL_CONTROL_FLOW_KEYWORDS: &[&str] = &[
+    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac",
+    "select", "function", "coproc", "[[", "]]",
+];
+
+/// Strictly whitelisted benign environment variables that `strip_safe_wrappers`
+/// may strip for ALLOW matching. Never includes `LD_*`, `DYLD_*`, `PATH`,
+/// `PYTHONPATH`, `NODE_OPTIONS`, `DOCKER_HOST`, `KUBECONFIG`,
+/// `GIT_SSH_COMMAND`, `GIT_CONFIG*`, `BASH_ENV`, `ENV`, `IFS`, etc.
+const SAFE_ALLOW_ENV_VARS: &[&str] = &[
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_COLLATE",
+    "LC_MESSAGES",
+    "LC_NUMERIC",
+    "LC_TIME",
+    "TZ",
+    "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+    "FORCE_COLOR",
+    "CI",
+    "PAGER",
+    "GIT_PAGER",
+    "COLUMNS",
+    "LINES",
+    "RUST_BACKTRACE",
+    "RUST_LOG",
+    "CARGO_TERM_COLOR",
+];
+
+/// Returns `Some((key, value))` if `token` is a valid shell `KEY=VALUE`
+/// environment assignment (POSIX identifier name before `=`).
+pub fn parse_env_assignment(token: &str) -> Option<(&str, &str)> {
+    let eq = token.find('=')?;
+    let key = &token[..eq];
+    let mut chars = key.chars();
+    let first = chars.next()?;
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((key, &token[eq + 1..]))
+}
+
+fn program_basename_lower(token: &str) -> String {
+    let base = exec_path_basename(token).unwrap_or_else(|| token.to_string());
+    let lower = canonical_key(&base);
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+/// Strip a `timeout [opts] <duration>` prefix if present and a command follows.
+fn try_strip_timeout(tokens: &[String]) -> Option<usize> {
+    if program_basename_lower(tokens.first()?) != "timeout" {
+        return None;
+    }
+    let mut i = 1;
+    while i < tokens.len() {
+        let t = tokens[i].as_str();
+        if t == "--" {
+            i += 1;
+            break;
+        }
+        if matches!(t, "-k" | "--kill-after" | "-s" | "--signal") {
+            i += 2;
+            continue;
+        }
+        if t.starts_with("--kill-after=")
+            || t.starts_with("--signal=")
+            || matches!(t, "--preserve-status" | "--foreground" | "-v" | "--verbose")
+        {
+            i += 1;
+            continue;
+        }
+        if t.starts_with('-') && t.len() > 1 {
+            // Combined short flags like -k5s or -sKILL
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    // Consume the required <duration> positional arg
+    if i < tokens.len() {
+        i += 1;
+    }
+    if i < tokens.len() {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// Strip a `nice [opts]` prefix if present and a command follows.
+fn try_strip_nice(tokens: &[String]) -> Option<usize> {
+    if program_basename_lower(tokens.first()?) != "nice" {
+        return None;
+    }
+    let mut i = 1;
+    while i < tokens.len() {
+        let t = tokens[i].as_str();
+        if t == "--" {
+            i += 1;
+            break;
+        }
+        if matches!(t, "-n" | "--adjustment") {
+            i += 2;
+            continue;
+        }
+        if t.starts_with("-n")
+            || t.starts_with("--adjustment=")
+            || (t.starts_with('-') && t[1..].chars().all(|c| c.is_ascii_digit()) && t.len() > 1)
+        {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i < tokens.len() {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// Strip a `stdbuf [opts]` prefix if present and a command follows.
+fn try_strip_stdbuf(tokens: &[String]) -> Option<usize> {
+    if program_basename_lower(tokens.first()?) != "stdbuf" {
+        return None;
+    }
+    let mut i = 1;
+    while i < tokens.len() {
+        let t = tokens[i].as_str();
+        if t == "--" {
+            i += 1;
+            break;
+        }
+        if matches!(t, "-i" | "-o" | "-e" | "--input" | "--output" | "--error") {
+            i += 2;
+            continue;
+        }
+        if t.starts_with("-i")
+            || t.starts_with("-o")
+            || t.starts_with("-e")
+            || t.starts_with("--input=")
+            || t.starts_with("--output=")
+            || t.starts_with("--error=")
+        {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i < tokens.len() {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// Strip a `nohup [--]` prefix if present and a command follows.
+fn try_strip_nohup(tokens: &[String]) -> Option<usize> {
+    if program_basename_lower(tokens.first()?) != "nohup" {
+        return None;
+    }
+    let mut i = 1;
+    if tokens.get(i).map(String::as_str) == Some("--") {
+        i += 1;
+    }
+    if i < tokens.len() {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// Strip an `env [opts] [KEY=VAL ...]` prefix (used only in DENY normalization).
+/// Never skips `-S` / `--split-string` as an opaque flag: `env -S` splits its
+/// argument into a full command line and must be classified as `TooComplex`
+/// with its payload explicitly tokenized for DENY evaluation.
+fn try_strip_env(tokens: &[String]) -> Option<usize> {
+    if program_basename_lower(tokens.first()?) != "env" {
+        return None;
+    }
+    let mut i = 1;
+    while i < tokens.len() {
+        let t = tokens[i].as_str();
+        if t == "--" {
+            i += 1;
+            break;
+        }
+        if t == "-S"
+            || t == "--split-string"
+            || t.starts_with("--split-string=")
+            || (t.starts_with('-') && !t.starts_with("--") && t[1..].contains('S'))
+        {
+            return None;
+        }
+        if matches!(t, "-u" | "--unset" | "-C" | "--chdir") {
+            i += 2;
+            continue;
+        }
+        if t.starts_with('-') && t.len() > 1 {
+            i += 1;
+            continue;
+        }
+        if parse_env_assignment(t).is_some() {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    if i < tokens.len() {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// Detect whether `tokens` (after stripping leading env vars / non-env
+/// wrappers) invokes `env` with `-S` / `--split-string`, and if so return the
+/// raw payload string to be tokenized and checked against DENY rules.
+fn extract_env_split_string_payload(tokens: &[String]) -> Option<String> {
+    let stripped = strip_all_leading_env_vars_and_wrappers(tokens);
+    if program_basename_lower(stripped.first()?) != "env" {
+        return None;
+    }
+    let mut i = 1;
+    while i < stripped.len() {
+        let t = stripped[i].as_str();
+        if t == "--" {
+            return None;
+        }
+        if t == "-S" || t == "--split-string" {
+            let rest = &stripped[i + 1..];
+            return Some(rest.join(" "));
+        }
+        if let Some(after_eq) = t.strip_prefix("--split-string=") {
+            let mut parts = Vec::new();
+            let cleaned = after_eq.trim_matches(|c| matches!(c, '\'' | '"' | '`'));
+            if !cleaned.is_empty() {
+                parts.push(cleaned.to_string());
+            }
+            for extra in &stripped[i + 1..] {
+                parts.push(extra.clone());
+            }
+            return Some(parts.join(" "));
+        }
+        if t.starts_with('-') && !t.starts_with("--") {
+            if let Some(pos) = t[1..].find('S') {
+                let after_s = &t[1 + pos + 1..];
+                let mut parts = Vec::new();
+                let cleaned = after_s.trim_matches(|c| matches!(c, '\'' | '"' | '`'));
+                if !cleaned.is_empty() {
+                    parts.push(cleaned.to_string());
+                }
+                for extra in &stripped[i + 1..] {
+                    parts.push(extra.clone());
+                }
+                return Some(parts.join(" "));
+            }
+        }
+        if matches!(t, "-u" | "--unset" | "-C" | "--chdir") {
+            i += 2;
+            continue;
+        }
+        if t.starts_with('-') && t.len() > 1 {
+            i += 1;
+            continue;
+        }
+        if parse_env_assignment(t).is_some() {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    None
+}
+
+fn is_shell_expansion_start(next: char) -> bool {
+    next.is_ascii_alphanumeric()
+        || matches!(next, '_' | '(' | '{' | '*' | '@' | '?' | '#' | '$' | '-' | '!')
+}
+
+/// Strip additional execution wrappers (`command`, `exec`, `time`, `sudo`,
+/// `setsid`, `caffeinate`, `ionice`) for DENY matching so they cannot hide a
+/// denied command.
+fn try_strip_other_deny_wrapper(tokens: &[String]) -> Option<usize> {
+    let prog = program_basename_lower(tokens.first()?);
+    let mut i = 1;
+    match prog.as_str() {
+        "command" | "time" | "setsid" => {
+            while i < tokens.len() {
+                let t = tokens[i].as_str();
+                if t == "--" {
+                    i += 1;
+                    break;
+                }
+                if t.starts_with('-') && t.len() > 1 {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        "exec" => {
+            while i < tokens.len() {
+                let t = tokens[i].as_str();
+                if t == "--" {
+                    i += 1;
+                    break;
+                }
+                if t == "-a" {
+                    i += 2;
+                    continue;
+                }
+                if t.starts_with('-') && t.len() > 1 {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        "sudo" => {
+            while i < tokens.len() {
+                let t = tokens[i].as_str();
+                if t == "--" {
+                    i += 1;
+                    break;
+                }
+                if matches!(t, "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T" | "-U") {
+                    i += 2;
+                    continue;
+                }
+                if t.starts_with('-') && t.len() > 1 {
+                    i += 1;
+                    continue;
+                }
+                if parse_env_assignment(t).is_some() {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        "caffeinate" | "ionice" => {
+            while i < tokens.len() {
+                let t = tokens[i].as_str();
+                if t == "--" {
+                    i += 1;
+                    break;
+                }
+                if matches!(t, "-t" | "-w" | "-c" | "-n" | "-p") {
+                    i += 2;
+                    continue;
+                }
+                if t.starts_with('-') && t.len() > 1 {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+        _ => return None,
+    }
+    if i < tokens.len() {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+/// ALLOW-path normalization: strips ONLY safe wrappers (`timeout`, `nice`,
+/// `stdbuf`, `nohup`) and strictly whitelisted benign env vars. Any
+/// non-whitelisted env var (e.g. `LD_PRELOAD`, `PATH`, `PYTHONPATH`,
+/// `NODE_OPTIONS`, `DOCKER_HOST`, `KUBECONFIG`, `GIT_SSH_COMMAND`) halts
+/// stripping so an allow rule will NOT match.
+pub fn strip_safe_wrappers(argv: &[String]) -> Vec<String> {
+    let mut slice = argv;
+    loop {
+        if slice.is_empty() {
+            break;
+        }
+        if let Some((key, _)) = parse_env_assignment(&slice[0]) {
+            if SAFE_ALLOW_ENV_VARS.contains(&key) && slice.len() > 1 {
+                slice = &slice[1..];
+                continue;
+            }
+            // Non-whitelisted env var: stop stripping!
+            break;
+        }
+        if let Some(advance) = try_strip_timeout(slice)
+            .or_else(|| try_strip_nice(slice))
+            .or_else(|| try_strip_stdbuf(slice))
+            .or_else(|| try_strip_nohup(slice))
+        {
+            slice = &slice[advance..];
+            continue;
+        }
+        break;
+    }
+    slice.to_vec()
+}
+
+/// DENY-path normalization (fixed-point composition): strips ALL leading
+/// `KEY=VALUE` assignments and ALL wrappers (`env`, `timeout`, `nice`,
+/// `stdbuf`, `nohup`, `command`, `exec`, `time`, `sudo`, `setsid`,
+/// `caffeinate`, `ionice`) until fixed point so `FOO=bar denied_cmd` or
+/// `timeout 5 env FOO=1 rm -rf /` can NEVER evade a deny rule.
+pub fn strip_all_leading_env_vars_and_wrappers(argv: &[String]) -> Vec<String> {
+    let mut slice = argv;
+    loop {
+        if slice.is_empty() {
+            break;
+        }
+        if parse_env_assignment(&slice[0]).is_some() && slice.len() > 1 {
+            slice = &slice[1..];
+            continue;
+        }
+        if let Some(advance) = try_strip_env(slice)
+            .or_else(|| try_strip_timeout(slice))
+            .or_else(|| try_strip_nice(slice))
+            .or_else(|| try_strip_stdbuf(slice))
+            .or_else(|| try_strip_nohup(slice))
+            .or_else(|| try_strip_other_deny_wrapper(slice))
+        {
+            slice = &slice[advance..];
+            continue;
+        }
+        break;
+    }
+    slice.to_vec()
+}
+
+/// Classify a raw shell command string into `Simple(Vec<SimpleCommand>)`,
+/// `TooComplex`, or `Unparseable`.
+pub fn classify_shell_command(command: &str) -> ShellCommandClassification {
+    let chars: Vec<char> = command.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+
+    let mut commands: Vec<SimpleCommand> = Vec::new();
+    let mut cur_tokens: Vec<String> = Vec::new();
+    let mut cur_tok = String::new();
+    let mut in_token = false;
+    let mut expect_command_after_op = false;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Quote {
+        None,
+        Single,
+        Double,
+    }
+    let mut quote = Quote::None;
+
+    while i < len {
+        let c = chars[i];
+        match quote {
+            Quote::Single => {
+                if c == '\'' {
+                    quote = Quote::None;
+                } else {
+                    cur_tok.push(c);
+                }
+                i += 1;
+            }
+            Quote::Double => {
+                if c == '\\' {
+                    if i + 1 >= len {
+                        return ShellCommandClassification::Unparseable;
+                    }
+                    let next = chars[i + 1];
+                    if matches!(next, '$' | '`' | '"' | '\\' | '\n') {
+                        cur_tok.push(next);
+                    } else {
+                        cur_tok.push('\\');
+                        cur_tok.push(next);
+                    }
+                    i += 2;
+                } else if c == '"' {
+                    quote = Quote::None;
+                    i += 1;
+                } else if c == '`'
+                    || (c == '$' && i + 1 < len && is_shell_expansion_start(chars[i + 1]))
+                {
+                    return ShellCommandClassification::TooComplex;
+                } else {
+                    cur_tok.push(c);
+                    i += 1;
+                }
+            }
+            Quote::None => {
+                if c == '\\' {
+                    if i + 1 >= len {
+                        return ShellCommandClassification::Unparseable;
+                    }
+                    in_token = true;
+                    cur_tok.push(chars[i + 1]);
+                    i += 2;
+                } else if c == '\'' {
+                    quote = Quote::Single;
+                    in_token = true;
+                    i += 1;
+                } else if c == '"' {
+                    quote = Quote::Double;
+                    in_token = true;
+                    i += 1;
+                } else if c == ' ' || c == '\t' {
+                    if in_token {
+                        cur_tokens.push(std::mem::take(&mut cur_tok));
+                        in_token = false;
+                    }
+                    i += 1;
+                } else if c == '\n' || c == '\r' {
+                    return ShellCommandClassification::TooComplex;
+                } else if c == '`'
+                    || c == '<'
+                    || c == '>'
+                    || c == '('
+                    || c == ')'
+                    || c == '{'
+                    || c == '}'
+                    || (c == '$' && i + 1 < len && is_shell_expansion_start(chars[i + 1]))
+                {
+                    return ShellCommandClassification::TooComplex;
+                } else if c == '&' {
+                    if i + 1 < len && chars[i + 1] == '&' {
+                        if in_token {
+                            cur_tokens.push(std::mem::take(&mut cur_tok));
+                            in_token = false;
+                        }
+                        if cur_tokens.is_empty() {
+                            return ShellCommandClassification::Unparseable;
+                        }
+                        commands.push(SimpleCommand {
+                            tokens: std::mem::take(&mut cur_tokens),
+                        });
+                        expect_command_after_op = true;
+                        i += 2;
+                    } else {
+                        // Single `&` (backgrounding) -> TooComplex
+                        return ShellCommandClassification::TooComplex;
+                    }
+                } else if c == '|' {
+                    if in_token {
+                        cur_tokens.push(std::mem::take(&mut cur_tok));
+                        in_token = false;
+                    }
+                    if cur_tokens.is_empty() {
+                        return ShellCommandClassification::Unparseable;
+                    }
+                    commands.push(SimpleCommand {
+                        tokens: std::mem::take(&mut cur_tokens),
+                    });
+                    expect_command_after_op = true;
+                    if i + 1 < len && chars[i + 1] == '|' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                } else if c == ';' {
+                    if i + 1 < len && chars[i + 1] == ';' {
+                        // `;;` case terminator
+                        return ShellCommandClassification::TooComplex;
+                    }
+                    if in_token {
+                        cur_tokens.push(std::mem::take(&mut cur_tok));
+                        in_token = false;
+                    }
+                    if cur_tokens.is_empty() {
+                        return ShellCommandClassification::Unparseable;
+                    }
+                    commands.push(SimpleCommand {
+                        tokens: std::mem::take(&mut cur_tokens),
+                    });
+                    expect_command_after_op = false;
+                    i += 1;
+                } else {
+                    in_token = true;
+                    cur_tok.push(c);
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    if quote != Quote::None {
+        return ShellCommandClassification::Unparseable;
+    }
+    if in_token {
+        cur_tokens.push(cur_tok);
+    }
+    if !cur_tokens.is_empty() {
+        commands.push(SimpleCommand { tokens: cur_tokens });
+    } else if expect_command_after_op {
+        return ShellCommandClassification::Unparseable;
+    }
+
+    // Detect shell control-flow keywords or `env -S` / `--split-string` at the
+    // start of any command segment.
+    for cmd in &commands {
+        let stripped = strip_all_leading_env_vars_and_wrappers(&cmd.tokens);
+        if let Some(first) = stripped.first() {
+            if SHELL_CONTROL_FLOW_KEYWORDS.contains(&first.as_str()) {
+                return ShellCommandClassification::TooComplex;
+            }
+        }
+        if extract_env_split_string_payload(&cmd.tokens).is_some() {
+            return ShellCommandClassification::TooComplex;
+        }
+    }
+
+    ShellCommandClassification::Simple(commands)
+}
+
+/// Check whether `normalized` (already stripped of wrappers) invokes `git`
+/// directly or via `xargs ... git`.
+fn invokes_git(normalized: &[String]) -> bool {
+    let Some(first) = normalized.first() else {
+        return false;
+    };
+    let prog = program_basename_lower(first);
+    if prog == "git" {
+        return true;
+    }
+    if prog == "xargs" {
+        let mut idx = 1;
+        while idx < normalized.len() {
+            let arg = normalized[idx].as_str();
+            if arg == "--" {
+                idx += 1;
+                break;
+            }
+            if matches!(
+                arg,
+                "-I" | "-L" | "-n" | "-P" | "-s" | "-d" | "-E" | "-a" | "--replace"
+                    | "--max-args" | "--max-procs" | "--max-chars" | "--delimiter" | "--arg-file"
+            ) {
+                idx += 2;
+                continue;
+            }
+            if arg.starts_with('-') && arg.len() > 1 {
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        if let Some(target_cmd) = normalized.get(idx) {
+            return program_basename_lower(target_cmd) == "git";
+        }
+    }
+    false
+}
+
+/// Check whether a single command segment sets `GIT_DIR=...`, uses
+/// `env -C/--chdir ... git`, or passes `-C` / `--git-dir` to `git`.
+fn single_command_has_git_dir_override(raw_tokens: &[String], normalized: &[String]) -> bool {
+    if !invokes_git(normalized) {
+        return false;
+    }
+    // 1. `GIT_DIR=...` anywhere in leading env assignments or `env` args.
+    for tok in raw_tokens {
+        if let Some((key, _)) = parse_env_assignment(tok) {
+            if key.eq_ignore_ascii_case("GIT_DIR") {
+                return true;
+            }
+        }
+    }
+    // 2. `env -C <dir> ... git` or `env --chdir ... git`.
+    for i in 0..raw_tokens.len() {
+        if program_basename_lower(&raw_tokens[i]) == "env" {
+            let mut j = i + 1;
+            while j < raw_tokens.len() {
+                let t = raw_tokens[j].as_str();
+                if t == "--" {
+                    break;
+                }
+                if t == "-C"
+                    || t == "--chdir"
+                    || t.starts_with("--chdir=")
+                    || (t.starts_with("-C") && t.len() > 2)
+                {
+                    return true;
+                }
+                if matches!(t, "-u" | "--unset") {
+                    j += 2;
+                    continue;
+                }
+                if t.starts_with('-') && t.len() > 1 {
+                    j += 1;
+                    continue;
+                }
+                if parse_env_assignment(t).is_some() {
+                    j += 1;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    // 3. `git -C <dir>` or `git --git-dir <dir>` / `git --git-dir=<dir>`.
+    if let Some(first) = normalized.first() {
+        if program_basename_lower(first) == "git" {
+            let mut idx = 1;
+            let mut seen_subcommand = false;
+            while idx < normalized.len() {
+                let arg = normalized[idx].as_str();
+                if arg == "--" {
+                    break;
+                }
+                if arg == "--git-dir" || arg.starts_with("--git-dir=") {
+                    return true;
+                }
+                if !seen_subcommand {
+                    if arg == "-C" || (arg.starts_with("-C") && arg.len() > 2) {
+                        return true;
+                    }
+                    if matches!(
+                        arg,
+                        "-c" | "--config-env" | "--work-tree" | "--namespace" | "--super-prefix"
+                            | "--exec-path"
+                    ) {
+                        idx += 2;
+                        continue;
+                    }
+                    if arg.starts_with('-') {
+                        idx += 1;
+                        continue;
+                    }
+                    seen_subcommand = true;
+                }
+                idx += 1;
+            }
+        }
+    }
+    false
+}
+
+/// Detect commands combining directory change (`cd`, `pushd`, `popd`, `chdir`,
+/// `Set-Location`, `sl`) with `git` (or `xargs ... git`), as well as single-
+/// command bare-repo RCE vectors (`git -C`, `git --git-dir`, `GIT_DIR=`,
+/// `env -C ... git`) to protect against bare-repo `core.fsmonitor` RCE.
+pub fn has_cd_and_git_compound(commands: &[SimpleCommand]) -> bool {
+    let mut has_dir_change = false;
+    let mut has_git = false;
+
+    for cmd in commands {
+        let normalized = strip_all_leading_env_vars_and_wrappers(&cmd.tokens);
+        if single_command_has_git_dir_override(&cmd.tokens, &normalized) {
+            return true;
+        }
+        let Some(first) = normalized.first() else {
+            continue;
+        };
+        let prog = program_basename_lower(first);
+        if matches!(
+            prog.as_str(),
+            "cd" | "pushd" | "popd" | "chdir" | "set-location" | "sl"
+        ) {
+            has_dir_change = true;
+        }
+        if invokes_git(&normalized) {
+            has_git = true;
+        }
+    }
+    commands.len() >= 2 && has_dir_change && has_git
+}
+
+/// Convenience check over a raw shell command string for the `cd` + `git`
+/// bare-repo RCE guard.
+pub fn is_cd_git_compound_command(command: &str) -> bool {
+    match classify_shell_command(command) {
+        ShellCommandClassification::Simple(cmds) => has_cd_and_git_compound(&cmds),
+        ShellCommandClassification::TooComplex | ShellCommandClassification::Unparseable => {
+            // Even in complex/unparseable forms, check extracted segments.
+            let candidates: Vec<SimpleCommand> = extract_deny_candidate_argvs(command)
+                .into_iter()
+                .map(|tokens| SimpleCommand { tokens })
+                .collect();
+            has_cd_and_git_compound(&candidates)
+        }
+    }
+}
+
+/// Permissively extract candidate command argvs from `TooComplex` or
+/// `Unparseable` shell strings so DENY rules are always evaluated and never
+/// bypassed by command substitution, redirections, control flow, or unclosed
+/// quotes.
+pub fn extract_deny_candidate_argvs(command: &str) -> Vec<Vec<String>> {
+    let mut candidates: Vec<Vec<String>> = Vec::new();
+    let mut current = String::new();
+
+    let flush_segment = |seg: &str, out: &mut Vec<Vec<String>>| {
+        let mut tokens: Vec<String> = Vec::new();
+        for raw in seg.split_whitespace() {
+            let trimmed = raw.trim_matches(|c| matches!(c, '\'' | '"' | '`'));
+            if !trimmed.is_empty() {
+                tokens.push(trimmed.to_string());
+            }
+        }
+        // Strip leading shell control-flow keywords (e.g., `then rm -rf /` -> `rm -rf /`)
+        while let Some(first) = tokens.first() {
+            if SHELL_CONTROL_FLOW_KEYWORDS.contains(&first.as_str()) || first == "!" {
+                tokens.remove(0);
+            } else {
+                break;
+            }
+        }
+        if !tokens.is_empty() {
+            out.push(tokens);
+        }
+    };
+
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '$' && i + 1 < chars.len() && chars[i + 1] == '(' {
+            flush_segment(&current, &mut candidates);
+            current.clear();
+            i += 2;
+            continue;
+        }
+        if matches!(c, ';' | '|' | '&' | '\n' | '\r' | '`' | '(' | ')' | '{' | '}' | '<' | '>') {
+            flush_segment(&current, &mut candidates);
+            current.clear();
+            i += 1;
+            continue;
+        }
+        current.push(c);
+        i += 1;
+    }
+    flush_segment(&current, &mut candidates);
+    candidates
 }
 
 /* ------------------------------ PrefixPattern ------------------------------ */
@@ -473,6 +1341,99 @@ impl ExecPolicy {
             }
         }
         from_matches(matched)
+    }
+
+    /// Evaluate a raw shell command string using the tri-state classifier,
+    /// asymmetric ALLOW/DENY normalization, and the `cd` + `git` bare-repo
+    /// RCE guard:
+    ///
+    /// 1. `TooComplex` / `Unparseable`: STILL evaluates DENY rules first across
+    ///    all extracted candidate segments (with full leading env-var & wrapper
+    ///    stripping) and never downgrades `Deny` to `Ask`; never auto-allows.
+    /// 2. `Simple(commands)`:
+    ///    - DENY pass runs first across ALL commands using
+    ///      `strip_all_leading_env_vars_and_wrappers` (and raw tokens).
+    ///    - Explicit `cd`/`pushd`/`popd` + `git` (or `xargs git`) compound
+    ///      guard forces at least `Ask` (never auto-allows via `git` prefix
+    ///      rules).
+    ///    - ALLOW pass uses `strip_safe_wrappers` (strictly whitelisted benign
+    ///      env vars + `timeout`/`nice`/`stdbuf`/`nohup`) and requires EVERY
+    ///      command in the compound list to match an `Allow` rule.
+    fn eval_deny_tokens_depth(&self, tokens: &[String], depth: usize) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        if self.evaluate_command(tokens) == Some(Decision::Deny) {
+            return true;
+        }
+        let stripped = strip_all_leading_env_vars_and_wrappers(tokens);
+        if stripped != tokens && self.evaluate_command(&stripped) == Some(Decision::Deny) {
+            return true;
+        }
+        if let Some(payload) = extract_env_split_string_payload(&stripped) {
+            for seg in extract_deny_candidate_argvs(&payload) {
+                if self.eval_deny_tokens_depth(&seg, depth + 1) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn evaluate_shell_command(&self, command: &str) -> Option<Decision> {
+        let eval_deny_tokens = |tokens: &[String]| -> bool { self.eval_deny_tokens_depth(tokens, 0) };
+
+        match classify_shell_command(command) {
+            ShellCommandClassification::TooComplex | ShellCommandClassification::Unparseable => {
+                // Always evaluate deny rules first; never downgrade Deny to Ask;
+                // never auto-allow.
+                for cand in extract_deny_candidate_argvs(command) {
+                    if eval_deny_tokens(&cand) {
+                        return Some(Decision::Deny);
+                    }
+                }
+                None
+            }
+            ShellCommandClassification::Simple(commands) => {
+                if commands.is_empty() {
+                    return None;
+                }
+                // Step 1: DENY pass across all segments (fixed-point strip).
+                for cmd in &commands {
+                    if eval_deny_tokens(&cmd.tokens) {
+                        return Some(Decision::Deny);
+                    }
+                }
+                // Step 2: Explicit cd/pushd/popd + git (or xargs git) bare-repo RCE guard.
+                if has_cd_and_git_compound(&commands) {
+                    return Some(Decision::Ask);
+                }
+                // Step 3: ALLOW/ASK pass using strictly-whitelisted safe-wrapper stripping.
+                let mut saw_ask = false;
+                let mut all_allow = true;
+                for cmd in &commands {
+                    let allow_argv = strip_safe_wrappers(&cmd.tokens);
+                    match self.evaluate_command(&allow_argv) {
+                        Some(Decision::Deny) => return Some(Decision::Deny),
+                        Some(Decision::Ask) => {
+                            saw_ask = true;
+                            all_allow = false;
+                        }
+                        Some(Decision::Allow) => {}
+                        None => {
+                            all_allow = false;
+                        }
+                    }
+                }
+                if all_allow {
+                    Some(Decision::Allow)
+                } else if saw_ask {
+                    Some(Decision::Ask)
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     /// An order-independent content fingerprint. Build the `"{program}:{rule}"`
@@ -1382,6 +2343,319 @@ mod tests {
         assert_ne!(a.fingerprint(), b.fingerprint());
         a.host_executables.clear();
         assert_eq!(a.fingerprint(), b.fingerprint());
+    }
+
+    // --- Track A: tri-state shell classifier, wrapper/env asymmetry, cd+git guard ---
+
+    #[test]
+    fn shell_classifier_tri_state_simple_complex_and_unparseable() {
+        // Simple single & compound commands
+        assert_eq!(
+            classify_shell_command("git status"),
+            ShellCommandClassification::Simple(vec![SimpleCommand {
+                tokens: argv(&["git", "status"]),
+            }])
+        );
+        assert_eq!(
+            classify_shell_command("cd /tmp/x && git status"),
+            ShellCommandClassification::Simple(vec![
+                SimpleCommand {
+                    tokens: argv(&["cd", "/tmp/x"]),
+                },
+                SimpleCommand {
+                    tokens: argv(&["git", "status"]),
+                },
+            ])
+        );
+
+        // TooComplex: command substitution, backticks, control flow, redirections/heredocs
+        for complex in [
+            "echo $(rm -rf /)",
+            "echo \"hi $(whoami)\"",
+            "echo `rm -rf /`",
+            "if true; then rm -rf /; fi",
+            "for f in *; do echo $f; done",
+            "rm -rf / > /dev/null",
+            "cat <<EOF",
+            "cat < /etc/passwd",
+            "(rm -rf /)",
+            "sleep 10 &",
+        ] {
+            assert_eq!(
+                classify_shell_command(complex),
+                ShellCommandClassification::TooComplex,
+                "expected TooComplex for {complex:?}"
+            );
+        }
+
+        // Unparseable: unclosed quotes, trailing escape, malformed operators
+        for malformed in [
+            "echo \"unclosed",
+            "echo 'unclosed",
+            "echo trailing\\",
+            "&& git status",
+            "git status &&",
+            "| cat",
+        ] {
+            assert_eq!(
+                classify_shell_command(malformed),
+                ShellCommandClassification::Unparseable,
+                "expected Unparseable for {malformed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrapper_and_env_normalization_asymmetry() {
+        // ALLOW path strips safe wrappers + strictly whitelisted benign env vars
+        assert_eq!(
+            strip_safe_wrappers(&argv(&[
+                "LANG=C",
+                "timeout",
+                "-k",
+                "5s",
+                "10",
+                "nice",
+                "-n",
+                "5",
+                "stdbuf",
+                "-oL",
+                "nohup",
+                "git",
+                "status",
+            ])),
+            argv(&["git", "status"])
+        );
+
+        // ALLOW path MUST NOT strip dangerous or non-whitelisted env vars
+        for dangerous in [
+            "LD_PRELOAD=/tmp/evil.so",
+            "DYLD_INSERT_LIBRARIES=/tmp/evil.dylib",
+            "PATH=/tmp/evil:$PATH",
+            "PYTHONPATH=/tmp/evil",
+            "NODE_OPTIONS=--require=/tmp/evil.js",
+            "DOCKER_HOST=tcp://evil:2375",
+            "KUBECONFIG=/tmp/evil",
+            "GIT_SSH_COMMAND=evil",
+            "FOO=bar",
+        ] {
+            let input = argv(&[dangerous, "git", "status"]);
+            assert_eq!(
+                strip_safe_wrappers(&input),
+                input,
+                "strip_safe_wrappers must NOT strip {dangerous}"
+            );
+            // DENY path strips ALL leading env vars
+            assert_eq!(
+                strip_all_leading_env_vars_and_wrappers(&input),
+                argv(&["git", "status"]),
+                "strip_all_leading_env_vars_and_wrappers MUST strip {dangerous}"
+            );
+        }
+
+        // DENY path fixed-point composition: nested wrappers + env + vars
+        assert_eq!(
+            strip_all_leading_env_vars_and_wrappers(&argv(&[
+                "timeout",
+                "5",
+                "env",
+                "-i",
+                "FOO=1",
+                "nice",
+                "-n",
+                "10",
+                "BAR=2",
+                "rm",
+                "-rf",
+                "/",
+            ])),
+            argv(&["rm", "-rf", "/"])
+        );
+    }
+
+    #[test]
+    fn deny_rules_cannot_be_evaded_by_env_wrappers_complex_or_unparseable() {
+        let mut policy = ExecPolicy::new();
+        policy
+            .add_prefix_rule(prefix_rule("rm", vec![single("-rf")], Decision::Deny))
+            .unwrap();
+        policy
+            .add_prefix_rule(prefix_rule("git", vec![single("status")], Decision::Allow))
+            .unwrap();
+
+        // Env var & wrapper evasion attempts MUST still Deny
+        for cmd in [
+            "FOO=bar rm -rf /",
+            "timeout 5 env FOO=1 rm -rf /",
+            "env -u HOME LD_PRELOAD=/x.so nohup rm -rf /",
+            "git status && FOO=1 rm -rf /",
+            // TooComplex still evaluates deny rules first and never downgrades Deny -> Ask
+            "echo $(rm -rf /)",
+            "echo `FOO=1 rm -rf /`",
+            "if true; then rm -rf /; fi",
+            "rm -rf / > /dev/null",
+            // Unparseable still evaluates deny rules first
+            "FOO=bar rm -rf / \"unclosed",
+            "echo 'unclosed; rm -rf /",
+        ] {
+            assert_eq!(
+                policy.evaluate_shell_command(cmd),
+                Some(Decision::Deny),
+                "expected Deny for {cmd:?}"
+            );
+        }
+
+        // Benign wrapper + whitelisted env var allows `git status`
+        assert_eq!(
+            policy.evaluate_shell_command("timeout 10 LANG=C git status"),
+            Some(Decision::Allow)
+        );
+        // Non-whitelisted env var prevents auto-allow (falls through to None/Ask)
+        assert_eq!(
+            policy.evaluate_shell_command("LD_PRELOAD=/tmp/pwn.so git status"),
+            None
+        );
+        assert_eq!(
+            policy.evaluate_shell_command("GIT_SSH_COMMAND=evil git status"),
+            None
+        );
+        // TooComplex without deny never auto-allows
+        assert_eq!(
+            policy.evaluate_shell_command("git status > /tmp/out"),
+            None
+        );
+        // Unparseable without deny never auto-allows
+        assert_eq!(policy.evaluate_shell_command("git status \"unclosed"), None);
+    }
+
+    #[test]
+    fn cd_and_git_compound_forces_ask_even_when_both_allowed() {
+        let mut policy = ExecPolicy::new();
+        policy
+            .add_prefix_rule(prefix_rule("cd", vec![], Decision::Allow))
+            .unwrap();
+        policy
+            .add_prefix_rule(prefix_rule("pushd", vec![], Decision::Allow))
+            .unwrap();
+        policy
+            .add_prefix_rule(prefix_rule("popd", vec![], Decision::Allow))
+            .unwrap();
+        policy
+            .add_prefix_rule(prefix_rule("git", vec![single("status")], Decision::Allow))
+            .unwrap();
+        policy
+            .add_prefix_rule(prefix_rule("xargs", vec![], Decision::Allow))
+            .unwrap();
+        policy
+            .add_prefix_rule(prefix_rule("git", vec![single("push")], Decision::Deny))
+            .unwrap();
+
+        // Bare-repo core.fsmonitor RCE guard forces Ask (never Allow)
+        for cmd in [
+            "cd /tmp/x && git status",
+            "pushd /tmp/x; git status",
+            "popd && timeout 5 git status",
+            "cd /tmp/x && xargs -n 1 git status",
+        ] {
+            assert_eq!(
+                policy.evaluate_shell_command(cmd),
+                Some(Decision::Ask),
+                "expected Ask for cd+git compound {cmd:?}"
+            );
+        }
+
+        // Deny still wins over the cd+git Ask guard
+        assert_eq!(
+            policy.evaluate_shell_command("cd /tmp/x && git push --force"),
+            Some(Decision::Deny)
+        );
+    }
+
+    #[test]
+    fn env_split_string_is_too_complex_and_cannot_bypass_deny() {
+        let mut policy = ExecPolicy::new();
+        policy
+            .add_prefix_rule(prefix_rule("rm", vec![single("-rf")], Decision::Deny))
+            .unwrap();
+        policy
+            .add_prefix_rule(prefix_rule("env", vec![], Decision::Allow))
+            .unwrap();
+
+        for cmd in [
+            r#"env -S "rm -rf /""#,
+            r#"env --split-string "rm -rf /""#,
+            r#"env --split-string="rm -rf /""#,
+            r#"env -iS "rm -rf /""#,
+            r#"timeout 5 env -S "FOO=1 rm -rf /""#,
+        ] {
+            assert_eq!(
+                classify_shell_command(cmd),
+                ShellCommandClassification::TooComplex,
+                "expected TooComplex for {cmd:?}"
+            );
+            assert_eq!(
+                policy.evaluate_shell_command(cmd),
+                Some(Decision::Deny),
+                "expected Deny for {cmd:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unescaped_variable_expansion_is_too_complex() {
+        for cmd in [
+            "echo $VAR",
+            r#"echo "$VAR""#,
+            r#"echo "${VAR}""#,
+            "echo $1",
+            "echo $*",
+            "echo $@",
+            "echo $?",
+            r#"git status "$ARG""#,
+        ] {
+            assert_eq!(
+                classify_shell_command(cmd),
+                ShellCommandClassification::TooComplex,
+                "expected TooComplex for variable expansion {cmd:?}"
+            );
+        }
+        // Single-quoted and escaped `$` remain Simple
+        assert!(matches!(
+            classify_shell_command("echo '$VAR'"),
+            ShellCommandClassification::Simple(_)
+        ));
+        assert!(matches!(
+            classify_shell_command(r#"echo \$VAR"#),
+            ShellCommandClassification::Simple(_)
+        ));
+        assert!(matches!(
+            classify_shell_command(r#"echo "\$VAR""#),
+            ShellCommandClassification::Simple(_)
+        ));
+    }
+
+    #[test]
+    fn bare_repo_guard_catches_git_c_git_dir_env_c_and_windows_cd() {
+        for cmd in [
+            "git -C /tmp/bare status",
+            "git -C/tmp/bare status",
+            "git --git-dir=/tmp/bare status",
+            "git --git-dir /tmp/bare status",
+            "GIT_DIR=/tmp/bare git status",
+            "env -C /tmp/bare git status",
+            "env --chdir=/tmp/bare git status",
+            "Set-Location /tmp/bare; git status",
+            "sl /tmp/bare; git status",
+            "chdir /tmp/bare && git status",
+        ] {
+            assert!(
+                is_cd_git_compound_command(cmd),
+                "expected bare-repo guard match for {cmd:?}"
+            );
+        }
+        // Normal git commands without directory override must not trigger
+        assert!(!is_cd_git_compound_command("git status"));
+        assert!(!is_cd_git_compound_command("git diff -C"));
     }
 }
 

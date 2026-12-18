@@ -80,7 +80,13 @@ export interface RetryPolicy {
 }
 
 import { BreakerRegistry, SERVER_BREAKER_CONFIG } from "./circuit-breaker";
-import { retryDelayFor, retryPolicyForCode } from "./typed-retry-policy";
+import {
+  isTlsCertError,
+  isUnreachableNetworkError,
+  parseShouldRetryHeader,
+  retryDelayFor,
+  retryPolicyForCode,
+} from "./typed-retry-policy";
 
 const sharedBreakers = new BreakerRegistry(SERVER_BREAKER_CONFIG);
 /** Reset the shared breaker registry (tests / explicit operator action). */
@@ -176,10 +182,7 @@ function headerValue(headers: RetryHeaderLike, name: string): string | undefined
  * Additive seam — callers that never pass headers keep today's behavior.
  */
 export function retryOverrideFromHeaders(headers: RetryHeaderLike): boolean | undefined {
-  const raw = headerValue(headers, "x-should-retry")?.trim().toLowerCase();
-  if (raw === "true") return true;
-  if (raw === "false") return false;
-  return undefined;
+  return parseShouldRetryHeader(headers);
 }
 
 /** Header override first, then the normal status/code classification. */
@@ -189,7 +192,14 @@ export function shouldRetryResponse(status: number, body?: string, headers?: Ret
   return shouldRetryHttpFailure(status, body);
 }
 
-export { classifyProviderFailure, isRetryableFailureCode, retryAttemptsForFailureCode };
+export {
+  classifyProviderFailure,
+  isRetryableFailureCode,
+  retryAttemptsForFailureCode,
+  isTlsCertError,
+  isUnreachableNetworkError,
+  parseShouldRetryHeader,
+};
 
 export function effectiveRetryAttempts(policy: RetryPolicy, code?: ProviderFailureCode): number {
   const base = Math.max(1, Math.floor(policy.attempts ?? DEFAULT_ATTEMPTS));
@@ -394,7 +404,15 @@ export async function fetchWithRetry(
         if (userSignal?.aborted) throw timedOut ?? err;
         activeBreaker?.record("failure");
         if (timedOut?.kind === "total") throw timedOut;
+        if (isTlsCertError(lastError)) throw lastError;
         if (policy.shouldRetryError !== undefined && !policy.shouldRetryError(lastError)) throw lastError;
+        if (
+          policy.attempts === undefined &&
+          typedRetryEnabled() &&
+          isUnreachableNetworkError(lastError)
+        ) {
+          attempts = Math.max(attempts, DEFAULT_ATTEMPTS);
+        }
         if (attempt >= attempts) throw lastError;
         const waitMs = backoffDelay(attempt, { baseDelayMs, maxDelayMs, retryAfterMs: null });
         policy.onRetry?.({ attempt, error: lastError, delayMs: waitMs });

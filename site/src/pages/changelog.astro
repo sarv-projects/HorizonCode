@@ -22,6 +22,20 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
     <div class="container" style="max-width:860px;display:flex;flex-direction:column;gap:22px;">
       <article class="card">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+          <span class="chip chip-green">2026-12-18</span>
+          <span class="chip chip-cyan">Tracks A–E &amp; Docs/Site Sync</span>
+        </div>
+        <h2 style="font-size:1.35rem;margin-bottom:10px;">Tri-State Shell Guard, Vertex AI &amp; Bedrock Mantle, 32 Presets &amp; 46-Tool Catalog Parity</h2>
+        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
+          <li><strong>Track A — Shell Policy &amp; Crash Recovery:</strong> Shipped tri-state shell command parsing, asymmetric ALLOW/DENY wrapper/env normalization, the <code class="inline">cd &amp;&amp; git</code> guard, and <code class="inline">recover_torn_tail</code> / <code class="inline">replace_corrupt_database</code> recovery.</li>
+          <li><strong>Track B — Providers &amp; Gated Mock:</strong> Added native Google Vertex AI (<code class="inline">google-vertex</code>), Amazon Bedrock Mantle, Azure OpenAI, and 32 curated OpenAI-compatible presets (including <code class="inline">byteplus</code> and <code class="inline">volcengine</code>), plus gated <code class="inline">HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> for offline demos/tests.</li>
+          <li><strong>Tracks C &amp; D — Context, Memory &amp; Tools:</strong> Landed <code class="inline">api-normalize</code>, <code class="inline">content-replacement</code>, <code class="inline">context-fragments</code>, <code class="inline">guardian</code> composer, memory store-day decay/trash/supersession/<code class="inline">open_todos</code>, <code class="inline">shell_bg</code> <code class="inline">wake_on</code> triggers, <code class="inline">ExecutionClaimStore</code>, and HTML-to-Markdown conversion in <code class="inline">web_fetch</code>.</li>
+          <li><strong>Track E &amp; Track 6 — Windows Packaging &amp; Full Docs Sync:</strong> Added <code class="inline">ops/build-binary.ps1</code>, <code class="inline">release.yml</code>, <code class="inline">hz-sandbox-exec.exe --probe</code>, and <code class="inline">hz-pty-daemon.exe</code>, and synced all 46 statically registered tools, ruling ceiling 1403, and honest egress posture across docs and site pages.</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <span class="chip chip-green">2026-12-16</span>
           <span class="chip chip-cyan">Security &amp; OwnerLog Remediation</span>
         </div>

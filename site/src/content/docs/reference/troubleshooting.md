@@ -29,9 +29,15 @@ Under default `HZ_KERNEL_PIN=auto`, HorizonCode refuses to enter `trusted` mode 
 
 Normal interactive runs hide internal kernel startup notices by default. If you see them in your transcript, check whether `HZ_VERBOSE_NOTICES=1` or `HZ_DEBUG=1` is set in your environment.
 
-## `--mock` fails when `HZ_MODEL` is set
+## `--mock` fails or refuses to start
 
-Update to the latest `main` branch: `--mock` automatically ignores `HZ_MODEL` and selects `mock-1` on the built-in mock provider so offline smoke tests work regardless of your shell environment.
+The mock provider is gated for offline demos and tests behind `HZ_ALLOW_MOCK_PROVIDER=1`. Run:
+
+```bash
+HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock
+```
+
+When `HZ_ALLOW_MOCK_PROVIDER=1` is set with `--mock`, HorizonCode automatically ignores `HZ_MODEL` and selects `mock-1` on the built-in mock provider so offline smoke tests work regardless of your shell environment.
 
 ## Windows PowerShell / Terminal Tips
 

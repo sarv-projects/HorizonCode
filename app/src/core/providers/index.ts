@@ -16,8 +16,9 @@ import type { KernelClient } from "../kernel-client";
 import { PROVIDER_NAMES } from "../config";
 import { createAnthropicProvider } from "./anthropic";
 import { createAzureOpenAiProvider } from "./azure";
-import { createBedrockProvider } from "./bedrock";
+import { bedrockEndpointForRegion, createBedrockProvider } from "./bedrock";
 import { createGoogleProvider } from "./google";
+import { createVertexProvider, loadVertexServiceAccount, type VertexServiceAccount } from "./vertex";
 import { createMockProvider } from "./mock";
 import { createOllamaProvider } from "./ollama";
 import { createOpenAiProvider } from "./openai";
@@ -40,7 +41,22 @@ import { wrapXmlToolProvider } from "./toolconv/wrap-xml";
 export { createMockProvider, MOCK_GREETING } from "./mock";
 export { createAnthropicProvider, toAnthropicMessages, toAnthropicTools } from "./anthropic";
 export { createAzureOpenAiProvider, azureChatCompletionsUrl, DEFAULT_AZURE_API_VERSION } from "./azure";
-export { createBedrockProvider, signBedrockRequest, bedrockConverseUrl } from "./bedrock";
+export {
+  createBedrockProvider,
+  signBedrockRequest,
+  bedrockConverseUrl,
+  bedrockEndpointForRegion,
+  isBedrockMantleEnabled,
+} from "./bedrock";
+export {
+  createVertexProvider,
+  resolveVertexUrl,
+  buildVertexJwtAssertion,
+  exchangeVertexServiceAccountToken,
+  isVertexAnthropicModel,
+  loadVertexServiceAccount,
+} from "./vertex";
+export type { VertexProviderOptions, VertexServiceAccount } from "./vertex";
 export { createOpenAiProvider, toOpenAiMessages, toOpenAiTools } from "./openai";
 export { createOpenAiCompatibleProvider } from "./openai-compatible";
 export type { OpenAiCompatibleOptions } from "./openai-compatible";
@@ -263,6 +279,46 @@ function makePrimaryProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
   // including Anthropic, consumes this same resolved formatter.
   const formatter = formatterFromResolvedConfig(config.formatMessageClass);
   const resolved = config.resolved;
+  if (config.provider === "google-vertex" || resolved?.name === "google-vertex") {
+    const project = process.env.GOOGLE_VERTEX_PROJECT?.trim() || process.env.GOOGLE_CLOUD_PROJECT?.trim();
+    const location = process.env.GOOGLE_VERTEX_LOCATION?.trim() || process.env.CLOUD_ML_REGION?.trim() || "us-central1";
+    const accessToken =
+      process.env.GOOGLE_VERTEX_ACCESS_TOKEN?.trim() ||
+      (config.apiKey && !config.apiKey.endsWith(".json") ? config.apiKey : undefined);
+    const credentialsPath =
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() ||
+      (config.apiKey && config.apiKey.endsWith(".json") ? config.apiKey : undefined);
+    let serviceAccount: VertexServiceAccount | undefined;
+    if (!project && credentialsPath) {
+      try {
+        serviceAccount = loadVertexServiceAccount(credentialsPath);
+      } catch {
+        /* let missingKeyProvider / vertex auth report invalid credentials */
+      }
+    }
+    const effectiveProject = project || serviceAccount?.project_id?.trim();
+    if (!effectiveProject || (!accessToken && !credentialsPath)) {
+      return withToolFormat(
+        missingKeyProvider(
+          "google-vertex",
+          "GOOGLE_VERTEX_PROJECT + GOOGLE_APPLICATION_CREDENTIALS or GOOGLE_VERTEX_ACCESS_TOKEN",
+        ),
+        config,
+      );
+    }
+    return withToolFormat(
+      createVertexProvider({
+        project: effectiveProject,
+        location,
+        accessToken,
+        serviceAccount,
+        credentialsPath,
+        endpoint: config.baseUrl,
+        headers: resolved?.headers,
+      }),
+      config,
+    );
+  }
   if (resolved) {
     const missingEnvHint =
       resolved.envKeys && resolved.envKeys.length > 0
@@ -407,12 +463,14 @@ function makePrimaryProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
       if (!accessKeyId || !secretAccessKey) {
         return withToolFormat(missingKeyProvider("bedrock", "AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY"), config);
       }
-      const endpoint = config.baseUrl ?? "https://bedrock-runtime.us-east-1.amazonaws.com";
-      const region =
-        /bedrock-runtime\.([a-z0-9-]+)\.amazonaws\.com/.exec(endpoint)?.[1] ??
-        process.env.AWS_REGION?.trim() ??
-        process.env.AWS_DEFAULT_REGION?.trim() ??
+      const defaultRegion =
+        process.env.AWS_REGION?.trim() ||
+        process.env.AWS_DEFAULT_REGION?.trim() ||
         "us-east-1";
+      const endpoint = config.baseUrl ?? bedrockEndpointForRegion(defaultRegion);
+      const region =
+        /bedrock-(?:runtime|mantle)\.([a-z0-9-]+)\.(?:amazonaws\.com|api\.aws)/.exec(endpoint)?.[1] ??
+        defaultRegion;
       return withToolFormat(
         createBedrockProvider({
           credentials: {

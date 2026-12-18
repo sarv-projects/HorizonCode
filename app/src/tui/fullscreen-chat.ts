@@ -1189,21 +1189,6 @@ export async function runFullscreenExperimentalChat(
       return;
     }
     if (!overlayBlocksInput()) {
-      if (editorText.trim().startsWith("/")) {
-        const slashLine = editorText;
-        const consumed = await tryRunFullscreenLocalSlash(slashLine, slashCtx());
-        if (consumed) {
-          editorText = "";
-          inputHistory = pushFullscreenHistoryEntry(inputHistory, slashLine);
-          await rememberHistory(historyFile, slashLine, opts.workspace);
-          const lower = slashLine.trim().toLowerCase();
-          if (lower.startsWith("/reconcile") || lower.startsWith("/unknown")) {
-            syncUnknownFromRuntime();
-          }
-          paint();
-          return;
-        }
-      }
       if (isPaletteSlashLine(editorText)) {
         const seed = paletteSlashSeed(editorText) ?? "";
         editorText = "";
@@ -1218,6 +1203,21 @@ export async function runFullscreenExperimentalChat(
         paint();
         await runResumePicker(q);
         return;
+      }
+      if (editorText.trim().startsWith("/")) {
+        const slashLine = editorText;
+        const consumed = await tryRunFullscreenLocalSlash(slashLine, slashCtx());
+        if (consumed) {
+          editorText = "";
+          inputHistory = pushFullscreenHistoryEntry(inputHistory, slashLine);
+          await rememberHistory(historyFile, slashLine, opts.workspace);
+          const lower = slashLine.trim().toLowerCase();
+          if (lower.startsWith("/reconcile") || lower.startsWith("/unknown")) {
+            syncUnknownFromRuntime();
+          }
+          paint();
+          return;
+        }
       }
     }
     const text = pendingSubmitText ?? editorText;

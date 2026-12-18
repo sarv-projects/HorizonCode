@@ -255,3 +255,30 @@ export function prependToolRepairNote(output: string, note: string | undefined):
   if (!note) return output;
   return output === "" ? note : `${note}\n\n${output}`;
 }
+
+/**
+ * Return a clear retry hint when tool-input validation fails on a deferred tool
+ * whose schema has not been discovered/sent to the model yet. Returns `undefined`
+ * when the tool is already in `discoveredTools`.
+ */
+export function buildSchemaNotSentHint(
+  toolName: string,
+  discoveredTools?: ReadonlySet<string> | readonly string[],
+): string | undefined {
+  const name = toolName.trim();
+  if (name === "") return undefined;
+  if (discoveredTools !== undefined) {
+    const has =
+      discoveredTools instanceof Set
+        ? discoveredTools.has(name)
+        : Array.isArray(discoveredTools)
+          ? discoveredTools.includes(name)
+          : false;
+    if (has) return undefined;
+  }
+  return (
+    `The full input schema for deferred tool "${name}" has not been sent to you yet. ` +
+    `Discover and load the schema for "${name}" (for example via tool_search) first, ` +
+    `then retry calling "${name}" with arguments matching its schema.`
+  );
+}

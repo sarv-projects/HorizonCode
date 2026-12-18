@@ -3325,6 +3325,83 @@ pub(crate) fn home_config_dir() -> PathBuf {
 
 const SQLITE_EXEC_MAX_STATEMENTS: usize = 512;
 const SQLITE_EXEC_MAX_PARAMS: usize = 64;
+const SQLITE_SAVEPOINT_BATCH_SIZE: usize = 1024;
+
+/// Execute SQLite statements in chunks of up to `SQLITE_SAVEPOINT_BATCH_SIZE`
+/// (1024), wrapping each chunk in its own `SAVEPOINT` so a failing batch rolls
+/// back cleanly without leaving a dangling savepoint.
+pub(crate) fn execute_batch_savepoint(
+    conn: &mut rusqlite::Connection,
+    statements: &[(String, Vec<rusqlite::types::Value>)],
+) -> Result<u64, String> {
+    let mut total_changed: u64 = 0;
+    for (batch_idx, chunk) in statements.chunks(SQLITE_SAVEPOINT_BATCH_SIZE).enumerate() {
+        let sp_name = format!("hz_batch_{batch_idx}");
+        conn.execute_batch(&format!("SAVEPOINT {sp_name};"))
+            .map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: sqlite savepoint begin failed: {e}")
+            })?;
+        let mut batch_changed: u64 = 0;
+        let mut batch_err: Option<String> = None;
+        for (sql, stmt_params) in chunk {
+            match conn.execute(sql, rusqlite::params_from_iter(stmt_params.iter())) {
+                Ok(n) => batch_changed += n as u64,
+                Err(e) => {
+                    batch_err = Some(format!(
+                        "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statement failed: {e}"
+                    ));
+                    break;
+                }
+            }
+        }
+        if let Some(err) = batch_err {
+            let _ = conn.execute_batch(&format!(
+                "ROLLBACK TO SAVEPOINT {sp_name}; RELEASE SAVEPOINT {sp_name};"
+            ));
+            return Err(err);
+        }
+        conn.execute_batch(&format!("RELEASE SAVEPOINT {sp_name};"))
+            .map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: sqlite savepoint release failed: {e}")
+            })?;
+        total_changed += batch_changed;
+    }
+    Ok(total_changed)
+}
+
+/// Rename an unreadable or corrupt SQLite database file — along with any
+/// `-wal` and `-shm` sidecar files — aside to `<path>.unreadable-<timestamp>`
+/// without deleting any bytes.
+pub(crate) fn replace_corrupt_database(path: &Path) -> Result<PathBuf, String> {
+    let ts = crate::time::now_millis();
+    let quarantined = PathBuf::from(format!("{}.unreadable-{}", path.display(), ts));
+    if fs::symlink_metadata(path).is_ok() {
+        fs::rename(path, &quarantined).map_err(|e| {
+            format!(
+                "HZ_PRECONDITION_FAILED: cannot rename corrupt database {} to {}: {}",
+                path.display(),
+                quarantined.display(),
+                e
+            )
+        })?;
+    }
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{}", path.display(), suffix));
+        if fs::symlink_metadata(&sidecar).is_ok() {
+            let sidecar_dst = PathBuf::from(format!("{}{}", quarantined.display(), suffix));
+            fs::rename(&sidecar, &sidecar_dst).map_err(|e| {
+                format!(
+                    "HZ_PRECONDITION_FAILED: cannot rename corrupt database sidecar {} to {}: {}",
+                    sidecar.display(),
+                    sidecar_dst.display(),
+                    e
+                )
+            })?;
+        }
+    }
+    crate::jsonl_append::sync_jsonl_parent_dir_best_effort(&quarantined);
+    Ok(quarantined)
+}
 
 fn sqlite_json_value(v: &Value) -> Result<rusqlite::types::Value, String> {
     Ok(match v {
@@ -3502,27 +3579,69 @@ fn execute_sqlite_exec(
             "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec parent directory does not exist".to_string(),
         );
     }
-    let mut conn = rusqlite::Connection::open(&resolved).map_err(|e| {
-        format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec cannot open database: {e}")
-    })?;
-    conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
-    conn.execute_batch("PRAGMA busy_timeout = 5000;").map_err(|e| {
-        format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec pragma failed: {e}")
-    })?;
-    let mut changed: u64 = 0;
-    {
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec begin failed: {e}"))?;
-        for (sql, stmt_params) in &statements {
-            tx.execute(sql, rusqlite::params_from_iter(stmt_params.iter()))
-                .map_err(|e| format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec statement failed: {e}"))?;
-            changed += tx.changes();
+    let is_corrupt = |e: &rusqlite::Error| {
+        matches!(
+            e.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+        )
+    };
+    let mut conn = match rusqlite::Connection::open(&resolved) {
+        Ok(c) => c,
+        Err(e) => {
+            if is_corrupt(&e) {
+                if let Ok(quarantined) = replace_corrupt_database(&resolved) {
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec corrupt database quarantined to {}: {e}",
+                        quarantined.display()
+                    ));
+                }
+            }
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec cannot open database: {e}"
+            ));
         }
-        tx.commit().map_err(|e| {
-            format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec commit failed: {e}")
-        })?;
+    };
+    conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
+    if let Err(e) = conn.execute_batch("PRAGMA busy_timeout = 5000;") {
+        if is_corrupt(&e) {
+            drop(conn);
+            if let Ok(quarantined) = replace_corrupt_database(&resolved) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec corrupt database quarantined to {}: {e}",
+                    quarantined.display()
+                ));
+            }
+        }
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec pragma failed: {e}"
+        ));
     }
+    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE;") {
+        if is_corrupt(&e) {
+            drop(conn);
+            if let Ok(quarantined) = replace_corrupt_database(&resolved) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec corrupt database quarantined to {}: {e}",
+                    quarantined.display()
+                ));
+            }
+        }
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec begin failed: {e}"
+        ));
+    }
+    let changed = match execute_batch_savepoint(&mut conn, &statements) {
+        Ok(n) => {
+            conn.execute_batch("COMMIT;").map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: effect.execute sqlite.exec commit failed: {e}")
+            })?;
+            n
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(err);
+        }
+    };
     // Best-effort: fold WAL frames into the main file so the postimage
     // digest covers the logical state. Busy readers can defer this; the
     // next open replays the WAL correctly regardless.
@@ -3603,6 +3722,104 @@ mod sqlite_security_tests {
             err.to_string().to_ascii_lowercase().contains("too many attached"),
             "unexpected sqlite error: {err}"
         );
+    }
+
+    #[test]
+    fn execute_batch_savepoint_commits_multi_batch_and_rolls_back_failing_batch() {
+        let mut conn = rusqlite::Connection::open_in_memory().expect("open in-memory db");
+        conn.execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT NOT NULL);")
+            .unwrap();
+
+        // Insert 1030 rows (> 1024) to exercise 2 savepoint batches
+        let mut stmts = Vec::with_capacity(1030);
+        for i in 0..1030i64 {
+            stmts.push((
+                "INSERT INTO items (id, val) VALUES (?1, ?2)".to_string(),
+                vec![
+                    rusqlite::types::Value::Integer(i),
+                    rusqlite::types::Value::Text(format!("v{i}")),
+                ],
+            ));
+        }
+        let changed = execute_batch_savepoint(&mut conn, &stmts).expect("multi-batch insert");
+        assert_eq!(changed, 1030);
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1030);
+
+        // Failing statement in a batch must roll back the entire batch via SAVEPOINT
+        let failing_batch = vec![
+            (
+                "INSERT INTO items (id, val) VALUES (?1, ?2)".to_string(),
+                vec![
+                    rusqlite::types::Value::Integer(2000),
+                    rusqlite::types::Value::Text("should-rollback".to_string()),
+                ],
+            ),
+            (
+                // Violates PRIMARY KEY constraint (id=0 already exists)
+                "INSERT INTO items (id, val) VALUES (?1, ?2)".to_string(),
+                vec![
+                    rusqlite::types::Value::Integer(0),
+                    rusqlite::types::Value::Text("dup".to_string()),
+                ],
+            ),
+        ];
+        let err = execute_batch_savepoint(&mut conn, &failing_batch)
+            .expect_err("duplicate PK must fail batch");
+        assert!(err.contains("statement failed"), "unexpected err: {err}");
+
+        // Row 2000 must have been rolled back by the savepoint
+        let count_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count_after, 1030);
+    }
+
+    #[test]
+    fn replace_corrupt_database_renames_db_and_wal_shm_aside_without_deleting_bytes() {
+        let dir = std::env::temp_dir().join(format!("hz-sqlite-corrupt-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("state.db");
+        let wal = PathBuf::from(format!("{}-wal", db.display()));
+        let shm = PathBuf::from(format!("{}-shm", db.display()));
+
+        let db_bytes = b"corrupt-sqlite-header-bytes-1234";
+        let wal_bytes = b"corrupt-wal-frames-5678";
+        let shm_bytes = b"corrupt-shm-index-9012";
+        fs::write(&db, db_bytes).unwrap();
+        fs::write(&wal, wal_bytes).unwrap();
+        fs::write(&shm, shm_bytes).unwrap();
+
+        let quarantined = replace_corrupt_database(&db).expect("quarantine corrupt db");
+        assert!(
+            quarantined
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("state.db.unreadable-"),
+            "unexpected quarantined path: {}",
+            quarantined.display()
+        );
+        // Original paths are cleared for fresh DB creation
+        assert!(!db.exists());
+        assert!(!wal.exists());
+        assert!(!shm.exists());
+
+        // All bytes preserved intact under `<path>.unreadable-<timestamp>` (+ `-wal`/`-shm`)
+        assert_eq!(fs::read(&quarantined).unwrap(), db_bytes);
+        assert_eq!(
+            fs::read(PathBuf::from(format!("{}-wal", quarantined.display()))).unwrap(),
+            wal_bytes
+        );
+        assert_eq!(
+            fs::read(PathBuf::from(format!("{}-shm", quarantined.display()))).unwrap(),
+            shm_bytes
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

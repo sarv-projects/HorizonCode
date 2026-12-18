@@ -1,4 +1,8 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+# NOTE: This singleton manifest is a local template only. Submissions to
+# microsoft/winget-pkgs require migrating to the multi-file manifest layout
+# (HorizonCode.hzcode.yaml, HorizonCode.hzcode.installer.yaml, and
+# HorizonCode.hzcode.locale.en-US.yaml).
 PackageIdentifier: HorizonCode.hzcode
 PackageVersion: 0.1.0
 PackageLocale: en-US
@@ -15,8 +19,9 @@ Installers:
     NestedInstallerFiles:
       - RelativeFilePath: hzcode.exe
         PortableCommandAlias: hzcode
-    # InstallerUrl and InstallerSha256 are populated by .github/workflows/release.yml on tagged releases (v*).
+    # Update InstallerUrl and InstallerSha256 manually from the tagged GitHub Release's SHA256SUMS.txt
+    # (not auto-rewritten by .github/workflows/release.yml).
     InstallerUrl: https://github.com/sarv-projects/HorizonCode/releases/download/v0.1.0/hzcode-v0.1.0-windows-x64.zip
-    InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000" # Populated from SHA256SUMS.txt on tagged release
+    InstallerSha256: "0000000000000000000000000000000000000000000000000000000000000000" # Replace with SHA-256 from SHA256SUMS.txt before submitting to winget-pkgs
 ManifestType: singleton
 ManifestVersion: 1.6.0

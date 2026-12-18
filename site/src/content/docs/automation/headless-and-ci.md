@@ -26,7 +26,7 @@ git diff origin/main...HEAD | bun run app/src/main.ts -p "Review this diff for s
 | `-p, --print <prompt>` | Run non-interactively and print the final response to stdout. |
 | `--permission-mode <mode>` | Set permission mode (`plan` or `read-only` for CI audits, `accept-edits` for automated fixes). |
 | `--output-format <fmt>` | Output format with `-p`: `text` (default), `json`, or `stream-json`. |
-| `--mock` | Use the deterministic mock provider for smoke-testing pipelines without API spend. |
+| `--mock` | Use the deterministic mock provider for smoke-testing pipelines without API spend — gated behind `HZ_ALLOW_MOCK_PROVIDER=1` (for example `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock`) for offline demos/tests. |
 | `--show-prompts` | Print the assembled system prompt and exit (useful for verifying instruction files and skills). |
 | `--workspace <path>` | Target a specific workspace directory. |
 

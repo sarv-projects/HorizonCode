@@ -540,6 +540,7 @@ export function actionForCall(name: string, args: Record<string, unknown>, cwd: 
     case "glob":
     case "grep":
     case "repo_map":
+    case "code_navigate":
     case "ast_search": {
       const root = argString("path", "dir", "cwd") ?? ".";
       return { kind: "fs.read", target: resolved(root) };

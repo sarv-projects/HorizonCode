@@ -41,6 +41,7 @@
 
 import * as path from "node:path";
 import type { GuardAction, GuardKind } from "../contracts";
+import { sha256Hex } from "./canon";
 import { REVIEW_FORK_ORIGIN, REVIEW_FORK_TOOLS, type ReviewForkTool } from "./review";
 
 export type GuardianVerdict = "allow" | "flag" | "deny";
@@ -268,4 +269,162 @@ export function guardianLine(review: GuardianReview): string | undefined {
   if (!review.surfaced) return undefined;
   const reason = review.judgment.reason.replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim().slice(0, 160);
   return `\u00b7 guardian: ${review.judgment.verdict} - ${reason}`;
+}
+
+/* --------------------- sectioned guardian-context composer --------------------- */
+
+export const GUARDIAN_CONTEXT_SECTIONS = [
+  "transcript",
+  "user-instructions",
+  "sender",
+  "auth",
+  "subagent",
+  "native-tools",
+] as const;
+
+export type GuardianContextSectionName = (typeof GUARDIAN_CONTEXT_SECTIONS)[number];
+
+/** Non-negative UTF-8 byte budget for a guardian context section. */
+export type ByteCount = number;
+
+export type GuardianContextSections = Partial<Record<GuardianContextSectionName, string>>;
+export type GuardianContextBudgets = Partial<Record<GuardianContextSectionName, ByteCount>>;
+
+export const DEFAULT_GUARDIAN_SECTION_BUDGETS: Readonly<Record<GuardianContextSectionName, ByteCount>> = {
+  transcript: 16_384,
+  "user-instructions": 8_192,
+  sender: 2_048,
+  auth: 2_048,
+  subagent: 4_096,
+  "native-tools": 4_096,
+};
+
+export interface GuardianContextCursor {
+  /** Monotonic composition sequence number. */
+  sequence: number;
+  /** Per-section SHA-256 digest of the last emitted post-budget content. */
+  sectionDigests: Partial<Record<GuardianContextSectionName, string>>;
+  /** Per-section UTF-8 byte count of the last emitted content. */
+  sectionBytes: Partial<Record<GuardianContextSectionName, ByteCount>>;
+}
+
+export interface ComposedGuardianSection {
+  name: GuardianContextSectionName;
+  content: string;
+  bytes: ByteCount;
+  budget: ByteCount;
+  truncated: boolean;
+  status: "full" | "delta" | "unchanged";
+  digest: string;
+}
+
+export interface ComposedGuardianContext {
+  mode: "full" | "delta";
+  text: string;
+  sections: ComposedGuardianSection[];
+  unchangedSections: GuardianContextSectionName[];
+  totalBytes: ByteCount;
+  nextCursor: GuardianContextCursor;
+}
+
+const GUARDIAN_TRUNC_SUFFIX = "...[truncated]";
+
+function fitSectionToByteBudget(raw: string, budget: ByteCount): { content: string; bytes: ByteCount; truncated: boolean } {
+  const cap = Number.isFinite(budget) ? Math.max(0, Math.floor(budget)) : 0;
+  const rawBytes = Buffer.byteLength(raw, "utf8");
+  if (rawBytes <= cap) {
+    return { content: raw, bytes: rawBytes, truncated: false };
+  }
+  if (cap === 0) {
+    return { content: "", bytes: 0, truncated: true };
+  }
+  const suffixBytes = Buffer.byteLength(GUARDIAN_TRUNC_SUFFIX, "utf8");
+  if (cap <= suffixBytes) {
+    const sliced = Buffer.from(raw, "utf8").subarray(0, cap).toString("utf8").replace(/\uFFFD+$/, "");
+    return { content: sliced, bytes: Buffer.byteLength(sliced, "utf8"), truncated: true };
+  }
+  const keepBytes = cap - suffixBytes;
+  const sliced = Buffer.from(raw, "utf8").subarray(0, keepBytes).toString("utf8").replace(/\uFFFD+$/, "");
+  const content = `${sliced}${GUARDIAN_TRUNC_SUFFIX}`;
+  return { content, bytes: Buffer.byteLength(content, "utf8"), truncated: true };
+}
+
+/**
+ * Codex-style sectioned `guardian-context` composer supporting named sections
+ * (`transcript`, `user-instructions`, `sender`, `auth`, `subagent`, `native-tools`),
+ * per-section `ByteCount` budgets, and full/delta cursor tracking.
+ */
+export function composeGuardianContext(
+  sections: GuardianContextSections,
+  budgets: GuardianContextBudgets = {},
+  cursor?: GuardianContextCursor,
+): ComposedGuardianContext {
+  const mode: "full" | "delta" = cursor !== undefined ? "delta" : "full";
+  const nextSequence = (cursor?.sequence ?? 0) + 1;
+  const nextDigests: Partial<Record<GuardianContextSectionName, string>> = {};
+  const nextBytes: Partial<Record<GuardianContextSectionName, ByteCount>> = {};
+
+  const emitted: ComposedGuardianSection[] = [];
+  const unchangedSections: GuardianContextSectionName[] = [];
+  let totalBytes = 0;
+
+  for (const name of GUARDIAN_CONTEXT_SECTIONS) {
+    const raw = sections[name];
+    if (typeof raw !== "string" || raw === "") continue;
+
+    const budget =
+      budgets[name] !== undefined && Number.isFinite(budgets[name])
+        ? Math.max(0, Math.floor(budgets[name] as number))
+        : DEFAULT_GUARDIAN_SECTION_BUDGETS[name];
+    const fitted = fitSectionToByteBudget(raw, budget);
+    const digest = sha256Hex(fitted.content);
+
+    nextDigests[name] = digest;
+    nextBytes[name] = fitted.bytes;
+
+    const priorDigest = cursor?.sectionDigests[name];
+    if (cursor !== undefined && priorDigest === digest) {
+      unchangedSections.push(name);
+      continue;
+    }
+
+    const status: "full" | "delta" = cursor !== undefined && priorDigest !== undefined ? "delta" : "full";
+    emitted.push({
+      name,
+      content: fitted.content,
+      bytes: fitted.bytes,
+      budget,
+      truncated: fitted.truncated,
+      status,
+      digest,
+    });
+    totalBytes += fitted.bytes;
+  }
+
+  const lines: string[] = [`<guardian-context mode="${mode}" sequence="${nextSequence}">`];
+  for (const sec of emitted) {
+    const truncAttr = sec.truncated ? ' truncated="true"' : "";
+    lines.push(
+      `<section name="${sec.name}" status="${sec.status}" bytes="${sec.bytes}" budget="${sec.budget}"${truncAttr}>`,
+    );
+    lines.push(sec.content);
+    lines.push("</section>");
+  }
+  if (unchangedSections.length > 0) {
+    lines.push(`<unchanged sections="${unchangedSections.join(",")}" />`);
+  }
+  lines.push("</guardian-context>");
+
+  return {
+    mode,
+    text: lines.join("\n"),
+    sections: emitted,
+    unchangedSections,
+    totalBytes,
+    nextCursor: {
+      sequence: nextSequence,
+      sectionDigests: nextDigests,
+      sectionBytes: nextBytes,
+    },
+  };
 }

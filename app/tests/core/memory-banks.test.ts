@@ -55,9 +55,12 @@ describe("memory banks", () => {
     const dbPath = path.join(stateRoot(workspace), "memory.db");
     mkdirSync(path.dirname(dbPath), { recursive: true });
     const db = new Database(dbPath, { create: true });
-    db.exec(`CREATE VIRTUAL TABLE memory_fts USING fts5(content, tokenize='porter');`);
-    db.prepare(`INSERT INTO memory_fts(content) VALUES (?)`).run("legacy fact about landlock");
-    db.close();
+    try {
+      db.exec(`CREATE VIRTUAL TABLE memory_fts USING fts5(content, tokenize='porter');`);
+      db.query(`INSERT INTO memory_fts(content) VALUES (?)`).run("legacy fact about landlock");
+    } finally {
+      db.close();
+    }
     const hits = memorySearch(workspace, "landlock");
     expect(hits.some((h) => h.includes("landlock"))).toBe(true);
     expect(existsSync(dbPath)).toBe(true);

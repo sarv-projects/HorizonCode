@@ -4,6 +4,24 @@
  */
 
 import type { ChatMsg, ChatMsgContent } from "../contracts";
+import {
+  classifyCompactionOutcome,
+  CompactionBreaker,
+  isFutileCompaction,
+  type CompactionDisposition,
+  type CompactionOutcome,
+  type CompactionOutcomeDecision,
+  type FutileCompactCheckInput,
+} from "./compaction-breaker";
+
+export {
+  classifyCompactionOutcome,
+  isFutileCompaction,
+  type CompactionDisposition,
+  type CompactionOutcome,
+  type CompactionOutcomeDecision,
+  type FutileCompactCheckInput,
+};
 
 export const LOOP_HISTORY_LIMIT = 40;
 
@@ -29,4 +47,33 @@ export function pinnedTaskStatement(messages: ChatMsg[]): string | undefined {
     if (text !== "") return text;
   }
   return undefined;
+}
+
+export interface LoopCompactionGuardInput {
+  breaker: CompactionBreaker;
+  outcome?: CompactionOutcome;
+  postCompactTokens?: number;
+  thresholdTokens?: number;
+  preCompactTokens?: number;
+  reason?: string;
+}
+
+/**
+ * Loop-level futile-compact guard: evaluates a compaction outcome (or
+ * post-compact token count vs threshold) against `CompactionBreaker` and
+ * returns the taxonomy decision (`resume`, `silent`, or `pause_auto_compaction`).
+ */
+export function guardPostCompactLoop(input: LoopCompactionGuardInput): CompactionOutcomeDecision {
+  const { breaker, outcome, postCompactTokens, thresholdTokens, preCompactTokens, reason } = input;
+  if (outcome !== undefined && outcome !== "compacted") {
+    return breaker.recordOutcome(outcome, reason);
+  }
+  if (typeof postCompactTokens === "number" && typeof thresholdTokens === "number") {
+    return breaker.evaluatePostCompact({
+      postCompactTokens,
+      thresholdTokens,
+      ...(preCompactTokens !== undefined ? { preCompactTokens } : {}),
+    });
+  }
+  return breaker.recordOutcome(outcome ?? "compacted", reason);
 }

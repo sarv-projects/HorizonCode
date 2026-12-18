@@ -67,6 +67,9 @@ export function copyText(text: string, write: (chunk: string) => void = (c) => p
   return { ok: true, route: "osc52", detail: "terminal OSC 52 only (helper unavailable)" };
 }
 
+/** Alias for `copyText` (OSC 52 + platform clipboard helper such as `clip.exe` on Windows). */
+export const copyToClipboard = copyText;
+
 /** Human notice after `/copy` (scrollback and fullscreen). */
 export function formatCopyNotice(res: ClipboardResult, charCount: number): string {
   if (!res.ok) return `copy failed${res.detail ? `: ${res.detail}` : ""}`;

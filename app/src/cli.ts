@@ -17,7 +17,8 @@ process.stdout.on("error", (err: NodeJS.ErrnoException) => {
 });
 
 const mod = await import("./main");
+const { flushStreamsAndExit } = await import("./core/cli-hygiene");
 const code = await mod.main();
 const finalCode = code === 0 && typeof process.exitCode === "number" ? process.exitCode : code;
 process.exitCode = finalCode;
-process.exit(finalCode);
+await flushStreamsAndExit(finalCode);

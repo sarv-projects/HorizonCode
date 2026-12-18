@@ -16,10 +16,12 @@
 
 import * as readline from "node:readline";
 import type { Runtime } from "../contracts";
-import { detectAvailableProviders, saveUserEnvVar } from "../core/config";
+import { detectAvailableProviders, persistThemeMode, saveUserEnvVar } from "../core/config";
+import { parsePermissionMode } from "../core/permission-mode";
 import { BUILTIN_SLASH_REGISTRY } from "../core/slash-registry";
 import { fuzzyScore } from "./fuzzy";
 import { allCatalogProviders, detectConfiguredPresets } from "../core/provider-presets";
+import { copyText, formatCopyNotice } from "./clipboard";
 import {
   applyAgentProfile,
   currentAgentProfile,
@@ -44,7 +46,17 @@ import { type WizardProviderOption } from "./onboarding-wizard";
 import { createPromptStash } from "./prompt-stash";
 import { createRenderer } from "./render";
 import { loadSessionPreferences, sortSessionsWithPins } from "./session-preferences";
-import { detectTheme, sanitizeText, setThemeMode, strip, themeMode, visibleWidth, wrapText, type ThemeMode } from "./style";
+import {
+  detectColorLevel,
+  detectTheme,
+  sanitizeText,
+  setThemeMode,
+  strip,
+  themeMode,
+  visibleWidth,
+  wrapText,
+  type ThemeMode,
+} from "./style";
 import {
   applyReasoningEffort,
   currentReasoningEffort,
@@ -149,15 +161,15 @@ const NO_COLOR_PALETTE: StudioPalette = {
   FG_CODE: "",
 };
 
-/** Resolve active Studio TUI palette respecting `NO_COLOR`, `TERM=dumb`, and `themeMode()`. */
-export function studioPalette(env: NodeJS.ProcessEnv = process.env): StudioPalette {
-  const noColor =
-    (typeof env.NO_COLOR === "string" && env.NO_COLOR !== "") ||
-    env.TERM === "dumb" ||
-    env.TERM === "unknown";
-  if (noColor) return NO_COLOR_PALETTE;
+/** Resolve active Studio TUI palette respecting `NO_COLOR`, `TERM=dumb`, `detectColorLevel()`, and `themeMode()`. */
+export function studioPalette(
+  env: NodeJS.ProcessEnv = process.env,
+  isTTY: boolean = true,
+): StudioPalette {
+  const level = detectColorLevel(env, isTTY);
+  if (level === 0) return NO_COLOR_PALETTE;
   const mode = themeMode();
-  if (mode === "mono") return MONO_PALETTE;
+  if (mode === "mono" || level < 3) return MONO_PALETTE;
   const resolved = mode === "dark" || mode === "light" ? mode : detectTheme(env);
   return resolved === "light" ? LIGHT_PALETTE : DARK_PALETTE;
 }
@@ -325,6 +337,46 @@ export function renderMarkdownBlock(raw: string, width: number, pal: StudioPalet
   return out;
 }
 
+/** Commands actually handled by Studio TUI's `executeSlash`. */
+export const STUDIO_SUPPORTED_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  "exit",
+  "quit",
+  "clear",
+  "new",
+  "model",
+  "models",
+  "connect",
+  "login",
+  "auth",
+  "effort",
+  "variant",
+  "plan",
+  "mode",
+  "theme",
+  "themes",
+  "agent",
+  "config",
+  "settings",
+  "status",
+  "mcp",
+  "sessions",
+  "fork",
+  "rename",
+  "changes",
+  "apply",
+  "discard",
+  "context",
+  "stats",
+  "tokens",
+  "unknown",
+  "reconcile",
+  "copy",
+  "stash",
+  "palette",
+  "commands",
+  "help",
+]);
+
 export function getSlashPopupMatches(input: string): Array<{ cmd: string; description: string }> {
   if (!input.startsWith("/") || /\s/.test(input)) return [];
   const typed = input.slice(1).toLowerCase();
@@ -332,6 +384,7 @@ export function getSlashPopupMatches(input: string): Array<{ cmd: string; descri
   for (const entry of BUILTIN_SLASH_REGISTRY) {
     if (entry.name === "?") continue;
     const lower = entry.name.toLowerCase();
+    if (!STUDIO_SUPPORTED_SLASH_COMMANDS.has(lower)) continue;
     if (typed === "") {
       rows.push({ cmd: "/" + entry.name, description: entry.description, prefix: true, score: 1 });
     } else if (lower.startsWith(typed)) {
@@ -608,9 +661,10 @@ export function renderStudioFrame(
     if (state.modal.enteringKeyFor) {
       const target = state.modal.enteringKeyFor;
       const masked = state.modal.keyBuf ? "•".repeat(Math.min(34, state.modal.keyBuf.length)) : "";
+      const envPathLabel = process.platform === "win32" ? "%USERPROFILE%\\.config\\horizon\\env" : "~/.config/horizon/env";
       putAt(my + 3, mx + 3, `${BG_MODAL}${FG_TEAL}${BOLD}${target.name} ${FG_MUTED}(${target.envVar})`);
       putAt(my + 5, mx + 3, `${BG_MODAL}${FG_TEXT}→ ${masked}${BG_SEL} ${BG_MODAL}`);
-      putAt(my + 7, mx + 3, `${BG_MODAL}${FG_DIM}Enter saves to ~/.config/horizon/env (0600) & hot-swaps live · Esc back`);
+      putAt(my + 7, mx + 3, `${BG_MODAL}${FG_DIM}Enter saves to ${envPathLabel} (0600) & hot-swaps live · Esc back`);
     } else {
       const searchStr =
         state.modal.query === ""
@@ -802,6 +856,7 @@ export async function runStudioTui(
   opts: {
     version: string;
     workspace: string;
+    initialMessage?: string;
     stdin?: NodeJS.ReadableStream;
     stdout?: NodeJS.WritableStream;
     approvalUi?: ApprovalUi;
@@ -815,11 +870,12 @@ export async function runStudioTui(
   const rt = runtime as Runtime & {
     providerName?: string;
     kernelMode?: string;
+    newSession?: () => unknown;
     setModel?: (m: string) => string;
     connectProvider?: (p: string, o?: { model?: string; envVar?: string }) => { provider: string; model: string };
     setPlanMode?: (on: boolean) => void;
     setPermissionMode?: (mode: string) => void;
-    permissionMode?: string;
+    permissionMode?: (() => string) | string;
     contextUsage?: () => { model: string; window: number; estimatedInput: number; maxOutput: number; messages: number; historyLimit: number } | undefined;
     sessions?: () => readonly { id: string; title?: string; updatedAt?: string }[];
     searchSessions?: (q: string, limit?: number) => readonly { id: string; title?: string; updatedAt?: string }[];
@@ -827,7 +883,7 @@ export async function runStudioTui(
     deleteSession?: (id: string) => { deleted: boolean; switchedTo?: string };
     forkSession?: () => Promise<{ id: string }>;
     renameSession?: (title: string) => string;
-    stagedChanges?: () => readonly { path: string }[];
+    stagedChanges?: () => readonly { rel?: string; path?: string }[];
     applyPlan?: () => Promise<unknown> | unknown;
     discardPlan?: () => unknown;
     applyStaged?: () => Promise<unknown>;
@@ -1045,6 +1101,24 @@ export async function runStudioTui(
 
     const onSigInt = (): void => exit(130);
     const onSigTerm = (): void => exit(143);
+    const restoreTerminal = (): void => {
+      try {
+        stdin.setRawMode?.(wasRaw);
+      } catch {
+        /* ignore */
+      }
+      try {
+        stdout.write(`${syncEnabled() ? SYNC_END : ""}\x1b[?25h\x1b[?1049l`);
+      } catch {
+        /* ignore */
+      }
+    };
+    const onProcessExit = (): void => {
+      if (!done) {
+        done = true;
+        restoreTerminal();
+      }
+    };
 
     const exit = (code: number): void => {
       if (done) return;
@@ -1061,14 +1135,10 @@ export async function runStudioTui(
       }
       process.removeListener("SIGINT", onSigInt);
       process.removeListener("SIGTERM", onSigTerm);
+      process.removeListener("exit", onProcessExit);
       stdin.removeListener("keypress", onKey);
       stdout.removeListener("resize", paint);
-      try {
-        stdin.setRawMode?.(wasRaw);
-      } catch {
-        /* ignore */
-      }
-      stdout.write(`${syncEnabled() ? SYNC_END : ""}\x1b[?25h\x1b[?1049l`);
+      restoreTerminal();
       resolve(code);
     };
 
@@ -1078,6 +1148,13 @@ export async function runStudioTui(
       const arg = parts.slice(1).join(" ").trim();
       if (verb === "/exit" || verb === "/quit") return exit(0);
       if (verb === "/clear" || verb === "/new") {
+        if (typeof rt.newSession === "function") {
+          try {
+            rt.newSession();
+          } catch {
+            /* best-effort session reset */
+          }
+        }
         state.messages = [];
         state.scrollOffset = 0;
         paint();
@@ -1115,11 +1192,26 @@ export async function runStudioTui(
       }
       if (verb === "/mode") {
         if (!arg) {
-          state.messages.push({ role: "notice", text: `mode: ${rt.permissionMode ?? (state.planMode ? "plan" : "default")} (use default|plan|accept-edits|read-only|bypass-permissions)` });
+          const curMode =
+            typeof rt.permissionMode === "function"
+              ? rt.permissionMode()
+              : (rt.permissionMode ?? (state.planMode ? "plan" : "default"));
+          state.messages.push({
+            role: "notice",
+            text: `mode: ${curMode} (use default|plan|accept-edits|full-auto|read-only|bypass-permissions)`,
+          });
         } else {
-          rt.setPermissionMode?.(arg);
-          state.planMode = arg === "plan";
-          state.messages.push({ role: "notice", text: `permission mode → ${arg}` });
+          const parsed = parsePermissionMode(arg);
+          if (!parsed) {
+            state.messages.push({
+              role: "notice",
+              text: `unknown permission mode "${arg}" — use default|plan|accept-edits|full-auto|read-only|bypass-permissions`,
+            });
+          } else {
+            rt.setPermissionMode?.(parsed);
+            state.planMode = parsed === "plan";
+            state.messages.push({ role: "notice", text: `permission mode → ${parsed}` });
+          }
         }
         paint();
         return;
@@ -1131,6 +1223,7 @@ export async function runStudioTui(
           ? requested
           : order[(order.indexOf(themeMode()) + 1) % order.length]!;
         setThemeMode(next);
+        void persistThemeMode(next).catch(() => {});
         state.messages.push({ role: "notice", text: `theme → ${next}` });
         paint();
         return;
@@ -1287,7 +1380,10 @@ export async function runStudioTui(
         const staged = rt.stagedChanges?.() ?? [];
         state.messages.push({
           role: "notice",
-          text: staged.length === 0 ? "no staged plan changes" : `staged (${staged.length}): ${staged.map((c) => c.path).join(", ")}`,
+          text:
+            staged.length === 0
+              ? "no staged plan changes"
+              : `staged (${staged.length}): ${staged.map((c) => c.rel ?? c.path ?? "(unknown)").join(", ")}`,
         });
         paint();
         return;
@@ -1352,9 +1448,8 @@ export async function runStudioTui(
         if (!last) {
           state.messages.push({ role: "notice", text: "nothing to copy yet" });
         } else {
-          const b64 = Buffer.from(last.text, "utf8").toString("base64");
-          stdout.write(`\x1b]52;c;${b64}\x07`);
-          state.messages.push({ role: "notice", text: `copied last reply (${last.text.length} chars) to clipboard` });
+          const res = copyText(last.text, (chunk) => stdout.write(chunk));
+          state.messages.push({ role: "notice", text: formatCopyNotice(res, last.text.length) });
         }
         paint();
         return;
@@ -1776,9 +1871,18 @@ export async function runStudioTui(
       stdout.write("\x1b[?1049h\x1b[?25l");
       process.on("SIGINT", onSigInt);
       process.on("SIGTERM", onSigTerm);
+      process.on("exit", onProcessExit);
       stdin.on("keypress", onKey);
       stdout.on("resize", paint);
       paint();
+      if (opts.initialMessage && opts.initialMessage.trim() !== "") {
+        const initial = opts.initialMessage.trim();
+        if (initial.startsWith("/")) {
+          executeSlash(initial);
+        } else {
+          void runPromptTurn(initial);
+        }
+      }
     } catch {
       exit(1);
     }
