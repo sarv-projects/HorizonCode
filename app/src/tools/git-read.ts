@@ -59,7 +59,11 @@ async function runGit(ctx: ToolContext, gitRoot: string, argv: string[]): Promis
       stateDir: kernelStateDir(ctx.workspace),
       label: `git:${argv[0] ?? "?"}`,
       cwd: gitRoot,
-      env: { ...scrubEnv(), GIT_CONFIG_NOSYSTEM: "1" },
+      env: {
+        ...scrubEnv(),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+      },
       stdio: { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
       longLived: false,
       sandboxWrap: "auto",
@@ -193,7 +197,7 @@ export const gitDiffTool: Tool = {
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     const dir = gitRoot(ctx, args);
     if (typeof dir !== "string") return dir;
-    const argv = ["diff", "--no-ext-diff"];
+    const argv = ["diff", "--no-ext-diff", "--no-textconv"];
     if (args.staged === true) argv.push("--staged");
     const checked = optionalRelPath(ctx, args.path, dir);
     if (checked.ok === false) return fail(checked.error);

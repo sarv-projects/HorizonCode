@@ -6,8 +6,10 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::canon::hmac_sha256_hex;
+use crate::os_file_lock::ExclusiveOsFileLock;
 use crate::permm;
 
 pub const KEY_FILENAME: &str = ".receipt-issuer.key";
@@ -15,29 +17,28 @@ pub const KEY_FILENAME: &str = ".receipt-issuer.key";
 /// Load an existing key, or create and persist one when `create` is true.
 pub fn load_or_create(state_dir: &Path, create: bool) -> Result<Option<Vec<u8>>, String> {
     let path = state_dir.join(KEY_FILENAME);
-    if path.is_file() {
-        return read_key_file(&path);
-    }
     if !create {
+        if path.is_file() {
+            return read_key_file(&path);
+        }
         return Ok(None);
     }
-    let mut raw = [0u8; 32];
-    fill_random(&mut raw)?;
-    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
     fs::create_dir_all(state_dir)
         .map_err(|e| format!("cannot create {}: {}", state_dir.display(), e))?;
     permm::private_dir(state_dir)
         .map_err(|e| format!("cannot secure {}: {}", state_dir.display(), e))?;
-    match permm::write_create_new(&path, hex.as_bytes()) {
-        Ok(()) => Ok(Some(raw.to_vec())),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists || path.is_file() => {
-            // Concurrent process won the race to initialize `.receipt-issuer.key`.
-            read_key_file(&path).map_err(|read_err| {
-                format!("cannot write {}: {}; fallback read failed: {}", path.display(), err, read_err)
-            })
-        }
-        Err(err) => Err(format!("cannot write {}: {}", path.display(), err)),
+    let lock_path = state_dir.join(".keys-init.lock");
+    let _lock = ExclusiveOsFileLock::acquire(&lock_path, Duration::from_secs(5))
+        .map_err(|e| format!("cannot lock {}: {}", lock_path.display(), e))?;
+    if path.is_file() {
+        return read_key_file(&path);
     }
+    let mut raw = [0u8; 32];
+    fill_random(&mut raw)?;
+    let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    permm::write_new(&path, hex.as_bytes())
+        .map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+    Ok(Some(raw.to_vec()))
 }
 
 fn read_key_file(path: &Path) -> Result<Option<Vec<u8>>, String> {

@@ -24,8 +24,10 @@
  */
 
 import { Database } from "bun:sqlite";
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { userInfo } from "node:os";
 import * as path from "node:path";
 import type { ChatContentPart, ChatMsg, SessionToolAccess, SessionToolSummary, ToolCall } from "../contracts";
 import { contentForStorage, contentFromStorage } from "./chat-content";
@@ -77,16 +79,37 @@ const STATE_FILE_MODE = 0o600;
 const isUnix = process.platform !== "win32";
 
 /**
- * Post-create chmod so the mode is exact regardless of umask. Best-effort: a
- * target that vanished between the write and the chmod is not an error, and on
- * non-Unix the call is a no-op (POSIX modes do not exist there).
+ * Post-create owner-only permissions: chmod on Unix (umask-proof), and
+ * best-effort `icacls` owner-only ACL on Windows when the target exists (A-31).
  */
 function setOwnerOnly(target: string, mode: number): void {
-  if (!isUnix) return;
+  if (isUnix) {
+    try {
+      chmodSync(target, mode);
+    } catch {
+      /* best effort */
+    }
+    return;
+  }
+  if (!existsSync(target)) return;
+  let user = process.env.USERNAME;
+  if (!user) {
+    try {
+      user = userInfo().username;
+    } catch {
+      return;
+    }
+  }
+  if (!user) return;
+  const grant = mode === STATE_DIR_MODE ? `${user}:(OI)(CI)(F)` : `${user}:(F)`;
   try {
-    chmodSync(target, mode);
+    spawnSync("icacls", [target, "/inheritance:r", "/grant:r", grant], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 5000,
+    });
   } catch {
-    /* best effort */
+    /* best effort when icacls is unavailable in a restricted environment */
   }
 }
 
@@ -1220,6 +1243,20 @@ export class SessionStore {
   /** Full transcript in insertion order; tool messages keep their call wiring. */
   history(sessionId: string): ChatMsg[] {
     return this.readMessageRows(sessionId).map(rowToChatMsg);
+  }
+
+  /** Transcript slice starting at 0-based message offset in insertion order (A-31). */
+  historyFrom(sessionId: string, offset: number): ChatMsg[] {
+    const start = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+    if (this.pendingDeleted.has(sessionId)) return [];
+    const pending = this.pendingMessages.get(sessionId);
+    if (pending !== undefined) return pending.rows.slice(start).map(rowToChatMsg);
+    const rows = this.db
+      .query(
+        "SELECT id, role, content, ts, meta FROM messages WHERE session_id = ? ORDER BY rowid ASC LIMIT -1 OFFSET ?",
+      )
+      .all(sessionId, start) as RepairRow[];
+    return rows.map(rowToChatMsg);
   }
 
   /**

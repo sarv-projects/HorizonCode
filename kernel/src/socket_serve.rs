@@ -254,15 +254,21 @@ fn handle_connection(
         if line.trim().is_empty() {
             continue;
         }
-        let response = {
-            let _guard = handle_gate
-                .lock()
-                .map_err(|_| "handle gate poisoned".to_string())?;
-            match serde_json::from_str::<Value>(&line) {
-                Ok(request) => kernel.handle(&request),
-                Err(e) => {
-                    canon::error_response(Value::Null, &format!("malformed request line: {}", e))
+        let response = match serde_json::from_str::<Value>(&line) {
+            Ok(request) => {
+                // A-24: Dispatch read-only `ping` without acquiring `handle_gate`
+                // so health/liveness checks never block behind long-running effects.
+                if request.get("method").and_then(Value::as_str) == Some("ping") {
+                    kernel.handle(&request)
+                } else {
+                    let _guard = handle_gate
+                        .lock()
+                        .map_err(|_| "handle gate poisoned".to_string())?;
+                    kernel.handle(&request)
                 }
+            }
+            Err(e) => {
+                canon::error_response(Value::Null, &format!("malformed request line: {}", e))
             }
         };
         serde_json::to_writer(&mut out, &response).map_err(|e| e.to_string())?;
@@ -428,6 +434,44 @@ mod tests {
             );
         }
 
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn socket_serve_ping_bypasses_held_handle_gate() {
+        let state = scratch("ping-bypasses-gate");
+        let sock = state.join("hzk.sock");
+        let kernel = Arc::new(Kernel::new_with_anchor(&state, AnchorConfig::default()));
+        let gate = Arc::new(Mutex::new(()));
+        let sock2 = sock.clone();
+        let state2 = state.clone();
+        let k2 = Arc::clone(&kernel);
+        let g2 = Arc::clone(&gate);
+        let lease = SupervisorLease::try_acquire(&state).expect("supervisor lease");
+        let _handle = std::thread::spawn(move || serve_forever(&sock2, &state2, k2, lease, g2));
+        for _ in 0..3000 {
+            if state.join("hzk.socket").exists() && sock.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        // Hold handle_gate to simulate an in-flight long-running effect.
+        let _held = gate.lock().expect("lock gate");
+        let mut client = UnixStream::connect(&sock).expect("connect");
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .expect("timeout");
+        client
+            .write_all(br#"{"id":77,"method":"ping","params":{}}"#)
+            .expect("write");
+        client.write_all(b"\n").expect("nl");
+        let mut reader = BufReader::new(client);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("ping must not block behind handle_gate");
+        assert!(line.contains("\"id\":77"), "{line}");
+        assert!(line.contains("version"), "{line}");
+        drop(_held);
         let _ = fs::remove_dir_all(&state);
     }
 }

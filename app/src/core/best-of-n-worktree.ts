@@ -7,8 +7,8 @@ import * as path from "node:path";
 import type { ToolContext } from "../contracts";
 import { shellTool } from "../tools/shell";
 import type { BestOfNAttempt, BestOfNWorktreeSlot } from "./best-of-n";
-import { resolveWorktreeAcquire } from "./worktree-pool";
-import { worktreeRemoveCommand, worktreeResetCommand } from "./worktree";
+import { resolveWorktreeAcquire, siblingWorktreeName } from "./worktree-pool";
+import { validateWorktreeName, worktreeRemoveCommand, worktreeResetCommand } from "./worktree";
 
 export type BestOfNWorktreeShellResult = { ok: boolean; output: string };
 
@@ -16,6 +16,8 @@ export type BestOfNWorktreeShell = (command: string) => Promise<BestOfNWorktreeS
 
 export type BestOfNWorktreeRaceHooks = {
   shell: BestOfNWorktreeShell;
+  /** Repository root used to verify reset/cleanup paths remain inside the worktree pool. */
+  repoRoot?: string;
   /** Re-read `git worktree list --porcelain` after each add (live races). */
   refreshPorcelain?: () => string | undefined;
   /** Remove sibling trees created for this race but not selected (default true). */
@@ -26,20 +28,34 @@ export type BestOfNWorktreeRaceHooks = {
 
 export type BestOfNWorktreeProvision = "add" | "reuse";
 
+/**
+ * Verify that `targetPath` is a valid sibling pool directory for `repoRoot`
+ * (strictly inside the pool parent directory, named `<repoBasename>-<validName>`,
+ * and never the repository root itself).
+ */
+export function isWithinWorktreePool(repoRoot: string, targetPath: string): boolean {
+  const resolvedRoot = path.resolve(repoRoot);
+  const resolvedTarget = path.resolve(targetPath);
+  if (resolvedTarget === resolvedRoot) return false;
+  const siblingName = siblingWorktreeName(resolvedRoot, resolvedTarget);
+  if (siblingName === undefined) return false;
+  return validateWorktreeName(siblingName) === undefined;
+}
+
 export function gitWorktreePorcelain(cwd: string): string | undefined {
   const r = spawnSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8" });
   if (r.status !== 0) return undefined;
   return r.stdout ?? "";
 }
 
-/** Shell via guarded `shell` tool (`danger-full-access` for sibling `git worktree` ops). */
+/** Shell via guarded `shell` tool (`workspace-write`, never `danger-full-access`). */
 export function createBestOfNWorktreeShellFromCtx(ctx: ToolContext): BestOfNWorktreeShell {
   return async (command: string) => {
     const shell = shellTool;
     if (!shell) return { ok: false, output: "the shell tool is not available" };
     const child = await shell.execute(
       { command },
-      { ...ctx, sandboxMode: "danger-full-access" as const },
+      { ...ctx, sandboxMode: "workspace-write" as const },
     );
     const output = child.ok
       ? child.output
@@ -52,6 +68,7 @@ export function defaultBestOfNWorktreeHooks(ctx: ToolContext, repoRoot: string):
   const resolved = path.resolve(repoRoot);
   return {
     shell: createBestOfNWorktreeShellFromCtx(ctx),
+    repoRoot: resolved,
     refreshPorcelain: () => gitWorktreePorcelain(resolved),
     cleanupLosers: true,
   };
@@ -85,6 +102,17 @@ export async function prepareBestOfNWorktreeSlots(
     }
     if (decision.kind === "reuse") {
       if (hooks.resetOnReuse !== false) {
+        if (!isWithinWorktreePool(repoRoot, slot.path)) {
+          prepared.push({
+            ...slot,
+            decision: {
+              kind: "refuse",
+              reason: `refused worktree reset: ${slot.path} is outside the worktree pool for ${path.resolve(repoRoot)}`,
+            },
+            provision: undefined,
+          });
+          continue;
+        }
         const resetCmd = worktreeResetCommand(slot.path);
         const resetRes = await hooks.shell(resetCmd);
         if (!resetRes.ok) {
@@ -124,15 +152,32 @@ export async function cleanupBestOfNLoserWorktrees(
   winner: BestOfNAttempt | undefined,
   hooks: BestOfNWorktreeRaceHooks,
   provisionBySlot: ReadonlyMap<number, BestOfNWorktreeProvision | undefined>,
+  repoRoot?: string,
 ): Promise<string[]> {
   if (hooks.cleanupLosers === false) return [];
   const notes: string[] = [];
   const winnerSlot = winner?.slot;
+  const effectiveRepoRoot = repoRoot ?? hooks.repoRoot;
   for (const attempt of attempts) {
     if (attempt.slot === winnerSlot) continue;
     if (provisionBySlot.get(attempt.slot) !== "add") continue;
     if (attempt.decision.kind === "refuse") continue;
     const dest = attempt.worktreePath;
+    const resolvedDest = path.resolve(dest);
+    const validName = validateWorktreeName(attempt.worktreeName) === undefined;
+    const matchesDecision =
+      attempt.decision.kind === "add" && path.resolve(attempt.decision.dest) === resolvedDest;
+    const withinPool =
+      effectiveRepoRoot !== undefined
+        ? isWithinWorktreePool(effectiveRepoRoot, resolvedDest)
+        : validName &&
+          matchesDecision &&
+          path.basename(resolvedDest).endsWith(`-${attempt.worktreeName.trim()}`) &&
+          path.basename(resolvedDest).length > attempt.worktreeName.trim().length + 1;
+    if (!validName || !matchesDecision || !withinPool) {
+      notes.push(`refused loser worktree remove outside pool: ${dest}`);
+      continue;
+    }
     const out = await hooks.shell(worktreeRemoveCommand(dest));
     if (out.ok) {
       notes.push(`removed loser worktree ${dest}`);

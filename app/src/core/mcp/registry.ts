@@ -123,6 +123,8 @@ interface McpRegistryEntry {
   tool: Tool;
   /** The live client; absent during registration of a dead reconnect. */
   caller: McpToolCaller | undefined;
+  /** Monotonic registration generation for approval-to-execution binding (A-14). */
+  generation: number;
   /** Optional per-registration allowlist for outbound PII detokenization. */
   piiDetokenizeAllowlist?: readonly string[];
   /** Kernel oneshot caller (no ambient Bun child) — see RegisterMcpToolsOptions. */
@@ -130,6 +132,7 @@ interface McpRegistryEntry {
 }
 
 const entries = new Map<string, McpRegistryEntry>();
+let nextEntryGeneration = 1;
 
 /** The full tool name for one server tool. Pure; exported for callers/tests. */
 export function mcpToolName(serverId: string, toolName: string): string {
@@ -233,6 +236,7 @@ export function registerMcpTools(
       spec,
       tool,
       caller,
+      generation: nextEntryGeneration++,
       piiDetokenizeAllowlist,
       ...(kernelOneshot ? { kernelOneshot: true } : {}),
     });
@@ -362,6 +366,9 @@ async function executeMcpTool(
   const entry = entries.get(full);
   if (entry === undefined) return fail(`MCP tool ${full} is not registered (the server disconnected)`);
 
+  const expectedGeneration = entry.generation;
+  const expectedCaller = entry.caller;
+
   // P0-1 / ruling **721**: defense in depth if loop preflight was bypassed.
   // Kernel-listed oneshot callers under EXTENDED (**990**/**991**) are OwnerLog
   // routes — skip ambient Bun EffectHost refusals for that path only.
@@ -401,9 +408,16 @@ async function executeMcpTool(
     if (!approved) return fail("DECLINED by the user");
   }
 
-  // Re-read after approval: the server may have died while the human decided.
+  // A-14: Re-read after approval and verify the exact registered entry/caller
+  // generation survived the approval window; re-registration requires re-approval.
   const liveEntry = entries.get(full);
-  const caller = liveEntry?.caller;
+  if (liveEntry === undefined) {
+    return fail(`MCP tool ${full} is not registered (the server disconnected; re-approval required)`);
+  }
+  if (liveEntry.generation !== expectedGeneration || liveEntry.caller !== expectedCaller) {
+    return fail(`MCP tool ${full} changed registration during approval (re-approval required)`);
+  }
+  const caller = liveEntry.caller;
   if (caller === undefined) {
     return fail(`MCP tool ${full} is not registered (the server disconnected)`);
   }

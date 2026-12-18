@@ -66,6 +66,55 @@ function kernelBinOverride(env: Record<string, string | undefined>): string {
   return typeof env.HZ_KERNEL_BIN === "string" ? env.HZ_KERNEL_BIN.trim() : "";
 }
 
+const KERNEL_ENV_STRIP_EXACT = new Set([
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+]);
+
+const KERNEL_ENV_STRIP_PREFIXES = [
+  "OPENAI_",
+  "ANTHROPIC_",
+  "GEMINI_",
+  "NVIDIA_",
+  "OPENROUTER_",
+  "AZURE_OPENAI_",
+  "DEEPSEEK_",
+  "XAI_",
+  "GROQ_",
+];
+
+const KERNEL_ENV_STRIP_SUFFIXES = ["_API_KEY", "_SECRET_KEY", "_ACCESS_TOKEN"];
+
+function isStrippedKernelEnvKey(key: string): boolean {
+  const upper = key.toUpperCase();
+  if (KERNEL_ENV_STRIP_EXACT.has(upper)) return true;
+  if (KERNEL_ENV_STRIP_PREFIXES.some((prefix) => upper.startsWith(prefix))) return true;
+  if (KERNEL_ENV_STRIP_SUFFIXES.some((suffix) => upper.endsWith(suffix))) return true;
+  return false;
+}
+
+/**
+ * A-32: Build a filtered spawn environment for the Rust kernel sidecar.
+ * Strips ambient provider credentials while preserving OS/runtime variables
+ * (PATH, SYSTEMROOT, COMSPEC, WINDIR, PATHEXT, TEMP, TMP, HOME, USERPROFILE,
+ * APPDATA, LOCALAPPDATA, XDG_*, LANG, LC_*, TERM, HZ_*, HORIZON_*, RUST_*,
+ * BUN_*, CARGO_*, etc.).
+ */
+export function buildKernelSpawnEnv(
+  baseEnv: Record<string, string | undefined>,
+  workspace: string,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    if (isStrippedKernelEnvKey(key)) continue;
+    out[key] = value;
+  }
+  out.HZ_KERNEL_WORKSPACE_ROOT = workspace;
+  return out;
+}
+
 /**
  * H-29 / ruling 626: resolve the optional Unix socket path for durable kernel
  * serve. Explicit `HZ_KERNEL_SOCKET` wins; `HZ_KERNEL_DETACH=1` defaults to
@@ -101,6 +150,10 @@ export interface KernelClientOptions {
   workspace: string;
   stateDir?: string;
   timeoutMs?: number;
+  /** Grace window (ms) to confirm child termination after SIGKILL (default 200). */
+  killGraceMs?: number;
+  /** When true (or HZ_REQUIRE_BINARY_SEAL === "1"), missing detach binary/epoch seals fail closed. */
+  requireBinarySeal?: boolean;
   /** Called once whenever the client switches transport (start, fallback). */
   onModeChange?: (mode: KernelMode, reason: string) => void;
   /**
@@ -250,13 +303,25 @@ export function resolveSandboxExecBinary(
  * are the only ones that trigger the fallback.
  */
 /** A security-significant kernel decision. Never fall back to Bun after this. */
-export class KernelRefusal extends Error {}
+export class KernelRefusal extends Error {
+  /** A-13: Explicit child termination outcome tag when a refusal follows a kill. */
+  outcome?: KernelKillOutcome;
+  killConfirmed?: boolean;
+}
+
+export type KernelKillOutcome = "CONFIRMED" | "UNKNOWN";
+
+export interface KernelKillResult {
+  confirmed: boolean;
+  outcome: KernelKillOutcome;
+}
 
 interface PendingCall {
   resolve: (value: unknown) => void;
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
   method: string;
+  cleanup?: () => void;
 }
 
 /**
@@ -268,6 +333,8 @@ export class KernelClient {
   readonly workspace: string;
   readonly stateDir: string;
   private readonly timeoutMs: number;
+  private readonly killGraceMs: number;
+  private readonly requireBinarySeal?: boolean;
   private readonly onModeChange?: (mode: KernelMode, reason: string) => void;
   private readonly local: LocalKernel;
   private readonly pinEnv: Record<string, string | undefined>;
@@ -289,6 +356,9 @@ export class KernelClient {
    * The same KernelClient must never resume local mutations as a substitute. */
   private everTrusted = false;
   private lostTrustedKernel = false;
+  /** A-13: Whether the most recent child termination was confirmed within the grace window. */
+  private lastKillConfirmedValue = true;
+  private killInFlight?: Promise<KernelKillResult>;
   private binaryPath?: string;
   /** The last pin decision for this client (undefined until startBinary). */
   private pinResultValue?: KernelPinResult;
@@ -318,10 +388,25 @@ export class KernelClient {
     // `<workspace>/.hzcode/kernel` in place (paths.ts owns the rule).
     this.stateDir = opts.stateDir ?? kernelStateDir(opts.workspace);
     this.timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
+    this.killGraceMs =
+      opts.killGraceMs !== undefined && Number.isFinite(opts.killGraceMs) && opts.killGraceMs >= 0
+        ? Math.floor(opts.killGraceMs)
+        : 200;
+    this.requireBinarySeal = opts.requireBinarySeal;
     this.onModeChange = opts.onModeChange;
     this.pinEnv = opts.pinEnv ?? process.env;
     this.pinManifestPath = opts.pinManifestPath;
     this.local = new LocalKernel({ stateDir: this.stateDir });
+  }
+
+  /** A-13: Whether the most recent child termination was confirmed within the grace window. */
+  get lastKillConfirmed(): boolean {
+    return this.lastKillConfirmedValue;
+  }
+
+  /** A-13: Explicit termination outcome tag for the most recent child kill. */
+  get lastKillOutcome(): KernelKillOutcome {
+    return this.lastKillConfirmedValue ? "CONFIRMED" : "UNKNOWN";
   }
 
   get mode(): KernelMode {
@@ -412,19 +497,22 @@ export class KernelClient {
           this.binaryPath = binary;
           // H-30 / 634: on-disk epoch must match live ping (restarted kernel advances).
           this.assertSupervisorEpoch(pong?.supervisorEpoch);
-          // H-30 / 710: hzk.binary + ping.supervisorBinarySha256 must match client digest.
+          // H-30 / 710 / A-33: hzk.binary + ping.supervisorBinarySha256 must match client digest.
           assertSupervisorBinarySeal(
             this.stateDir,
             pin.actual,
             typeof pong?.supervisorBinarySha256 === "string" ? pong.supervisorBinarySha256 : undefined,
+            { requireSeal: this.binarySealRequired(), env: this.pinEnv },
           );
-          // Ruling 632: recover sealed control secret for remint after detach.
+          // Ruling 632 / A-34: recover sealed control secret for remint after detach.
+          // Refuse trusted reattach without a valid hzk.control seal.
           const recovered = readKernelControlSecret(this.stateDir);
-          if (recovered) this.#controlSecret = recovered;
-          const remint =
-            recovered !== undefined
-              ? "control remint restored from hzk.control"
-              : "control remint unavailable (no hzk.control seal)";
+          if (recovered === undefined) {
+            throw new Error(
+              "HZ_PRECONDITION_FAILED: refusing trusted reattach without hzk.control seal",
+            );
+          }
+          this.#controlSecret = recovered;
           const epochNote =
             typeof pong?.supervisorEpoch === "number"
               ? ` epoch=${pong.supervisorEpoch}`
@@ -432,7 +520,7 @@ export class KernelClient {
           this.setMode(
             "trusted",
             `kernel ${pong?.version ?? "unknown"} reattached via ${livePath} ` +
-              `(H-29 detach; ${remint}${epochNote})`,
+              `(H-29 detach; control remint restored from hzk.control${epochNote})`,
           );
           return this.modeValue;
         } catch (reattachErr) {
@@ -458,7 +546,7 @@ export class KernelClient {
       const controlPipeServeName = windowsControl
         ? `\\\\.\\pipe\\hz-kctl-${process.pid}-${randomUUID()}`
         : undefined;
-      const spawnEnv = { ...process.env, HZ_KERNEL_WORKSPACE_ROOT: this.workspace };
+      const spawnEnv = buildKernelSpawnEnv(process.env, this.workspace);
       const spawnKernel = (args: string[]): ChildProcessWithoutNullStreams =>
         spawn(binary, args, {
           cwd: this.workspace,
@@ -587,6 +675,7 @@ export class KernelClient {
           this.stateDir,
           pin.actual,
           typeof pong?.supervisorBinarySha256 === "string" ? pong.supervisorBinarySha256 : undefined,
+          { requireSeal: this.binarySealRequired(), env: this.pinEnv },
         );
       }
       const via = this.socket ? `, socket ${socketPath}` : "";
@@ -612,13 +701,30 @@ export class KernelClient {
     }
   }
 
+  /** A-33: Whether missing detach binary/epoch seals must fail closed. */
+  private binarySealRequired(): boolean {
+    if (this.requireBinarySeal === true) return true;
+    if (this.requireBinarySeal === false) return false;
+    return this.pinEnv.HZ_REQUIRE_BINARY_SEAL === "1";
+  }
+
   /**
-   * H-30 / 634: require `ping.supervisorEpoch` to match on-disk `hzk.epoch`
+   * H-30 / 634 / A-33: require `ping.supervisorEpoch` to match on-disk `hzk.epoch`
    * after detach serve. Mismatch means a restarted / foreign kernel.
+   * When `requireSeal` (or `HZ_REQUIRE_BINARY_SEAL === "1"`) is set, missing both
+   * on-disk epoch and `ping.supervisorEpoch` fails closed instead of returning silently.
    */
-  private assertSupervisorEpoch(pingEpoch: number | undefined): void {
+  private assertSupervisorEpoch(pingEpoch: number | undefined, requireSeal?: boolean): void {
     const disk = readKernelSupervisorEpoch(this.stateDir);
-    if (disk === undefined && pingEpoch === undefined) return;
+    const strict = requireSeal ?? this.binarySealRequired();
+    if (disk === undefined && pingEpoch === undefined) {
+      if (strict) {
+        throw new Error(
+          "HZ_PRECONDITION_FAILED: supervisor epoch seal required but both hzk.epoch and ping.supervisorEpoch are absent",
+        );
+      }
+      return;
+    }
     if (disk === undefined || pingEpoch === undefined || disk !== pingEpoch) {
       throw new Error(
         `HZ_PRECONDITION_FAILED: supervisor epoch mismatch (disk=${disk ?? "none"} ping=${pingEpoch ?? "none"})`,
@@ -745,6 +851,7 @@ export class KernelClient {
     }
     this.pending.delete(pendingKey);
     clearTimeout(pending.timer);
+    pending.cleanup?.();
     if (message.error !== undefined && message.error !== null) {
       const text = typeof message.error.message === "string" ? message.error.message : JSON.stringify(message.error);
       pending.reject(new KernelRefusal(`kernel ${pending.method}: ${text}`));
@@ -753,19 +860,59 @@ export class KernelClient {
     pending.resolve(message.result);
   }
 
-  private fallBack(reason: string): void {
-    if (this.closed) return;
+  private recordTimedOutId(idKey: string | number): void {
+    this.timedOutIds.add(idKey);
+    while (this.timedOutIds.size > KernelClient.MAX_TIMED_OUT_IDS) {
+      const oldest = this.timedOutIds.values().next().value;
+      if (oldest === undefined) break;
+      this.timedOutIds.delete(oldest);
+    }
+  }
+
+  /** A-13: Best-effort cancel notification before tearing down an aborted call. */
+  private sendCancelNotification(id: number, method: string): void {
+    const socket = this.socket;
+    const child = this.child;
+    if (this.closed || (!socket && !child)) return;
+    const payload = JSON.stringify({ method: "cancel", params: { id, method } }) + "\n";
+    try {
+      if (socket && !socket.destroyed) {
+        socket.write(payload, "utf8");
+      } else if (child?.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
+        child.stdin.write(payload, "utf8");
+      }
+    } catch {
+      /* best-effort cancel notification */
+    }
+  }
+
+  private fallBack(reason: string): Promise<KernelKillResult> {
+    if (this.closed) {
+      return Promise.resolve({
+        confirmed: this.lastKillConfirmedValue,
+        outcome: this.lastKillConfirmedValue ? "CONFIRMED" : "UNKNOWN",
+      });
+    }
     // A child process that is dying during the handshake must release the pending
     // ping immediately, otherwise start-up would sit on the 5s timeout.
-    if (!this.child && !this.socket && this.modeValue === "untrusted") return;
+    if (!this.child && !this.socket && this.modeValue === "untrusted") {
+      return (
+        this.killInFlight ??
+        Promise.resolve({
+          confirmed: this.lastKillConfirmedValue,
+          outcome: this.lastKillConfirmedValue ? "CONFIRMED" : "UNKNOWN",
+        })
+      );
+    }
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const call of pending) {
       clearTimeout(call.timer);
+      call.cleanup?.();
       call.reject(new Error(reason));
     }
-    void this.killChild();
     this.setMode("untrusted", reason);
+    return this.killChild();
   }
 
   private closeWindowsControlServer(): void {
@@ -780,7 +927,7 @@ export class KernelClient {
     }
   }
 
-  private async disconnectTransport(opts: { killOrphan: boolean }): Promise<void> {
+  private async disconnectTransport(opts: { killOrphan: boolean }): Promise<KernelKillResult> {
     this.closeWindowsControlServer();
     const socket = this.socket;
     this.socket = undefined;
@@ -814,38 +961,73 @@ export class KernelClient {
       process.removeListener("exit", this.exitHook);
       this.exitHook = undefined;
     }
-    if (!child) return;
+    if (!child) {
+      return {
+        confirmed: this.lastKillConfirmedValue,
+        outcome: this.lastKillConfirmedValue ? "CONFIRMED" : "UNKNOWN",
+      };
+    }
     try {
       child.stdin.end();
     } catch {
       /* already closed */
     }
     // H-29 / 628: detachSurvive leaves the orphan listening unless explicitly killed.
-    if (this.detachSurvive && !opts.killOrphan) return;
+    if (this.detachSurvive && !opts.killOrphan) {
+      this.lastKillConfirmedValue = true;
+      return { confirmed: true, outcome: "CONFIRMED" };
+    }
+    const isExited = (): boolean => child.exitCode !== null || child.signalCode !== null;
+    const waitExit = (ms: number): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (isExited()) {
+          resolve();
+          return;
+        }
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          child.removeListener?.("exit", finish);
+          resolve();
+        };
+        const t = setTimeout(finish, ms);
+        child.once?.("exit", finish);
+      });
     try {
       child.kill("SIGTERM");
     } catch {
       /* already gone */
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, 25));
-    if (child.exitCode === null && child.signalCode === null) {
+    await waitExit(25);
+    if (!isExited()) {
       try {
         child.kill("SIGKILL");
       } catch {
         /* already gone */
       }
-      await new Promise<void>((resolve) => {
-        if (child.exitCode !== null || child.signalCode !== null) return resolve();
-        child.once("exit", () => resolve());
-        setTimeout(resolve, 200);
-      });
+      await waitExit(this.killGraceMs);
     }
+    const confirmed = isExited();
+    this.lastKillConfirmedValue = confirmed;
+    if (!confirmed) {
+      this.capture(
+        `kernel child termination could not be confirmed within ${this.killGraceMs}ms grace window (UNKNOWN)`,
+      );
+    }
+    return { confirmed, outcome: confirmed ? "CONFIRMED" : "UNKNOWN" };
   }
 
-  private async killChild(): Promise<void> {
+  private async killChild(): Promise<KernelKillResult> {
     // Fallback / error paths always tear down the process. Intentional detach
     // survival is only for `close()` when `detachSurvive` is set.
-    await this.disconnectTransport({ killOrphan: true });
+    if (this.killInFlight) return this.killInFlight;
+    const run = this.disconnectTransport({ killOrphan: true }).finally(() => {
+      if (this.killInFlight === run) this.killInFlight = undefined;
+    });
+    this.killInFlight = run;
+    return run;
   }
 
   /** One request/response round trip against the Rust kernel. */
@@ -853,8 +1035,19 @@ export class KernelClient {
     method: M,
     params: KernelRequestMap[M]["params"],
     timeoutMs: number = this.timeoutMs,
+    signal?: AbortSignal,
   ): Promise<KernelRequestMap[M]["result"]> {
     return new Promise<KernelRequestMap[M]["result"]>((resolve, reject) => {
+      if (signal?.aborted) {
+        const reasonText =
+          signal.reason instanceof Error
+            ? signal.reason.message
+            : typeof signal.reason === "string" && signal.reason.trim() !== ""
+              ? signal.reason.trim()
+              : "caller aborted";
+        reject(new KernelRefusal(`kernel call ${method} aborted before dispatch (${reasonText})`));
+        return;
+      }
       const socket = this.socket;
       const child = this.child;
       if ((!socket && !child) || this.closed) {
@@ -863,23 +1056,55 @@ export class KernelClient {
       }
       const id = this.nextId++;
       const idKey = String(id);
+      const cleanup = () => {
+        if (signal && onAbort) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      };
       const timer = setTimeout(() => {
         const call = this.pending.get(idKey);
         if (!call) return;
         this.pending.delete(idKey);
-        this.timedOutIds.add(idKey);
-        while (this.timedOutIds.size > KernelClient.MAX_TIMED_OUT_IDS) {
-          const oldest = this.timedOutIds.values().next().value;
-          if (oldest === undefined) break;
-          this.timedOutIds.delete(oldest);
-        }
+        call.cleanup?.();
+        this.recordTimedOutId(idKey);
         call.reject(new Error(`kernel timeout after ${timeoutMs}ms (${method})`));
       }, timeoutMs);
+      const onAbort = signal
+        ? () => {
+            const call = this.pending.get(idKey);
+            if (!call) return;
+            this.pending.delete(idKey);
+            clearTimeout(call.timer);
+            call.cleanup?.();
+            this.recordTimedOutId(idKey);
+            this.sendCancelNotification(id, method);
+            void (async () => {
+              const killResult = await this.fallBack(`kernel call ${method} aborted by caller`);
+              const reasonText =
+                signal.reason instanceof Error
+                  ? signal.reason.message
+                  : typeof signal.reason === "string" && signal.reason.trim() !== ""
+                    ? signal.reason.trim()
+                    : "caller aborted";
+              const tag = killResult.confirmed ? "CONFIRMED" : "UNKNOWN";
+              const err = new KernelRefusal(
+                `kernel call ${method} aborted (${reasonText}); outcome UNKNOWN [child_termination=${tag}]`,
+              );
+              err.outcome = killResult.outcome;
+              err.killConfirmed = killResult.confirmed;
+              call.reject(err);
+            })();
+          }
+        : undefined;
+      if (signal && onAbort) {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
       this.pending.set(idKey, {
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
         method,
+        cleanup,
       });
       const payload = JSON.stringify({ id, method, params: params ?? {} }) + "\n";
       // Writes are queued: never interleave two requests on the same transport.
@@ -2053,7 +2278,17 @@ export class KernelClient {
     method: M,
     params: KernelRequestMap[M]["params"],
     timeoutMs?: number,
+    signal?: AbortSignal,
   ): Promise<KernelRequestMap[M]["result"]> {
+    if (signal?.aborted) {
+      const reasonText =
+        signal.reason instanceof Error
+          ? signal.reason.message
+          : typeof signal.reason === "string" && signal.reason.trim() !== ""
+            ? signal.reason.trim()
+            : "caller aborted";
+      throw new KernelRefusal(`kernel call ${method} aborted before dispatch (${reasonText})`);
+    }
     // The parent may issue client-observed receipts. The Rust OwnerLog issues
     // independently observed effect receipts internally; raw NDJSON callers
     // cannot forge either class on the product-bound transport.
@@ -2068,32 +2303,42 @@ export class KernelClient {
         const remoteParams = authMethod
           ? ({ ...params, approvalProof: this.#controlSecret } as KernelRequestMap[M]["params"])
           : params;
-        return await this.callRemote(method, remoteParams, timeoutMs ?? this.timeoutMs);
+        return await this.callRemote(method, remoteParams, timeoutMs ?? this.timeoutMs, signal);
       } catch (err) {
         // A refusal is an answer, not a transport failure: surface it and leave
         // the mode alone. Everything else may fall back to the local kernel.
         if (err instanceof KernelRefusal) throw err;
-        this.fallBack(`kernel call ${method} failed: ${errorMessage(err)}`);
+        const killResult = await this.fallBack(`kernel call ${method} failed: ${errorMessage(err)}`);
         this.capture(`${method}: ${errorMessage(err)}`);
+        const killTag = killResult.confirmed ? "" : " [child_termination=UNKNOWN]";
         if (method === "effect.execute") {
           // This request may have executed before transport failed. A local
           // replay is a second mutation that bypasses OwnerLog; refuse it.
-          throw new KernelRefusal(
-            "HZ_PRECONDITION_FAILED: effect.execute transport lost after dispatch; outcome UNKNOWN, local replay refused",
+          const refusal = new KernelRefusal(
+            `HZ_PRECONDITION_FAILED: effect.execute transport lost after dispatch; outcome UNKNOWN, local replay refused${killTag}`,
           );
+          refusal.outcome = killResult.outcome;
+          refusal.killConfirmed = killResult.confirmed;
+          throw refusal;
         }
         if (method === "log.append") {
           // The trusted Rust kernel may still be live or may have committed
           // this append before transport timed out/failed; falling back to the
           // unlocked TS LocalKernel would risk dual-writing the same JSONL log.
-          throw new KernelRefusal(
-            `HZ_PRECONDITION_FAILED: log.append transport lost after dispatch (${errorMessage(err)}); outcome UNKNOWN, local fallback refused`,
+          const refusal = new KernelRefusal(
+            `HZ_PRECONDITION_FAILED: log.append transport lost after dispatch (${errorMessage(err)}); outcome UNKNOWN, local fallback refused${killTag}`,
           );
+          refusal.outcome = killResult.outcome;
+          refusal.killConfirmed = killResult.confirmed;
+          throw refusal;
         }
         if (authMethod) {
-          throw new KernelRefusal(
-            "HZ_PRECONDITION_FAILED: trusted kernel authorization channel lost; local permission or receipt mint refused",
+          const refusal = new KernelRefusal(
+            `HZ_PRECONDITION_FAILED: trusted kernel authorization channel lost; local permission or receipt mint refused${killTag}`,
           );
+          refusal.outcome = killResult.outcome;
+          refusal.killConfirmed = killResult.confirmed;
+          throw refusal;
         }
       }
     }
@@ -2348,6 +2593,7 @@ export class KernelClient {
   /** Kernel hermetic effect.execute, now with default-on Rust OwnerLog for supported mutations. */
   async executeEffect(
     params: KernelRequestMap["effect.execute"]["params"],
+    opts?: { signal?: AbortSignal },
   ): Promise<KernelRequestMap["effect.execute"]["result"]> {
     const kind = params.dispatch?.kind?.trim().toLowerCase() ?? "";
     const mutating = !["pure", "echo", "test", "fs.read"].includes(kind);
@@ -2372,7 +2618,7 @@ export class KernelClient {
       kind === "shell.exec"
         ? Math.max(this.timeoutMs, specTimeout > 0 ? specTimeout + 15_000 : 120_000)
         : Math.max(this.timeoutMs, 30_000);
-    return this.rpc("effect.execute", params, effectTimeoutMs);
+    return this.rpc("effect.execute", params, effectTimeoutMs, opts?.signal);
   }
 
   /** EffectHost settle mirror (ruling **261**); TS verdict remains authoritative on failure. */
@@ -2496,6 +2742,7 @@ export class KernelClient {
     this.pending.clear();
     for (const call of pending) {
       clearTimeout(call.timer);
+      call.cleanup?.();
       call.reject(new Error("kernel client closed"));
     }
     await this.disconnectTransport({ killOrphan: !this.detachSurvive });

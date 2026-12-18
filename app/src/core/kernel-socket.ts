@@ -10,12 +10,36 @@
  * does **not** authenticate a human principal.
  */
 
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import * as net from "node:net";
+import * as os from "node:os";
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "./effect-r170-bun-mutation-fence";
 
 const CONTROL_SECRET_BYTES = 64;
+
+function hardenWindowsOwnerOnlyControlFile(filePath: string): void {
+  if (process.platform !== "win32") return;
+  const user = process.env.USERNAME || os.userInfo().username;
+  if (!user) {
+    throw new Error(`hardenWindowsOwnerOnlyControlFile: unable to resolve Windows user for ${filePath}`);
+  }
+  const principal = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${user}` : user;
+  const res = spawnSync("icacls", [filePath, "/inheritance:r", "/grant:r", `${principal}:(F)`], {
+    stdio: "pipe",
+    windowsHide: true,
+  });
+  if (res.error) {
+    throw new Error(`hardenWindowsOwnerOnlyControlFile: icacls failed for ${filePath}: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    const detail = res.stderr?.toString("utf8").trim() || res.stdout?.toString("utf8").trim() || "";
+    throw new Error(
+      `hardenWindowsOwnerOnlyControlFile: icacls exited with status ${res.status} for ${filePath}${detail ? `: ${detail}` : ""}`,
+    );
+  }
+}
 
 function isControlSecret(value: string): boolean {
   return (
@@ -40,6 +64,20 @@ export function writeKernelControlSecret(stateDir: string, secret: string): void
   const file = kernelControlSecretPath(stateDir);
   // P0-3/1070: Bun R170 fence when the control seal lands under workspace state.
   withEffectR170BunMutationFenceSyncForStateFile(file, () => {
+    if (process.platform === "win32") {
+      // A-34: Create empty file and enforce owner-only ACLs BEFORE writing the secret.
+      writeFileSync(file, "", { encoding: "utf8", mode: 0o600 });
+      try {
+        hardenWindowsOwnerOnlyControlFile(file);
+      } catch (aclErr) {
+        try {
+          unlinkSync(file);
+        } catch {
+          /* best-effort cleanup */
+        }
+        throw aclErr;
+      }
+    }
     writeFileSync(file, `${secret}\n`, { encoding: "utf8", mode: 0o600 });
     try {
       chmodSync(file, 0o600);

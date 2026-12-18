@@ -399,3 +399,25 @@ describe("admissionToolDispatchRefusal", () => {
     }
   });
 });
+
+describe("SessionStore.historyFrom (A-31)", () => {
+  test("returns insertion-ordered slice from offset without reloading earlier rows", () => {
+    const workspace = tempDir("hz-ws-history-from-");
+    const store = new SessionStore(workspace);
+    try {
+      const s = store.createSession("cursor-test");
+      store.appendMessage(s.id, { role: "user", content: "m0" });
+      store.appendMessage(s.id, { role: "assistant", content: "m1" });
+      store.appendMessage(s.id, { role: "user", content: "m2" });
+      store.appendMessage(s.id, { role: "assistant", content: "m3" });
+
+      expect(store.historyFrom(s.id, 0).map((m) => m.content)).toEqual(["m0", "m1", "m2", "m3"]);
+      expect(store.historyFrom(s.id, -5).map((m) => m.content)).toEqual(["m0", "m1", "m2", "m3"]);
+      expect(store.historyFrom(s.id, 2).map((m) => m.content)).toEqual(["m2", "m3"]);
+      expect(store.historyFrom(s.id, 4)).toEqual([]);
+      expect(store.historyFrom(s.id, 99)).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+});

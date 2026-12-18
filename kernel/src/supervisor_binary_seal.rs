@@ -5,8 +5,11 @@
 //! on-disk seal, their configured binary, and `ping.supervisorBinarySha256`.
 //! Does **not** claim Windows detach or cross-build hot-swap policy.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
+
+use sha2::{Digest, Sha256};
 
 use crate::canon;
 
@@ -18,18 +21,39 @@ fn is_sha256_hex(s: &str) -> bool {
             .all(|b| (b'0'..=b'9').contains(&b) || (b'a'..=b'f').contains(&b))
 }
 
-/// Sha256 hex of the currently running `hz-kernel` image bytes.
+/// Stream-hash directly from an already-open reader so callers avoid a second
+/// path lookup (TOCTOU) and avoid buffering the entire binary in memory.
+fn sha256_reader<R: Read>(reader: &mut R) -> std::io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(canon::hex_encode(&hasher.finalize()))
+}
+
+/// Sha256 hex of the currently running `hz-kernel` image bytes, hashed directly
+/// from a single opened `File` handle to `std::env::current_exe()`.
 pub fn running_binary_sha256() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| {
         format!("HZ_PRECONDITION_FAILED: cannot resolve hz-kernel binary path: {e}")
     })?;
-    let bytes = fs::read(&exe).map_err(|e| {
+    let mut file = File::open(&exe).map_err(|e| {
         format!(
-            "HZ_PRECONDITION_FAILED: cannot read hz-kernel binary {}: {e}",
+            "HZ_PRECONDITION_FAILED: cannot open hz-kernel binary {}: {e}",
             exe.display()
         )
     })?;
-    Ok(canon::sha256_bytes(&bytes))
+    sha256_reader(&mut file).map_err(|e| {
+        format!(
+            "HZ_PRECONDITION_FAILED: cannot hash hz-kernel binary {}: {e}",
+            exe.display()
+        )
+    })
 }
 
 /// Write `<state_dir>/hzk.binary` with the running release image digest.
@@ -67,5 +91,15 @@ mod tests {
         assert_eq!(sealed, expected);
         assert_eq!(read_detach_binary_seal(&dir), Some(expected));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_reader_matches_sha256_bytes_across_multiple_chunks() {
+        // Larger than the 64 KiB streaming buffer to exercise multi-chunk hashing.
+        let payload: Vec<u8> = (0..(150 * 1024usize)).map(|i| (i % 251) as u8).collect();
+        let mut cursor = std::io::Cursor::new(&payload);
+        let streamed = sha256_reader(&mut cursor).expect("stream hash");
+        assert_eq!(streamed, canon::sha256_bytes(&payload));
+        assert!(is_sha256_hex(&streamed));
     }
 }

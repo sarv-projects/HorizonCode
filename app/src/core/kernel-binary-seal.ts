@@ -8,13 +8,36 @@ import * as path from "node:path";
 import { kernelBinarySealPath, readKernelBinarySeal } from "./kernel-socket";
 import { hashKernelBinary } from "./kernel-pin";
 
+export interface BinarySealAssertOptions {
+  /** When true (or HZ_REQUIRE_BINARY_SEAL === "1"), missing seals fail closed. */
+  requireSeal?: boolean;
+  /** Optional env snapshot (defaults to process.env). */
+  env?: Record<string, string | undefined>;
+}
+
+export function isBinarySealRequired(opts?: BinarySealAssertOptions): boolean {
+  if (opts?.requireSeal === true) return true;
+  if (opts?.requireSeal === false) return false;
+  const env = opts?.env ?? process.env;
+  return env.HZ_REQUIRE_BINARY_SEAL === "1";
+}
+
 export function assertSupervisorBinarySeal(
   stateDir: string,
   clientSha: string | undefined,
   pingSha: string | undefined,
+  opts?: BinarySealAssertOptions,
 ): void {
   const disk = readKernelBinarySeal(stateDir);
-  if (disk === undefined && pingSha === undefined) return;
+  const requireSeal = isBinarySealRequired(opts);
+  if (disk === undefined && pingSha === undefined) {
+    if (requireSeal) {
+      throw new Error(
+        "HZ_PRECONDITION_FAILED: supervisor.binary seal required but both hzk.binary and ping.supervisorBinarySha256 are absent",
+      );
+    }
+    return;
+  }
   if (clientSha === undefined) {
     throw new Error(
       "HZ_PRECONDITION_FAILED: supervisor.binary mismatch (client digest unavailable — cannot reattach after binary upgrade)",
@@ -35,7 +58,15 @@ export function assertSupervisorBinarySeal(
       `HZ_PRECONDITION_FAILED: supervisor.binary mismatch (client=${clientSha} ping=${pingSha})`,
     );
   }
+  if (requireSeal && (disk === undefined || pingSha === undefined)) {
+    throw new Error(
+      `HZ_PRECONDITION_FAILED: supervisor.binary seal incomplete (disk=${disk ?? "none"} ping=${pingSha ?? "none"})`,
+    );
+  }
 }
+
+/** Alias for assertSupervisorBinarySeal (A-33). */
+export const assertBinarySealMatches = assertSupervisorBinarySeal;
 
 export type KernelBinarySealDoctorPosture =
   | { status: "ok"; detail: string }

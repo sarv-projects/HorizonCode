@@ -93,7 +93,126 @@ pub fn verify_fd_contained_in_sandbox(
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(any(windows, test))]
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        format!(r"\\{}", &raw[8..])
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_compare_path(raw: &str) -> String {
+    let stripped = strip_windows_verbatim_prefix(raw).replace('/', r"\");
+    let mut trimmed = stripped.as_str();
+    while trimmed.len() > 3 && trimmed.ends_with('\\') {
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    trimmed.to_lowercase()
+}
+
+#[cfg(any(windows, test))]
+fn windows_path_within_root(root_norm: &str, candidate_norm: &str) -> bool {
+    if candidate_norm == root_norm {
+        return true;
+    }
+    if root_norm.ends_with('\\') {
+        candidate_norm.starts_with(root_norm)
+    } else {
+        candidate_norm.starts_with(root_norm)
+            && candidate_norm.as_bytes().get(root_norm.len()) == Some(&b'\\')
+    }
+}
+
+#[cfg(windows)]
+fn windows_final_path_by_handle(file: &File) -> Result<PathBuf, String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED,
+    };
+
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut needed = unsafe {
+        GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, FILE_NAME_NORMALIZED)
+    };
+    if needed == 0 {
+        let err = std::io::Error::last_os_error();
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: GetFinalPathNameByHandleW failed: {err}"
+        ));
+    }
+    for _ in 0..4 {
+        let mut buf = vec![0u16; needed as usize];
+        let written = unsafe {
+            GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), needed, FILE_NAME_NORMALIZED)
+        };
+        if written == 0 {
+            let err = std::io::Error::last_os_error();
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: GetFinalPathNameByHandleW failed: {err}"
+            ));
+        }
+        if written < needed {
+            let os = OsString::from_wide(&buf[..written as usize]);
+            return Ok(PathBuf::from(os));
+        }
+        needed = written.saturating_add(1);
+    }
+    Err("HZ_PRECONDITION_FAILED: GetFinalPathNameByHandleW buffer did not stabilize".to_string())
+}
+
+/// After `open` on Windows, prove the opened `HANDLE` itself resolves inside
+/// `sandbox_root` via Win32 `GetFinalPathNameByHandleW` (stripping `\\?\` /
+/// `\\?\UNC\` verbatim prefixes and comparing case-insensitively).
+#[cfg(windows)]
+pub fn verify_fd_contained_in_sandbox(
+    file: &File,
+    sandbox_root: &Path,
+    _opened_path: &Path,
+    expected_resolved: Option<&Path>,
+) -> Result<(), String> {
+    let final_path = windows_final_path_by_handle(file)?;
+    let final_raw = final_path.to_string_lossy();
+    let final_clean = strip_windows_verbatim_prefix(&final_raw);
+    let final_norm = normalize_windows_compare_path(&final_clean);
+
+    let root_canon = fs::canonicalize(sandbox_root).map_err(|e| {
+        format!(
+            "HZ_PRECONDITION_FAILED: cannot canonicalize sandboxRoot {}: {e}",
+            sandbox_root.display()
+        )
+    })?;
+    let root_norm = normalize_windows_compare_path(&root_canon.to_string_lossy());
+
+    if !windows_path_within_root(&root_norm, &final_norm) {
+        return Err(format!(
+            "HZ_PRECONDITION_FAILED: opened handle points outside sandboxRoot ({final_clean})"
+        ));
+    }
+    if let Some(exp) = expected_resolved {
+        let exp_resolved = fs::canonicalize(exp)
+            .ok()
+            .or_else(|| guard::lexical_resolve(exp))
+            .unwrap_or_else(|| exp.to_path_buf());
+        let exp_norm = normalize_windows_compare_path(&exp_resolved.to_string_lossy());
+        if final_norm != exp_norm {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: symlink swap detected: handle resolves to {}, expected {}",
+                final_clean,
+                exp.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn verify_fd_contained_in_sandbox(
     _file: &File,
     sandbox_root: &Path,
@@ -327,7 +446,20 @@ pub fn read_utf8_file_nofollow_in_sandbox(
         })?;
         Ok((buf, identity))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        let mut file = fs::OpenOptions::new().read(true).open(resolved).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: mutation path open failed: {e}")
+        })?;
+        verify_fd_contained_in_sandbox(&file, sandbox_root, resolved, Some(resolved))?;
+        let mut buf = String::new();
+        file.read_to_string(&mut buf).map_err(|e| {
+            format!("HZ_PRECONDITION_FAILED: mutation path read failed: {e}")
+        })?;
+        Ok((buf, identity))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let buf = fs::read_to_string(resolved).map_err(|e| {
             format!("HZ_PRECONDITION_FAILED: mutation path read failed: {e}")
@@ -455,6 +587,85 @@ mod tests {
         let file = fs::File::open(&secret).unwrap();
         let err = verify_fd_contained_in_sandbox(&file, &sandbox, &secret, None).unwrap_err();
         assert!(err.contains("outside sandboxRoot"), "{err}");
+        let _ = fs::remove_dir_all(&sandbox);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn windows_verbatim_prefix_and_case_insensitive_containment() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\Dev\Repo\a.txt"),
+            r"C:\Users\Dev\Repo\a.txt"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\Repo\a.txt"),
+            r"\\server\share\Repo\a.txt"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"C:\plain\path.txt"),
+            r"C:\plain\path.txt"
+        );
+
+        let root = normalize_windows_compare_path(r"\\?\C:\Work\Sandbox\");
+        let inside = normalize_windows_compare_path(r"\\?\c:\work\sandbox\Sub\File.txt");
+        let sibling_prefix = normalize_windows_compare_path(r"\\?\C:\Work\Sandbox2\File.txt");
+        assert!(windows_path_within_root(&root, &inside));
+        assert!(windows_path_within_root(&root, &root));
+        assert!(
+            !windows_path_within_root(&root, &sibling_prefix),
+            "sibling prefix must not match sandbox root"
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn verify_fd_windows_uses_real_handle_not_spoofed_path() {
+        let sandbox = fresh_sandbox("win-fd");
+        let outside = std::env::temp_dir().join(format!("hz-win-fd-out-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).unwrap();
+
+        let inside_file_path = sandbox.join("inside.txt");
+        fs::write(&inside_file_path, b"ok").unwrap();
+        let inside_file = fs::File::open(&inside_file_path).unwrap();
+        verify_fd_contained_in_sandbox(
+            &inside_file,
+            &sandbox,
+            &inside_file_path,
+            Some(&inside_file_path),
+        )
+        .expect("in-sandbox handle must verify");
+
+        // Open a real handle OUTSIDE the sandbox, but pass a spoofed in-sandbox
+        // `_opened_path`: handle-based verification must still reject it.
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, b"secret").unwrap();
+        let outside_file = fs::File::open(&secret).unwrap();
+        let err =
+            verify_fd_contained_in_sandbox(&outside_file, &sandbox, &inside_file_path, None)
+                .unwrap_err();
+        assert!(
+            err.contains("outside sandboxRoot"),
+            "Windows handle check must reject out-of-sandbox handle even with spoofed path: {err}"
+        );
+
+        // Passing a mismatched expected_resolved for an in-sandbox handle must fail.
+        let other = sandbox.join("other.txt");
+        fs::write(&other, b"other").unwrap();
+        let swap_err = verify_fd_contained_in_sandbox(
+            &inside_file,
+            &sandbox,
+            &inside_file_path,
+            Some(&other),
+        )
+        .unwrap_err();
+        assert!(
+            swap_err.contains("symlink swap detected"),
+            "mismatched expected path must be rejected: {swap_err}"
+        );
+
+        drop(inside_file);
+        drop(outside_file);
         let _ = fs::remove_dir_all(&sandbox);
         let _ = fs::remove_dir_all(&outside);
     }

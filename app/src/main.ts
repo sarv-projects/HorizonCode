@@ -576,7 +576,10 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
     onNotification: (notification) => {
       process.stdout.write(`${JSON.stringify(notification)}\n`);
     },
-    promptHandler: async ({ sessionId, prompt, cwd, onAgentMessageChunk }) => {
+    promptHandler: async ({ sessionId, prompt, cwd, signal, onAgentMessageChunk }) => {
+      if (signal?.aborted) {
+        return { stopReason: "cancelled", text: "" };
+      }
       const targetCwd = cwd && cwd.trim() !== "" ? cwd : workspace;
       const check = isAcpCwdContained(workspace, targetCwd);
       if (check.ok === false) {
@@ -600,17 +603,30 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
         });
         runtimes.set(sessionId, runtime);
       }
+      if (signal?.aborted) {
+        runtime.abort();
+        return { stopReason: "cancelled", text: "" };
+      }
+      const onAbort = (): void => {
+        runtime.abort();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       const notices: string[] = [];
-      const out = await runtime.send(prompt, {
-        onEvent(ev) {
-          if (ev.type === "notice") notices.push(ev.message);
-          if (ev.type === "assistant.delta") {
-            onAgentMessageChunk?.(ev.text);
-          }
-        },
-      });
+      let out: Awaited<ReturnType<Runtime["send"]>>;
+      try {
+        out = await runtime.send(prompt, {
+          onEvent(ev) {
+            if (ev.type === "notice") notices.push(ev.message);
+            if (ev.type === "assistant.delta") {
+              onAgentMessageChunk?.(ev.text);
+            }
+          },
+        });
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+      }
       const text = out.text.trim() !== "" ? out.text : notices.join("\n") || "(empty ACP turn)";
-      return { stopReason: out.aborted ? "cancelled" : "end_turn", text };
+      return { stopReason: out.aborted || signal?.aborted ? "cancelled" : "end_turn", text };
     },
   });
 
@@ -628,7 +644,20 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
   });
   const stopStdinWatch = watchStdinClose(stopInput, process.stdin, { resume: false });
   const inFlightPrompts = new Set<Promise<void>>();
+  const writeAcpOversizeError = (): void => {
+    process.stdout.write(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32600, message: `ACP line exceeds maximum size (${MAX_ACP_LINE_BYTES} bytes)` },
+      })}\n`,
+    );
+  };
   const processAcpLine = async (line: string): Promise<void> => {
+    if (Buffer.byteLength(line, "utf8") > MAX_ACP_LINE_BYTES) {
+      writeAcpOversizeError();
+      return;
+    }
     let raw: unknown | null;
     try {
       raw = (await import("./core/acp-agent")).parseAcpLine(line);
@@ -694,19 +723,17 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
       while (nl !== -1) {
         const line = buffer.slice(0, nl);
         buffer = buffer.slice(nl + 1);
-        await processAcpLine(line);
+        if (Buffer.byteLength(line, "utf8") > MAX_ACP_LINE_BYTES) {
+          writeAcpOversizeError();
+        } else {
+          await processAcpLine(line);
+        }
         nl = buffer.indexOf("\n");
       }
       if (Buffer.byteLength(buffer, "utf8") > MAX_ACP_LINE_BYTES) {
         buffer = "";
         droppingOversizeLine = true;
-        process.stdout.write(
-          `${JSON.stringify({
-            jsonrpc: "2.0",
-            id: null,
-            error: { code: -32600, message: `ACP line exceeds maximum size (${MAX_ACP_LINE_BYTES} bytes)` },
-          })}\n`,
-        );
+        writeAcpOversizeError();
       }
     }
     if (!droppingOversizeLine && buffer.trim() !== "") {

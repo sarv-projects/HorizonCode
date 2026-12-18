@@ -16,9 +16,10 @@ import {
 } from "./effect-r170-bun-mutation-fence";
 
 export function jsonlFsyncEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.HZ_JSONL_FSYNC;
+  const raw = env.HZ_JSONL_FSYNC?.trim();
   if (raw === undefined || raw === "") return true;
-  return raw !== "0" && raw.toLowerCase() !== "false" && raw.toLowerCase() !== "off";
+  const lower = raw.toLowerCase();
+  return lower !== "0" && lower !== "false" && lower !== "off";
 }
 
 /**
@@ -67,7 +68,17 @@ export async function appendJsonl(file: string, data: string, env: NodeJS.Proces
     }
     const fh = await open(file, "a", 0o600);
     try {
-      await fh.write(data, undefined, "utf8");
+      const buf = Buffer.from(data, "utf8");
+      let offset = 0;
+      while (offset < buf.length) {
+        const { bytesWritten } = await fh.write(buf, offset, buf.length - offset);
+        if (bytesWritten === 0) {
+          throw new Error(
+            `appendJsonl: short write (0 bytes written at offset ${offset}/${buf.length}) for ${file}`,
+          );
+        }
+        offset += bytesWritten;
+      }
       await fh.sync();
     } finally {
       await fh.close();
@@ -86,7 +97,17 @@ export function appendJsonlSync(file: string, data: string, env: NodeJS.ProcessE
     }
     const fd = openSync(file, "a", 0o600);
     try {
-      writeSync(fd, data, undefined, "utf8");
+      const buf = Buffer.from(data, "utf8");
+      let offset = 0;
+      while (offset < buf.length) {
+        const bytesWritten = writeSync(fd, buf, offset, buf.length - offset);
+        if (bytesWritten === 0) {
+          throw new Error(
+            `appendJsonlSync: short write (0 bytes written at offset ${offset}/${buf.length}) for ${file}`,
+          );
+        }
+        offset += bytesWritten;
+      }
       fsyncSync(fd);
     } finally {
       closeSync(fd);

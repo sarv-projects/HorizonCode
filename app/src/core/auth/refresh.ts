@@ -79,10 +79,15 @@ async function refreshOAuthAccessTokenLocked(
       client_id: endpoints.clientId,
     });
     appendOAuthClientAuth(body, endpoints);
+    const signal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(30_000)
+        : undefined;
     const res = await fetcher(endpoints.tokenUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
       body: body.toString(),
+      ...(signal ? { signal } : {}),
     });
     if (!res.ok) return undefined;
     let tok: { access_token?: string; refresh_token?: string; expires_in?: number };
@@ -93,9 +98,11 @@ async function refreshOAuthAccessTokenLocked(
     }
     if (typeof tok.access_token !== "string" || tok.access_token === "") return undefined;
     const latest = readOAuthToken(provider, home);
+    // A-18: If logout deleted the token mid-flight, abort and do not resurrect it.
+    if (!latest) return undefined;
     if (
-      latest &&
-      (latest.accessToken !== stored.accessToken || latest.refreshToken !== stored.refreshToken)
+      latest.accessToken !== stored.accessToken ||
+      latest.refreshToken !== stored.refreshToken
     ) {
       return credentialFromStore(provider, home);
     }

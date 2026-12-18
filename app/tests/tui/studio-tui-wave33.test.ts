@@ -1,3 +1,4 @@
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   getConnectOptions,
@@ -5,6 +6,7 @@ import {
   getSlashPopupMatches,
   renderMarkdownBlock,
   renderStudioFrame,
+  runStudioTui,
   shortWorkspace,
   studioPalette,
   type StudioState,
@@ -134,5 +136,51 @@ describe("Wave 33.2 — HorizonCode Cursor-Inspired Studio TUI + Markdown Render
     const qFrame = renderStudioFrame(qState, 100, 24, {});
     expect(strip(qFrame)).toContain("Clarification Requested");
     expect(strip(qFrame)).toContain("Pick an option:");
+  });
+
+  test("A-37: Studio TUI header and /status reflect live kernelMode transitions mid-session", async () => {
+    let mode = "trusted";
+    const stdin = new PassThrough();
+    const stdout = new PassThrough() as PassThrough & { columns?: number; rows?: number };
+    stdout.columns = 120;
+    stdout.rows = 36;
+    const chunks: string[] = [];
+    stdout.on("data", (d) => chunks.push(String(d)));
+
+    const mockRuntime = {
+      sessionId: "sess-a37-live-mode",
+      model: "mock-model",
+      providerName: "mock",
+      get kernelMode() {
+        return mode;
+      },
+      send: async () => ({ text: "ok", aborted: false }),
+      abort: () => {},
+      close: async () => {},
+      setApprovalHandler: () => {},
+      setAskUserHandler: () => {},
+    } as unknown as Parameters<typeof runStudioTui>[0];
+
+    const runPromise = runStudioTui(mockRuntime, {
+      version: "0.1.0",
+      workspace: "/tmp/ws",
+      stdin,
+      stdout,
+    });
+
+    await new Promise((r) => setTimeout(r, 40));
+    expect(strip(chunks.join(""))).toContain("kernel trusted");
+
+    // Simulate mid-session kernel fallback to untrusted
+    mode = "untrusted";
+    chunks.length = 0;
+    stdin.write("/status\r");
+    await new Promise((r) => setTimeout(r, 40));
+    const afterStatus = strip(chunks.join(""));
+    expect(afterStatus).toContain("kernel untrusted");
+    expect(afterStatus).not.toContain("kernel trusted");
+
+    stdin.write("/quit\r");
+    await runPromise;
   });
 });

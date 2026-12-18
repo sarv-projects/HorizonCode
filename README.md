@@ -106,4 +106,4 @@ For contributor architecture contracts and subsystem specifications, see [`devel
 
 ## License & Notice
 
-Distribution and license terms are currently unset (all rights reserved unless otherwise specified). See [`NOTICE`](./NOTICE) and [`docs/LICENSE-STATUS.md`](./docs/LICENSE-STATUS.md) for current licensing status and third-party notices.
+Licensed under the [Apache License, Version 2.0](./LICENSE) (Apache-2.0). See [NOTICE](./NOTICE) for third-party attributions.

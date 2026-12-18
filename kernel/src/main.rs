@@ -216,9 +216,9 @@ fn run() -> i32 {
         return 2;
     }
 
-    // Keyed anchors: HZ_ANCHOR_KEY (hex) flips anchors to HMAC-SHA256; a
-    // malformed key is refused outright rather than silently left unkeyed.
-    let anchor = match eventlog::AnchorConfig::from_env() {
+    // Keyed anchors (A-03): default-on persistent `.anchor.key` in state_dir
+    // unless `HZ_ANCHOR_KEY=off|0`; explicit hex `HZ_ANCHOR_KEY` overrides it.
+    let anchor = match eventlog::AnchorConfig::from_env_or_state_dir(&dir) {
         Ok(anchor) => anchor,
         Err(e) => {
             eprintln!("error: {}", e);
@@ -273,7 +273,7 @@ fn run() -> i32 {
                 return 2;
             }
         };
-        let issuer_key = match receipt_issuer::load_or_create(&dir, control_secret.is_some()) {
+        let issuer_key = match receipt_issuer::load_or_create(&dir, should_create_issuer_key()) {
             Ok(key) => key,
             Err(err) => {
                 eprintln!("error: {err}");
@@ -296,7 +296,7 @@ fn run() -> i32 {
                 return 2;
             }
         };
-        let issuer_key = match receipt_issuer::load_or_create(&dir, control_secret.is_some()) {
+        let issuer_key = match receipt_issuer::load_or_create(&dir, should_create_issuer_key()) {
             Ok(key) => key,
             Err(err) => {
                 eprintln!("error: {err}");
@@ -327,7 +327,7 @@ fn run() -> i32 {
         },
         (None, None) => None,
     };
-    let issuer_key = match receipt_issuer::load_or_create(&dir, control_secret.is_some()) {
+    let issuer_key = match receipt_issuer::load_or_create(&dir, should_create_issuer_key()) {
         Ok(key) => key,
         Err(err) => {
             eprintln!("error: {err}");
@@ -335,6 +335,16 @@ fn run() -> i32 {
         }
     };
     serve(&dir, anchor, control_secret, issuer_key, socket_path)
+}
+
+/// A-03: Always load or create `.receipt-issuer.key` in `state_dir` (even in
+/// standalone stdio mode without a control secret) unless `HZ_R172_ALLOW_UNKEYED=1`.
+fn should_create_issuer_key() -> bool {
+    std::env::var("HZ_R172_ALLOW_UNKEYED")
+        .ok()
+        .as_deref()
+        .map(str::trim)
+        != Some("1")
 }
 
 fn default_state_dir_from(
@@ -406,6 +416,12 @@ fn serve(
             return 2;
         }
     };
+    // A-27: Enable disk-backed replay nonce persistence in state_dir so human
+    // approval replay protection survives kernel restarts.
+    if let Err(e) = human_principal::set_replay_state_dir(dir) {
+        eprintln!("error: {}", e);
+        return 2;
+    }
     let kernel = Arc::new(Kernel::new_with_control(
         dir,
         anchor,
@@ -493,8 +509,14 @@ fn serve_stdin(kernel: &Kernel, handle_gate: &std::sync::Mutex<()>) -> i32 {
         }
         let response = match serde_json::from_str::<Value>(line) {
             Ok(request) => {
-                let _guard = handle_gate.lock().unwrap_or_else(|e| e.into_inner());
-                kernel.handle(&request)
+                // A-24: Dispatch read-only `ping` without acquiring `handle_gate`
+                // so health/liveness checks never block behind long-running effects.
+                if request.get("method").and_then(Value::as_str) == Some("ping") {
+                    kernel.handle(&request)
+                } else {
+                    let _guard = handle_gate.lock().unwrap_or_else(|e| e.into_inner());
+                    kernel.handle(&request)
+                }
             }
             Err(e) => canon::error_response(Value::Null, &format!("malformed request line: {}", e)),
         };
@@ -1363,5 +1385,23 @@ mod track1_hardening_tests {
             default_state_dir_from(None, None, None, true),
             PathBuf::from(".hzcode").join("kernel")
         );
+    }
+
+    #[test]
+    fn issuer_key_creation_is_default_on_unless_allow_unkeyed_is_one() {
+        let prev = std::env::var("HZ_R172_ALLOW_UNKEYED").ok();
+        std::env::remove_var("HZ_R172_ALLOW_UNKEYED");
+        assert!(should_create_issuer_key());
+
+        std::env::set_var("HZ_R172_ALLOW_UNKEYED", "0");
+        assert!(should_create_issuer_key());
+
+        std::env::set_var("HZ_R172_ALLOW_UNKEYED", "1");
+        assert!(!should_create_issuer_key());
+
+        match prev {
+            Some(v) => std::env::set_var("HZ_R172_ALLOW_UNKEYED", v),
+            None => std::env::remove_var("HZ_R172_ALLOW_UNKEYED"),
+        }
     }
 }

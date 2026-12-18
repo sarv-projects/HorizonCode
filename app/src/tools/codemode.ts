@@ -121,6 +121,23 @@ export function codemodeAmbientStateMkdirEnabled(
   return effectHostKernelMode(env) === "off";
 }
 
+/**
+ * A-16: Record a code_mode tool.execute receipt, failing closed
+ * (`HZ_RECEIPT_FAILED`) whenever `ctx.receipt()` throws in any mode.
+ */
+export async function recordCodemodeToolReceipt(
+  ctx: Pick<ToolContext, "receipt">,
+  entry: Parameters<ToolContext["receipt"]>[0],
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    await ctx.receipt(entry);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `HZ_RECEIPT_FAILED: ${msg}` };
+  }
+}
+
 /** Duck-type ToolContext.kernel when the runtime passed a real KernelClient. */
 function kernelClientFromCtx(ctx: ToolContext): KernelClient | undefined {
   const candidate = ctx.kernel as unknown;
@@ -1123,24 +1140,20 @@ export const codemodeTool: Tool = {
 
         calls += 1;
         const result = await runTool(tool, callArgs);
-        try {
-          await ctx.receipt({
-            action: "tool.execute",
-            tool: name,
-            argsDigest: sha256Hex(canonicalJson(callArgs)),
-            resultDigest: sha256Hex(result.output),
-            leaseId,
+        const receiptRes = await recordCodemodeToolReceipt(ctx, {
+          action: "tool.execute",
+          tool: name,
+          argsDigest: sha256Hex(canonicalJson(callArgs)),
+          resultDigest: sha256Hex(result.output),
+          leaseId,
+        });
+        if ("error" in receiptRes) {
+          reply(message.rpcId, {
+            ok: false,
+            output: receiptRes.error,
+            error: receiptRes.error,
           });
-        } catch (err) {
-          if (kernelClient !== undefined && kernelClient.mode === "trusted") {
-            const msg = err instanceof Error ? err.message : String(err);
-            reply(message.rpcId, {
-              ok: false,
-              output: `HZ_RECEIPT_FAILED: ${msg}`,
-              error: `HZ_RECEIPT_FAILED: ${msg}`,
-            });
-            return;
-          }
+          return;
         }
         reply(message.rpcId, result);
       };

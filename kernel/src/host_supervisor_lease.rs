@@ -21,58 +21,107 @@ pub struct HostSupervisorLease {
     pub path: PathBuf,
 }
 
-/// Resolved lock path for doctor / `ping` honesty (no lock taken).
-pub fn host_lock_path() -> PathBuf {
+fn current_user_scope() -> String {
+    #[cfg(unix)]
+    {
+        format!("uid-{}", unsafe { libc::geteuid() })
+    }
     #[cfg(windows)]
     {
+        let raw = std::env::var("USERNAME").unwrap_or_default();
+        let sanitized: String = raw
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        if sanitized.is_empty() {
+            "user-default".to_string()
+        } else {
+            format!("user-{sanitized}")
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        "user-default".to_string()
+    }
+}
+
+fn abs_env_dir(raw: Option<&str>) -> Option<PathBuf> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(trimmed);
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn host_lock_path_from(
+    xdg_runtime_dir: Option<&str>,
+    local_app_data: Option<&str>,
+    user_profile: Option<&str>,
+    home: Option<&str>,
+) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let _ = home;
         // Honor XDG_RUNTIME_DIR first (same precedence as Unix): embedders
         // and the integration harness isolate parallel kernels per-spawn
         // through it (ruling 703); ignoring it on Windows made every
         // parallel kernel fight over the one LOCALAPPDATA host lock.
-        if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-            let trimmed = dir.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("horizon").join("hzk.host.lock");
-            }
+        if let Some(dir) = abs_env_dir(xdg_runtime_dir) {
+            return dir.join("horizon").join("hzk.host.lock");
         }
-        if let Ok(local) = std::env::var("LOCALAPPDATA") {
-            let trimmed = local.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("horizon").join("hzk.host.lock");
-            }
+        if let Some(local) = abs_env_dir(local_app_data) {
+            return local.join("horizon").join("hzk.host.lock");
         }
-        if let Ok(home) = std::env::var("USERPROFILE") {
-            let trimmed = home.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed)
-                    .join("AppData")
-                    .join("Local")
-                    .join("horizon")
-                    .join("hzk.host.lock");
-            }
+        if let Some(profile) = abs_env_dir(user_profile) {
+            return profile
+                .join("AppData")
+                .join("Local")
+                .join("horizon")
+                .join("hzk.host.lock");
         }
-        return PathBuf::from("horizon").join("hzk.host.lock");
+        std::env::temp_dir()
+            .join(format!("horizon-{}", current_user_scope()))
+            .join("hzk.host.lock")
     }
     #[cfg(not(windows))]
     {
-        if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
-            let trimmed = dir.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed).join("horizon").join("hzk.host.lock");
-            }
+        let _ = (local_app_data, user_profile);
+        if let Some(dir) = abs_env_dir(xdg_runtime_dir) {
+            return dir.join("horizon").join("hzk.host.lock");
         }
-        if let Ok(home) = std::env::var("HOME") {
-            let trimmed = home.trim();
-            if !trimmed.is_empty() {
-                return PathBuf::from(trimmed)
-                    .join(".local")
-                    .join("share")
-                    .join("horizon")
-                    .join("hzk.host.lock");
-            }
+        if let Some(home_dir) = abs_env_dir(home) {
+            return home_dir
+                .join(".local")
+                .join("share")
+                .join("horizon")
+                .join("hzk.host.lock");
         }
-        PathBuf::from(".local/share/horizon/hzk.host.lock")
+        std::env::temp_dir()
+            .join(format!("horizon-{}", current_user_scope()))
+            .join("hzk.host.lock")
     }
+}
+
+/// Resolved lock path for doctor / `ping` honesty (no lock taken).
+/// Always returns an absolute path anchored to the user/account directory (or a
+/// user/UID-scoped temp fallback), never a relative CWD path.
+pub fn host_lock_path() -> PathBuf {
+    let xdg = std::env::var("XDG_RUNTIME_DIR").ok();
+    let local = std::env::var("LOCALAPPDATA").ok();
+    let profile = std::env::var("USERPROFILE").ok();
+    let home = std::env::var("HOME").ok();
+    host_lock_path_from(
+        xdg.as_deref(),
+        local.as_deref(),
+        profile.as_deref(),
+        home.as_deref(),
+    )
 }
 
 /// Additive `ping.hostSupervisorLease` wire (no secrets).
@@ -124,6 +173,26 @@ impl HostSupervisorLease {
         #[cfg(any(unix, windows))]
         {
             ensure_parent(&path)?;
+            // Probe open separately so open/permission errors are never
+            // misreported as lock contention (`WouldBlock`).
+            match open_host_lock_probe(&path) {
+                Ok(_probe) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    let held_pid = read_host_lock_pid(&path);
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: supervisor.host_lease_held (pid={})",
+                        held_pid
+                            .map(|p| p.to_string())
+                            .unwrap_or_else(|| "unknown".into()),
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: host supervisor lease open/permission failed ({}): {e}",
+                        path.display()
+                    ));
+                }
+            }
             match ExclusiveOsFileLock::try_acquire(&path) {
                 Ok(lock) => {
                     let _ = lock.write_pid(std::process::id());
@@ -146,6 +215,18 @@ impl HostSupervisorLease {
     }
 }
 
+fn open_host_lock_probe(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    opts.open(path)
+}
+
 fn ensure_parent(path: &Path) -> Result<(), String> {
     let parent = path.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)
@@ -161,6 +242,9 @@ fn read_host_lock_pid(path: &Path) -> Option<u32> {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn isolated_runtime() -> PathBuf {
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -174,7 +258,69 @@ mod tests {
     }
 
     #[test]
+    fn host_lock_path_anchors_to_absolute_temp_scope_when_env_unset() {
+        let fallback = host_lock_path_from(None, None, None, None);
+        assert!(
+            fallback.is_absolute(),
+            "fallback host_lock_path must be absolute, never relative CWD: {}",
+            fallback.display()
+        );
+        assert!(
+            fallback.starts_with(std::env::temp_dir()),
+            "fallback must live under temp_dir: {}",
+            fallback.display()
+        );
+        assert_eq!(
+            fallback.file_name().and_then(|n| n.to_str()),
+            Some("hzk.host.lock")
+        );
+
+        // Relative env vars must also be rejected in favor of the absolute fallback.
+        let rel_fallback = host_lock_path_from(
+            Some("relative/runtime"),
+            Some("relative/local"),
+            Some("relative/profile"),
+            Some("relative/home"),
+        );
+        assert!(
+            rel_fallback.is_absolute(),
+            "relative env vars must not produce a CWD-relative lock path: {}",
+            rel_fallback.display()
+        );
+        assert_eq!(rel_fallback, fallback);
+    }
+
+    #[test]
+    fn host_supervisor_lease_distinguishes_open_failure_from_contention() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let runtime = isolated_runtime();
+        let lock_dir_collision = runtime.join("horizon").join("hzk.host.lock");
+        // Creating a directory at the lock-file path forces an open/permission
+        // failure rather than a `WouldBlock` lock contention error.
+        fs::create_dir_all(&lock_dir_collision).expect("create colliding dir");
+
+        let prev = std::env::var("XDG_RUNTIME_DIR").ok();
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        let err = HostSupervisorLease::try_acquire().unwrap_err();
+        match prev {
+            Some(v) => std::env::set_var("XDG_RUNTIME_DIR", v),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
+        let _ = fs::remove_dir_all(&runtime);
+
+        assert!(
+            err.contains("open/permission failed"),
+            "open error must report open/permission failure, got: {err}"
+        );
+        assert!(
+            !err.contains("supervisor.host_lease_held"),
+            "open error must not masquerade as lock contention: {err}"
+        );
+    }
+
+    #[test]
     fn exclusive_host_supervisor_lease_blocks_second_holder() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let runtime = isolated_runtime();
         let prev = std::env::var("XDG_RUNTIME_DIR").ok();
         std::env::set_var("XDG_RUNTIME_DIR", &runtime);

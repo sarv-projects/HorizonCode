@@ -12,11 +12,15 @@ import {
 import { jsonlChainHeadIsOwnerLog } from "../../src/core/jsonl-chain-head";
 
 describe("jsonl-append", () => {
-  test("jsonlFsyncEnabled defaults on; 0/false/off disable", () => {
+  test("jsonlFsyncEnabled defaults on; 0/false/off disable (including trimmed whitespace)", () => {
     expect(jsonlFsyncEnabled({})).toBe(true);
     expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "0" })).toBe(false);
     expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "false" })).toBe(false);
     expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "off" })).toBe(false);
+    expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: " off " })).toBe(false);
+    expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "  0\t" })).toBe(false);
+    expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: " FALSE " })).toBe(false);
+    expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "   " })).toBe(true);
     expect(jsonlFsyncEnabled({ HZ_JSONL_FSYNC: "1" })).toBe(true);
   });
 

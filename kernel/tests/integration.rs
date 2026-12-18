@@ -2484,7 +2484,7 @@ fn tail_truncation_is_detected_and_appends_are_refused() {
     let path = dir.path().join("events/session%3Aanchor.jsonl");
     let head_path = dir.path().join("events/session%3Aanchor.jsonl.head");
     {
-        let mut kernel = Kernel::start(dir.path());
+        let mut kernel = Kernel::start_with_env(dir.path(), &[("HZ_ANCHOR_KEY", "off")]);
         for i in 0..3u64 {
             kernel.ok("log.append", json!({ "stream": stream, "event": event_seed(i) }));
         }
@@ -2504,7 +2504,7 @@ fn tail_truncation_is_detected_and_appends_are_refused() {
     lines.pop();
     fs::write(&path, format!("{}\n", lines.join("\n"))).unwrap();
 
-    let mut kernel = Kernel::start(dir.path());
+    let mut kernel = Kernel::start_with_env(dir.path(), &[("HZ_ANCHOR_KEY", "off")]);
     let report = kernel.ok("log.verify", json!({ "stream": stream }));
     assert_eq!(report["ok"], json!(false));
     assert_eq!(
@@ -2535,7 +2535,7 @@ fn a_rewritten_or_corrupt_anchor_is_detected() {
     let stream = "session:anchor2";
     let head_path = dir.path().join("events/session%3Aanchor2.jsonl.head");
     {
-        let mut kernel = Kernel::start(dir.path());
+        let mut kernel = Kernel::start_with_env(dir.path(), &[("HZ_ANCHOR_KEY", "off")]);
         for i in 0..3u64 {
             kernel.ok("log.append", json!({ "stream": stream, "event": event_seed(i) }));
         }
@@ -2549,7 +2549,7 @@ fn a_rewritten_or_corrupt_anchor_is_detected() {
         serde_json::to_string(&json!({ "hash": anchor["hash"], "seq": 5 })).unwrap(),
     )
     .unwrap();
-    let mut kernel = Kernel::start(dir.path());
+    let mut kernel = Kernel::start_with_env(dir.path(), &[("HZ_ANCHOR_KEY", "off")]);
     let report = kernel.ok("log.verify", json!({ "stream": stream }));
     assert_eq!(report["ok"], json!(false));
     assert_eq!(report["brokenAt"], json!(4));
@@ -2678,8 +2678,8 @@ fn keyed_verify_refuses_legacy_anchor_and_append_refuses_it_too() {
     let key_hex = "7b".repeat(32);
     let key = vec![0x7bu8; 32];
     {
-        // an unkeyed kernel writes a plain chain (the shipped default)
-        let mut plain = Kernel::start(dir.path());
+        // an unkeyed kernel writes a plain chain (explicitly unkeyed via HZ_ANCHOR_KEY=off)
+        let mut plain = Kernel::start_with_env(dir.path(), &[("HZ_ANCHOR_KEY", "off")]);
         kernel_append_two(&mut plain, stream);
         assert_eq!(
             plain.ok("log.verify", json!({ "stream": stream })),

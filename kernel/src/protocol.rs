@@ -177,7 +177,15 @@ impl Kernel {
         kind: &str,
         target: &str,
         ttl_ms: u64,
-    ) -> Result<(Option<String>, Option<String>, Option<bool>), String> {
+    ) -> Result<
+        (
+            Option<String>,
+            Option<String>,
+            Option<bool>,
+            Option<guard::ApprovalProofMetadata>,
+        ),
+        String,
+    > {
         let session = session_param(params);
         let (owner_in, principal_in) = mint_owner_and_principal(params);
 
@@ -243,15 +251,21 @@ impl Kernel {
                 session_id: session.as_deref().unwrap_or(""),
                 ttl_ms,
             };
-            let pinned_verified = human_principal::verify_and_consume_human_approval(&proof)?;
+            let verified = human_principal::verify_human_approval_without_consuming(&proof)?;
 
             let (principal, principal_verified) = human_principal::resolve_mint_principal(
                 self.control_secret.is_some(),
                 Some(human_principal::HUMAN_APPROVAL_PRINCIPAL.to_string()),
-                pinned_verified,
+                verified.pinned_verified,
             )?;
             let owner = session.map(|sid| format!("human:{sid}"));
-            return Ok((owner, principal, principal_verified));
+            let approval = guard::ApprovalProofMetadata {
+                intent_digest: verified.intent_digest,
+                nonce: Some(verified.nonce),
+                issued_at: Some(verified.issued_at_ms),
+                pub_key_hex: Some(verified.effective_pub_key_hex),
+            };
+            return Ok((owner, principal, principal_verified, Some(approval)));
         }
 
         let (principal, principal_verified) = human_principal::resolve_mint_principal(
@@ -259,7 +273,7 @@ impl Kernel {
             principal_in,
             false,
         )?;
-        Ok((owner_in, principal, principal_verified))
+        Ok((owner_in, principal, principal_verified, None))
     }
 
     fn gate_read_root(
@@ -561,19 +575,16 @@ impl Kernel {
                 // Additive: a client that supplies sessionId mints a lease owned
                 // by that session; one that does not mints a legacy owner-less
                 // lease, which stays globally consultable (documented legacy).
-                let (owner, principal, principal_verified) = self.verify_and_resolve_mint_principal(
-                    params,
-                    &kind,
-                    &pattern,
-                    ttl_ms,
-                )?;
-                let lease = self.guard.issue_lease_with_verification(
+                let (owner, principal, principal_verified, approval) =
+                    self.verify_and_resolve_mint_principal(params, &kind, &pattern, ttl_ms)?;
+                let lease = self.guard.issue_lease_with_approval(
                     &kind,
                     &pattern,
                     ttl_ms,
                     owner,
                     principal,
                     principal_verified,
+                    approval,
                 )?;
                 serde_json::to_value(lease).map_err(|e| format!("cannot serialize lease: {}", e))
             }
@@ -594,19 +605,16 @@ impl Kernel {
                     "HZ_INVALID_PARAMS: guard.grant.ttlMs must be a non-negative integer"
                         .to_string()
                 })?;
-                let (owner, principal, principal_verified) = self.verify_and_resolve_mint_principal(
-                    params,
-                    &kind,
-                    &pattern,
-                    ttl_ms,
-                )?;
-                let grant = self.guard.issue_grant_with_verification(
+                let (owner, principal, principal_verified, approval) =
+                    self.verify_and_resolve_mint_principal(params, &kind, &pattern, ttl_ms)?;
+                let grant = self.guard.issue_grant_with_approval(
                     &kind,
                     &pattern,
                     ttl_ms,
                     owner,
                     principal,
                     principal_verified,
+                    approval,
                 )?;
                 serde_json::to_value(grant).map_err(|e| format!("cannot serialize grant: {}", e))
             }

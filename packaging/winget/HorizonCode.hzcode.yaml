@@ -8,8 +8,8 @@ PackageVersion: 0.1.0
 PackageLocale: en-US
 Publisher: HorizonCode
 PackageName: HorizonCode (hzcode)
-# Licensing status is tracked in NOTICE and docs/LICENSE-STATUS.md (not MIT).
-License: Proprietary
+# Licensed under Apache-2.0 (see root LICENSE and NOTICE).
+License: Apache-2.0
 ShortDescription: Trust-kernel terminal coding agent with cryptographic receipts and diff review
 PackageUrl: https://github.com/sarv-projects/HorizonCode
 Installers:

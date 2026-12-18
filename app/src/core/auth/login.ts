@@ -62,10 +62,15 @@ export async function runPkceLogin(
     code_verifier: verifier,
   });
   appendOAuthClientAuth(body, entry.oauth);
+  const signal =
+    typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(30_000)
+      : undefined;
   const tokenRes = await fetcher(entry.oauth.tokenUrl, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
     body: body.toString(),
+    ...(signal ? { signal } : {}),
   });
   if (!tokenRes.ok) {
     const text = await tokenRes.text();

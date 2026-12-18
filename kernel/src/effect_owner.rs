@@ -11,9 +11,10 @@
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::effect_host::{self, HermeticEffectLedger};
 use crate::eventlog::EventLog;
@@ -257,7 +258,7 @@ fn record(events: &EventLog, kind: &str, effect_id: &str, payload: Value) -> Res
     Ok(())
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct OwnerState {
     seen: BTreeSet<String>,
     unresolved: BTreeMap<String, String>,
@@ -265,6 +266,155 @@ struct OwnerState {
     /// Legacy v1 prepares may have already mutated disk; NEVER auto-release.
     prepare_v2: BTreeSet<String>,
     count: usize,
+}
+
+/// A-22: On-disk fingerprint for the owner EventLog and Receipts chain.
+/// Any change to `.head` anchors, file lengths, or mtimes invalidates the
+/// in-memory verified checkpoint and forces a full fail-closed `rebuild()` +
+/// `receipts.verify()` + `verify_settlement_receipt_links()`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct DiskCheckpointFingerprint {
+    owner_head_hash: Option<String>,
+    owner_file_len: u64,
+    owner_mtime: Option<SystemTime>,
+    receipt_head_hash: Option<String>,
+    receipt_file_len: u64,
+    receipt_mtime: Option<SystemTime>,
+}
+
+#[derive(Clone)]
+struct VerifiedOwnerCheckpoint {
+    fingerprint: DiskCheckpointFingerprint,
+    rebuilt_state: OwnerState,
+}
+
+#[derive(Default)]
+struct VerifiedOwnerCache {
+    entries: BTreeMap<PathBuf, VerifiedOwnerCheckpoint>,
+    #[cfg(test)]
+    hits: usize,
+}
+
+fn owner_log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("events").join("owner%3Aeffects.jsonl")
+}
+
+fn owner_head_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("events").join("owner%3Aeffects.jsonl.head")
+}
+
+fn receipt_log_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("receipts.jsonl")
+}
+
+fn receipt_head_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("receipts.jsonl.head")
+}
+
+fn read_head_fingerprint(path: &Path) -> Option<String> {
+    let raw = fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn file_len_and_mtime(path: &Path) -> (u64, Option<SystemTime>) {
+    match fs::metadata(path) {
+        Ok(meta) => (meta.len(), meta.modified().ok()),
+        Err(_) => (0, None),
+    }
+}
+
+impl DiskCheckpointFingerprint {
+    fn capture(state_dir: &Path) -> Self {
+        let (owner_file_len, owner_mtime) = file_len_and_mtime(&owner_log_path(state_dir));
+        let owner_head_hash = read_head_fingerprint(&owner_head_path(state_dir));
+        let (receipt_file_len, receipt_mtime) = file_len_and_mtime(&receipt_log_path(state_dir));
+        let receipt_head_hash = read_head_fingerprint(&receipt_head_path(state_dir));
+        Self {
+            owner_head_hash,
+            owner_file_len,
+            owner_mtime,
+            receipt_head_hash,
+            receipt_file_len,
+            receipt_mtime,
+        }
+    }
+
+    fn is_cacheable(&self) -> bool {
+        (self.owner_file_len == 0 || self.owner_head_hash.is_some())
+            && (self.receipt_file_len == 0 || self.receipt_head_hash.is_some())
+    }
+}
+
+fn canonical_cache_key(state_dir: &Path) -> PathBuf {
+    fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf())
+}
+
+fn verified_owner_cache() -> &'static Mutex<VerifiedOwnerCache> {
+    static CACHE: OnceLock<Mutex<VerifiedOwnerCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VerifiedOwnerCache::default()))
+}
+
+fn lookup_verified_owner_cache(
+    state_dir: &Path,
+    fingerprint: &DiskCheckpointFingerprint,
+) -> Option<OwnerState> {
+    if !fingerprint.is_cacheable() {
+        return None;
+    }
+    let key = canonical_cache_key(state_dir);
+    let mut cache = verified_owner_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let hit = cache.entries.get(&key).and_then(|entry| {
+        if entry.fingerprint == *fingerprint {
+            Some(entry.rebuilt_state.clone())
+        } else {
+            None
+        }
+    });
+    if let Some(state) = hit {
+        #[cfg(test)]
+        {
+            cache.hits += 1;
+        }
+        return Some(state);
+    }
+    None
+}
+
+fn store_verified_owner_cache(
+    state_dir: &Path,
+    fingerprint: DiskCheckpointFingerprint,
+    rebuilt_state: OwnerState,
+) {
+    if !fingerprint.is_cacheable() {
+        invalidate_verified_owner_cache(state_dir);
+        return;
+    }
+    let key = canonical_cache_key(state_dir);
+    let mut cache = verified_owner_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.entries.insert(
+        key,
+        VerifiedOwnerCheckpoint {
+            fingerprint,
+            rebuilt_state,
+        },
+    );
+}
+
+fn invalidate_verified_owner_cache(state_dir: &Path) {
+    let key = canonical_cache_key(state_dir);
+    let mut cache = verified_owner_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.entries.remove(&key);
 }
 
 /// Rebuild from the verifiable hash chain on EVERY admission. Never treat a
@@ -1264,6 +1414,7 @@ pub fn recover(
         );
     }
     let _lock = OwnerLock::acquire(state_dir)?;
+    invalidate_verified_owner_cache(state_dir);
     let state = rebuild(events)?;
     verify_settlement_receipt_links(events, receipts)?;
     let mode = mode.unwrap_or("prepare_only");
@@ -1972,6 +2123,9 @@ fn authorize_direct_effect(
             ));
         }
     }
+    if targets.len() > 1 {
+        return guard.authorize_targets_atomic(&targets, guard_scope, session_id);
+    }
     let mut admitted_leases = Vec::new();
     for (guard_kind, target) in targets {
         let mut decision = guard
@@ -2108,24 +2262,43 @@ pub fn execute_with_scope(
     }
 
     let _lock = OwnerLock::acquire(state_dir)?;
-    let state = rebuild(events)?;
-    if !state.unresolved.is_empty() {
-        return Err(format!(
-            "HZ_PRECONDITION_FAILED: OwnerLog UNKNOWN: {} unresolved effect(s); mutation denied",
-            state.unresolved.len(),
-        ));
-    }
-    if state.seen.contains(id) {
-        return Err(
-            "HZ_PRECONDITION_FAILED: duplicate EffectHost effectId (replay cannot execute twice)"
-                .into(),
-        );
-    }
-    let receipt_verify = receipts.verify()?;
-    if !receipt_verify.ok {
-        return Err("HZ_PRECONDITION_FAILED: receipt chain broken; mutation denied".into());
-    }
-    verify_settlement_receipt_links(events, receipts)?;
+    let entry_fp = DiskCheckpointFingerprint::capture(state_dir);
+    let mut state = if let Some(cached) = lookup_verified_owner_cache(state_dir, &entry_fp) {
+        if !cached.unresolved.is_empty() {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: OwnerLog UNKNOWN: {} unresolved effect(s); mutation denied",
+                cached.unresolved.len(),
+            ));
+        }
+        if cached.seen.contains(id) {
+            return Err(
+                "HZ_PRECONDITION_FAILED: duplicate EffectHost effectId (replay cannot execute twice)"
+                    .into(),
+            );
+        }
+        cached
+    } else {
+        let rebuilt = rebuild(events)?;
+        if !rebuilt.unresolved.is_empty() {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: OwnerLog UNKNOWN: {} unresolved effect(s); mutation denied",
+                rebuilt.unresolved.len(),
+            ));
+        }
+        if rebuilt.seen.contains(id) {
+            return Err(
+                "HZ_PRECONDITION_FAILED: duplicate EffectHost effectId (replay cannot execute twice)"
+                    .into(),
+            );
+        }
+        let receipt_verify = receipts.verify()?;
+        if !receipt_verify.ok {
+            return Err("HZ_PRECONDITION_FAILED: receipt chain broken; mutation denied".into());
+        }
+        verify_settlement_receipt_links(events, receipts)?;
+        store_verified_owner_cache(state_dir, entry_fp, rebuilt.clone());
+        rebuilt
+    };
     // A stale Bun patch/AST projection must be rejected BEFORE durable prepare,
     // so an ineligible preimage cannot poison OwnerLog with a fake UNKNOWN.
     effect_host::verify_expected_preimage(params, kind)?;
@@ -2146,6 +2319,9 @@ pub fn execute_with_scope(
         "dispatch": params.get("dispatch").cloned().unwrap_or(Value::Null),
     });
     let args_digest = crate::canon::sha256_hex(&crate::canon::canonical_json(&canonical_args));
+    // Invalidate before mutating disk so any crash/error before clean settlement
+    // forces a full fail-closed rebuild on the next admission.
+    invalidate_verified_owner_cache(state_dir);
     record(
         events,
         "owner.prepare",
@@ -2159,6 +2335,10 @@ pub fn execute_with_scope(
             "guardLeaseIds": guard_lease_ids,
         }),
     )?;
+    state.seen.insert(id.to_string());
+    state.prepare_v2.insert(id.to_string());
+    state.unresolved.insert(id.to_string(), "prepared".into());
+    state.count += 1;
 
     // Debug-only deterministic crash injection after durable prepare. The
     // kernel exits without running destructors or writing a settlement, while
@@ -2181,6 +2361,8 @@ pub fn execute_with_scope(
         id,
         json!({ "protocolVersion": 2 }),
     )?;
+    state.unresolved.insert(id.to_string(), "executing".into());
+    state.count += 1;
     #[cfg(debug_assertions)]
     if std::env::var("HZ_EFFECT_OWNER_FAULT_AFTER_EXECUTING")
         .ok()
@@ -2223,6 +2405,10 @@ pub fn execute_with_scope(
                 &json!(guard_lease_ids),
                 None,
             )?;
+            state.unresolved.remove(id);
+            state.count += 1;
+            let settled_fp = DiskCheckpointFingerprint::capture(state_dir);
+            store_verified_owner_cache(state_dir, settled_fp, state);
             out["ownerReceiptId"] = settle_meta["ownerReceiptId"].clone();
             out["ownerReceiptSeq"] = settle_meta["ownerReceiptSeq"].clone();
             out["ownerResultDigest"] = settle_meta["ownerResultDigest"].clone();
@@ -2485,6 +2671,199 @@ mod tests {
         assert!(err_guard_mcp.contains("Guard ask"), "{err_guard_mcp}");
 
         std::env::remove_var("HZ_EFFECT_HOST_KERNEL_EXTENDED");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn checkpoint_cache_accelerates_incremental_mutations_and_fails_closed_on_tamper() {
+        let root = std::env::temp_dir().join(format!(
+            "hz-owner-checkpoint-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let state = root.join("state");
+        let sandbox = root.join("ws");
+        fs::create_dir_all(&state).unwrap();
+        fs::create_dir_all(&sandbox).unwrap();
+        let events = EventLog::new_with_anchor(&state, AnchorConfig::default());
+        let receipts = Receipts::new_with_anchor(&state, AnchorConfig::default(), None);
+        let guard = Guard::new(&state);
+        let mut ledger = HermeticEffectLedger::default();
+
+        let hits_before = verified_owner_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hits;
+
+        for i in 0..25usize {
+            let out = execute(
+                &events,
+                &receipts,
+                &state,
+                &json!({
+                    "effectId": format!("eff-inc-{i}"),
+                    "sandboxRoot": sandbox.to_string_lossy(),
+                    "dispatch": {
+                        "kind": "fs.write",
+                        "spec": {
+                            "path": "counter.txt",
+                            "text": format!("step-{i}\n")
+                        }
+                    }
+                }),
+                &guard,
+                &mut ledger,
+            )
+            .expect("incremental mutation must settle");
+            assert_eq!(out["verdict"], json!("settled"));
+            assert_eq!(out["ownerLogSettled"], json!(true));
+        }
+
+        let hits_after = verified_owner_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hits;
+        assert!(
+            hits_after - hits_before >= 24,
+            "expected incremental checkpoint cache hits (>= 24), got {}",
+            hits_after - hits_before
+        );
+
+        // Duplicate effectId must still be rejected while hitting the cache.
+        let dup_err = execute(
+            &events,
+            &receipts,
+            &state,
+            &json!({
+                "effectId": "eff-inc-0",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.write",
+                    "spec": { "path": "counter.txt", "text": "dup\n" }
+                }
+            }),
+            &guard,
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(dup_err.contains("duplicate EffectHost effectId"), "{dup_err}");
+
+        // Full independent verify must agree with the incrementally cached state.
+        let verified = verify(&events, &receipts, &state).expect("full verify");
+        assert_eq!(verified["ok"], json!(true));
+        assert_eq!(verified["events"], json!(25 * 3));
+
+        // 1. Tampering with owner `.head` must invalidate cache and fail closed.
+        let ohead = owner_head_path(&state);
+        let orig_ohead = fs::read_to_string(&ohead).expect("owner head exists");
+        fs::write(&ohead, format!(r#"{{"hash":"{}","seq":75}}"#, "0".repeat(64))).unwrap();
+        let tamper_head_err = execute(
+            &events,
+            &receipts,
+            &state,
+            &json!({
+                "effectId": "eff-after-head-tamper",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.write",
+                    "spec": { "path": "counter.txt", "text": "blocked\n" }
+                }
+            }),
+            &guard,
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(
+            tamper_head_err.contains("HZ_PRECONDITION_FAILED"),
+            "owner head tamper must fail closed: {tamper_head_err}"
+        );
+        fs::write(&ohead, orig_ohead).unwrap();
+
+        // Re-warm cache with one valid mutation, then tamper with the owner log file.
+        execute(
+            &events,
+            &receipts,
+            &state,
+            &json!({
+                "effectId": "eff-rewarm-1",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.write",
+                    "spec": { "path": "counter.txt", "text": "rewarm\n" }
+                }
+            }),
+            &guard,
+            &mut ledger,
+        )
+        .expect("rewarm after restoring head");
+
+        // 2. External append/corruption to `owner%3Aeffects.jsonl` changes file length,
+        // invalidates cache, and fails closed.
+        let olog = owner_log_path(&state);
+        let orig_olog = fs::read_to_string(&olog).expect("owner log exists");
+        fs::write(&olog, format!("{orig_olog}{{\"corrupt\":true}}\n")).unwrap();
+        let tamper_log_err = execute(
+            &events,
+            &receipts,
+            &state,
+            &json!({
+                "effectId": "eff-after-log-tamper",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.write",
+                    "spec": { "path": "counter.txt", "text": "blocked2\n" }
+                }
+            }),
+            &guard,
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(
+            tamper_log_err.contains("HZ_PRECONDITION_FAILED"),
+            "owner log tamper must fail closed: {tamper_log_err}"
+        );
+        fs::write(&olog, orig_olog).unwrap();
+
+        // 3. Tampering with `receipts.jsonl.head` must invalidate cache and fail closed.
+        execute(
+            &events,
+            &receipts,
+            &state,
+            &json!({
+                "effectId": "eff-rewarm-2",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.write",
+                    "spec": { "path": "counter.txt", "text": "rewarm2\n" }
+                }
+            }),
+            &guard,
+            &mut ledger,
+        )
+        .expect("rewarm after restoring log");
+
+        let rhead = receipt_head_path(&state);
+        fs::write(&rhead, format!(r#"{{"hash":"{}","seq":27}}"#, "f".repeat(64))).unwrap();
+        let tamper_rhead_err = execute(
+            &events,
+            &receipts,
+            &state,
+            &json!({
+                "effectId": "eff-after-rhead-tamper",
+                "sandboxRoot": sandbox.to_string_lossy(),
+                "dispatch": {
+                    "kind": "fs.write",
+                    "spec": { "path": "counter.txt", "text": "blocked3\n" }
+                }
+            }),
+            &guard,
+            &mut ledger,
+        )
+        .unwrap_err();
+        assert!(
+            tamper_rhead_err.contains("HZ_PRECONDITION_FAILED"),
+            "receipt head tamper must fail closed: {tamper_rhead_err}"
+        );
+
         let _ = fs::remove_dir_all(&root);
     }
 }

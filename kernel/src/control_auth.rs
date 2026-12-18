@@ -162,14 +162,13 @@ impl PipeControlServer {
             }
         }
         let mut client_pid: u32 = 0;
-        if unsafe { GetNamedPipeClientProcessId(self.handle, &mut client_pid) } != 0 {
-            if client_pid != expected_pid {
-                return Err(format!(
-                    "HZ_PRECONDITION_FAILED: control pipe client pid {client_pid} is not the expected {expected_pid}"
-                ));
-            }
-        } else if !client_closed_early {
+        if unsafe { GetNamedPipeClientProcessId(self.handle, &mut client_pid) } == 0 {
             return Err("HZ_PRECONDITION_FAILED: control pipe client pid unavailable".into());
+        }
+        if client_pid != expected_pid {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: control pipe client pid {client_pid} is not the expected {expected_pid}"
+            ));
         }
         let max_len = SECRET_BYTES + 3;
         let mut buf = Vec::with_capacity(max_len);

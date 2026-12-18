@@ -206,14 +206,39 @@ pub fn write_bytes_atomic_in_sandbox_with_pins(
         let file = opts.open(&tmp).map_err(|e| {
             format!("HZ_PRECONDITION_FAILED: atomic write could not create temp file: {e}")
         })?;
-        sandbox_path_verify::verify_fd_contained_in_sandbox(&file, sandbox_root, &tmp, None)?;
+        if let Err(e) =
+            sandbox_path_verify::verify_fd_contained_in_sandbox(&file, sandbox_root, &tmp, Some(&tmp))
+        {
+            drop(file);
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
         let mut file = file;
-        file.write_all(payload)
-            .map_err(|e| format!("HZ_PRECONDITION_FAILED: atomic write temp write failed: {e}"))?;
-        file.flush()
-            .map_err(|e| format!("HZ_PRECONDITION_FAILED: atomic write temp flush failed: {e}"))?;
-        file.sync_data()
-            .map_err(|e| format!("HZ_PRECONDITION_FAILED: atomic write temp fsync failed: {e}"))?;
+        file.write_all(payload).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("HZ_PRECONDITION_FAILED: atomic write temp write failed: {e}")
+        })?;
+        file.flush().map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("HZ_PRECONDITION_FAILED: atomic write temp flush failed: {e}")
+        })?;
+        file.sync_data().map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("HZ_PRECONDITION_FAILED: atomic write temp fsync failed: {e}")
+        })?;
+        #[cfg(windows)]
+        {
+            if let Err(e) = sandbox_path_verify::verify_fd_contained_in_sandbox(
+                &file,
+                sandbox_root,
+                &tmp,
+                Some(&tmp),
+            ) {
+                drop(file);
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
     }
 
     sandbox_path_verify::recheck_path_in_sandbox(sandbox_root, &target, Some(&target))?;
@@ -271,6 +296,59 @@ pub fn write_bytes_atomic_in_sandbox_with_pins(
             return Err(format!(
                 "HZ_PRECONDITION_FAILED: atomic write pre-rename lstat failed: {e}"
             ));
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        };
+
+        // Verify the opened parent directory handle stays inside sandbox_root
+        // immediately before rename.
+        let parent_handle = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)
+            .map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                format!("HZ_PRECONDITION_FAILED: atomic write parent handle open failed: {e}")
+            })?;
+        if let Err(e) = sandbox_path_verify::verify_fd_contained_in_sandbox(
+            &parent_handle,
+            sandbox_root,
+            parent,
+            Some(parent),
+        ) {
+            drop(parent_handle);
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+        drop(parent_handle);
+
+        // On overwrite, verify the opened target handle itself resolves inside
+        // sandbox_root (and matches `target`) before dropping and renaming.
+        if !create_path {
+            let target_handle = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .open(&target)
+                .map_err(|e| {
+                    let _ = fs::remove_file(&tmp);
+                    format!("HZ_PRECONDITION_FAILED: atomic write target handle open failed: {e}")
+                })?;
+            if let Err(e) = sandbox_path_verify::verify_fd_contained_in_sandbox(
+                &target_handle,
+                sandbox_root,
+                &target,
+                Some(&target),
+            ) {
+                drop(target_handle);
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+            drop(target_handle);
         }
     }
 

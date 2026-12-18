@@ -141,8 +141,9 @@ async function resolveSpawnPlan(
     opts.sandboxWrap === "auto" ||
     (opts.sandboxWrap === undefined && SANDBOX_AUTO_LABELS.has(opts.label) && opts.kernel !== undefined);
   const explicitlyDemanded = opts.sandboxWrap === true || opts.sandboxWrap === "required";
+  const requireWrapEnv = sandboxWrapRequired() || process.env.HZ_REQUIRE_SANDBOX_WRAP === "1";
   const forcedOn = process.env.HZ_SANDBOX_EXEC === "1";
-  const required = explicitlyDemanded || (auto && sandboxWrapRequired()) || forcedOn;
+  const required = explicitlyDemanded || (auto && requireWrapEnv) || forcedOn;
   if (!auto && !explicitlyDemanded && !forcedOn) return { argv: cmd, wrapped: false };
 
   if (process.env.HZ_SANDBOX_EXEC === "0") {
@@ -174,7 +175,7 @@ async function resolveSpawnPlan(
     ),
     env: policyEnv,
   });
-  const wslRefusal = sandboxRequireWslRefusal(policy, sandboxWrapRequired());
+  const wslRefusal = sandboxRequireWslRefusal(policy, requireWrapEnv);
   if (wslRefusal !== undefined) {
     throw new SandboxUnavailableError(`spawnOwned(${opts.label}): ${wslRefusal}`);
   }

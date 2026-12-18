@@ -37,6 +37,7 @@ import { AgentId, AttemptId, DeliveryLifecycle, OpaqueAddress } from "./subagent
 export { AgentId, AttemptId, DeliveryLifecycle, OpaqueAddress } from "./subagent-delivery";
 import { getApprovalHandler, getAskUserHandler, runTurn, streamFor, taskHead, type BudgetLedger, type LoopDeps } from "./loop";
 import type { SessionStore } from "./session";
+import { acquireOwnedSession, type SessionOwnerLease } from "./session-owner";
 import { BASE_TOOL_NAMES } from "../tools";
 import { buildChildPrompt, staticChildPrompt } from "./prompt";
 import type { PermissionMode } from "./permission-mode";
@@ -228,14 +229,24 @@ export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
   const title = subagentTitle(task);
   const parentSessionId = typeof opts.parentSessionId === "string" ? opts.parentSessionId.trim() : "";
   const session = opts.store.createSession(title, { permissionMode: childMode });
-  if (opts.inbox !== undefined) {
-    const childId = opts.agentId ?? session.id;
-    try {
-      opts.inbox.post(childId, task);
-    } catch {
-      /* inbox delivery failure must not fail the delegated run */
-    }
+  // A-19: acquire a dedicated SessionOwnerLease for the delegated child session
+  // before writing to it, and release it in `finally`.
+  let childLease: SessionOwnerLease;
+  try {
+    childLease = acquireOwnedSession(opts.store, session.id);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, output: "", error: `subagent session ownership failed: ${msg}` };
   }
+  try {
+    if (opts.inbox !== undefined) {
+      const childId = opts.agentId ?? session.id;
+      try {
+        opts.inbox.post(childId, task);
+      } catch {
+        /* inbox delivery failure must not fail the delegated run */
+      }
+    }
   let forwarded = 0;
   let childTools = 0;
   const profileField = preset !== undefined ? { profile: preset.name } : {};
@@ -475,4 +486,11 @@ export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
   const output =
     trimmed.length > SUBAGENT_OUTPUT_CAP ? trimmed.slice(0, SUBAGENT_OUTPUT_CAP) + "\n[truncated]" : trimmed;
   return { ok: true, output, ...(childEffectIds.length > 0 ? { childEffectIds } : {}) };
+  } finally {
+    try {
+      childLease.release();
+    } catch {
+      /* store may already be closed during abort/shutdown */
+    }
+  }
 }

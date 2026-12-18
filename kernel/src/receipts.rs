@@ -64,11 +64,18 @@ impl Receipts {
             _ => None,
         };
         let postimage_digest = match input.get("postimageDigest") {
-            Some(v) if !v.is_null() => Some(
-                v.as_str()
-                    .map(|s| s.to_string())
-                    .ok_or_else(|| "receipt.postimageDigest must be a string".to_string())?,
-            ),
+            Some(v) if !v.is_null() => {
+                let raw = v
+                    .as_str()
+                    .ok_or_else(|| "receipt.postimageDigest must be a string".to_string())?;
+                if !is_valid_postimage_digest(raw) {
+                    return Err(
+                        "HZ_PRECONDITION_FAILED: receipt.postimageDigest must be 64 hex chars or sha256:<64 hex chars>"
+                            .to_string(),
+                    );
+                }
+                Some(raw.to_string())
+            }
             _ => None,
         };
         let postimage_path = match input.get("postimagePath") {
@@ -298,6 +305,12 @@ impl Receipts {
     }
 }
 
+/// A-35: Require `postimageDigest` to be `<64 hex chars>` or `sha256:<64 hex chars>`.
+fn is_valid_postimage_digest(raw: &str) -> bool {
+    let hex = raw.strip_prefix("sha256:").unwrap_or(raw);
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Strict R172: every v2 receipt must carry a valid kernel issuer stamp.
 fn verify_strict_v2_issuer_stamps(lines: &[String], key: &[u8]) -> Result<(), u64> {
     for (index, line) in lines.iter().enumerate() {
@@ -436,6 +449,52 @@ mod tests {
         let report = receipts.verify().expect("verify");
         assert!(!report.ok);
         assert_eq!(report.broken_at, Some(1));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn postimage_digest_rejects_arbitrary_strings_and_accepts_sha256_hex() {
+        let dir = temp_dir().join(format!("hz-rcp-postimage-val-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let receipts = Receipts::new_with_anchor(&dir, AnchorConfig::default(), None);
+
+        for bad in ["", "not-a-digest", "sha256:short", "sha256:zzzz", &"g".repeat(64)] {
+            let err = receipts
+                .issue(&json!({
+                    "action": "tool.execute",
+                    "tool": "write",
+                    "argsDigest": "a",
+                    "resultDigest": "b",
+                    "postimageDigest": bad,
+                }))
+                .expect_err(&format!("expected invalid postimageDigest to fail: {bad}"));
+            assert!(err.contains("postimageDigest"), "{err}");
+        }
+
+        let hex64 = "a1b2c3d4".repeat(8);
+        let r1 = receipts
+            .issue(&json!({
+                "action": "tool.execute",
+                "tool": "write",
+                "argsDigest": "a",
+                "resultDigest": "b",
+                "postimageDigest": hex64,
+            }))
+            .expect("raw 64-hex postimageDigest should succeed");
+        assert_eq!(r1["postimageDigest"].as_str(), Some(hex64.as_str()));
+
+        let prefixed = format!("sha256:{hex64}");
+        let r2 = receipts
+            .issue(&json!({
+                "action": "tool.execute",
+                "tool": "write",
+                "argsDigest": "a",
+                "resultDigest": "b",
+                "postimageDigest": prefixed,
+            }))
+            .expect("sha256:<64 hex> postimageDigest should succeed");
+        assert_eq!(r2["postimageDigest"].as_str(), Some(prefixed.as_str()));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

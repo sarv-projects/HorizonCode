@@ -14,16 +14,18 @@
 //! Never shell-net `enforced`.
 
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use ring::signature::{UnparsedPublicKey, ED25519};
+use uuid::Uuid;
 
 pub const HUMAN_APPROVAL_PRINCIPAL: &str = "human";
 pub const PARENT_CONTROL_PRINCIPAL: &str = "parent";
 pub const POLICY_ALLOW_PRINCIPAL: &str = "policy";
 const HUMAN_PRINCIPAL_STRICT_ENV: &str = "HZ_HUMAN_PRINCIPAL_STRICT";
 const HUMAN_PRINCIPAL_PUBKEY_ENV: &str = "HZ_HUMAN_PRINCIPAL_PUBKEY_HEX";
+const REPLAY_NONCES_FILENAME: &str = ".human-replay-nonces.json";
 
 /// Fixed 12-byte ASN.1 SubjectPublicKeyInfo (SPKI) DER prefix for Ed25519
 /// (`302a300506032b6570032100`). Followed by the 32-byte raw public key.
@@ -37,6 +39,7 @@ const MAX_ISSUED_AT_SKEW_MS: i64 = 5 * 60 * 1_000;
 struct ReplayNonceCache {
     seen: HashSet<String>,
     order: VecDeque<String>,
+    persist_path: Option<PathBuf>,
 }
 
 impl ReplayNonceCache {
@@ -44,6 +47,7 @@ impl ReplayNonceCache {
         Self {
             seen: HashSet::with_capacity(256),
             order: VecDeque::with_capacity(256),
+            persist_path: None,
         }
     }
 
@@ -66,11 +70,121 @@ impl ReplayNonceCache {
         self.seen.insert(nonce);
         true
     }
+
+    fn remove(&mut self, nonce: &str) {
+        if self.seen.remove(nonce) {
+            if let Some(pos) = self.order.iter().position(|n| n == nonce) {
+                self.order.remove(pos);
+            }
+        }
+    }
+
+    /// Configure optional disk-backed persistence (A-27).
+    /// When `Some(dir)` is passed, loads existing nonces from
+    /// `<dir>/.human-replay-nonces.json` (if present) so replay protection
+    /// survives kernel restarts. Passing `None` disables persistence.
+    fn configure_state_dir(&mut self, state_dir: Option<&Path>) -> Result<(), String> {
+        let Some(dir) = state_dir else {
+            self.persist_path = None;
+            return Ok(());
+        };
+        let path = dir.join(REPLAY_NONCES_FILENAME);
+        let mut loaded_seen = HashSet::with_capacity(256);
+        let mut loaded_order = VecDeque::with_capacity(256);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: replay nonce store {} must be a regular file",
+                    path.display()
+                ));
+            }
+            let text = std::fs::read_to_string(&path).map_err(|e| {
+                format!(
+                    "HZ_PRECONDITION_FAILED: cannot read replay nonce store {}: {e}",
+                    path.display()
+                )
+            })?;
+            let entries: Vec<String> = serde_json::from_str(&text).map_err(|e| {
+                format!(
+                    "HZ_PRECONDITION_FAILED: corrupt replay nonce store {}: {e}",
+                    path.display()
+                )
+            })?;
+            for nonce in entries {
+                if !nonce.is_empty() && !loaded_seen.contains(&nonce) {
+                    while loaded_seen.len() >= MAX_REPLAY_NONCES {
+                        if let Some(oldest) = loaded_order.pop_front() {
+                            loaded_seen.remove(&oldest);
+                        } else {
+                            break;
+                        }
+                    }
+                    loaded_order.push_back(nonce.clone());
+                    loaded_seen.insert(nonce);
+                }
+            }
+        }
+        self.seen = loaded_seen;
+        self.order = loaded_order;
+        self.persist_path = Some(path);
+        Ok(())
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        let Some(ref path) = self.persist_path else {
+            return Ok(());
+        };
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+            crate::permm::private_dir(parent)
+                .map_err(|e| format!("cannot secure {}: {}", parent.display(), e))?;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: replay nonce store {} must not be a symlink",
+                    path.display()
+                ));
+            }
+        }
+        let nonces: Vec<&str> = self.order.iter().map(String::as_str).collect();
+        let bytes = serde_json::to_vec(&nonces)
+            .map_err(|e| format!("cannot serialize replay nonces: {e}"))?;
+        let tmp_name = format!(".human-replay-nonces.tmp.{}", Uuid::new_v4());
+        let tmp_path = path
+            .parent()
+            .map(|p| p.join(&tmp_name))
+            .unwrap_or_else(|| PathBuf::from(&tmp_name));
+        crate::permm::write_new(&tmp_path, &bytes)
+            .map_err(|e| format!("cannot write {}: {}", tmp_path.display(), e))?;
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("cannot atomically replace {}: {}", path.display(), e));
+        }
+        Ok(())
+    }
 }
 
 fn replay_nonce_cache() -> &'static Mutex<ReplayNonceCache> {
     static CACHE: OnceLock<Mutex<ReplayNonceCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(ReplayNonceCache::new()))
+}
+
+/// Enable disk-backed replay nonce persistence in `state_dir` (A-27).
+/// Called from `main.rs` on startup so replay protection survives restarts.
+pub fn set_replay_state_dir(state_dir: &Path) -> Result<(), String> {
+    let mut cache = replay_nonce_cache()
+        .lock()
+        .map_err(|_| "HZ_PRECONDITION_FAILED: replay nonce lock poisoned".to_string())?;
+    cache.configure_state_dir(Some(state_dir))
+}
+
+#[cfg(test)]
+fn clear_replay_state_dir() {
+    if let Ok(mut cache) = replay_nonce_cache().lock() {
+        let _ = cache.configure_state_dir(None);
+    }
 }
 
 pub fn human_principal_strict_enabled() -> bool {
@@ -277,7 +391,7 @@ fn parse_issued_at_millis(issued_at: &str) -> Result<i64, String> {
     )
 }
 
-fn verify_issued_at_freshness(issued_at: &str) -> Result<(), String> {
+fn verify_issued_at_freshness(issued_at: &str) -> Result<i64, String> {
     let issued_ms = parse_issued_at_millis(issued_at)?;
     let now_ms = crate::time::now_millis();
     let skew_ms = (now_ms - issued_ms).abs();
@@ -287,17 +401,25 @@ fn verify_issued_at_freshness(issued_at: &str) -> Result<(), String> {
             skew_ms, MAX_ISSUED_AT_SKEW_MS
         ));
     }
-    Ok(())
+    Ok(issued_ms)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedHumanApproval {
+    pub pinned_verified: bool,
+    pub effective_pub_key_hex: String,
+    pub nonce: String,
+    pub issued_at_ms: u64,
+    pub intent_digest: Option<String>,
 }
 
 /// Verify a human approval signature against pinned/supplied public key,
-/// canonical payload, and the bounded in-memory replay-nonce set.
-/// Always fails closed on any invalid, tampered, mismatched, or replayed proof.
-///
-/// Returns `Ok(true)` ONLY when verified against a configured pinned public key,
-/// and `Ok(false)` when verified only against an unpinned caller-supplied key
-/// (so callers never stamp `principalVerified: true` for a self-signed ephemeral key).
-pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Result<bool, String> {
+/// canonical payload, and the bounded in-memory replay-nonce set WITHOUT
+/// consuming the nonce yet. Call `consume_human_approval_nonce` once
+/// rate-limiting passes, and `release_human_approval_nonce` if persistence fails.
+pub fn verify_human_approval_without_consuming(
+    proof: &HumanApprovalProof<'_>,
+) -> Result<VerifiedHumanApproval, String> {
     let nonce = proof.nonce.trim();
     if nonce.is_empty() {
         return Err(
@@ -323,7 +445,7 @@ pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Resu
     reject_control_delimiters("humanIssuedAt", issued_at)?;
 
     // Enforce issued_at freshness against current kernel clock.
-    verify_issued_at_freshness(issued_at)?;
+    let issued_ms = verify_issued_at_freshness(issued_at)?;
 
     // Resolve and validate public key (enforcing pin if configured, and requiring a
     // pinned key in HZ_HUMAN_PRINCIPAL_STRICT=1 mode).
@@ -358,7 +480,7 @@ pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Resu
         }
     };
 
-    // Fast-fail if nonce was already consumed.
+    // Fast-fail if nonce was already consumed (without consuming yet).
     {
         let cache = replay_nonce_cache()
             .lock()
@@ -383,20 +505,63 @@ pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Resu
 
     verify_human_approval_signature(&effective_pub_hex, proof.sig_hex, &payload)?;
 
-    // Record nonce only after signature verification succeeds (prevents DoS
-    // cache eviction with forged signatures) while still checking atomically
-    // against concurrent replays.
+    let intent_digest = {
+        let trimmed = proof.intent_digest.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    };
+
+    Ok(VerifiedHumanApproval {
+        pinned_verified: verified_against_pin,
+        effective_pub_key_hex: effective_pub_hex,
+        nonce: nonce.to_string(),
+        issued_at_ms: u64::try_from(issued_ms).unwrap_or(0),
+        intent_digest,
+    })
+}
+
+/// Atomically consume a verified human approval nonce, rejecting replays.
+/// Persists to disk when `set_replay_state_dir` is configured, rolling back on I/O failure.
+pub fn consume_human_approval_nonce(nonce: &str) -> Result<(), String> {
+    let trimmed = nonce.trim();
     let mut cache = replay_nonce_cache()
         .lock()
         .map_err(|_| "HZ_PRECONDITION_FAILED: replay nonce lock poisoned".to_string())?;
-    if !cache.insert(nonce.to_string()) {
+    if !cache.insert(trimmed.to_string()) {
         return Err(
             "HZ_PRECONDITION_FAILED: humanNonce already used (replayed human approval rejected)"
                 .to_string(),
         );
     }
+    if let Err(err) = cache.persist() {
+        cache.remove(trimmed);
+        return Err(err);
+    }
+    Ok(())
+}
 
-    Ok(verified_against_pin)
+/// Roll back a consumed human approval nonce if durable persistence fails.
+pub fn release_human_approval_nonce(nonce: &str) {
+    if let Ok(mut cache) = replay_nonce_cache().lock() {
+        cache.remove(nonce.trim());
+        let _ = cache.persist();
+    }
+}
+
+/// Verify a human approval signature against pinned/supplied public key,
+/// canonical payload, and the bounded in-memory replay-nonce set.
+/// Always fails closed on any invalid, tampered, mismatched, or replayed proof.
+///
+/// Returns `Ok(true)` ONLY when verified against a configured pinned public key,
+/// and `Ok(false)` when verified only against an unpinned caller-supplied key
+/// (so callers never stamp `principalVerified: true` for a self-signed ephemeral key).
+pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Result<bool, String> {
+    let verified = verify_human_approval_without_consuming(proof)?;
+    consume_human_approval_nonce(&verified.nonce)?;
+    Ok(verified.pinned_verified)
 }
 
 /// When the kernel is parent-control-bound (fd-3), stamp or refuse non-human mints.
@@ -850,5 +1015,31 @@ mod tests {
             let err = verify_and_consume_human_approval(&proof).unwrap_err();
             assert!(err.contains("freshness"), "{tag}: {err}");
         }
+    }
+
+    #[test]
+    fn replay_nonce_store_persists_across_simulated_restart() {
+        let _g = env_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("hz-replay-persist-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        set_replay_state_dir(&dir).expect("configure replay state dir");
+        let nonce = format!("nonce-restart-{}", Uuid::new_v4());
+        consume_human_approval_nonce(&nonce).expect("first consume succeeds");
+        assert!(dir.join(REPLAY_NONCES_FILENAME).is_file());
+
+        // Simulate kernel restart by re-loading from disk (replaces in-memory cache).
+        set_replay_state_dir(&dir).expect("reload replay state dir");
+        let err = consume_human_approval_nonce(&nonce)
+            .expect_err("replayed nonce must be rejected after restart");
+        assert!(err.contains("already used"), "{err}");
+
+        // Release removes from disk as well.
+        release_human_approval_nonce(&nonce);
+        set_replay_state_dir(&dir).expect("reload after release");
+        consume_human_approval_nonce(&nonce).expect("released nonce can be consumed again");
+
+        clear_replay_state_dir();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

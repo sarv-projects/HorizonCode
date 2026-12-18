@@ -192,7 +192,7 @@ export interface StudioState {
   readonly version: string;
   readonly workspace: string;
   readonly branch?: string;
-  readonly kernelMode: string;
+  kernelMode: string;
   readonly mcpCount: number;
   planMode: boolean;
   model: string;
@@ -869,7 +869,7 @@ export async function runStudioTui(
   const stdout = (opts.stdout ?? process.stdout) as NodeJS.WriteStream;
   const rt = runtime as Runtime & {
     providerName?: string;
-    kernelMode?: string;
+    kernelMode?: string | (() => string);
     newSession?: () => unknown;
     setModel?: (m: string) => string;
     connectProvider?: (p: string, o?: { model?: string; envVar?: string }) => { provider: string; model: string };
@@ -900,11 +900,17 @@ export async function runStudioTui(
   const promptStash = createPromptStash();
   const leaderMachine = createLeaderKeybindMachine();
 
+  const readLiveKernelMode = (fallback: string): string => {
+    const km: unknown = rt.kernelMode;
+    const raw = typeof km === "function" ? (km as () => unknown)() : km;
+    return typeof raw === "string" && raw !== "" ? raw : fallback;
+  };
+
   const state: StudioState = {
     version: opts.version,
     workspace: opts.workspace,
     branch: readGitBranch(opts.workspace),
-    kernelMode: rt.kernelMode ?? "trusted",
+    kernelMode: readLiveKernelMode("trusted"),
     mcpCount: Object.keys(mcpObj).length,
     planMode: false,
     model: runtime.model,
@@ -921,6 +927,7 @@ export async function runStudioTui(
   };
 
   const paint = (): void => {
+    state.kernelMode = readLiveKernelMode(state.kernelMode);
     const cols = stdout.columns || 120;
     const rows = stdout.rows || 36;
     const frame = renderStudioFrame(state, cols, rows);
@@ -1266,6 +1273,7 @@ export async function runStudioTui(
         return;
       }
       if (verb === "/status") {
+        state.kernelMode = readLiveKernelMode(state.kernelMode);
         const latch = rt.reconcileBlockLatch?.();
         const unk = rt.unknownEffects?.()?.length ?? 0;
         const latchStr = latch?.latched ? `LATCHED (${latch.reason ?? "reconcile"})` : "clean";

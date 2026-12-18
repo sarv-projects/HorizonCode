@@ -126,6 +126,14 @@ impl LeaseWorkspaceBinding {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApprovalProofMetadata {
+    pub intent_digest: Option<String>,
+    pub nonce: Option<String>,
+    pub issued_at: Option<u64>,
+    pub pub_key_hex: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Lease {
@@ -153,6 +161,15 @@ pub struct Lease {
     /// legacy leases minted before binding existed — those stay consultable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_binding: Option<LeaseWorkspaceBinding>,
+    /// Verified signed-approval metadata (A-28).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_intent_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_issued_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_pub_key_hex: Option<String>,
 }
 
 /// A session **grant**: the "always" answer, in the shape docs/11 L7 gives it —
@@ -177,6 +194,14 @@ pub struct Grant {
     pub principal_verified: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_binding: Option<LeaseWorkspaceBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_intent_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_issued_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_pub_key_hex: Option<String>,
 }
 
 /// The action kinds this kernel's guard vocabulary knows. The protocol refuses
@@ -374,8 +399,102 @@ impl Guard {
         // Derive scope from target vs workspace binding — never trust a caller
         // claim of "workspace" for a path outside the bound root (ruling 658).
         let scope_str = self.derive_scope(action, scope);
-        let decision = self.check_unguarded(action, Some(&scope_str), caller_leases, session_id)?;
+        let (decision, _) =
+            self.check_unguarded_with_persist(action, Some(&scope_str), caller_leases, session_id, true)?;
         Ok(self.annotate(decision, action, &scope_str))
+    }
+
+    /// Atomically authorize a multi-target direct effect (A-05: `fs.batch`,
+    /// `git.commit`, `fs.rename`): evaluates all targets against the live held
+    /// lease table without persisting intermediate consumptions. If any target
+    /// is refused or fails, all leases consumed by earlier targets in the batch
+    /// are rolled back in memory and `leases.json` on disk remains intact.
+    /// `leases.json` is persisted once all targets succeed.
+    pub fn authorize_targets_atomic(
+        &self,
+        targets: &[(String, String)],
+        guard_scope: &str,
+        session_id: Option<&str>,
+    ) -> Result<Vec<String>, String> {
+        let _persist_guard = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "HZ_PRECONDITION_FAILED: guard state lock poisoned".to_string())?;
+        let prev_leases = {
+            let held = self
+                .leases
+                .lock()
+                .map_err(|_| "HZ_PRECONDITION_FAILED: guard state lock poisoned".to_string())?;
+            held.clone()
+        };
+        let mut admitted_leases = Vec::with_capacity(targets.len());
+        let mut consumed_any = false;
+        let rollback = |guard: &Guard, snapshot: Vec<Lease>| {
+            if let Ok(mut held) = guard.leases.lock() {
+                *held = snapshot;
+            }
+        };
+        for (guard_kind, target) in targets {
+            let action = GuardAction {
+                kind: guard_kind.clone(),
+                target: target.clone(),
+            };
+            let scope_str = self.derive_scope(&action, Some(guard_scope));
+            let (decision, consumed) = match self.check_unguarded_with_persist(
+                &action,
+                Some(&scope_str),
+                &[],
+                session_id,
+                false,
+            ) {
+                Ok(v) => v,
+                Err(e) => {
+                    if consumed_any {
+                        rollback(self, prev_leases);
+                    }
+                    return Err(format!("HZ_PRECONDITION_FAILED: Guard policy invalid: {e}"));
+                }
+            };
+            if consumed {
+                consumed_any = true;
+            }
+            if decision.decision != "ask" {
+                if consumed_any {
+                    rollback(self, prev_leases);
+                }
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: Guard {}: {}",
+                    decision.decision, decision.reason
+                ));
+            }
+            let Some(lease_id) = decision.lease_id.filter(|s| !s.is_empty()) else {
+                if consumed_any {
+                    rollback(self, prev_leases);
+                }
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: Guard {}: {}",
+                    decision.decision, decision.reason
+                ));
+            };
+            admitted_leases.push(lease_id);
+        }
+        if consumed_any {
+            let mut held_leases = self
+                .leases
+                .lock()
+                .map_err(|_| "HZ_PRECONDITION_FAILED: guard state lock poisoned".to_string())?;
+            let held_grants = self
+                .grants
+                .lock()
+                .map_err(|_| "HZ_PRECONDITION_FAILED: guard state lock poisoned".to_string())?;
+            if let Err(err) = self.persist_tables_locked(&held_leases, &held_grants, now_millis()) {
+                *held_leases = prev_leases;
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: Guard failed to persist lease consumption: {err}"
+                ));
+            }
+        }
+        Ok(admitted_leases)
     }
 
     /// Authority-side scope for fs.* path actions when a workspace is bound.
@@ -404,38 +523,49 @@ impl Guard {
         claimed.unwrap_or("*").to_string()
     }
 
+    /// Atomically load explicit `policy.json` rules if present, returning
+    /// `Ok(None)` only when the file does not exist (A-29: avoids `.exists()` +
+    /// `policy()` TOCTOU double-check).
+    fn load_explicit_policy(&self) -> Result<Option<Vec<PolicyRule>>, PolicyError> {
+        read_policy_rules(&self.policy_path)
+    }
+
     /// Loaded fresh on every check so policy edits apply without a restart.
     /// A present-but-malformed policy is a typed refusal (`PolicyError`), never
     /// a silent drop of the rules the parser did not understand: a dropped
     /// `deny` rule would be a fail-open. A genuinely absent file returns the
     /// built-in policy.
     pub fn policy(&self) -> Result<Vec<PolicyRule>, PolicyError> {
-        match read_policy_rules(&self.policy_path)? {
+        match self.load_explicit_policy()? {
             Some(rules) => Ok(rules),
             None => Ok(default_policy()),
         }
     }
 
-    fn check_unguarded(
+    fn check_unguarded_with_persist(
         &self,
         action: &GuardAction,
         scope: Option<&str>,
         caller_leases: &[Lease],
         session_id: Option<&str>,
-    ) -> Result<GuardDecision, PolicyError> {
+        persist_on_consume: bool,
+    ) -> Result<(GuardDecision, bool), PolicyError> {
         // Fail closed on a kind this kernel does not know, before any rule or
         // lease is consulted: the structural rule below is keyed to the exact
         // mutating kind, so an unknown spelling (a raw client's "fs.edit") must
         // never fall through to the policy as an unrecognised action.
         if !known_kind(&action.kind) {
-            return Ok(GuardDecision {
-                decision: "deny".to_string(),
-                reason: unknown_kind_refusal(&action.kind),
-                lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "deny".to_string(),
+                    reason: unknown_kind_refusal(&action.kind),
+                    lease_id: None,
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                false,
+            ));
         }
 
         // Structural rule, evaluated before policy rules and leases: the kernel
@@ -450,32 +580,38 @@ impl Guard {
             && resolves_inside(&self.state_dir, Path::new(&action.target))
             && !kernel_state_ledger_exempt(&self.state_dir, Path::new(&action.target))
         {
-            return Ok(GuardDecision {
-                decision: "deny".to_string(),
-                reason: format!(
-                    "kernel-state-protected: {} resolves inside the kernel state directory",
-                    action.target
-                ),
-                lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "deny".to_string(),
+                    reason: format!(
+                        "kernel-state-protected: {} resolves inside the kernel state directory",
+                        action.target
+                    ),
+                    lease_id: None,
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                false,
+            ));
         }
         if action.kind == "shell.exec"
             && shell_references_kernel_state(&action.target, &self.state_dir)
         {
-            return Ok(GuardDecision {
-                decision: "deny".to_string(),
-                reason: format!(
-                    "kernel-state-protected: shell.exec command references the kernel state directory ({})",
-                    self.state_dir.display()
-                ),
-                lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "deny".to_string(),
+                    reason: format!(
+                        "kernel-state-protected: shell.exec command references the kernel state directory ({})",
+                        self.state_dir.display()
+                    ),
+                    lease_id: None,
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                false,
+            ));
         }
 
         // R1 is deny > lease > ask > allow ACROSS layers (D-2). A policy-layer
@@ -498,18 +634,21 @@ impl Guard {
             if let Some(policy) = policy {
                 match policy.evaluate_shell_command(&action.target) {
                     Some(Decision::Deny) => {
-                        return Ok(GuardDecision {
-                            decision: "deny".to_string(),
-                            reason: format!(
-                                "allowlist deny: {} matches a deny rule (fingerprint {})",
-                                action.target,
-                                policy.fingerprint()
-                            ),
-                            lease_id: None,
-                            principal: None,
-                            intent_digest: None,
-                            workspace_binding: None,
-                        });
+                        return Ok((
+                            GuardDecision {
+                                decision: "deny".to_string(),
+                                reason: format!(
+                                    "allowlist deny: {} matches a deny rule (fingerprint {})",
+                                    action.target,
+                                    policy.fingerprint()
+                                ),
+                                lease_id: None,
+                                principal: None,
+                                intent_digest: None,
+                                workspace_binding: None,
+                            },
+                            false,
+                        ));
                     }
                     Some(Decision::Allow) => {
                         // D-2: an admission candidate, not a verdict. The
@@ -553,18 +692,21 @@ impl Guard {
                 };
                 match decision {
                     egress::EgressDecision::Deny(source) => {
-                        return Ok(GuardDecision {
-                            decision: "deny".to_string(),
-                            reason: format!(
-                                "egress deny: {} denied by {} (default-deny per docs/11 N1)",
-                                origin_label,
-                                source.as_str()
-                            ),
-                            lease_id: None,
-                            principal: None,
-                            intent_digest: None,
-                            workspace_binding: None,
-                        });
+                        return Ok((
+                            GuardDecision {
+                                decision: "deny".to_string(),
+                                reason: format!(
+                                    "egress deny: {} denied by {} (default-deny per docs/11 N1)",
+                                    origin_label,
+                                    source.as_str()
+                                ),
+                                lease_id: None,
+                                principal: None,
+                                intent_digest: None,
+                                workspace_binding: None,
+                            },
+                            false,
+                        ));
                     }
                     egress::EgressDecision::Allow => {
                         // D-2: candidate only, exactly like the allowlist. A
@@ -590,30 +732,34 @@ impl Guard {
 
         let scope = scope.filter(|s| !s.is_empty()).unwrap_or("*");
         let now_ms = now_millis();
-        // D-2: an explicit policy file is a human verdict and outranks a layer
-        // admission (allowlist/egress) for ask as well as deny. The BUILT-IN
-        // default ask is not explicit: an allowlist allow exists precisely to
-        // lift it (FEAT-002), so it may admit before the default rule answers.
-        let explicit_policy = self.state_dir.join("policy.json").exists();
+        // D-2 + A-29: load policy.json once atomically so existence and rule
+        // evaluation always observe the exact same snapshot. An explicit policy
+        // file is a human verdict and outranks a layer admission for ask as well
+        // as deny; the built-in default ask is not explicit.
+        let loaded_policy = self.load_explicit_policy()?;
+        let explicit_policy = loaded_policy.is_some();
+        let rules = loaded_policy.unwrap_or_else(default_policy);
 
-        let matching: Vec<PolicyRule> = self
-            .policy()?
+        let matching: Vec<PolicyRule> = rules
             .into_iter()
             .filter(|rule| rule_answer_matches(rule, &action.kind, scope))
             .collect();
 
         if let Some(deny) = matching.iter().find(|rule| rule.decision == "deny") {
-            return Ok(GuardDecision {
-                decision: "deny".to_string(),
-                reason: format!(
-                    "policy deny: {} @ {} (action {} on {})",
-                    deny.kind, deny.scope, action.kind, action.target
-                ),
-                lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "deny".to_string(),
+                    reason: format!(
+                        "policy deny: {} @ {} (action {} on {})",
+                        deny.kind, deny.scope, action.kind, action.target
+                    ),
+                    lease_id: None,
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                false,
+            ));
         }
 
         // D-2: with no explicit policy.json, a layer admission admits here —
@@ -631,14 +777,17 @@ impl Guard {
                 ),
                 (None, None) => unreachable!(),
             };
-            return Ok(GuardDecision {
-                decision: "ask".to_string(),
-                reason: format!("{}; minted one-use lease {}", source, lease.lease_id),
-                lease_id: Some(lease.lease_id),
-                principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "ask".to_string(),
+                    reason: format!("{}; minted one-use lease {}", source, lease.lease_id),
+                    lease_id: Some(lease.lease_id),
+                    principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                false,
+            ));
         }
 
         // Only leases this kernel issued are honoured (the held table). A
@@ -654,30 +803,38 @@ impl Guard {
         // one-use lease (human "once" approval for this target) is consumed
         // here so OwnerLog re-check under EffectHost=require can proceed.
         if action.kind == "fs.write" && is_sensitive_write(Path::new(&action.target)) {
-            if let Some(lease) = self.take_exact_matching_lease(action, session_id, now_ms) {
-                return Ok(GuardDecision {
+            let (taken, mutated) =
+                self.take_exact_matching_lease_inner(action, session_id, now_ms, persist_on_consume);
+            if let Some(lease) = taken {
+                return Ok((
+                    GuardDecision {
+                        decision: "ask".to_string(),
+                        reason: format!(
+                            "lease {} (exact) covers sensitive-write {} on {} (consumed)",
+                            lease.lease_id, action.kind, action.target
+                        ),
+                        lease_id: Some(lease.lease_id),
+                        principal: None,
+                        intent_digest: None,
+                        workspace_binding: None,
+                    },
+                    mutated,
+                ));
+            }
+            return Ok((
+                GuardDecision {
                     decision: "ask".to_string(),
                     reason: format!(
-                        "lease {} (exact) covers sensitive-write {} on {} (consumed)",
-                        lease.lease_id, action.kind, action.target
+                        "sensitive-write: {} is a sensitive path (git hooks/config, env file, lockfile, CI workflow, container/build file or shell profile); explicit approval required",
+                        action.target
                     ),
-                    lease_id: Some(lease.lease_id),
+                    lease_id: None,
                     principal: None,
                     intent_digest: None,
                     workspace_binding: None,
-                });
-            }
-            return Ok(GuardDecision {
-                decision: "ask".to_string(),
-                reason: format!(
-                    "sensitive-write: {} is a sensitive path (git hooks/config, env file, lockfile, CI workflow, container/build file or shell profile); explicit approval required",
-                    action.target
-                ),
-                lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+                },
+                mutated,
+            ));
         }
 
         // Bare-repo RCE guard: directory-change + git, git -C/--git-dir,
@@ -688,48 +845,61 @@ impl Guard {
         if action.kind == "shell.exec"
             && execpolicy::is_cd_git_compound_command(&action.target)
         {
-            if let Some(lease) = self.take_exact_matching_lease(action, session_id, now_ms) {
-                return Ok(GuardDecision {
+            let (taken, mutated) =
+                self.take_exact_matching_lease_inner(action, session_id, now_ms, persist_on_consume);
+            if let Some(lease) = taken {
+                return Ok((
+                    GuardDecision {
+                        decision: "ask".to_string(),
+                        reason: format!(
+                            "lease {} (exact) covers cd-git-bare-repo-guard {} on {} (consumed)",
+                            lease.lease_id, action.kind, action.target
+                        ),
+                        lease_id: Some(lease.lease_id),
+                        principal: None,
+                        intent_digest: None,
+                        workspace_binding: None,
+                    },
+                    mutated,
+                ));
+            }
+            return Ok((
+                GuardDecision {
                     decision: "ask".to_string(),
                     reason: format!(
-                        "lease {} (exact) covers cd-git-bare-repo-guard {} on {} (consumed)",
-                        lease.lease_id, action.kind, action.target
+                        "cd-git-bare-repo-guard: directory-change or git-dir command requires approval ({})",
+                        action.target
                     ),
-                    lease_id: Some(lease.lease_id),
+                    lease_id: None,
                     principal: None,
                     intent_digest: None,
                     workspace_binding: None,
-                });
-            }
-            return Ok(GuardDecision {
-                decision: "ask".to_string(),
-                reason: format!(
-                    "cd-git-bare-repo-guard: directory-change or git-dir command requires approval ({})",
-                    action.target
-                ),
-                lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+                },
+                mutated,
+            ));
         }
 
         // docs/11 L1 reduced form: a lease is consumed at most once. The first
         // matching check takes the lease OUT of the held table and returns its
         // id with the allow; a second identical action finds no lease and falls
         // back to policy (ask) or a grant — never to the spent lease.
-        if let Some(lease) = self.take_matching_lease(action, session_id, now_ms) {
-            return Ok(GuardDecision {
-                decision: "ask".to_string(),
-                reason: format!(
-                    "lease {} ({}) covers {} on {} (consumed)",
-                    lease.lease_id, lease.pattern, action.kind, action.target
-                ),
-                lease_id: Some(lease.lease_id),
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+        let (taken, mutated) =
+            self.take_matching_lease_inner(action, session_id, now_ms, persist_on_consume);
+        if let Some(lease) = taken {
+            return Ok((
+                GuardDecision {
+                    decision: "ask".to_string(),
+                    reason: format!(
+                        "lease {} ({}) covers {} on {} (consumed)",
+                        lease.lease_id, lease.pattern, action.kind, action.target
+                    ),
+                    lease_id: Some(lease.lease_id),
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                mutated,
+            ));
         }
 
         // docs/11 L7 reduced form: the grant is a pre-authorisation, never a
@@ -742,34 +912,40 @@ impl Guard {
         if needs_ask {
             if let Some(grant) = self.matching_grant(action, session_id, now_ms) {
                 let lease = self.mint_bound_lease(&action.kind, &action.target, &grant, now_ms);
-                return Ok(GuardDecision {
-                    decision: "ask".to_string(),
-                    reason: format!(
-                        "grant {} covers {} on {} (minted one-use lease {})",
-                        grant.lease_id, action.kind, action.target, lease.lease_id
-                    ),
-                    lease_id: Some(lease.lease_id),
-                    principal: None,
-                    intent_digest: None,
-                    workspace_binding: None,
-                });
+                return Ok((
+                    GuardDecision {
+                        decision: "ask".to_string(),
+                        reason: format!(
+                            "grant {} covers {} on {} (minted one-use lease {})",
+                            grant.lease_id, action.kind, action.target, lease.lease_id
+                        ),
+                        lease_id: Some(lease.lease_id),
+                        principal: None,
+                        intent_digest: None,
+                        workspace_binding: None,
+                    },
+                    mutated,
+                ));
             }
         }
 
         if let Some(ask) = matching.iter().find(|rule| rule.decision == "ask") {
             // docs/11 R1: ask outranks allow. A lease above already won over this
             // rule on purpose — lease semantics are unchanged.
-            return Ok(GuardDecision {
-                decision: "ask".to_string(),
-                reason: format!(
-                    "policy ask: {} @ {} (action {} on {})",
-                    ask.kind, ask.scope, action.kind, action.target
-                ),
-                lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "ask".to_string(),
+                    reason: format!(
+                        "policy ask: {} @ {} (action {} on {})",
+                        ask.kind, ask.scope, action.kind, action.target
+                    ),
+                    lease_id: None,
+                    principal: None,
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                mutated,
+            ));
         }
 
         if let Some(allow) = matching.iter().find(|rule| rule.decision == "allow") {
@@ -779,17 +955,20 @@ impl Guard {
             if action.kind == "shell.exec"
                 && execpolicy::is_cd_git_compound_command(&action.target)
             {
-                return Ok(GuardDecision {
-                    decision: "ask".to_string(),
-                    reason: format!(
-                        "cd-git-bare-repo-guard: compound directory-change + git command requires approval ({})",
-                        action.target
-                    ),
-                    lease_id: None,
-                    principal: None,
-                    intent_digest: None,
-                    workspace_binding: None,
-                });
+                return Ok((
+                    GuardDecision {
+                        decision: "ask".to_string(),
+                        reason: format!(
+                            "cd-git-bare-repo-guard: compound directory-change + git command requires approval ({})",
+                            action.target
+                        ),
+                        lease_id: None,
+                        principal: None,
+                        intent_digest: None,
+                        workspace_binding: None,
+                    },
+                    mutated,
+                ));
             }
             // MEMORY.md is user-curated memory (docs/33 §5.4): a policy allow
             // never silent-writes it; a human ask (or a held/grant lease above)
@@ -797,33 +976,39 @@ impl Guard {
             if action.kind == "fs.write"
                 && is_memory_manifest_write(&self.state_dir, Path::new(&action.target))
             {
-                return Ok(GuardDecision {
-                    decision: "ask".to_string(),
-                    reason: format!(
-                        "memory-manifest-protected: writing MEMORY.md needs approval (action {} on {})",
-                        action.kind, action.target
-                    ),
-                    lease_id: None,
-                principal: None,
-                intent_digest: None,
-                workspace_binding: None,
-            });
+                return Ok((
+                    GuardDecision {
+                        decision: "ask".to_string(),
+                        reason: format!(
+                            "memory-manifest-protected: writing MEMORY.md needs approval (action {} on {})",
+                            action.kind, action.target
+                        ),
+                        lease_id: None,
+                        principal: None,
+                        intent_digest: None,
+                        workspace_binding: None,
+                    },
+                    mutated,
+                ));
             }
             // H-4 / ruling 624: policy allow still admits, but every allow
             // cites a fresh one-use lease bound to this exact effect. The mint
             // is not held — same shape as grant-minted leases (L3 reduced).
             let lease = self.mint_allow_lease(&action.kind, &action.target, session_id, now_ms);
-            return Ok(GuardDecision {
-                decision: "ask".to_string(),
-                reason: format!(
-                    "policy allow: {} @ {} (action {} on {}; minted one-use lease {})",
-                    allow.kind, allow.scope, action.kind, action.target, lease.lease_id
-                ),
-                lease_id: Some(lease.lease_id),
-                principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "ask".to_string(),
+                    reason: format!(
+                        "policy allow: {} @ {} (action {} on {}; minted one-use lease {})",
+                        allow.kind, allow.scope, action.kind, action.target, lease.lease_id
+                    ),
+                    lease_id: Some(lease.lease_id),
+                    principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                mutated,
+            ));
         }
 
         // D-2: a layer admission candidate decides only here — after policy
@@ -842,27 +1027,33 @@ impl Guard {
                 ),
                 (None, None) => unreachable!(),
             };
-            return Ok(GuardDecision {
-                decision: "ask".to_string(),
-                reason: format!("{}; minted one-use lease {}", source, lease.lease_id),
-                lease_id: Some(lease.lease_id),
-                principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
-                intent_digest: None,
-                workspace_binding: None,
-            });
+            return Ok((
+                GuardDecision {
+                    decision: "ask".to_string(),
+                    reason: format!("{}; minted one-use lease {}", source, lease.lease_id),
+                    lease_id: Some(lease.lease_id),
+                    principal: Some(crate::human_principal::POLICY_ALLOW_PRINCIPAL.to_string()),
+                    intent_digest: None,
+                    workspace_binding: None,
+                },
+                mutated,
+            ));
         }
 
-        Ok(GuardDecision {
-            decision: "ask".to_string(),
-            reason: format!(
-                "no allow rule or lease for {} @ {} (action {} on {})",
-                action.kind, scope, action.kind, action.target
-            ),
-            lease_id: None,
-            principal: None,
-            intent_digest: None,
-            workspace_binding: None,
-        })
+        Ok((
+            GuardDecision {
+                decision: "ask".to_string(),
+                reason: format!(
+                    "no allow rule or lease for {} @ {} (action {} on {})",
+                    action.kind, scope, action.kind, action.target
+                ),
+                lease_id: None,
+                principal: None,
+                intent_digest: None,
+                workspace_binding: None,
+            },
+            mutated,
+        ))
     }
 
     /// Append an allowlist prefix rule at runtime (FEAT-002). File-locked
@@ -920,8 +1111,40 @@ impl Guard {
         principal: Option<String>,
         principal_verified: Option<bool>,
     ) -> Result<Lease, String> {
+        self.issue_lease_with_approval(
+            kind,
+            pattern,
+            ttl_ms,
+            owner,
+            principal,
+            principal_verified,
+            None,
+        )
+    }
+
+    pub fn issue_lease_with_approval(
+        &self,
+        kind: &str,
+        pattern: &str,
+        ttl_ms: u64,
+        owner: Option<String>,
+        principal: Option<String>,
+        principal_verified: Option<bool>,
+        approval: Option<ApprovalProofMetadata>,
+    ) -> Result<Lease, String> {
         let now_ms = now_millis();
         self.check_mint_rate_limit(principal.as_deref(), principal_verified, now_ms)?;
+        let approval_nonce_consumed = if let Some(ref nonce) = approval.as_ref().and_then(|a| a.nonce.clone()) {
+            crate::human_principal::consume_human_approval_nonce(nonce)?;
+            Some(nonce.clone())
+        } else {
+            None
+        };
+        let (approval_intent_digest, approval_nonce, approval_issued_at, approval_pub_key_hex) =
+            match approval {
+                Some(a) => (a.intent_digest, a.nonce, a.issued_at, a.pub_key_hex),
+                None => (None, None, None, None),
+            };
         let lease = Lease {
             lease_id: Uuid::new_v4().to_string(),
             kind: kind.to_string(),
@@ -934,29 +1157,57 @@ impl Guard {
                 .workspace_binding
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
+            approval_intent_digest,
+            approval_nonce,
+            approval_issued_at,
+            approval_pub_key_hex,
         };
-        let prev_leases = {
-            let mut held = self
-                .leases
-                .lock()
-                .map_err(|_| "guard state lock poisoned".to_string())?;
-            let snapshot = held.clone();
-            held.retain(|l| !l.is_expired(now_ms));
-            if held.len() >= MAX_LEASES {
-                if let Some(evict_idx) = soonest_eviction_index(
-                    &held,
-                    |l| l.principal_verified == Some(true),
-                    |l| parse_iso_millis(&l.expiry).unwrap_or(i64::MIN),
-                ) {
-                    held.remove(evict_idx);
+        // A-04: Hold persist_lock -> leases -> grants across in-memory update,
+        // disk persistence, and rollback so no concurrent thread can observe
+        // uncommitted mutations or clobber a rollback.
+        let _persist_guard = match self.persist_lock.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(ref nonce) = approval_nonce_consumed {
+                    crate::human_principal::release_human_approval_nonce(nonce);
                 }
+                return Err("guard state lock poisoned".to_string());
             }
-            held.push(lease.clone());
-            snapshot
         };
-        if let Err(err) = self.persist_approvals() {
-            if let Ok(mut held) = self.leases.lock() {
-                *held = prev_leases;
+        let mut held = match self.leases.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(ref nonce) = approval_nonce_consumed {
+                    crate::human_principal::release_human_approval_nonce(nonce);
+                }
+                return Err("guard state lock poisoned".to_string());
+            }
+        };
+        let held_grants = match self.grants.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(ref nonce) = approval_nonce_consumed {
+                    crate::human_principal::release_human_approval_nonce(nonce);
+                }
+                return Err("guard state lock poisoned".to_string());
+            }
+        };
+        let prev_leases = held.clone();
+        held.retain(|l| !l.is_expired(now_ms));
+        if held.len() >= MAX_LEASES {
+            if let Some(evict_idx) = soonest_eviction_index(
+                &held,
+                |l| l.principal_verified == Some(true),
+                |l| parse_iso_millis(&l.expiry).unwrap_or(i64::MIN),
+            ) {
+                held.remove(evict_idx);
+            }
+        }
+        held.push(lease.clone());
+        if let Err(err) = self.persist_tables_locked(&held, &held_grants, now_ms) {
+            *held = prev_leases;
+            if let Some(ref nonce) = approval_nonce_consumed {
+                crate::human_principal::release_human_approval_nonce(nonce);
             }
             return Err(err);
         }
@@ -987,8 +1238,40 @@ impl Guard {
         principal: Option<String>,
         principal_verified: Option<bool>,
     ) -> Result<Grant, String> {
+        self.issue_grant_with_approval(
+            kind,
+            pattern,
+            ttl_ms,
+            owner,
+            principal,
+            principal_verified,
+            None,
+        )
+    }
+
+    pub fn issue_grant_with_approval(
+        &self,
+        kind: &str,
+        pattern: &str,
+        ttl_ms: u64,
+        owner: Option<String>,
+        principal: Option<String>,
+        principal_verified: Option<bool>,
+        approval: Option<ApprovalProofMetadata>,
+    ) -> Result<Grant, String> {
         let now_ms = now_millis();
         self.check_mint_rate_limit(principal.as_deref(), principal_verified, now_ms)?;
+        let approval_nonce_consumed = if let Some(ref nonce) = approval.as_ref().and_then(|a| a.nonce.clone()) {
+            crate::human_principal::consume_human_approval_nonce(nonce)?;
+            Some(nonce.clone())
+        } else {
+            None
+        };
+        let (approval_intent_digest, approval_nonce, approval_issued_at, approval_pub_key_hex) =
+            match approval {
+                Some(a) => (a.intent_digest, a.nonce, a.issued_at, a.pub_key_hex),
+                None => (None, None, None, None),
+            };
         let grant = Grant {
             lease_id: Uuid::new_v4().to_string(),
             kind: kind.to_string(),
@@ -1001,29 +1284,57 @@ impl Guard {
                 .workspace_binding
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
+            approval_intent_digest,
+            approval_nonce,
+            approval_issued_at,
+            approval_pub_key_hex,
         };
-        let prev_grants = {
-            let mut held = self
-                .grants
-                .lock()
-                .map_err(|_| "guard state lock poisoned".to_string())?;
-            let snapshot = held.clone();
-            held.retain(|g| !g.is_expired(now_ms));
-            if held.len() >= MAX_GRANTS {
-                if let Some(evict_idx) = soonest_eviction_index(
-                    &held,
-                    |g| g.principal_verified == Some(true),
-                    |g| parse_iso_millis(&g.expiry).unwrap_or(i64::MIN),
-                ) {
-                    held.remove(evict_idx);
+        // A-04: Hold persist_lock -> leases -> grants across in-memory update,
+        // disk persistence, and rollback so no concurrent thread can observe
+        // uncommitted mutations or clobber a rollback.
+        let _persist_guard = match self.persist_lock.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(ref nonce) = approval_nonce_consumed {
+                    crate::human_principal::release_human_approval_nonce(nonce);
                 }
+                return Err("guard state lock poisoned".to_string());
             }
-            held.push(grant.clone());
-            snapshot
         };
-        if let Err(err) = self.persist_approvals() {
-            if let Ok(mut held) = self.grants.lock() {
-                *held = prev_grants;
+        let held_leases = match self.leases.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(ref nonce) = approval_nonce_consumed {
+                    crate::human_principal::release_human_approval_nonce(nonce);
+                }
+                return Err("guard state lock poisoned".to_string());
+            }
+        };
+        let mut held = match self.grants.lock() {
+            Ok(g) => g,
+            Err(_) => {
+                if let Some(ref nonce) = approval_nonce_consumed {
+                    crate::human_principal::release_human_approval_nonce(nonce);
+                }
+                return Err("guard state lock poisoned".to_string());
+            }
+        };
+        let prev_grants = held.clone();
+        held.retain(|g| !g.is_expired(now_ms));
+        if held.len() >= MAX_GRANTS {
+            if let Some(evict_idx) = soonest_eviction_index(
+                &held,
+                |g| g.principal_verified == Some(true),
+                |g| parse_iso_millis(&g.expiry).unwrap_or(i64::MIN),
+            ) {
+                held.remove(evict_idx);
+            }
+        }
+        held.push(grant.clone());
+        if let Err(err) = self.persist_tables_locked(&held_leases, &held, now_ms) {
+            *held = prev_grants;
+            if let Some(ref nonce) = approval_nonce_consumed {
+                crate::human_principal::release_human_approval_nonce(nonce);
             }
             return Err(err);
         }
@@ -1070,113 +1381,149 @@ impl Guard {
     }
 
     /// Atomically persist active held leases and grants to `<state_dir>/leases.json`
-    /// with owner-only permissions (`0o600` on Unix) and symlink refusal.
-    fn persist_approvals(&self) -> Result<(), String> {
-        let _guard = self
-            .persist_lock
-            .lock()
-            .map_err(|_| "guard state lock poisoned".to_string())?;
-        let now_ms = now_millis();
-        let leases: Vec<Lease> = {
-            let held = self
-                .leases
-                .lock()
-                .map_err(|_| "guard state lock poisoned".to_string())?;
-            held.iter()
-                .filter(|l| !l.is_expired(now_ms))
-                .cloned()
-                .collect()
-        };
-        let grants: Vec<Grant> = {
-            let held = self
-                .grants
-                .lock()
-                .map_err(|_| "guard state lock poisoned".to_string())?;
-            held.iter()
-                .filter(|g| !g.is_expired(now_ms))
-                .cloned()
-                .collect()
-        };
+    /// while caller holds `persist_lock`, `leases`, and `grants` in lock order.
+    fn persist_tables_locked(
+        &self,
+        held_leases: &[Lease],
+        held_grants: &[Grant],
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let leases: Vec<Lease> = held_leases
+            .iter()
+            .filter(|l| !l.is_expired(now_ms))
+            .cloned()
+            .collect();
+        let grants: Vec<Grant> = held_grants
+            .iter()
+            .filter(|g| !g.is_expired(now_ms))
+            .cloned()
+            .collect();
         let payload = PersistedApprovals { leases, grants };
         write_persisted_approvals_atomic(&self.state_dir, &payload)
     }
 
     /// Take the first active, visible, matching lease OUT of the held table and
     /// return it (docs/11 L1: consumed at most once). A poisoned lock returns
-    /// `None` — the fail-closed direction (ask), matching `active_leases`.
-    fn take_matching_lease(
+    /// `(None, false)` — the fail-closed direction (ask), matching `active_leases`.
+    fn take_matching_lease_inner(
         &self,
         action: &GuardAction,
         session_id: Option<&str>,
         now_ms: i64,
-    ) -> Option<Lease> {
-        let (lease, prev_leases) = {
-            let mut held = self.leases.lock().ok()?;
-            let snapshot = held.clone();
+        persist_on_consume: bool,
+    ) -> (Option<Lease>, bool) {
+        let lease = if persist_on_consume {
+            let Ok(_persist_guard) = self.persist_lock.lock() else {
+                return (None, false);
+            };
+            let Ok(mut held) = self.leases.lock() else {
+                return (None, false);
+            };
+            let Ok(held_grants) = self.grants.lock() else {
+                return (None, false);
+            };
+            let prev_leases = held.clone();
             held.retain(|lease| !lease.is_expired(now_ms));
-            let index = held.iter().position(|lease| {
+            let Some(index) = held.iter().position(|lease| {
                 lease_visible_to(lease, session_id)
                     && lease.kind == action.kind
                     && pattern_matches(&lease.pattern, &action.target)
-            })?;
-            (held.remove(index), snapshot)
-        };
-        if let Err(err) = self.persist_approvals() {
-            if let Ok(mut held) = self.leases.lock() {
+            }) else {
+                return (None, false);
+            };
+            let lease = held.remove(index);
+            if let Err(err) = self.persist_tables_locked(&held, &held_grants, now_ms) {
                 *held = prev_leases;
+                eprintln!(
+                    "hz-kernel: guard persist_approvals failed after consuming lease {}: {err}",
+                    lease.lease_id
+                );
+                return (None, false);
             }
-            eprintln!(
-                "hz-kernel: guard persist_approvals failed after consuming lease {}: {err}",
-                lease.lease_id
-            );
-            return None;
-        }
+            lease
+        } else {
+            let Ok(mut held) = self.leases.lock() else {
+                return (None, false);
+            };
+            held.retain(|lease| !lease.is_expired(now_ms));
+            let Some(index) = held.iter().position(|lease| {
+                lease_visible_to(lease, session_id)
+                    && lease.kind == action.kind
+                    && pattern_matches(&lease.pattern, &action.target)
+            }) else {
+                return (None, false);
+            };
+            held.remove(index)
+        };
         // H-31 / ruling 636: remount or rename-swap of the stamped workspace
         // burns the held lease (removed above) and refuses authority.
         if let Some(ref stamp) = lease.workspace_binding {
             if !stamp.still_valid() {
-                return None;
+                return (None, true);
             }
         }
-        Some(lease)
+        (Some(lease), true)
     }
 
     /// Exact-pattern one-use lease only (no trailing `*` / prefix match).
     /// Used so human "once" approvals can clear H6 sensitive-write on re-check
     /// without letting a broad `*` lease or grant waive the structural rule.
-    fn take_exact_matching_lease(
+    fn take_exact_matching_lease_inner(
         &self,
         action: &GuardAction,
         session_id: Option<&str>,
         now_ms: i64,
-    ) -> Option<Lease> {
-        let (lease, prev_leases) = {
-            let mut held = self.leases.lock().ok()?;
-            let snapshot = held.clone();
+        persist_on_consume: bool,
+    ) -> (Option<Lease>, bool) {
+        let lease = if persist_on_consume {
+            let Ok(_persist_guard) = self.persist_lock.lock() else {
+                return (None, false);
+            };
+            let Ok(mut held) = self.leases.lock() else {
+                return (None, false);
+            };
+            let Ok(held_grants) = self.grants.lock() else {
+                return (None, false);
+            };
+            let prev_leases = held.clone();
             held.retain(|lease| !lease.is_expired(now_ms));
-            let index = held.iter().position(|lease| {
+            let Some(index) = held.iter().position(|lease| {
                 lease_visible_to(lease, session_id)
                     && lease.kind == action.kind
                     && lease.pattern == action.target
-            })?;
-            (held.remove(index), snapshot)
-        };
-        if let Err(err) = self.persist_approvals() {
-            if let Ok(mut held) = self.leases.lock() {
+            }) else {
+                return (None, false);
+            };
+            let lease = held.remove(index);
+            if let Err(err) = self.persist_tables_locked(&held, &held_grants, now_ms) {
                 *held = prev_leases;
+                eprintln!(
+                    "hz-kernel: guard persist_approvals failed after consuming exact lease {}: {err}",
+                    lease.lease_id
+                );
+                return (None, false);
             }
-            eprintln!(
-                "hz-kernel: guard persist_approvals failed after consuming exact lease {}: {err}",
-                lease.lease_id
-            );
-            return None;
-        }
+            lease
+        } else {
+            let Ok(mut held) = self.leases.lock() else {
+                return (None, false);
+            };
+            held.retain(|lease| !lease.is_expired(now_ms));
+            let Some(index) = held.iter().position(|lease| {
+                lease_visible_to(lease, session_id)
+                    && lease.kind == action.kind
+                    && lease.pattern == action.target
+            }) else {
+                return (None, false);
+            };
+            held.remove(index)
+        };
         if let Some(ref stamp) = lease.workspace_binding {
             if !stamp.still_valid() {
-                return None;
+                return (None, true);
             }
         }
-        Some(lease)
+        (Some(lease), true)
     }
 
     /// Read-only: the newest active grant covering `action` (display / hydrate).
@@ -1242,6 +1589,10 @@ impl Guard {
                 .workspace_binding
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
+            approval_intent_digest: grant.approval_intent_digest.clone(),
+            approval_nonce: grant.approval_nonce.clone(),
+            approval_issued_at: grant.approval_issued_at,
+            approval_pub_key_hex: grant.approval_pub_key_hex.clone(),
         }
     }
 
@@ -1266,6 +1617,10 @@ impl Guard {
                 .workspace_binding
                 .as_ref()
                 .map(LeaseWorkspaceBinding::from_binding),
+            approval_intent_digest: None,
+            approval_nonce: None,
+            approval_issued_at: None,
+            approval_pub_key_hex: None,
         }
     }
 }
@@ -3181,6 +3536,10 @@ mod wave6_guard_tests {
                 principal: Some("human".to_string()),
                 principal_verified: Some(true),
                 workspace_binding: None,
+                approval_intent_digest: None,
+                approval_nonce: None,
+                approval_issued_at: None,
+                approval_pub_key_hex: None,
             });
             held.push(Lease {
                 lease_id: "non-human-later".to_string(),
@@ -3191,6 +3550,10 @@ mod wave6_guard_tests {
                 principal: Some("child".to_string()),
                 principal_verified: Some(false),
                 workspace_binding: None,
+                approval_intent_digest: None,
+                approval_nonce: None,
+                approval_issued_at: None,
+                approval_pub_key_hex: None,
             });
             held.push(Lease {
                 lease_id: "non-human-soonest".to_string(),
@@ -3201,6 +3564,10 @@ mod wave6_guard_tests {
                 principal: Some("child".to_string()),
                 principal_verified: Some(false),
                 workspace_binding: None,
+                approval_intent_digest: None,
+                approval_nonce: None,
+                approval_issued_at: None,
+                approval_pub_key_hex: None,
             });
             for i in 3..MAX_LEASES {
                 held.push(Lease {
@@ -3212,6 +3579,10 @@ mod wave6_guard_tests {
                     principal: Some("child".to_string()),
                     principal_verified: None,
                     workspace_binding: None,
+                    approval_intent_digest: None,
+                    approval_nonce: None,
+                    approval_issued_at: None,
+                    approval_pub_key_hex: None,
                 });
             }
         }
@@ -3525,6 +3896,215 @@ mod wave6_guard_tests {
             cd_git_policy
         );
         assert!(cd_git_policy.reason.contains("cd-git-bare-repo-guard"));
+
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a05_multi_target_authorization_preserves_target1_lease_on_target2_refusal() {
+        let state = env::temp_dir().join(format!(
+            "hz-guard-a05-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&state).unwrap();
+        // Force fs.write to require explicit leases so target 2 (without a lease) is refused.
+        fs::write(
+            state.join("policy.json"),
+            r#"[{"kind":"fs.write","scope":"*","decision":"ask"}]"#,
+        )
+        .unwrap();
+        let guard = Guard::new(&state);
+        let t1 = "/tmp/a05-target-1.txt".to_string();
+        let t2 = "/tmp/a05-target-2.txt".to_string();
+        let lease1 = guard
+            .issue_lease("fs.write", &t1, 60_000, Some("s1".into()), None)
+            .expect("mint target 1 lease");
+
+        let err = guard
+            .authorize_targets_atomic(
+                &[
+                    ("fs.write".into(), t1.clone()),
+                    ("fs.write".into(), t2.clone()),
+                ],
+                "workspace",
+                Some("s1"),
+            )
+            .expect_err("target 2 refusal must fail the batch");
+        assert!(err.contains("Guard ask"), "{err}");
+
+        // Target 1's one-use lease must remain intact in memory AND on disk.
+        let reloaded = Guard::new(&state);
+        let decision = reloaded
+            .check(
+                &GuardAction {
+                    kind: "fs.write".into(),
+                    target: t1.clone(),
+                },
+                Some("workspace"),
+                &[],
+                Some("s1"),
+            )
+            .expect("check reloaded guard");
+        assert_eq!(
+            decision.lease_id.as_deref(),
+            Some(lease1.lease_id.as_str()),
+            "target 1 one-use lease must survive target 2 refusal"
+        );
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a28_approval_proof_persisted_and_nonce_not_burned_on_mint_failure() {
+        let state = env::temp_dir().join(format!(
+            "hz-guard-a28-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&state).unwrap();
+        let guard = Guard::new(&state);
+
+        // 1. Persisted approval proof metadata round-trips across reload.
+        let nonce_ok = format!("a28-ok-{}", Uuid::new_v4());
+        let meta = ApprovalProofMetadata {
+            intent_digest: Some("deadbeef".into()),
+            nonce: Some(nonce_ok.clone()),
+            issued_at: Some(1_700_000_000_000),
+            pub_key_hex: Some("aa".repeat(32)),
+        };
+        let minted = guard
+            .issue_lease_with_approval(
+                "shell.exec",
+                "echo hi",
+                60_000,
+                Some("human:s1".into()),
+                Some("human".into()),
+                Some(true),
+                Some(meta.clone()),
+            )
+            .expect("mint with approval metadata");
+        assert_eq!(minted.approval_intent_digest, meta.intent_digest);
+        assert_eq!(minted.approval_nonce, meta.nonce);
+        assert_eq!(minted.approval_issued_at, meta.issued_at);
+        assert_eq!(minted.approval_pub_key_hex, meta.pub_key_hex);
+
+        let persisted_text = fs::read_to_string(state.join("leases.json")).unwrap();
+        let persisted: PersistedApprovals = serde_json::from_str(&persisted_text).unwrap();
+        let saved = persisted
+            .leases
+            .iter()
+            .find(|l| l.lease_id == minted.lease_id)
+            .expect("persisted lease");
+        assert_eq!(saved.approval_intent_digest.as_deref(), Some("deadbeef"));
+        assert_eq!(saved.approval_nonce.as_deref(), Some(nonce_ok.as_str()));
+        assert_eq!(saved.approval_issued_at, Some(1_700_000_000_000));
+        assert_eq!(saved.approval_pub_key_hex, Some("aa".repeat(32)));
+
+        // 2. If persist_approvals fails (e.g., leases.json is a directory), the
+        // replay nonce must NOT be burned, so a retry after fixing the failure succeeds.
+        let fail_state = env::temp_dir().join(format!(
+            "hz-guard-a28-fail-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(fail_state.join("leases.json")).unwrap();
+        let fail_guard = Guard::new(&fail_state);
+        let nonce_retry = format!("a28-retry-{}", Uuid::new_v4());
+        let retry_meta = ApprovalProofMetadata {
+            intent_digest: Some("cafebabe".into()),
+            nonce: Some(nonce_retry.clone()),
+            issued_at: Some(1_700_000_000_001),
+            pub_key_hex: Some("bb".repeat(32)),
+        };
+        let err = fail_guard
+            .issue_lease_with_approval(
+                "shell.exec",
+                "echo retry",
+                60_000,
+                Some("human:s1".into()),
+                Some("human".into()),
+                Some(true),
+                Some(retry_meta.clone()),
+            )
+            .expect_err("persist failure must return Err");
+        assert!(err.contains("cannot atomically replace") || err.contains("leases.json"), "{err}");
+
+        // Remove the blocking directory and retry with the exact same nonce.
+        fs::remove_dir(fail_state.join("leases.json")).unwrap();
+        let retried = fail_guard
+            .issue_lease_with_approval(
+                "shell.exec",
+                "echo retry",
+                60_000,
+                Some("human:s1".into()),
+                Some("human".into()),
+                Some(true),
+                Some(retry_meta),
+            )
+            .expect("nonce must not have been burned by failed persist");
+        assert_eq!(retried.approval_nonce.as_deref(), Some(nonce_retry.as_str()));
+
+        let _ = fs::remove_dir_all(&state);
+        let _ = fs::remove_dir_all(&fail_state);
+    }
+
+    #[test]
+    fn concurrent_lease_and_grant_mints_and_rollbacks_are_serialized_by_persist_lock() {
+        use std::sync::Arc;
+        let state = env::temp_dir().join(format!(
+            "hz-guard-a04-conc-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&state).unwrap();
+        let guard = Arc::new(Guard::new(&state));
+
+        let mut handles = Vec::new();
+        for i in 0..8usize {
+            let g = Arc::clone(&guard);
+            handles.push(std::thread::spawn(move || {
+                g.issue_lease(
+                    "shell.exec",
+                    &format!("echo lease-{i}"),
+                    60_000,
+                    Some("sess-a04".into()),
+                    Some("human".into()),
+                )
+                .expect("concurrent lease mint");
+                g.issue_grant(
+                    "shell.exec",
+                    &format!("echo grant-{i}"),
+                    60_000,
+                    Some("sess-a04".into()),
+                    Some("human".into()),
+                )
+                .expect("concurrent grant mint");
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread");
+        }
+
+        // Persisted file on disk must match all 8 leases and 8 grants without lost updates.
+        let reloaded = Guard::new(&state);
+        for i in 0..8usize {
+            assert!(
+                reloaded
+                    .query_matching_grant(
+                        &GuardAction {
+                            kind: "shell.exec".into(),
+                            target: format!("echo grant-{i}"),
+                        },
+                        Some("sess-a04"),
+                    )
+                    .is_some(),
+                "grant-{i} missing after concurrent persist"
+            );
+        }
+        let persisted_text = fs::read_to_string(state.join("leases.json")).unwrap();
+        let persisted: PersistedApprovals = serde_json::from_str(&persisted_text).unwrap();
+        assert_eq!(persisted.leases.len(), 8);
+        assert_eq!(persisted.grants.len(), 8);
 
         let _ = fs::remove_dir_all(&state);
     }

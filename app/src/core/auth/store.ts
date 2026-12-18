@@ -24,6 +24,7 @@ import {
 } from "./credential-db";
 import type { HomeWriteRouteOpts } from "../home-write-route";
 import type { KernelClient } from "../kernel-client";
+import { withOAuthRefreshLock } from "./oauth-lock";
 import {
   bumpOAuthRefreshGeneration,
   bumpOAuthRefreshGenerationViaKernel,
@@ -111,20 +112,22 @@ export async function writeOAuthTokenViaKernel(
   return undefined;
 }
 
-/** Kernel-routed sibling of `deleteOAuthToken` (ruling **1302**). */
+/** Kernel-routed sibling of `deleteOAuthToken` (ruling **1302**), serialized with OAuth refresh (A-18). */
 export async function deleteOAuthTokenViaKernel(
   kernel: KernelClient,
   provider: string,
   home: string = homedir(),
   opts: HomeWriteRouteOpts = {},
 ): Promise<boolean> {
-  const removed = await deleteOAuthTokenDbViaKernel(kernel, provider, home, opts);
-  try {
-    unlinkSync(oauthTokenPath(provider, home));
-  } catch {
-    /* */
-  }
-  return removed;
+  return withOAuthRefreshLock(provider, home, async () => {
+    const removed = await deleteOAuthTokenDbViaKernel(kernel, provider, home, opts);
+    try {
+      unlinkSync(oauthTokenPath(provider, home));
+    } catch {
+      /* */
+    }
+    return removed;
+  });
 }
 
 export function readOAuthToken(provider: string, home: string = homedir()): StoredOAuthToken | undefined {
@@ -140,6 +143,11 @@ export function deleteOAuthToken(provider: string, home: string = homedir()): bo
     /* */
   }
   return removed;
+}
+
+/** Async OAuth token delete serialized with `withOAuthRefreshLock` (A-18). */
+export async function deleteOAuthTokenAsync(provider: string, home: string = homedir()): Promise<boolean> {
+  return withOAuthRefreshLock(provider, home, async () => deleteOAuthToken(provider, home));
 }
 
 export function credentialFromStore(provider: string, home: string = homedir()): Credential | undefined {

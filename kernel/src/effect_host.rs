@@ -5781,44 +5781,56 @@ fn mcp_write_line(stdin: &mut impl Write, line: &str) -> Result<(), String> {
     }
 }
 
-fn mcp_read_json_line(
-    reader: &mut BufReader<std::process::ChildStdout>,
-    deadline: Instant,
-) -> Result<Value, String> {
+const MCP_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MCP_MAX_STDERR_BYTES: u64 = 64 * 1024;
+
+fn mcp_read_bounded_line<R: std::io::BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
     loop {
-        if Instant::now() >= deadline {
-            return Err(
-                "HZ_PRECONDITION_FAILED: mcp.invoke timed out waiting for JSON-RPC response"
-                    .to_string(),
-            );
-        }
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => {
-                return Err(
-                    "HZ_PRECONDITION_FAILED: mcp.invoke child closed stdout before response"
-                        .to_string(),
-                );
-            }
-            Ok(_) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                return serde_json::from_str(trimmed).map_err(|e| {
-                    format!(
-                        "HZ_PRECONDITION_FAILED: mcp.invoke response is not JSON: {e}"
-                    )
-                });
-            }
+        let available = match reader.fill_buf() {
+            Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 return Err(format!(
                     "HZ_PRECONDITION_FAILED: mcp.invoke stdout read failed: {e}"
                 ));
             }
+        };
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take_len = pos + 1;
+            if buf.len() + take_len > max_bytes {
+                reader.consume(take_len);
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: mcp.invoke stdout frame exceeds maximum size ({max_bytes} bytes)"
+                ));
+            }
+            buf.extend_from_slice(&available[..take_len]);
+            reader.consume(take_len);
+            break;
+        } else {
+            let take_len = available.len();
+            if buf.len() + take_len > max_bytes {
+                reader.consume(take_len);
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: mcp.invoke stdout frame exceeds maximum size ({max_bytes} bytes)"
+                ));
+            }
+            buf.extend_from_slice(available);
+            reader.consume(take_len);
         }
     }
+    String::from_utf8(buf).map(Some).map_err(|e| {
+        format!("HZ_PRECONDITION_FAILED: mcp.invoke response is not valid UTF-8: {e}")
+    })
 }
 
 fn mcp_jsonrpc_id_matches(frame: &Value, expected: u64) -> bool {
@@ -5848,16 +5860,17 @@ fn mcp_frame_is_list_changed(frame: &Value) -> bool {
 
 /// Drain JSON-RPC notifications until the response for `expected_id` arrives.
 /// Ruling **998**/**1125**: collect tools/resources/prompts `list_changed`
-/// without treating them as the RPC result.
+/// without treating them as the RPC result. Uses the bounded timeout channel
+/// (A-15) so reads never block indefinitely past `deadline`.
 fn mcp_read_rpc_response(
-    reader: &mut BufReader<std::process::ChildStdout>,
+    rx: &std::sync::mpsc::Receiver<Result<String, String>>,
     expected_id: u64,
     deadline: Instant,
 ) -> Result<(Value, bool, Option<&'static str>), String> {
     let mut list_changed = false;
     let mut kind: Option<&'static str> = None;
     loop {
-        let frame = mcp_read_json_line(reader, deadline)?;
+        let frame = mcp_read_json_line_rx(rx, deadline)?;
         if frame.get("id").is_none() {
             if let Some(method) = frame.get("method").and_then(Value::as_str) {
                 if method.starts_with("notifications/") {
@@ -5880,24 +5893,26 @@ fn mcp_read_rpc_response(
     }
 }
 
-/// Spawn the stdout reader thread for a persistent session (ruling
-/// 1358). Thread ends on EOF/read error; channel disconnect then
-/// surfaces as the closed-stdout error at read sites.
+/// Spawn the stdout reader thread for an MCP child (ruling 1358 + A-15).
+/// Caps each line at `MCP_MAX_FRAME_BYTES` (16 MiB). Thread ends on EOF/error;
+/// channel disconnect surfaces as the closed-stdout error at read sites.
 fn mcp_spawn_line_reader(
     reader: BufReader<std::process::ChildStdout>,
-) -> std::sync::mpsc::Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
+) -> std::sync::mpsc::Receiver<Result<String, String>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
     std::thread::spawn(move || {
         let mut reader = reader;
-        let mut line = String::new();
         loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {
-                    if tx.send(line.clone()).is_err() {
+            match mcp_read_bounded_line(&mut reader, MCP_MAX_FRAME_BYTES) {
+                Ok(None) => break,
+                Ok(Some(line)) => {
+                    if tx.send(Ok(line)).is_err() {
                         break;
                     }
+                }
+                Err(err) => {
+                    let _ = tx.send(Err(err));
+                    break;
                 }
             }
         }
@@ -5906,7 +5921,7 @@ fn mcp_spawn_line_reader(
 }
 
 fn mcp_read_json_line_rx(
-    rx: &std::sync::mpsc::Receiver<String>,
+    rx: &std::sync::mpsc::Receiver<Result<String, String>>,
     deadline: Instant,
 ) -> Result<Value, String> {
     loop {
@@ -5918,7 +5933,7 @@ fn mcp_read_json_line_rx(
             );
         }
         match rx.recv_timeout(remaining) {
-            Ok(line) => {
+            Ok(Ok(line)) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -5927,6 +5942,7 @@ fn mcp_read_json_line_rx(
                     format!("HZ_PRECONDITION_FAILED: mcp.invoke response is not JSON: {e}")
                 });
             }
+            Ok(Err(err)) => return Err(err),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                 return Err(
                     "HZ_PRECONDITION_FAILED: mcp.invoke timed out waiting for JSON-RPC response"
@@ -6021,7 +6037,7 @@ fn mcp_session_drain_notifications(
     while Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(Instant::now());
         match session.lines_rx.recv_timeout(remaining) {
-            Ok(line) => {
+            Ok(Ok(line)) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
@@ -6049,6 +6065,7 @@ fn mcp_session_drain_notifications(
                 session.pending_frames.push_back(frame);
                 return Ok((list_changed, kind));
             }
+            Ok(Err(err)) => return Err(err),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 return Ok((list_changed, kind));
@@ -6073,9 +6090,13 @@ struct McpPersistentSession {
     /// Line channel fed by a dedicated reader thread owning stdout
     /// (ruling 1358: unified timeout-capable drain on all platforms;
     /// win32 named-pipe poll does not exist and sync reads block).
-    lines_rx: std::sync::mpsc::Receiver<String>,
+    lines_rx: std::sync::mpsc::Receiver<Result<String, String>>,
     next_id: u64,
     argv_key: String,
+    /// Original (unwrapped) command argv, cwd, env digest, and sandbox wrap state
+    /// so reuse checks still validate env/policy changes even when `command` is omitted (A-32).
+    original_argv: Vec<String>,
+    cwd: PathBuf,
     /// Id-bearing frames stashed by drainOnly so the next RPC still sees them.
     pending_frames: VecDeque<Value>,
     /// Sticky list_changed generation (ruling 1100/**1125**). Increments when
@@ -6095,10 +6116,25 @@ static MCP_PERSISTENT_SESSIONS: LazyLock<Mutex<HashMap<String, McpPersistentSess
 static MCP_LIST_CHANGED_WAKE: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn mcp_argv_session_key(argv: &[String], cwd: &Path) -> String {
+fn mcp_argv_session_key(
+    argv: &[String],
+    cwd: &Path,
+    extra_env: &[(String, String)],
+    sandbox_wrapped: bool,
+) -> String {
+    use sha2::{Digest, Sha256};
+    let mut sorted_env: Vec<(&str, &str)> = extra_env
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    sorted_env.sort();
+    let env_canonical = crate::canon::canonical_json(&json!(sorted_env));
+    let env_digest = crate::canon::hex_encode(&Sha256::digest(env_canonical.as_bytes()));
     crate::canon::canonical_json(&json!({
         "argv": argv,
         "cwd": cwd.to_string_lossy(),
+        "envSha256": env_digest,
+        "sandboxWrapped": sandbox_wrapped,
     }))
 }
 
@@ -6419,11 +6455,13 @@ fn mcp_cwd_from_spec(
 /// is true (**996**), keep the child for reuse instead of killing it.
 fn mcp_stdio_tools_call(
     argv: &[String],
+    original_argv: &[String],
     cwd: &Path,
     tool_name: &str,
     args: &Value,
     timeout: Duration,
     sandbox_root: Option<&Path>,
+    sandbox_wrapped: bool,
     extra_env: &[(String, String)],
     list_only: bool,
     list_kind: &str,
@@ -6484,16 +6522,17 @@ fn mcp_stdio_tools_call(
         "HZ_PRECONDITION_FAILED: mcp.invoke child missing stdout".to_string()
     })?;
     let mut stderr = child.stderr.take();
-    let mut reader = BufReader::new(stdout);
+    let lines_rx = mcp_spawn_line_reader(BufReader::new(stdout));
     let deadline = Instant::now() + timeout;
 
     let mcp_fail = |child: &mut Child, stderr: &mut Option<std::process::ChildStderr>, msg: String| {
         mcp_kill_child(child);
         let mut detail = msg;
         if let Some(err) = stderr.as_mut() {
-            let mut buf = String::new();
-            let _ = err.read_to_string(&mut buf);
-            let trimmed = buf.trim();
+            let mut buf = Vec::new();
+            let _ = err.take(MCP_MAX_STDERR_BYTES).read_to_end(&mut buf);
+            let text = String::from_utf8_lossy(&buf);
+            let trimmed = text.trim();
             if !trimmed.is_empty() {
                 let clip: String = trimmed.chars().take(512).collect();
                 detail = format!("{detail}; stderr={clip}");
@@ -6521,7 +6560,7 @@ fn mcp_stdio_tools_call(
         return Err(mcp_fail(&mut child, &mut stderr, e));
     }
     let (init_resp, mut list_changed, mut list_changed_kind) =
-        match mcp_read_rpc_response(&mut reader, 1, deadline) {
+        match mcp_read_rpc_response(&lines_rx, 1, deadline) {
         Ok(v) => v,
         Err(e) => {
             drop(stdin);
@@ -6575,7 +6614,7 @@ fn mcp_stdio_tools_call(
         return Err(mcp_fail(&mut child, &mut stderr, e));
     }
     let (call_resp, call_list_changed, call_list_changed_kind) =
-        match mcp_read_rpc_response(&mut reader, 2, deadline) {
+        match mcp_read_rpc_response(&lines_rx, 2, deadline) {
         Ok(v) => v,
         Err(e) => {
             drop(stdin);
@@ -6611,13 +6650,14 @@ fn mcp_stdio_tools_call(
         // Bun mkdir). Create it at session birth so Bun fs.watch can
         // arm at register time; first stamp write alone was too late.
         let _ = fs::create_dir_all(&stamp_dir);
-        let lines_rx = mcp_spawn_line_reader(reader);
         let session = McpPersistentSession {
             child,
             stdin,
             lines_rx,
             next_id: 3,
-            argv_key: mcp_argv_session_key(argv, cwd),
+            argv_key: mcp_argv_session_key(original_argv, cwd, extra_env, sandbox_wrapped),
+            original_argv: original_argv.to_vec(),
+            cwd: cwd.to_path_buf(),
             pending_frames: VecDeque::new(),
             // Ruling 1100/1134: seed generation + method when list_changed observed during spawn.
             list_changed_generation: if list_changed { 1 } else { 0 },
@@ -6809,7 +6849,9 @@ fn execute_mcp_invoke(
         }
     }
 
-    // Reuse a persisted session when present (**996**). Command optional on reuse.
+    // Reuse a persisted session when present (**996**). Always validate the
+    // session key (argv, cwd, extra_env digest, and sandbox wrap state) even
+    // when `command` is omitted so env/policy changes never reuse a stale child (A-32).
     {
         let mut map = match MCP_PERSISTENT_SESSIONS.lock() {
             Ok(g) => g,
@@ -6817,9 +6859,13 @@ fn execute_mcp_invoke(
         };
         if let Some(mut session) = map.remove(server_id) {
             let mut reuse = true;
-            if let Some(argv) = command.as_ref() {
-                let sandbox_root = string_param(params, "sandboxRoot")?;
-                let root = Path::new(&sandbox_root);
+            let effective_argv: &[String] = command.as_deref().unwrap_or(&session.original_argv);
+            let (effective_cwd, wrap_ok) = if let Some(sandbox_root_str) = params
+                .get("sandboxRoot")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                let root = Path::new(sandbox_root_str);
                 let resolved_root = crate::guard::lexical_resolve(root).ok_or_else(|| {
                     mcp_kill_child(&mut session.child);
                     "HZ_PRECONDITION_FAILED: effect.execute mcp.invoke sandboxRoot could not be resolved"
@@ -6832,11 +6878,28 @@ fn execute_mcp_invoke(
                         return Err(e);
                     }
                 };
-                let key = mcp_argv_session_key(argv, &resolved_cwd);
-                if key != session.argv_key {
-                    mcp_kill_child(&mut session.child);
-                    reuse = false;
-                }
+                let wrap = effective_argv
+                    .first()
+                    .map(|p| {
+                        hook_exec_sandbox_wrap_available()
+                            && mcp_program_landlock_executable(Path::new(p), &resolved_root)
+                    })
+                    .unwrap_or(false);
+                (resolved_cwd, wrap)
+            } else {
+                let wrap = effective_argv
+                    .first()
+                    .map(|p| {
+                        hook_exec_sandbox_wrap_available()
+                            && mcp_program_landlock_executable(Path::new(p), &session.cwd)
+                    })
+                    .unwrap_or(false);
+                (session.cwd.clone(), wrap)
+            };
+            let key = mcp_argv_session_key(effective_argv, &effective_cwd, &extra_env, wrap_ok);
+            if key != session.argv_key {
+                mcp_kill_child(&mut session.child);
+                reuse = false;
             }
             if reuse {
                 match mcp_session_rpc(
@@ -6964,11 +7027,13 @@ fn execute_mcp_invoke(
         let _ = mcp_session_drop(server_id);
         let (result_json, result_text, maybe_session, list_changed) = mcp_stdio_tools_call(
             &spawn_argv,
+            &argv,
             &resolved_cwd,
             tool_name,
             &args,
             shell_exec_timeout(),
             sandbox_env_root,
+            sandbox_wrapped,
             &extra_env,
             list_only,
             list_kind,
@@ -14059,5 +14124,54 @@ mod wave_c_track_c1_tests {
         );
 
         let _ = std::fs::remove_dir_all(&sandbox);
+    }
+
+    #[test]
+    fn a15_mcp_read_bounded_line_rejects_oversized_frame() {
+        let mut ok_cursor = std::io::Cursor::new(b"{\"id\":1}\n".to_vec());
+        let line = mcp_read_bounded_line(&mut ok_cursor, 64)
+            .expect("small frame succeeds")
+            .expect("non-eof");
+        assert_eq!(line, "{\"id\":1}\n");
+
+        let oversized = vec![b'a'; 128];
+        let mut bad_cursor = std::io::Cursor::new(oversized);
+        let err = mcp_read_bounded_line(&mut bad_cursor, 64)
+            .expect_err("oversized frame must be rejected");
+        assert!(err.contains("exceeds maximum size"), "{err}");
+    }
+
+    #[test]
+    fn a32_mcp_argv_session_key_is_env_and_sandbox_sensitive() {
+        let argv = vec!["node".to_string(), "server.js".to_string()];
+        let cwd = Path::new("/workspace");
+        let env_ab = vec![
+            ("A".to_string(), "1".to_string()),
+            ("B".to_string(), "2".to_string()),
+        ];
+        let env_ba = vec![
+            ("B".to_string(), "2".to_string()),
+            ("A".to_string(), "1".to_string()),
+        ];
+        let env_changed = vec![
+            ("A".to_string(), "1".to_string()),
+            ("B".to_string(), "999".to_string()),
+        ];
+
+        // Order-independent deterministic env digest
+        assert_eq!(
+            mcp_argv_session_key(&argv, cwd, &env_ab, false),
+            mcp_argv_session_key(&argv, cwd, &env_ba, false)
+        );
+        // Env value change invalidates session key
+        assert_ne!(
+            mcp_argv_session_key(&argv, cwd, &env_ab, false),
+            mcp_argv_session_key(&argv, cwd, &env_changed, false)
+        );
+        // Sandbox wrap state change invalidates session key
+        assert_ne!(
+            mcp_argv_session_key(&argv, cwd, &env_ab, false),
+            mcp_argv_session_key(&argv, cwd, &env_ab, true)
+        );
     }
 }

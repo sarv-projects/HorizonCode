@@ -736,14 +736,14 @@ class HzRuntimeImpl implements HzRuntime {
     const total = this.store.messageCount(this.session.id);
     const from = markdownTranscriptCursor(this.workspace, this.session.id, total);
     if (from >= total) return;
-    const history = this.store.history(this.session.id);
+    const delta = this.store.historyFrom(this.session.id, from);
     const meta = { title: this.session.title, model: this.currentModel };
-    for (let i = from; i < history.length; i += 1) {
+    for (const message of delta) {
       // Ruling 1388: trusted registered kernel appends via serialized chain.
       const pending = appendMarkdownTranscriptEventRouted({
         workspace: this.workspace,
         sessionId: this.session.id,
-        message: history[i]!,
+        message,
         meta,
       });
       if (pending !== undefined) {
@@ -756,7 +756,7 @@ class HzRuntimeImpl implements HzRuntime {
       const r = appendMarkdownTranscriptEvent({
         workspace: this.workspace,
         sessionId: this.session.id,
-        message: history[i]!,
+        message,
         meta,
       });
       if (r.error) {

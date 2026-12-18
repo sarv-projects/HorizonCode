@@ -45,4 +45,42 @@ mod tests {
         assert_eq!(read_supervisor_epoch(&dir), Some(2));
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn advance_supervisor_epoch_monotonic_atomic_leaves_no_temps() {
+        let dir = std::env::temp_dir().join(format!(
+            "hz-epoch-mono-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut prev = 0u64;
+        for expected in 1..=8u64 {
+            let next = advance_supervisor_epoch(&dir).expect("atomic epoch advance");
+            assert_eq!(next, expected);
+            assert!(next > prev, "epoch must increase monotonically");
+            assert_eq!(read_supervisor_epoch(&dir), Some(expected));
+            prev = next;
+        }
+
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            entries,
+            vec!["hzk.epoch".to_string()],
+            "atomic write_new must leave no sibling temp files"
+        );
+
+        // Corrupt/unparseable content resets cleanly to 1 via atomic replace.
+        fs::write(dir.join("hzk.epoch"), b"not-a-number\n").unwrap();
+        assert_eq!(read_supervisor_epoch(&dir), None);
+        assert_eq!(advance_supervisor_epoch(&dir).unwrap(), 1);
+        assert_eq!(read_supervisor_epoch(&dir), Some(1));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

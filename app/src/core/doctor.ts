@@ -1024,10 +1024,15 @@ function checkLandlockHost(d: DoctorEnv): DoctorCheck {
       return ok(
         "sandbox.landlock",
         "host Landlock LSM",
-        "landlock in LSM list; hz-sandbox-exec applies a workspace FS fence (HZ_SANDBOX_FS_ROOT)",
+        "landlock in LSM list (confirms kernel support only, not a live launch probe); hz-sandbox-exec applies a workspace FS fence (HZ_SANDBOX_FS_ROOT) when launched",
       );
     }
-    return ok("sandbox.landlock", "host Landlock LSM", "landlock not named in LSM list (see ops/landlock-probe.sh canary)");
+    return warn(
+      "sandbox.landlock",
+      "host Landlock LSM",
+      "landlock absent from /sys/kernel/security/lsm (kernel Landlock support unconfirmed; not a live launch probe)",
+      "run sh ops/landlock-probe.sh — exit 0 means Landlock is usable; docs/33 §5.3",
+    );
   } catch {
     return warn(
       "sandbox.landlock",

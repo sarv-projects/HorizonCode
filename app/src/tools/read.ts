@@ -1,6 +1,6 @@
 /** `read` — read a text file (optionally a line range) with line numbers. */
 
-import { open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
 import { constants as fsConstants, existsSync } from "node:fs";
 import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
@@ -19,7 +19,40 @@ const MAX_LINES = 2000;
 const MAX_BYTES = 200 * 1024;
 const MAX_BATCH_PATHS = 20;
 /** Refuse to load files bigger than this whole; the output cap is far smaller. */
-const MAX_FILE_BYTES = 32 * 1024 * 1024;
+export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const READ_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Bounded chunked read capped at `byteCap + 1` bytes so a file growing after
+ * `fh.stat()` can never exceed the memory budget.
+ */
+export async function readFileHandleBounded(
+  fh: Pick<FileHandle, "read">,
+  byteCap: number,
+  rel: string,
+): Promise<{ ok: true; buf: Buffer } | { ok: false; error: string }> {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let position = 0;
+  const limitPlusOne = byteCap + 1;
+  while (totalBytes < limitPlusOne) {
+    const toRead = Math.min(READ_CHUNK_BYTES, limitPlusOne - totalBytes);
+    const chunk = Buffer.allocUnsafe(toRead);
+    const { bytesRead } = await fh.read(chunk, 0, toRead, position);
+    if (bytesRead === 0) break;
+    totalBytes += bytesRead;
+    position += bytesRead;
+    if (totalBytes > byteCap) {
+      return {
+        ok: false,
+        error: `file too large to read safely: ${rel} (exceeded ${byteCap} bytes during read)`,
+      };
+    }
+    chunks.push(bytesRead === toRead ? chunk : chunk.subarray(0, bytesRead));
+  }
+  const buf = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalBytes);
+  return { ok: true, buf };
+}
 
 function fail(error: string): ToolResult {
   return { ok: false, output: "", error };
@@ -113,6 +146,20 @@ async function readOnePath(
         return fail(`file not found: ${rel}`);
       }
 
+      // A-06: lstat before open on ALL platforms (including Windows where
+      // O_NOFOLLOW is omitted) and reject symlinks or non-regular files.
+      let preOpenStat;
+      try {
+        preOpenStat = await lstat(resolved);
+      } catch {
+        return fail(`file not found: ${rel}`);
+      }
+      if (preOpenStat.isSymbolicLink()) {
+        return fail(`HZ_PRECONDITION_FAILED: read refused: ${rel} became a symlink after authorization`);
+      }
+      if (preOpenStat.isDirectory()) return fail(`is a directory: ${rel}`);
+      if (!preOpenStat.isFile()) return fail(`not a regular file: ${rel}`);
+
       const openFlags =
         process.platform !== "win32" && typeof fsConstants.O_NOFOLLOW === "number"
           ? fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW
@@ -135,10 +182,19 @@ async function readOnePath(
         // FIFOs block forever, devices are unbounded (e.g. /dev/zero) and sockets
         // are not files: only regular files are read.
         if (!st.isFile()) return fail(`not a regular file: ${rel}`);
-        if (st.size > (artifactMode ? ARTIFACT_MAX_BYTES : MAX_FILE_BYTES)) {
+        // A-06: compare (dev, ino) against pre-open lstat when both ino are non-zero.
+        if (preOpenStat.ino !== 0 && st.ino !== 0 && (st.dev !== preOpenStat.dev || st.ino !== preOpenStat.ino)) {
+          return fail(
+            `HZ_PRECONDITION_FAILED: read refused: ${rel} changed identity between pre-open check and open; nothing was read`,
+          );
+        }
+        const byteCap = artifactMode ? ARTIFACT_MAX_BYTES : MAX_FILE_BYTES;
+        if (st.size > byteCap) {
           return fail(`file too large to read safely: ${rel} (${st.size} bytes)`);
         }
-        buf = await fh.readFile();
+        const readRes = await readFileHandleBounded(fh, byteCap, rel);
+        if ("error" in readRes) return fail(readRes.error);
+        buf = readRes.buf;
       } finally {
         await fh.close().catch(() => undefined);
       }

@@ -41,6 +41,7 @@ use crate::permm;
 use crate::time::now_iso;
 
 pub const STREAM_FILE_SUFFIX: &str = ".jsonl";
+pub const ANCHOR_KEY_FILENAME: &str = ".anchor.key";
 const LOCK_MAX_WAIT: Duration = Duration::from_secs(5);
 /// Record and verify a rotating interior checkpoint every N appends on the warm
 /// tail-cache path so in-place interior tampering is surfaced periodically in
@@ -78,6 +79,7 @@ impl AnchorConfig {
     /// HZ_ANCHOR_KEY (hex, at least 32 chars) and HZ_ACCEPT_LEGACY_ANCHORS
     /// (truthy = 1/true/anything but 0/false/empty). A malformed key is an
     /// error, never a silent fall back to unkeyed mode.
+    #[allow(dead_code)]
     pub fn from_env() -> Result<AnchorConfig, String> {
         let key = match std::env::var("HZ_ANCHOR_KEY") {
             Ok(raw) if !raw.trim().is_empty() => Some(parse_hex_key(raw.trim())?),
@@ -88,6 +90,90 @@ impl AnchorConfig {
             accept_legacy: truthy_env("HZ_ACCEPT_LEGACY_ANCHORS"),
         })
     }
+
+    /// Default-on keyed anchors (A-03):
+    /// - If `HZ_ANCHOR_KEY` is `"off"` or `"0"`, run explicitly unkeyed.
+    /// - If `HZ_ANCHOR_KEY` is set and non-empty, parse it as hex (fail closed if malformed).
+    /// - Otherwise, load or create a persistent 32-byte random owner-only `.anchor.key`
+    ///   in `state_dir` via `permm::write_new`. If existing `.head` anchor files already
+    ///   existed before `.anchor.key` was created, enable `accept_legacy` for backward
+    ///   compatibility with those pre-existing unkeyed chains while keying all new writes.
+    pub fn from_env_or_state_dir(state_dir: &Path) -> Result<AnchorConfig, String> {
+        let accept_legacy_env = truthy_env("HZ_ACCEPT_LEGACY_ANCHORS");
+        if let Ok(raw) = std::env::var("HZ_ANCHOR_KEY") {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("off") || trimmed == "0" {
+                return Ok(AnchorConfig {
+                    key: None,
+                    accept_legacy: accept_legacy_env,
+                });
+            }
+            if !trimmed.is_empty() {
+                return Ok(AnchorConfig {
+                    key: Some(parse_hex_key(trimmed)?),
+                    accept_legacy: accept_legacy_env,
+                });
+            }
+        }
+
+        fs::create_dir_all(state_dir)
+            .map_err(|e| format!("cannot create {}: {}", state_dir.display(), e))?;
+        permm::private_dir(state_dir)
+            .map_err(|e| format!("cannot secure {}: {}", state_dir.display(), e))?;
+        let lock_path = state_dir.join(".keys-init.lock");
+        let _lock = ExclusiveOsFileLock::acquire(&lock_path, LOCK_MAX_WAIT)
+            .map_err(|e| format!("cannot lock {}: {}", lock_path.display(), e))?;
+
+        let key_path = state_dir.join(ANCHOR_KEY_FILENAME);
+        if key_path.is_file() {
+            let text = fs::read_to_string(&key_path)
+                .map_err(|e| format!("cannot read {}: {}", key_path.display(), e))?;
+            let key = parse_hex_key(text.trim())
+                .map_err(|_| format!("HZ_PRECONDITION_FAILED: invalid anchor key file {}", key_path.display()))?;
+            return Ok(AnchorConfig {
+                key: Some(key),
+                accept_legacy: accept_legacy_env,
+            });
+        }
+
+        let had_existing_head = has_existing_head_files(state_dir);
+        let mut raw = [0u8; 32];
+        {
+            use ring::rand::{SecureRandom, SystemRandom};
+            SystemRandom::new()
+                .fill(&mut raw)
+                .map_err(|_| "HZ_PRECONDITION_FAILED: cannot generate anchor key".to_string())?;
+        }
+        let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+        permm::write_new(&key_path, hex.as_bytes())
+            .map_err(|e| format!("cannot write {}: {}", key_path.display(), e))?;
+        Ok(AnchorConfig {
+            key: Some(raw.to_vec()),
+            accept_legacy: accept_legacy_env || had_existing_head,
+        })
+    }
+}
+
+fn has_existing_head_files(state_dir: &Path) -> bool {
+    if state_dir.join("receipts.jsonl.head").is_file() {
+        return true;
+    }
+    let events_dir = state_dir.join("events");
+    if let Ok(entries) = fs::read_dir(&events_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.ends_with(".head"))
+                    .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn parse_hex_key(hex: &str) -> Result<Vec<u8>, String> {
@@ -335,6 +421,8 @@ impl EventLog {
         };
         let reader = std::io::BufReader::new(file);
         let mut out = Vec::new();
+        let mut expected_seq: u64 = 1;
+        let mut prev_hash: Option<String> = None;
         for (index, line_res) in std::io::BufRead::lines(reader).enumerate() {
             let line = line_res.map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
             if line.trim().is_empty() {
@@ -362,8 +450,45 @@ impl EventLog {
                     ));
                 }
             }
-            let seq = event.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
-            if seq < from_seq {
+            // A-25: Verify seq continuity, prevHash linkage, and canonical hash
+            // integrity during EventLog::read so tampered records are never
+            // returned silently.
+            let seq = event.get("seq").and_then(|v| v.as_u64());
+            if seq != Some(expected_seq) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: event stream {stream} chain seq mismatch at line {} (expected {expected_seq}, got {:?})",
+                    index + 1,
+                    seq
+                ));
+            }
+            let stored_hash = event.get("hash").and_then(|v| v.as_str());
+            if !stored_hash.map(is_hash).unwrap_or(false) {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: event stream {stream} invalid hash at seq {expected_seq}"
+                ));
+            }
+            let prev_field = event.get("prevHash").cloned().unwrap_or(Value::Null);
+            let prev_ok = match (&prev_hash, &prev_field) {
+                (None, Value::Null) => true,
+                (Some(expected), Value::String(actual)) => expected == actual,
+                _ => false,
+            };
+            if !prev_ok {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: event stream {stream} broken prevHash link at seq {expected_seq}"
+                ));
+            }
+            let recomputed = hash_envelope(&event);
+            if Some(recomputed.as_str()) != stored_hash {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: event stream {stream} hash mismatch at seq {expected_seq}"
+                ));
+            }
+            prev_hash = stored_hash.map(|s| s.to_string());
+            let seq_val = expected_seq;
+            expected_seq += 1;
+
+            if seq_val < from_seq {
                 continue;
             }
             // Check the cap before pushing so `limit: 0` really means zero events.
@@ -1514,6 +1639,101 @@ mod tests {
         fs::write(&path, &torn_bad_json).unwrap();
         assert!(recover_torn_tail(&path).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap(), clean);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn anchor_config_from_env_or_state_dir_creates_key_and_preserves_legacy_heads() {
+        // Guard against ambient HZ_ANCHOR_KEY in the test environment.
+        let prev = std::env::var("HZ_ANCHOR_KEY").ok();
+        std::env::remove_var("HZ_ANCHOR_KEY");
+
+        // 1. Fresh state dir -> creates persistent 32-byte .anchor.key, accept_legacy=false.
+        let fresh = scratch("a03-fresh");
+        let cfg1 = AnchorConfig::from_env_or_state_dir(&fresh).expect("create anchor key");
+        assert!(fresh.join(ANCHOR_KEY_FILENAME).is_file());
+        assert_eq!(cfg1.key().map(|k| k.len()), Some(32));
+        assert!(!cfg1.accept_legacy);
+        let cfg2 = AnchorConfig::from_env_or_state_dir(&fresh).expect("reload anchor key");
+        assert_eq!(cfg1.key(), cfg2.key());
+
+        // 2. Existing unkeyed chain (.head present, no .anchor.key yet) -> creates key AND
+        //    sets accept_legacy=true so existing unkeyed chains still verify/append.
+        let legacy = scratch("a03-legacy");
+        let legacy_log = EventLog::new_with_anchor(&legacy, AnchorConfig::default());
+        legacy_log
+            .append("session:leg", &json!({ "type": "session.start", "payload": {} }))
+            .expect("legacy append");
+        assert!(!legacy.join(ANCHOR_KEY_FILENAME).exists());
+        let upgraded = AnchorConfig::from_env_or_state_dir(&legacy).expect("upgrade anchor key");
+        assert!(legacy.join(ANCHOR_KEY_FILENAME).is_file());
+        assert!(upgraded.key().is_some());
+        assert!(upgraded.accept_legacy);
+        let upgraded_log = EventLog::new_with_anchor(&legacy, upgraded);
+        assert!(upgraded_log.verify("session:leg").unwrap().ok);
+        upgraded_log
+            .append("session:leg", &json!({ "type": "session.end", "payload": {} }))
+            .expect("append onto legacy chain after upgrade");
+
+        if let Some(v) = prev {
+            std::env::set_var("HZ_ANCHOR_KEY", v);
+        }
+        let _ = fs::remove_dir_all(&fresh);
+        let _ = fs::remove_dir_all(&legacy);
+    }
+
+    #[test]
+    fn eventlog_read_rejects_tampered_seq_prevhash_or_hash() {
+        let dir = scratch("a25-read-verify");
+        let log = EventLog::new_with_anchor(&dir, AnchorConfig::default());
+        let stream = "session:a25";
+        log.append(stream, &json!({ "type": "session.start", "payload": { "n": 1 } }))
+            .unwrap();
+        log.append(stream, &json!({ "type": "message.delta", "payload": { "n": 2 } }))
+            .unwrap();
+        assert_eq!(log.read(stream, None, None).unwrap().len(), 2);
+
+        let path = log.stream_path(stream).unwrap();
+        let orig = fs::read_to_string(&path).unwrap();
+
+        // 1. Tamper payload (breaks hash integrity).
+        let tampered_hash = orig.replacen("\"n\":2", "\"n\":9", 1);
+        fs::write(&path, &tampered_hash).unwrap();
+        let err = log.read(stream, None, None).unwrap_err();
+        assert!(err.contains("hash mismatch"), "{err}");
+
+        // 2. Tamper seq continuity (skip seq 1 -> 5).
+        let mut lines: Vec<Value> = orig
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .collect();
+        lines[1]["seq"] = json!(5);
+        let tampered_seq = lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&path, &tampered_seq).unwrap();
+        let err = log.read(stream, None, None).unwrap_err();
+        assert!(err.contains("seq mismatch"), "{err}");
+
+        // 3. Tamper prevHash linkage.
+        let mut lines2: Vec<Value> = orig
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .collect();
+        lines2[1]["prevHash"] = json!("0".repeat(64));
+        let tampered_prev = lines2
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(&path, &tampered_prev).unwrap();
+        let err = log.read(stream, None, None).unwrap_err();
+        assert!(err.contains("prevHash"), "{err}");
 
         let _ = fs::remove_dir_all(&dir);
     }

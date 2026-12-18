@@ -184,22 +184,25 @@ export class LocalKernel {
     return rules;
   }
 
-  /** Serialize writers per stream so seq/prevHash can never interleave. */
-  private withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-    const previous = this.locks.get(key) ?? Promise.resolve();
+  /** Serialize writers per target file so seq/prevHash can never interleave. */
+  private withLock<T>(targetPath: string, fn: () => Promise<T>): Promise<T> {
+    // A-21: align lockfile path with Rust `LockFile::acquire` (`<targetPath>.lock`
+    // alongside the stream/receipt file) so an untrusted TS fallback process and
+    // a live Rust kernel contend on the exact same lockfile.
+    const lockPath = `${targetPath}.lock`;
+    const previous = this.locks.get(lockPath) ?? Promise.resolve();
     // In-process queue first, then the cross-process lock (file-lock.ts) so a second
     // hzcode process cannot interleave a seq/prevHash read-modify-append.
-    const locked = () =>
-      withFileLock(path.join(this.stateDir, "locks", `${key.replace(/[^A-Za-z0-9._-]/g, "_")}.lock`), fn);
+    const locked = () => withFileLock(lockPath, fn);
     const run = previous.then(locked, locked);
     const settled: Promise<unknown> = run.then(
       () => undefined,
       () => undefined,
     );
     settled.then(() => {
-      if (this.locks.get(key) === settled) this.locks.delete(key);
+      if (this.locks.get(lockPath) === settled) this.locks.delete(lockPath);
     });
-    this.locks.set(key, settled);
+    this.locks.set(lockPath, settled);
     return run;
   }
 
@@ -370,17 +373,52 @@ export class LocalKernel {
     return {};
   }
 
-  private async readEnvelopes(stream: string): Promise<EventEnvelope[]> {
+  /**
+   * A-25: Fail closed on corrupt JSONL lines (matching Rust `EventLog::read`)
+   * and stop parsing early once `limit` matching events have been collected.
+   */
+  private async readEnvelopes(
+    stream: string,
+    opts?: { fromSeq?: number; limit?: number },
+  ): Promise<EventEnvelope[]> {
+    const file = this.streamPath(stream);
+    const start =
+      opts?.fromSeq !== undefined && Number.isFinite(opts.fromSeq) && opts.fromSeq > 1
+        ? Math.floor(opts.fromSeq)
+        : 1;
+    const hasLimit =
+      typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit >= 0;
+    const cap = hasLimit ? Math.floor(opts!.limit!) : undefined;
     const out: EventEnvelope[] = [];
-    for (const line of await this.lines(this.streamPath(stream))) {
+    let lineIndex = 0;
+    for (const line of await this.lines(file)) {
+      lineIndex += 1;
       const text = line.trim();
       if (text === "") continue;
+      let ev: EventEnvelope;
       try {
-        const ev = JSON.parse(text) as EventEnvelope;
-        if (ev !== null && typeof ev === "object" && typeof ev.seq === "number") out.push(ev);
-      } catch {
-        /* a corrupt line is reported by verify, not by read */
+        ev = JSON.parse(text) as EventEnvelope;
+      } catch (err) {
+        throw new Error(
+          `HZ_PRECONDITION_FAILED: event stream ${stream} is corrupt at line ${lineIndex} (${errorMessage(err)}); refusing to skip it`,
+        );
       }
+      if (ev === null || typeof ev !== "object" || typeof ev.seq !== "number") {
+        throw new Error(
+          `HZ_PRECONDITION_FAILED: event stream ${stream} is corrupt at line ${lineIndex} (invalid event envelope); refusing to skip it`,
+        );
+      }
+      if (typeof ev.stream === "string" && ev.stream !== stream) {
+        throw new Error(
+          `HZ_PRECONDITION_FAILED: event stream ${stream} contains mismatched stream ${JSON.stringify(ev.stream)} at line ${lineIndex}`,
+        );
+      }
+      if (ev.seq < start) continue;
+      // Check cap before pushing so `limit: 0` returns zero events, and break
+      // immediately once `cap` is reached so we never parse beyond `limit`.
+      if (cap !== undefined && out.length >= cap) break;
+      out.push(ev);
+      if (cap !== undefined && out.length >= cap) break;
     }
     return out;
   }
@@ -432,8 +470,8 @@ export class LocalKernel {
   }
 
   async appendEvent(stream: string, seed: EventSeed): Promise<EventEnvelope> {
-    return this.withLock(`events:${stream}`, async () => {
-      const file = this.streamPath(stream);
+    const file = this.streamPath(stream);
+    return this.withLock(file, async () => {
       await mkdir(this.eventsDir(), { recursive: true });
       await privateDir(this.stateDir);
       await privateDir(this.eventsDir());
@@ -464,13 +502,7 @@ export class LocalKernel {
   }
 
   async readEvents(stream: string, fromSeq = 1, limit?: number): Promise<EventEnvelope[]> {
-    const events = await this.readEnvelopes(stream);
-    const start = Number.isFinite(fromSeq) && fromSeq > 1 ? Math.floor(fromSeq) : 1;
-    const rest = events.filter((ev) => ev.seq >= start);
-    // `limit: 0` means zero events (the Rust kernel checks its cap before pushing;
-    // a negative or absent limit is treated as "no limit", as number_param does).
-    if (typeof limit === "number" && Number.isFinite(limit) && limit >= 0) return rest.slice(0, Math.floor(limit));
-    return rest;
+    return this.readEnvelopes(stream, { fromSeq, limit });
   }
 
   async verifyEventChain(stream: string): Promise<{ ok: boolean; count: number; brokenAt?: number }> {
@@ -506,8 +538,8 @@ export class LocalKernel {
   }
 
   async issueReceipt(input: ReceiptInput): Promise<Receipt> {
-    return this.withLock("receipts", async () => {
-      const file = this.receiptsPath();
+    const file = this.receiptsPath();
+    return this.withLock(file, async () => {
       await mkdir(this.stateDir, { recursive: true });
       await privateDir(this.stateDir);
       const tail = await this.tailOf("receipts", file, () => this.readReceipts());

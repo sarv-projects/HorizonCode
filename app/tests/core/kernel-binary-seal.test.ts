@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import {
+  assertBinarySealMatches,
   assertSupervisorBinarySeal,
   assessKernelSupervisorBinary,
 } from "../../src/core/kernel-binary-seal";
@@ -14,6 +15,14 @@ describe("assertSupervisorBinarySeal (ruling 710)", () => {
     const dir = tempDir("hz-bin-assert-");
     mkdirSync(dir, { recursive: true });
     expect(() => assertSupervisorBinarySeal(dir, "a".repeat(64), undefined)).not.toThrow();
+  });
+
+  test("A-33: fails closed when requireSeal is true and both seal and ping are absent", () => {
+    const dir = tempDir("hz-bin-assert-strict-");
+    mkdirSync(dir, { recursive: true });
+    expect(() =>
+      assertBinarySealMatches(dir, "a".repeat(64), undefined, { requireSeal: true }),
+    ).toThrow(/HZ_PRECONDITION_FAILED: supervisor\.binary seal required/);
   });
 
   test("refuses client/disk mismatch with named error", () => {

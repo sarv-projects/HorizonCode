@@ -76,6 +76,48 @@ mod acl_error_tests {
             std::path::PathBuf::from(r"C:\Windows\System32\icacls.exe")
         );
     }
+
+    #[test]
+    fn write_new_preserves_existing_file_on_hardening_error_and_replaces_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "hz-permm-atomic-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let target = dir.join("state.json");
+        write_new(&target, b"original-bytes").expect("initial write_new");
+        assert_eq!(std::fs::read(&target).expect("read original"), b"original-bytes");
+
+        // A failing permission-hardening step must not truncate or overwrite
+        // the existing file, and must clean up its sibling temp file.
+        let err = write_new_with_hardener(&target, b"replacement-bytes", |_tmp| {
+            Err(std::io::Error::other("simulated DACL/chmod failure"))
+        })
+        .expect_err("hardening failure must return Err");
+        assert!(err.to_string().contains("simulated DACL/chmod failure"));
+        assert_eq!(
+            std::fs::read(&target).expect("existing bytes preserved"),
+            b"original-bytes"
+        );
+        let leftover_temps: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read_dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftover_temps.is_empty(),
+            "failed write_new must remove sibling temp file"
+        );
+
+        // Subsequent normal write_new atomically replaces the target.
+        write_new(&target, b"updated-bytes").expect("atomic replace");
+        assert_eq!(
+            std::fs::read(&target).expect("read updated"),
+            b"updated-bytes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 /// Append-only state-file options; `open` secures an explicit parent before creation
@@ -91,6 +133,11 @@ impl AppendOptions {
         #[cfg(windows)]
         let existed = path.exists();
         let file = self.inner.open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
         #[cfg(windows)]
         ensure_owner_only_dacl(path, false, !existed)?;
         Ok(file)
@@ -108,26 +155,68 @@ pub fn append_options() -> AppendOptions {
     AppendOptions { inner: options }
 }
 
-/// Create or replace a state file after securing its explicit parent; the file is
-/// owner-only (0600 on unix, DACL on windows).
-pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+fn write_new_with_hardener<F>(path: &Path, contents: &[u8], harden: F) -> std::io::Result<()>
+where
+    F: FnOnce(&Path) -> std::io::Result<()>,
+{
     use std::io::Write;
+    private_file_parent(path)?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state");
+    let tmp_name = format!(".{file_name}.tmp.{}", uuid::Uuid::new_v4());
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(&tmp_name),
+        _ => std::path::PathBuf::from(&tmp_name),
+    };
+
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    private_file_parent(path)?;
-    #[cfg(windows)]
-    let existed = path.exists();
-    let mut file = options.open(path)?;
-    #[cfg(windows)]
-    ensure_owner_only_dacl(path, false, !existed)?;
-    file.write_all(contents)?;
-    file.flush()?;
-    file.sync_data()
+
+    let result: std::io::Result<()> = (|| {
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(contents)?;
+        file.flush()?;
+        file.sync_data()?;
+        drop(file);
+        harden(&tmp_path)?;
+        std::fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+/// Create or replace a state file atomically after securing its explicit parent;
+/// writes to a sibling temp file and applies owner-only permissions (0600 on unix,
+/// DACL on windows) before replacing the target so existing bytes are never
+/// truncated before hardening succeeds.
+pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    write_new_with_hardener(path, contents, |tmp_path| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(tmp_path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(windows)]
+        {
+            set_owner_only_dacl(tmp_path, false)?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = tmp_path;
+        }
+        Ok(())
+    })
 }
 
 /// Atomically create a brand-new owner-only state file (fails with
