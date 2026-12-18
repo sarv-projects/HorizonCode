@@ -7,8 +7,9 @@ import { spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, writeFile, type FileHandle } from "node:fs/promises";
 import * as path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type {
   EventEnvelope,
   EventSeed,
@@ -223,18 +224,55 @@ export class LocalKernel {
     return path.join(this.stateDir, "receipts.jsonl");
   }
 
-  private async lines(file: string): Promise<string[]> {
-    let text: string;
+  /**
+   * Bounded chunked JSONL line reader: reads in 64 KiB chunks via `FileHandle`
+   * and closes the descriptor in `finally` as soon as the caller stops iterating
+   * (e.g., once `limit` records have been collected), avoiding full-file reads.
+   */
+  private async *readLinesChunked(file: string, chunkSize = 64 * 1024): AsyncGenerator<string> {
+    let fh: FileHandle;
     try {
-      text = await readFile(file, "utf8");
+      fh = await open(file, "r");
     } catch (err) {
       // A genuinely absent file is an empty chain. Any other read failure
       // (EACCES, EIO, EISDIR) is unreadable material: refuse — treating it as
       // empty would append a colliding seq 1 onto an existing chain.
-      if (isFileGone(err)) return [];
+      if (isFileGone(err)) return;
       throw new Error(`cannot read ${file}: ${errorMessage(err)}`);
     }
-    return text.split("\n");
+    try {
+      const buf = Buffer.allocUnsafe(chunkSize);
+      const decoder = new StringDecoder("utf8");
+      let carry = "";
+      for (;;) {
+        const { bytesRead } = await fh.read(buf, 0, chunkSize, null);
+        if (bytesRead === 0) break;
+        const chunk = decoder.write(buf.subarray(0, bytesRead));
+        let start = 0;
+        let nl = chunk.indexOf("\n", start);
+        while (nl !== -1) {
+          yield carry + chunk.slice(start, nl);
+          carry = "";
+          start = nl + 1;
+          nl = chunk.indexOf("\n", start);
+        }
+        carry += chunk.slice(start);
+      }
+      const tail = carry + decoder.end();
+      if (tail.length > 0) {
+        yield tail;
+      }
+    } finally {
+      await fh.close();
+    }
+  }
+
+  private async lines(file: string): Promise<string[]> {
+    const out: string[] = [];
+    for await (const line of this.readLinesChunked(file)) {
+      out.push(line);
+    }
+    return out;
   }
 
   private headPath(file: string): string {
@@ -375,7 +413,7 @@ export class LocalKernel {
 
   /**
    * A-25: Fail closed on corrupt JSONL lines (matching Rust `EventLog::read`)
-   * and stop parsing early once `limit` matching events have been collected.
+   * and stop reading/parsing early once `limit` matching events have been collected.
    */
   private async readEnvelopes(
     stream: string,
@@ -389,9 +427,10 @@ export class LocalKernel {
     const hasLimit =
       typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit >= 0;
     const cap = hasLimit ? Math.floor(opts!.limit!) : undefined;
+    if (cap === 0) return [];
     const out: EventEnvelope[] = [];
     let lineIndex = 0;
-    for (const line of await this.lines(file)) {
+    for await (const line of this.readLinesChunked(file)) {
       lineIndex += 1;
       const text = line.trim();
       if (text === "") continue;
@@ -414,26 +453,48 @@ export class LocalKernel {
         );
       }
       if (ev.seq < start) continue;
-      // Check cap before pushing so `limit: 0` returns zero events, and break
-      // immediately once `cap` is reached so we never parse beyond `limit`.
-      if (cap !== undefined && out.length >= cap) break;
       out.push(ev);
       if (cap !== undefined && out.length >= cap) break;
     }
     return out;
   }
 
-  private async readReceipts(): Promise<Receipt[]> {
+  /**
+   * A-25: Fail closed on corrupt JSONL lines (matching `readEvents`) and support
+   * bounded chunked reading when `limit` is provided.
+   */
+  async readReceipts(opts?: { fromSeq?: number; limit?: number }): Promise<Receipt[]> {
+    const file = this.receiptsPath();
+    const start =
+      opts?.fromSeq !== undefined && Number.isFinite(opts.fromSeq) && opts.fromSeq > 1
+        ? Math.floor(opts.fromSeq)
+        : 1;
+    const hasLimit =
+      typeof opts?.limit === "number" && Number.isFinite(opts.limit) && opts.limit >= 0;
+    const cap = hasLimit ? Math.floor(opts!.limit!) : undefined;
+    if (cap === 0) return [];
     const out: Receipt[] = [];
-    for (const line of await this.lines(this.receiptsPath())) {
+    let lineIndex = 0;
+    for await (const line of this.readLinesChunked(file)) {
+      lineIndex += 1;
       const text = line.trim();
       if (text === "") continue;
+      let receipt: Receipt;
       try {
-        const receipt = JSON.parse(text) as Receipt;
-        if (receipt !== null && typeof receipt === "object" && typeof receipt.seq === "number") out.push(receipt);
-      } catch {
-        /* ignore malformed lines here; verify reports them */
+        receipt = JSON.parse(text) as Receipt;
+      } catch (err) {
+        throw new Error(
+          `HZ_PRECONDITION_FAILED: receipt log ${file} is corrupt at line ${lineIndex} (${errorMessage(err)}); refusing to skip it`,
+        );
       }
+      if (receipt === null || typeof receipt !== "object" || typeof receipt.seq !== "number") {
+        throw new Error(
+          `HZ_PRECONDITION_FAILED: receipt log ${file} is corrupt at line ${lineIndex} (invalid receipt record); refusing to skip it`,
+        );
+      }
+      if (receipt.seq < start) continue;
+      out.push(receipt);
+      if (cap !== undefined && out.length >= cap) break;
     }
     return out;
   }

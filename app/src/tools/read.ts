@@ -182,11 +182,38 @@ async function readOnePath(
         // FIFOs block forever, devices are unbounded (e.g. /dev/zero) and sockets
         // are not files: only regular files are read.
         if (!st.isFile()) return fail(`not a regular file: ${rel}`);
-        // A-06: compare (dev, ino) against pre-open lstat when both ino are non-zero.
-        if (preOpenStat.ino !== 0 && st.ino !== 0 && (st.dev !== preOpenStat.dev || st.ino !== preOpenStat.ino)) {
-          return fail(
-            `HZ_PRECONDITION_FAILED: read refused: ${rel} changed identity between pre-open check and open; nothing was read`,
-          );
+        // A-06: compare (dev, ino) against pre-open lstat when both ino are non-zero;
+        // when ino === 0 (Windows NTFS/Bun), re-verify realpath + lstat post-open.
+        if (preOpenStat.ino !== 0 && st.ino !== 0) {
+          if (st.dev !== preOpenStat.dev || st.ino !== preOpenStat.ino) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: read refused: ${rel} changed identity between pre-open check and open; nothing was read`,
+            );
+          }
+        } else {
+          let postReal: string;
+          let postLstat;
+          try {
+            postReal = await realpath(lexical);
+            postLstat = await lstat(resolved);
+          } catch {
+            return fail(
+              `HZ_PRECONDITION_FAILED: read refused: ${rel} changed identity between pre-open check and open; nothing was read`,
+            );
+          }
+          if (
+            postReal !== resolved ||
+            postLstat.isSymbolicLink() ||
+            !postLstat.isFile() ||
+            postLstat.dev !== st.dev ||
+            postLstat.size !== st.size ||
+            postLstat.mtimeMs !== st.mtimeMs ||
+            postLstat.birthtimeMs !== st.birthtimeMs
+          ) {
+            return fail(
+              `HZ_PRECONDITION_FAILED: read refused: ${rel} changed identity between pre-open check and open; nothing was read`,
+            );
+          }
         }
         const byteCap = artifactMode ? ARTIFACT_MAX_BYTES : MAX_FILE_BYTES;
         if (st.size > byteCap) {
@@ -288,8 +315,30 @@ async function readOnePath(
 
 export const readTool: Tool = {
   guardAction(args, workspace) {
-    const p = typeof args.path === "string" ? args.path : typeof args.file_path === "string" ? args.file_path : "";
-    return p ? { kind: "fs.read", target: path.resolve(workspace, p) } : undefined;
+    const p =
+      typeof args.path === "string"
+        ? args.path.trim()
+        : typeof args.file_path === "string"
+          ? args.file_path.trim()
+          : "";
+    if (p) return { kind: "fs.read", target: path.resolve(workspace, p) };
+    if (Array.isArray(args.paths)) {
+      const resolvedPaths = args.paths
+        .filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "")
+        .map((entry) => path.resolve(workspace, entry.trim()));
+      if (resolvedPaths.length > 0) {
+        const outside = resolvedPaths.find((r) => {
+          const rel = path.relative(workspace, r);
+          return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+        });
+        return {
+          kind: "fs.read",
+          target: outside ?? resolvedPaths[0]!,
+          detail: { paths: resolvedPaths },
+        };
+      }
+    }
+    return undefined;
   },
 
   name: "read",

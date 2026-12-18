@@ -34,7 +34,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { sha256Hex } from "./canon";
 import { workspaceStateDir } from "./paths";
@@ -80,29 +80,62 @@ export class LockTimeoutError extends Error {
   }
 }
 
+export class LockAccessError extends Error {
+  readonly code = "HZ_LOCK_ACCESS";
+  constructor(
+    readonly lockPath: string,
+    readonly errnoCode: string,
+    cause?: unknown,
+  ) {
+    super(
+      `HZ_LOCK_ACCESS: cannot acquire lock ${lockPath} (${errnoCode}); refusing to run unlocked`,
+      cause !== undefined ? { cause } : undefined,
+    );
+    this.name = "LockAccessError";
+  }
+}
+
 const DEFAULTS = { timeoutMs: 10_000, pollMs: 5, maxPollMs: 50, emptyGraceMs: 2_000 };
 
-/** Is `pid` a running process? EPERM means it exists but is not ours: alive. */
+/** Is `pid` a running process? Only confirmed ESRCH means dead; EPERM or other errors fail closed (alive). */
 export function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    return (err as NodeJS.ErrnoException | null)?.code === "EPERM";
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "ESRCH") return false;
+    return true;
   }
 }
 
-interface Holder {
+export interface LockHolder {
   pid: number;
-  token: string;
+  token?: string;
+  format: "ts" | "rust";
 }
 
-function parseHolder(text: string): Holder | undefined {
-  const [pidText, token] = text.split("\n");
-  const pid = Number(pidText);
-  if (!Number.isInteger(pid) || pid <= 0 || token === undefined || token === "") return undefined;
-  return { pid, token };
+/**
+ * Parse both TypeScript (`{pid}\n{token}\n`) and Rust (`{pid}\n`) lockfiles.
+ * Never treats a valid single-line Rust PID lockfile as empty/corrupt.
+ */
+export function parseHolder(text: string): LockHolder | undefined {
+  const normalized = text.replace(/\r\n/g, "\n").trim();
+  if (normalized === "") return undefined;
+  const lines = normalized
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+  if (lines.length === 0) return undefined;
+  const pid = Number(lines[0]);
+  if (!Number.isInteger(pid) || pid <= 0) return undefined;
+  if (lines.length === 1) {
+    return { pid, format: "rust" };
+  }
+  const token = lines[1];
+  if (!token) return { pid, format: "rust" };
+  return { pid, token, format: "ts" };
 }
 
 function sleepSync(ms: number): void {
@@ -112,9 +145,9 @@ function sleepSync(ms: number): void {
 type Attempt =
   | { kind: "held"; release: () => void }
   | { kind: "busy"; holderPid: number | undefined }
-  | { kind: "unlockable" };
+  | { kind: "error"; error: Error };
 
-/** One non-blocking acquire. Reclaims a stale lock and reports `busy` to retry. */
+/** One non-blocking acquire. Reclaims a stale lock and reports `busy` to retry, or fails closed on access errors. */
 function tryAcquire(lockPath: string, opts: Required<Omit<LockOptions, "isAlive">> & { isAlive: (pid: number) => boolean }): Attempt {
   const token = randomBytes(8).toString("hex");
   let fd: number;
@@ -125,16 +158,26 @@ function tryAcquire(lockPath: string, opts: Required<Omit<LockOptions, "isAlive"
     if (code === "ENOENT") {
       try {
         mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
-      } catch {
-        return { kind: "unlockable" };
+      } catch (mkdirErr) {
+        const mkdirCode = (mkdirErr as NodeJS.ErrnoException | null)?.code ?? "MKDIR_FAILED";
+        return { kind: "error", error: new LockAccessError(lockPath, mkdirCode, mkdirErr) };
       }
       return { kind: "busy", holderPid: undefined };
     }
     if (code === "EEXIST") return reclaimIfStale(lockPath, opts);
-    if (code === "EBUSY" || (process.platform === "win32" && code === "EPERM")) {
+    if (code === "EBUSY") {
       return { kind: "busy", holderPid: undefined };
     }
-    return { kind: "unlockable" };
+    if (code === "EACCES" || code === "EPERM") {
+      // On Windows, a lockfile in the middle of being unlinked/renamed can transiently
+      // surface EPERM if the file still exists; if the lockfile does not exist (or on
+      // EACCES / non-win32 EPERM), fail closed immediately instead of running unlocked.
+      if (process.platform === "win32" && code === "EPERM" && existsSync(lockPath)) {
+        return { kind: "busy", holderPid: undefined };
+      }
+      return { kind: "error", error: new LockAccessError(lockPath, code, err) };
+    }
+    return { kind: "error", error: new LockAccessError(lockPath, code ?? "LOCK_FAILED", err) };
   }
   try {
     writeSync(fd, `${process.pid}\n${token}\n`);
@@ -146,7 +189,7 @@ function tryAcquire(lockPath: string, opts: Required<Omit<LockOptions, "isAlive"
     release: () => {
       try {
         const now = parseHolder(readFileSync(lockPath, "utf8"));
-        if (now !== undefined && now.token === token) unlinkSync(lockPath);
+        if (now !== undefined && now.format === "ts" && now.token === token) unlinkSync(lockPath);
       } catch {
         /* already gone */
       }
@@ -160,18 +203,31 @@ function reclaimIfStale(lockPath: string, opts: { emptyGraceMs: number; isAlive:
   try {
     text = readFileSync(lockPath, "utf8");
     mtimeMs = statSync(lockPath).mtimeMs;
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "EACCES" || code === "EPERM") {
+      return { kind: "error", error: new LockAccessError(lockPath, code, err) };
+    }
     return { kind: "busy", holderPid: undefined }; // vanished: retry the create
   }
   const holder = parseHolder(text);
-  if (holder !== undefined && opts.isAlive(holder.pid)) return { kind: "busy", holderPid: holder.pid };
-  if (holder === undefined && Date.now() - mtimeMs < opts.emptyGraceMs) return { kind: "busy", holderPid: undefined };
+  if (holder !== undefined) {
+    // Both TS (`{pid}\n{token}\n`) and Rust (`{pid}\n`) holders are protected while alive.
+    if (opts.isAlive(holder.pid)) return { kind: "busy", holderPid: holder.pid };
+  } else if (Date.now() - mtimeMs < opts.emptyGraceMs) {
+    return { kind: "busy", holderPid: undefined };
+  }
 
-  // Stale. Move it aside (atomic), confirm it is the lock we judged, else put it back.
+  // Stale (confirmed dead holder or expired empty/corrupt lock). Move it aside
+  // atomically, confirm it is the exact lock we judged, else restore it.
   const grave = `${lockPath}.stale-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
     renameSync(lockPath, grave);
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === "EACCES" || code === "EPERM") {
+      return { kind: "error", error: new LockAccessError(lockPath, code, err) };
+    }
     return { kind: "busy", holderPid: undefined };
   }
   let moved = "";
@@ -195,7 +251,7 @@ function resolved(opts: LockOptions): Required<LockOptions> {
   return { ...DEFAULTS, isAlive: pidAlive, ...opts };
 }
 
-/** Blocking acquire. Returns the release function. Throws `LockTimeoutError`. */
+/** Blocking acquire. Returns the release function. Throws `LockTimeoutError` or `LockAccessError`. */
 export function acquireLockSync(lockPath: string, options: LockOptions = {}): () => void {
   const opts = resolved(options);
   const start = Date.now();
@@ -204,7 +260,7 @@ export function acquireLockSync(lockPath: string, options: LockOptions = {}): ()
   for (;;) {
     const attempt = tryAcquire(lockPath, opts);
     if (attempt.kind === "held") return attempt.release;
-    if (attempt.kind === "unlockable") return () => undefined;
+    if (attempt.kind === "error") throw attempt.error;
     signalBusyOnce(signaled);
     const waited = Date.now() - start;
     if (waited >= opts.timeoutMs) throw new LockTimeoutError(lockPath, attempt.holderPid, waited);
@@ -222,7 +278,7 @@ export async function acquireLock(lockPath: string, options: LockOptions = {}): 
   for (;;) {
     const attempt = tryAcquire(lockPath, opts);
     if (attempt.kind === "held") return attempt.release;
-    if (attempt.kind === "unlockable") return () => undefined;
+    if (attempt.kind === "error") throw attempt.error;
     signalBusyOnce(signaled);
     const waited = Date.now() - start;
     if (waited >= opts.timeoutMs) throw new LockTimeoutError(lockPath, attempt.holderPid, waited);

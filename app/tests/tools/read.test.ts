@@ -1,6 +1,7 @@
 /** `read` — line-numbered output, offset/limit windows, caps, refusals. */
 
 import { describe, expect, test } from "bun:test";
+import * as path from "node:path";
 import { readTool } from "../../src/tools/read";
 import { renderStructuralSummary, structuralSummary, summaryLanguageForPath } from "../../src/tools/read-summary";
 import { makeWorkspace, mockToolContext, numberedLines, tempRoot, writeFixture } from "./helpers";
@@ -119,7 +120,7 @@ describe("read tool", () => {
     const r = await readTool.execute({ path: "a.txt" }, ctx);
     expect(r.ok).toBe(false);
     expect(r.error).toBe("denied by policy: outside scope");
-    expect(ctx.guardCalls).toEqual([{ kind: "fs.read", target: `${ws}/a.txt` }]);
+    expect(ctx.guardCalls).toEqual([{ kind: "fs.read", target: path.join(ws, "a.txt") }]);
     expect(ctx.approveCalls.length).toBe(0);
   });
 

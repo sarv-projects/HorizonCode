@@ -443,6 +443,42 @@ pub fn delete_file_in_sandbox_with_pins(
     }
     sandbox_path_verify::assert_dir_identity_unchanged(parent, parent_identity)?;
     sandbox_path_verify::assert_path_identity_unchanged(target, leaf_identity)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        };
+
+        let parent_handle = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)
+            .map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: fs.delete parent handle open failed: {e}")
+            })?;
+        sandbox_path_verify::verify_fd_contained_in_sandbox(
+            &parent_handle,
+            sandbox_root,
+            parent,
+            Some(parent),
+        )?;
+        drop(parent_handle);
+
+        let target_handle = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(target)
+            .map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: fs.delete target handle open failed: {e}")
+            })?;
+        sandbox_path_verify::verify_fd_contained_in_sandbox(
+            &target_handle,
+            sandbox_root,
+            target,
+            Some(target),
+        )?;
+        drop(target_handle);
+    }
     fs::remove_file(target)
         .map_err(|e| format!("HZ_PRECONDITION_FAILED: effect.execute fs.delete failed: {e}"))?;
     jsonl_append::sync_jsonl_parent_dir_best_effort(target);
@@ -564,6 +600,58 @@ pub fn rename_file_in_sandbox_with_pins(
         dest_parent_identity,
         dest_leaf_identity,
     )?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+        };
+
+        let from_handle = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(from)
+            .map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: fs.rename source handle open failed: {e}")
+            })?;
+        sandbox_path_verify::verify_fd_contained_in_sandbox(
+            &from_handle,
+            sandbox_root,
+            from,
+            Some(from),
+        )?;
+        drop(from_handle);
+
+        let dest_parent_handle = OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)
+            .map_err(|e| {
+                format!("HZ_PRECONDITION_FAILED: fs.rename destination parent handle open failed: {e}")
+            })?;
+        sandbox_path_verify::verify_fd_contained_in_sandbox(
+            &dest_parent_handle,
+            sandbox_root,
+            parent,
+            Some(parent),
+        )?;
+        drop(dest_parent_handle);
+
+        if dest_leaf_identity.is_some() {
+            let dest_handle = OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .open(to)
+                .map_err(|e| {
+                    format!("HZ_PRECONDITION_FAILED: fs.rename destination handle open failed: {e}")
+                })?;
+            sandbox_path_verify::verify_fd_contained_in_sandbox(
+                &dest_handle,
+                sandbox_root,
+                to,
+                Some(to),
+            )?;
+            drop(dest_handle);
+        }
+    }
     fs::rename(from, to).map_err(|e| {
         if is_cross_device_error(&e) {
             format!("HZ_PRECONDITION_FAILED: fs.rename refused: cross-device rename (EXDEV): {e}")

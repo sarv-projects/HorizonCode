@@ -36,13 +36,13 @@ cd HorizonCode
 Launch the interactive TUI:
 
 ```bash
-bun run app/src/main.ts
+bun --no-env-file run app/src/main.ts
 ```
 
 Or run a zero-key smoke test with the built-in mock provider (gated for offline demos/tests):
 
 ```bash
-HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock -p "Map this repository and summarize key entrypoints"
+HZ_ALLOW_MOCK_PROVIDER=1 bun --no-env-file run app/src/main.ts --mock -p "Map this repository and summarize key entrypoints"
 ```
 
 ---
@@ -71,13 +71,13 @@ HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock -p "Map this repository 
 
 | Task | Command |
 | --- | --- |
-| Interactive TUI | `bun run app/src/main.ts` |
-| Read-only CI diff review | `git diff origin/main...HEAD \| bun run app/src/main.ts --permission-mode plan -p "Review for security issues"` |
+| Interactive TUI | `bun --no-env-file run app/src/main.ts` |
+| Read-only CI diff review | `git diff origin/main...HEAD \| bun --no-env-file run app/src/main.ts --permission-mode plan -p "Review for security issues"` |
 | Switch model or connect API key | `/model` or `/connect` inside the TUI |
 | Switch permission mode | `/mode default`, `/mode plan`, `/mode accept-edits`, `/mode full-auto`, `/mode read-only`, `/mode bypass-permissions` |
 | Reconcile kernel receipt latch | `/unknown reconcile --probe` |
 | Undo last workspace edit | `/undo` |
-| Inspect loaded prompt & `AGENTS.md` | `bun run app/src/main.ts --show-prompts` |
+| Inspect loaded prompt & `AGENTS.md` | `bun --no-env-file run app/src/main.ts --show-prompts` |
 
 ---
 

@@ -1,10 +1,12 @@
 # HorizonCode — Current Run State
 
-> **Taking over?** [`AGENTS.md`](AGENTS.md) → [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md). Build: [`docs/33-handoff.md`](docs/33-handoff.md). LICENSE deferred.
+> **Public-clone note:** `docs/*` paths referenced in contributor ledgers below are local-only planning docs (gitignored on public clones) and are not broken public links.
+
+> **Taking over?** [`AGENTS.md`](AGENTS.md) → [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md). Build: [`docs/33-handoff.md`](docs/33-handoff.md). Licensed under Apache-2.0 (`LICENSE` present at repo root).
 >
 > ## Live (2026-12-18) — Security & OwnerLog Remediation + Superset Digest Waves 1–5 + Tracks A–E through ruling **1403**
 >
-> **Goal: NOT COMPLETE.** Authoritative rulings through **1403** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, root `LICENSE` remains absent, and shell-net egress is never claimed **`enforced`**.
+> **Goal: NOT COMPLETE.** Authoritative rulings through **1403** in [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 (enforced by `doc-ruling-consistency.test.ts` / `ruling-ceiling` gate). Pre-release only — nothing is **RELEASED**, licensed under Apache-2.0 (`LICENSE` present at repo root), and shell-net egress is never claimed **`enforced`**.
 >
 > ### Done this stretch (2026-12-16 — Security & OwnerLog Remediation)
 > - **`SessionStore` SQLite OwnerLog (P0 release blocker closed):** Routed `SessionStore` SQLite mutations (`createSession`, `forkSession`, `touchSession`, `appendMessage`, `deleteSession`, `repairDanglingToolCalls`, `truncateMessages`) through the Rust kernel `sqlite.exec` primitive (`app/src/core/session.ts`, `app/src/core/index.ts`) with preimage-digest pinning, file-locked chunked batches, and an in-memory read-through overlay (`sessionStoreMutationIsOwnerLog() === true` when trusted under EffectHost).
@@ -26,7 +28,7 @@
 > - **P0-2** Full postimage / historical replay — shell pipe-stage→stdin rewrite; arbitrary FS/net observe; sponge reduced shape **1259** TESTED (pipe-stage→stdin still OPEN).
 > - **P0-3** Full R170 — mandatory cross-process Bun/SQLite/MCP kernel barrier; arbitrary shell UNKNOWN settle.
 > - **P0-4** Product routed egress — never advertise shell-net **`enforced`**.
-> - Wave-0: full R172 human issuer; G1 untrusted-path residuals; H-29 Windows detach; H-31 TOCTOU. LICENSE deferred.
+> - Wave-0: full R172 human issuer; G1 untrusted-path residuals; H-29 Windows detach; H-31 TOCTOU. (Root `LICENSE` adopted: Apache-2.0.)
 >
 > Progress: [`docs/GOAL-PROGRESS.md`](docs/GOAL-PROGRESS.md). Queue: [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md) §Z. Inventory: [`docs/STOP-OF-DAY-2026-12-18.md`](docs/STOP-OF-DAY-2026-12-18.md) (prior: [`docs/STOP-OF-DAY-2026-12-15.md`](docs/STOP-OF-DAY-2026-12-15.md), [`docs/STOP-OF-DAY-2026-11-20.md`](docs/STOP-OF-DAY-2026-11-20.md)).
 >

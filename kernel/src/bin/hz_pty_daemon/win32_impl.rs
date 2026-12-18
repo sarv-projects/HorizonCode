@@ -367,6 +367,7 @@ fn spawn_piped(
     let mut child = Command::new(&bash)
         .args(["-lc", command])
         .current_dir(cwd)
+        .env_remove("HZ_PTY_DAEMON_SECRET")
         .env("TERM", "xterm")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1046,6 +1047,9 @@ pub fn main() {
     let secret = secret
         .or_else(|| std::env::var("HZ_PTY_DAEMON_SECRET").ok())
         .filter(|s| !s.is_empty());
+    // Scrub daemon secret from process env immediately after reading so ConPTY
+    // (CreateProcessW with lpEnvironment = null) and piped children never inherit it.
+    std::env::remove_var("HZ_PTY_DAEMON_SECRET");
     let secret = match secret {
         Some(s) => s,
         None => {
@@ -1284,5 +1288,42 @@ mod tests {
         assert!(handle_write(&state, &json!({ "sessionId": "bad/id", "text": "x" })).is_err());
         assert!(handle_close(&state, &json!({ "sessionId": "" })).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn child_env_does_not_inherit_daemon_secret_win32() {
+        let prev = std::env::var_os("HZ_PTY_DAEMON_SECRET");
+        std::env::set_var("HZ_PTY_DAEMON_SECRET", "top-secret-daemon-token-win32");
+        let (state, dir) = test_state("scrub-secret");
+        let created = handle_create(
+            &state,
+            &json!({
+                "command": "printf 'VAL=[%s]\\n' \"${HZ_PTY_DAEMON_SECRET:-UNSET}\"",
+                "cwd": dir.to_string_lossy(),
+                "backendForce": "pipe"
+            }),
+        )
+        .unwrap();
+        let id = created.get("sessionId").unwrap().as_str().unwrap().to_string();
+        let mut out = String::new();
+        for _ in 0..200 {
+            let read = handle_read(&state, &json!({ "sessionId": id, "afterOffset": 0 })).unwrap();
+            out = String::from_utf8_lossy(&b64_decode_for_test(
+                read.get("dataB64").unwrap().as_str().unwrap(),
+            ))
+            .to_string();
+            if out.contains("VAL=[") {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        handle_close(&state, &json!({ "sessionId": id })).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        match prev {
+            Some(v) => std::env::set_var("HZ_PTY_DAEMON_SECRET", v),
+            None => std::env::remove_var("HZ_PTY_DAEMON_SECRET"),
+        }
+        assert!(out.contains("VAL=[UNSET]"), "secret leaked into child env: {out}");
+        assert!(!out.contains("top-secret-daemon-token-win32"), "secret leaked: {out}");
     }
 }

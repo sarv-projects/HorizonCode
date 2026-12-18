@@ -110,18 +110,21 @@ const CONTROL_PIPE_MODE: u32 = windows_sys::Win32::System::Pipes::PIPE_TYPE_BYTE
     | windows_sys::Win32::System::Pipes::PIPE_REJECT_REMOTE_CLIENTS;
 
 #[cfg(windows)]
+const DEFAULT_PIPE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[cfg(windows)]
 impl PipeControlServer {
     pub fn create(pipe_path: &str) -> Result<Self, String> {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND,
+            FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
         };
         use windows_sys::Win32::System::Pipes::CreateNamedPipeW;
         let wide: Vec<u16> = pipe_path.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                 CONTROL_PIPE_MODE,
                 1,
                 256,
@@ -139,17 +142,97 @@ impl PipeControlServer {
         Ok(Self { handle })
     }
 
-    /// Block until one client connects, prove its pid, then read the credential.
+    /// Block up to `DEFAULT_PIPE_CONNECT_TIMEOUT` for one client to connect,
+    /// prove its pid, then read the credential.
     pub fn accept_and_read(&self, expected_pid: u32) -> Result<String, String> {
+        self.accept_and_read_with_timeout(expected_pid, DEFAULT_PIPE_CONNECT_TIMEOUT)
+    }
+
+    /// Bounded connect + read watchdog: prevents a crashed parent before
+    /// connect (or stalled writer) from hanging the kernel forever.
+    pub fn accept_and_read_with_timeout(
+        &self,
+        expected_pid: u32,
+        timeout: std::time::Duration,
+    ) -> Result<String, String> {
         use windows_sys::Win32::Foundation::{
-            GetLastError, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED,
+            CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
+            ERROR_PIPE_CONNECTED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
         };
         use windows_sys::Win32::Storage::FileSystem::ReadFile;
         use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, GetNamedPipeClientProcessId};
+        use windows_sys::Win32::System::Threading::{
+            CreateEventW, ResetEvent, WaitForSingleObject,
+        };
+        use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+
+        struct EventGuard(HANDLE);
+        impl Drop for EventGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        CloseHandle(self.0);
+                    }
+                }
+            }
+        }
+
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            return Err(format!(
+                "HZ_PRECONDITION_FAILED: control pipe event creation failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let _event_guard = EventGuard(event);
+        let deadline = std::time::Instant::now() + timeout;
+
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = event;
         let mut client_closed_early = false;
-        if unsafe { ConnectNamedPipe(self.handle, std::ptr::null_mut()) } == 0 {
+        if unsafe { ConnectNamedPipe(self.handle, &mut ov) } == 0 {
             let err = unsafe { GetLastError() };
-            if err == ERROR_NO_DATA {
+            if err == ERROR_IO_PENDING {
+                let wait_ms = deadline
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_millis()
+                    .min(u32::MAX as u128 - 1) as u32;
+                let waited = unsafe { WaitForSingleObject(event, wait_ms) };
+                if waited == WAIT_TIMEOUT {
+                    let mut dummy: u32 = 0;
+                    unsafe {
+                        CancelIoEx(self.handle, &ov);
+                        let _ = GetOverlappedResult(self.handle, &ov, &mut dummy, 1);
+                    }
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: control pipe connect timed out after {}ms",
+                        timeout.as_millis()
+                    ));
+                }
+                if waited != WAIT_OBJECT_0 {
+                    let mut dummy: u32 = 0;
+                    unsafe {
+                        CancelIoEx(self.handle, &ov);
+                        let _ = GetOverlappedResult(self.handle, &ov, &mut dummy, 1);
+                    }
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: control pipe connect wait failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                let mut transferred: u32 = 0;
+                if unsafe { GetOverlappedResult(self.handle, &ov, &mut transferred, 0) } == 0 {
+                    let ov_err = unsafe { GetLastError() };
+                    if ov_err == ERROR_NO_DATA {
+                        client_closed_early = true;
+                    } else if ov_err != ERROR_PIPE_CONNECTED {
+                        return Err(format!(
+                            "HZ_PRECONDITION_FAILED: control pipe connect failed: {}",
+                            std::io::Error::from_raw_os_error(ov_err as i32)
+                        ));
+                    }
+                }
+            } else if err == ERROR_NO_DATA {
                 // Parent already opened the pipe, wrote the secret into the
                 // 256-byte pipe buffer, and closed its handle before
                 // ConnectNamedPipe ran. Proceed to ReadFile on buffered bytes.
@@ -176,24 +259,70 @@ impl PipeControlServer {
         while buf.len() < max_len {
             let remaining = (max_len - buf.len()) as u32;
             let mut read: u32 = 0;
+            unsafe {
+                ResetEvent(event);
+            }
+            let mut read_ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+            read_ov.hEvent = event;
             let ok = unsafe {
                 ReadFile(
                     self.handle,
                     chunk.as_mut_ptr(),
                     remaining,
                     &mut read,
-                    std::ptr::null_mut(),
+                    &mut read_ov,
                 )
             };
             if ok == 0 {
                 let err = unsafe { GetLastError() };
-                if err == ERROR_BROKEN_PIPE || (client_closed_early && err == ERROR_NO_DATA) {
+                if err == ERROR_IO_PENDING {
+                    let wait_ms = deadline
+                        .saturating_duration_since(std::time::Instant::now())
+                        .as_millis()
+                        .min(u32::MAX as u128 - 1) as u32;
+                    let waited = unsafe { WaitForSingleObject(event, wait_ms) };
+                    if waited == WAIT_TIMEOUT {
+                        let mut dummy: u32 = 0;
+                        unsafe {
+                            CancelIoEx(self.handle, &read_ov);
+                            let _ = GetOverlappedResult(self.handle, &read_ov, &mut dummy, 1);
+                        }
+                        return Err(format!(
+                            "HZ_PRECONDITION_FAILED: control pipe read timed out after {}ms",
+                            timeout.as_millis()
+                        ));
+                    }
+                    if waited != WAIT_OBJECT_0 {
+                        let mut dummy: u32 = 0;
+                        unsafe {
+                            CancelIoEx(self.handle, &read_ov);
+                            let _ = GetOverlappedResult(self.handle, &read_ov, &mut dummy, 1);
+                        }
+                        return Err(format!(
+                            "HZ_PRECONDITION_FAILED: control pipe read wait failed: {}",
+                            std::io::Error::last_os_error()
+                        ));
+                    }
+                    if unsafe { GetOverlappedResult(self.handle, &read_ov, &mut read, 0) } == 0 {
+                        let ov_err = unsafe { GetLastError() };
+                        if ov_err == ERROR_BROKEN_PIPE
+                            || (client_closed_early && ov_err == ERROR_NO_DATA)
+                        {
+                            break;
+                        }
+                        return Err(format!(
+                            "HZ_PRECONDITION_FAILED: control pipe read failed: {}",
+                            std::io::Error::from_raw_os_error(ov_err as i32)
+                        ));
+                    }
+                } else if err == ERROR_BROKEN_PIPE || (client_closed_early && err == ERROR_NO_DATA) {
                     break;
+                } else {
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: control pipe read failed: {}",
+                        std::io::Error::from_raw_os_error(err as i32)
+                    ));
                 }
-                return Err(format!(
-                    "HZ_PRECONDITION_FAILED: control pipe read failed: {}",
-                    std::io::Error::from_raw_os_error(err as i32)
-                ));
             }
             if read == 0 {
                 break;
@@ -314,6 +443,19 @@ mod pipe_server_tests {
         );
         let path = pipe_path("reject-remote");
         let _server = PipeControlServer::create(&path).expect("create pipe with reject remote");
+    }
+
+    #[test]
+    fn kernel_owned_pipe_times_out_when_parent_never_connects() {
+        let path = pipe_path("timeout");
+        let server = PipeControlServer::create(&path).expect("create pipe");
+        let err = server
+            .accept_and_read_with_timeout(
+                std::process::id(),
+                std::time::Duration::from_millis(60),
+            )
+            .expect_err("missing client must time out instead of hanging forever");
+        assert!(err.contains("timed out"), "{err}");
     }
 }
 

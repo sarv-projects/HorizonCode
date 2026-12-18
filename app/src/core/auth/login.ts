@@ -12,7 +12,7 @@ import type { HomeWriteRouteOpts } from "../home-write-route";
 import type { KernelClient } from "../kernel-client";
 import {
   credentialsDbPath,
-  deleteOAuthToken,
+  deleteOAuthTokenAsync,
   deleteOAuthTokenViaKernel,
   writeOAuthToken,
   writeOAuthTokenViaKernel,
@@ -114,8 +114,8 @@ export async function runOAuthLogoutViaKernel(
   process.stderr.write(`Removed oauth token for ${provider} from ${credentialsDbPath(home)}\n`);
 }
 
-export function runOAuthLogout(provider: string, home: string = homedir()): void {
-  if (!deleteOAuthToken(provider, home)) {
+export async function runOAuthLogout(provider: string, home: string = homedir()): Promise<void> {
+  if (!(await deleteOAuthTokenAsync(provider, home))) {
     throw new Error(`no oauth token for ${provider}`);
   }
   process.stderr.write(`Removed oauth token for ${provider} from ${credentialsDbPath(home)}\n`);

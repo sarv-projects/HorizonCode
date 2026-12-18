@@ -42,6 +42,8 @@ use crate::time::now_iso;
 
 pub const STREAM_FILE_SUFFIX: &str = ".jsonl";
 pub const ANCHOR_KEY_FILENAME: &str = ".anchor.key";
+pub const ANCHOR_LEGACY_COMPAT_FILENAME: &str = ".anchor.legacy-compat";
+const MAX_EVENT_LINE_BYTES: usize = 16 * 1024 * 1024;
 const LOCK_MAX_WAIT: Duration = Duration::from_secs(5);
 /// Record and verify a rotating interior checkpoint every N appends on the warm
 /// tail-cache path so in-place interior tampering is surfaced periodically in
@@ -125,14 +127,16 @@ impl AnchorConfig {
             .map_err(|e| format!("cannot lock {}: {}", lock_path.display(), e))?;
 
         let key_path = state_dir.join(ANCHOR_KEY_FILENAME);
+        let legacy_compat_path = state_dir.join(ANCHOR_LEGACY_COMPAT_FILENAME);
         if key_path.is_file() {
             let text = fs::read_to_string(&key_path)
                 .map_err(|e| format!("cannot read {}: {}", key_path.display(), e))?;
             let key = parse_hex_key(text.trim())
                 .map_err(|_| format!("HZ_PRECONDITION_FAILED: invalid anchor key file {}", key_path.display()))?;
+            let legacy_marker = legacy_compat_path.is_file();
             return Ok(AnchorConfig {
                 key: Some(key),
-                accept_legacy: accept_legacy_env,
+                accept_legacy: accept_legacy_env || legacy_marker,
             });
         }
 
@@ -147,6 +151,10 @@ impl AnchorConfig {
         let hex: String = raw.iter().map(|b| format!("{b:02x}")).collect();
         permm::write_new(&key_path, hex.as_bytes())
             .map_err(|e| format!("cannot write {}: {}", key_path.display(), e))?;
+        if had_existing_head {
+            permm::write_new(&legacy_compat_path, b"1\n")
+                .map_err(|e| format!("cannot write {}: {}", legacy_compat_path.display(), e))?;
+        }
         Ok(AnchorConfig {
             key: Some(raw.to_vec()),
             accept_legacy: accept_legacy_env || had_existing_head,
@@ -405,7 +413,8 @@ impl EventLog {
     }
 
     /// Read events with `seq >= fromSeq` (default 1), at most `limit` (default all).
-    /// Streams lines incrementally so long-horizon logs do not load the entire file into memory.
+    /// Streams lines incrementally with a bounded 16 MiB per-line cap so long-horizon
+    /// logs do not load the entire file into memory.
     pub fn read(
         &self,
         stream: &str,
@@ -414,17 +423,65 @@ impl EventLog {
     ) -> Result<Vec<Value>, String> {
         let path = self.stream_path(stream)?;
         let from_seq = from_seq.unwrap_or(1);
+        let is_full_read = from_seq <= 1 && limit.is_none();
         let file = match fs::File::open(&path) {
             Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if is_full_read {
+                    match anchor_check(
+                        &read_head(&path),
+                        0,
+                        None,
+                        ChainKind::Event,
+                        &self.anchor,
+                        &path.display().to_string(),
+                    ) {
+                        AnchorCheck::Ok => {}
+                        AnchorCheck::Breach(broken_at) => {
+                            return Err(format!(
+                                "HZ_PRECONDITION_FAILED: event stream {stream} anchor mismatch at seq {broken_at}"
+                            ));
+                        }
+                        AnchorCheck::Legacy(msg) => {
+                            if !self.anchor.accept_legacy {
+                                return Err(msg);
+                            }
+                        }
+                    }
+                }
+                return Ok(Vec::new());
+            }
             Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
         };
-        let reader = std::io::BufReader::new(file);
+        let mut reader = BufReader::new(file);
         let mut out = Vec::new();
         let mut expected_seq: u64 = 1;
         let mut prev_hash: Option<String> = None;
-        for (index, line_res) in std::io::BufRead::lines(reader).enumerate() {
-            let line = line_res.map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+        let mut count: u64 = 0;
+        let mut last_record: Option<Value> = None;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut index: usize = 0;
+        loop {
+            buf.clear();
+            let mut limited = reader.by_ref().take((MAX_EVENT_LINE_BYTES + 1) as u64);
+            let n = limited
+                .read_until(b'\n', &mut buf)
+                .map_err(|e| format!("cannot read {}: {}", path.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            let line_num = index + 1;
+            index += 1;
+            if buf.len() > MAX_EVENT_LINE_BYTES {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: event stream {stream} line {line_num} exceeds maximum size ({MAX_EVENT_LINE_BYTES} bytes)"
+                ));
+            }
+            let line = std::str::from_utf8(&buf).map_err(|e| {
+                format!(
+                    "HZ_PRECONDITION_FAILED: event stream {stream} is not valid UTF-8 at line {line_num} ({e})"
+                )
+            })?;
             if line.trim().is_empty() {
                 continue;
             }
@@ -432,21 +489,18 @@ impl EventLog {
             // line), a READ is a claim about the log. Skipping an unparseable
             // record would hand back a shorter "clean" list than verify_chain
             // reports, so a corrupt record fails the read and names its line.
-            let event = match serde_json::from_str::<Value>(&line) {
+            let event = match serde_json::from_str::<Value>(line) {
                 Ok(event) => event,
                 Err(e) => {
                     return Err(format!(
-                        "HZ_PRECONDITION_FAILED: event stream {stream} is corrupt at line {} ({}); refusing to skip it",
-                        index + 1,
-                        e
+                        "HZ_PRECONDITION_FAILED: event stream {stream} is corrupt at line {line_num} ({e}); refusing to skip it"
                     ));
                 }
             };
             if let Some(rec_stream) = event.get("stream").and_then(|v| v.as_str()) {
                 if rec_stream != stream {
                     return Err(format!(
-                        "HZ_PRECONDITION_FAILED: event stream {stream} contains mismatched stream {rec_stream:?} at line {}",
-                        index + 1
+                        "HZ_PRECONDITION_FAILED: event stream {stream} contains mismatched stream {rec_stream:?} at line {line_num}"
                     ));
                 }
             }
@@ -456,8 +510,7 @@ impl EventLog {
             let seq = event.get("seq").and_then(|v| v.as_u64());
             if seq != Some(expected_seq) {
                 return Err(format!(
-                    "HZ_PRECONDITION_FAILED: event stream {stream} chain seq mismatch at line {} (expected {expected_seq}, got {:?})",
-                    index + 1,
+                    "HZ_PRECONDITION_FAILED: event stream {stream} chain seq mismatch at line {line_num} (expected {expected_seq}, got {:?})",
                     seq
                 ));
             }
@@ -487,6 +540,10 @@ impl EventLog {
             prev_hash = stored_hash.map(|s| s.to_string());
             let seq_val = expected_seq;
             expected_seq += 1;
+            count += 1;
+            if is_full_read {
+                last_record = Some(event.clone());
+            }
 
             if seq_val < from_seq {
                 continue;
@@ -498,6 +555,30 @@ impl EventLog {
                 }
             }
             out.push(event);
+        }
+        // A-25: On full reads, verify `.head` anchor consistency to detect
+        // tail truncation or out-of-band anchor tampering.
+        if is_full_read {
+            match anchor_check(
+                &read_head(&path),
+                count,
+                last_record.as_ref(),
+                ChainKind::Event,
+                &self.anchor,
+                &path.display().to_string(),
+            ) {
+                AnchorCheck::Ok => {}
+                AnchorCheck::Breach(broken_at) => {
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: event stream {stream} anchor mismatch at seq {broken_at}"
+                    ));
+                }
+                AnchorCheck::Legacy(msg) => {
+                    if !self.anchor.accept_legacy {
+                        return Err(msg);
+                    }
+                }
+            }
         }
         Ok(out)
     }
@@ -773,7 +854,7 @@ pub fn ensure_anchor_matches(
     let key = anchor.key();
     match read_head(path) {
         HeadState::Absent => {
-            if key.is_some() && tail_seq > 0 {
+            if key.is_some() && tail_seq > 0 && !anchor.accept_legacy {
                 return Err(legacy_anchor_refusal(&format!(
                     "chain {} has {} record(s) but no anchor",
                     path.display(),
@@ -1734,6 +1815,14 @@ mod tests {
         fs::write(&path, &tampered_prev).unwrap();
         let err = log.read(stream, None, None).unwrap_err();
         assert!(err.contains("prevHash"), "{err}");
+
+        // 4. Restore valid log, then truncate tail (or tamper .head) -> full read rejects anchor mismatch.
+        fs::write(&path, &orig).unwrap();
+        assert_eq!(log.read(stream, None, None).unwrap().len(), 2);
+        let first_line = orig.lines().next().unwrap();
+        fs::write(&path, format!("{first_line}\n")).unwrap();
+        let err = log.read(stream, None, None).unwrap_err();
+        assert!(err.contains("anchor mismatch"), "{err}");
 
         let _ = fs::remove_dir_all(&dir);
     }

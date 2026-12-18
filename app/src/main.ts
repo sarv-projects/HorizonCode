@@ -643,6 +643,7 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
     },
   });
   const stopStdinWatch = watchStdinClose(stopInput, process.stdin, { resume: false });
+  const MAX_ACP_INFLIGHT_PROMPTS = 16;
   const inFlightPrompts = new Set<Promise<void>>();
   const writeAcpOversizeError = (): void => {
     process.stdout.write(
@@ -677,6 +678,21 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
       raw !== null &&
       (raw as { method?: unknown }).method === "session/prompt";
     if (isPrompt) {
+      if (inFlightPrompts.size >= MAX_ACP_INFLIGHT_PROMPTS) {
+        const reqId = (raw as { id?: unknown }).id;
+        const id = typeof reqId === "string" || typeof reqId === "number" ? reqId : null;
+        process.stdout.write(
+          `${JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32000,
+              message: `too many concurrent session/prompt requests (max ${MAX_ACP_INFLIGHT_PROMPTS})`,
+            },
+          })}\n`,
+        );
+        return;
+      }
       // Dispatch session/prompt concurrently so stdin stays readable for session/cancel.
       const task = agent
         .handleMessage(raw)
@@ -704,6 +720,7 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
     if (response !== null) process.stdout.write(`${JSON.stringify(response)}\n`);
   };
   let buffer = "";
+  let bufferBytes = 0;
   let droppingOversizeLine = false;
   try {
     for (;;) {
@@ -711,29 +728,56 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
       if (next.done) break;
       const chunk = next.value;
       const textChunk = typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8");
+      let scan = textChunk;
       if (droppingOversizeLine) {
-        const nlPos = textChunk.indexOf("\n");
+        const nlPos = scan.indexOf("\n");
         if (nlPos === -1) continue;
         droppingOversizeLine = false;
-        buffer = textChunk.slice(nlPos + 1);
-      } else {
-        buffer += textChunk;
+        scan = scan.slice(nlPos + 1);
       }
-      let nl = buffer.indexOf("\n");
-      while (nl !== -1) {
-        const line = buffer.slice(0, nl);
-        buffer = buffer.slice(nl + 1);
-        if (Buffer.byteLength(line, "utf8") > MAX_ACP_LINE_BYTES) {
+      const firstNl = scan.indexOf("\n");
+      if (firstNl === -1) {
+        const chunkBytes = Buffer.byteLength(scan, "utf8");
+        if (bufferBytes + chunkBytes > MAX_ACP_LINE_BYTES) {
+          buffer = "";
+          bufferBytes = 0;
+          droppingOversizeLine = true;
           writeAcpOversizeError();
         } else {
-          await processAcpLine(line);
+          buffer += scan;
+          bufferBytes += chunkBytes;
         }
-        nl = buffer.indexOf("\n");
+        continue;
       }
-      if (Buffer.byteLength(buffer, "utf8") > MAX_ACP_LINE_BYTES) {
+      const parts = scan.split("\n");
+      const firstHead = parts[0] ?? "";
+      const firstBytes = bufferBytes + Buffer.byteLength(firstHead, "utf8");
+      const firstLine = buffer + firstHead;
+      buffer = "";
+      bufferBytes = 0;
+      if (firstBytes > MAX_ACP_LINE_BYTES) {
+        writeAcpOversizeError();
+      } else {
+        await processAcpLine(firstLine);
+      }
+      for (let i = 1; i < parts.length - 1; i++) {
+        const midLine = parts[i] ?? "";
+        if (Buffer.byteLength(midLine, "utf8") > MAX_ACP_LINE_BYTES) {
+          writeAcpOversizeError();
+        } else {
+          await processAcpLine(midLine);
+        }
+      }
+      const tail = parts[parts.length - 1] ?? "";
+      const tailBytes = Buffer.byteLength(tail, "utf8");
+      if (tailBytes > MAX_ACP_LINE_BYTES) {
         buffer = "";
+        bufferBytes = 0;
         droppingOversizeLine = true;
         writeAcpOversizeError();
+      } else {
+        buffer = tail;
+        bufferBytes = tailBytes;
       }
     }
     if (!droppingOversizeLine && buffer.trim() !== "") {
@@ -1464,7 +1508,7 @@ export async function runLoginCommand(args: string[]): Promise<number> {
       if (authKernel !== undefined) {
         await runOAuthLogoutViaKernel(authKernel, provider.toLowerCase(), undefined, { approve: cliApproveFromStdin });
       } else {
-        runOAuthLogout(provider.toLowerCase());
+        await runOAuthLogout(provider.toLowerCase());
       }
       await stopAuthKernel();
       return 0;

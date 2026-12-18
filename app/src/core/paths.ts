@@ -42,8 +42,9 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { sha256Hex } from "./canon";
 import type { KernelClient } from "./kernel-client";
 import * as path from "node:path";
@@ -232,6 +233,47 @@ const STATE_DIR_MODE = 0o700;
 const STATE_FILE_MODE = 0o600;
 
 const isUnix = process.platform !== "win32";
+const hardenedWin32OwnerOnly = new Set<string>();
+
+/**
+ * Post-create owner-only permissions: chmod on Unix (umask-proof), and cached
+ * best-effort `icacls` owner-only ACL on Windows when the target exists (A-31).
+ */
+export function setOwnerOnly(target: string, mode: number): void {
+  if (isUnix) {
+    try {
+      chmodSync(target, mode);
+    } catch {
+      /* best effort */
+    }
+    return;
+  }
+  if (!existsSync(target)) return;
+  const cacheKey = `${path.resolve(target)}\0${mode}`;
+  if (hardenedWin32OwnerOnly.has(cacheKey)) return;
+  let user = process.env.USERNAME;
+  if (!user) {
+    try {
+      user = userInfo().username;
+    } catch {
+      return;
+    }
+  }
+  if (!user) return;
+  const grant = mode === STATE_DIR_MODE ? `${user}:(OI)(CI)(F)` : `${user}:(F)`;
+  try {
+    const res = spawnSync("icacls", [target, "/inheritance:r", "/grant:r", grant], {
+      stdio: "ignore",
+      windowsHide: true,
+      timeout: 5000,
+    });
+    if (res.status === 0) {
+      hardenedWin32OwnerOnly.add(cacheKey);
+    }
+  } catch {
+    /* best effort when icacls is unavailable in a restricted environment */
+  }
+}
 
 /**
  * Create `dir` (and missing parents) owner-only and tighten an existing
@@ -249,21 +291,20 @@ export function ensurePrivateDir(dir: string): string {
   return dir;
 }
 
-/** Post-create chmod 0600 (umask-proof); a missing target is not an error. */
+/** Post-create owner-only file permissions (umask-proof on Unix, cached icacls on Windows). */
 export function chmodPrivateFile(file: string): void {
-  if (!isUnix) return;
-  try {
-    chmodSync(file, STATE_FILE_MODE);
-  } catch {
-    /* best effort, exactly like SessionStore's owner-only pass */
-  }
+  setOwnerOnly(file, STATE_FILE_MODE);
 }
 
 /** The SQLite database plus its WAL sidecars, owner-only when present. */
 export function chmodSqliteFiles(dbPath: string): void {
-  chmodPrivateFile(dbPath);
-  chmodPrivateFile(`${dbPath}-wal`);
-  chmodPrivateFile(`${dbPath}-shm`);
+  setOwnerOnly(dbPath, STATE_FILE_MODE);
+  for (const suffix of ["-wal", "-shm"]) {
+    const sidecar = `${dbPath}${suffix}`;
+    if (existsSync(sidecar)) {
+      setOwnerOnly(sidecar, STATE_FILE_MODE);
+    }
+  }
 }
 
 /**

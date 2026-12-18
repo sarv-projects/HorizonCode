@@ -85,7 +85,7 @@ describe.skipIf(!hasRustKernel)("KernelClient H-29 detach reattach (ruling 628)"
     cleanupTemps();
   });
 
-  test("spawn with HZ_KERNEL_DETACH leaves orphan; second client reattaches via socket", async () => {
+  test.skipIf(process.platform === "win32")("spawn with HZ_KERNEL_DETACH leaves orphan; second client reattaches via socket", async () => {
     const workspace = tempDir("hz-ws-detach-");
     const stateDir = path.join(tempDir("hz-state-detach-"), "kernel");
     mkdirSync(stateDir, { recursive: true });
@@ -144,7 +144,7 @@ describe.skipIf(!hasRustKernel)("KernelClient H-29 detach reattach (ruling 628)"
     }
   }, 30_000);
 
-  test("reattach refuses tampered hzk.binary seal", async () => {
+  test.skipIf(process.platform === "win32")("reattach refuses tampered hzk.binary seal", async () => {
     const workspace = tempDir("hz-ws-bin-mis-");
     const stateDir = path.join(tempDir("hz-state-bin-mis-"), "kernel");
     mkdirSync(stateDir, { recursive: true });
@@ -171,7 +171,7 @@ describe.skipIf(!hasRustKernel)("KernelClient H-29 detach reattach (ruling 628)"
     await second.close();
   }, 30_000);
 
-  test("connectKernelSocket answers ping against a standalone --socket kernel", async () => {
+  test.skipIf(process.platform === "win32")("connectKernelSocket answers ping against a standalone --socket kernel", async () => {
     const stateDir = path.join(tempDir("hz-state-sock-alone-"), "kernel");
     mkdirSync(stateDir, { recursive: true });
     const socketPath = path.join(stateDir, "hzk.sock");

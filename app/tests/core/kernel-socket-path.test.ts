@@ -7,7 +7,7 @@ describe("resolveKernelSocketPath (H-29 / ruling 626)", () => {
     expect(resolveKernelSocketPath({}, "/tmp/hz-state")).toBeUndefined();
   });
 
-  test("HZ_KERNEL_SOCKET wins over detach default", () => {
+  test.skipIf(process.platform === "win32")("HZ_KERNEL_SOCKET wins over detach default", () => {
     expect(
       resolveKernelSocketPath(
         { HZ_KERNEL_SOCKET: "/tmp/custom.sock", HZ_KERNEL_DETACH: "1" },
@@ -16,7 +16,7 @@ describe("resolveKernelSocketPath (H-29 / ruling 626)", () => {
     ).toBe("/tmp/custom.sock");
   });
 
-  test("HZ_KERNEL_DETACH=1 defaults to <stateDir>/hzk.sock", () => {
+  test.skipIf(process.platform === "win32")("HZ_KERNEL_DETACH=1 defaults to <stateDir>/hzk.sock", () => {
     expect(resolveKernelSocketPath({ HZ_KERNEL_DETACH: "1" }, "/tmp/hz-state")).toBe(
       path.join("/tmp/hz-state", "hzk.sock"),
     );

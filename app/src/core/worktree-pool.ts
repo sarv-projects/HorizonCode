@@ -7,10 +7,11 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import * as path from "node:path";
-import { validateWorktreeName, worktreeAddCommand, worktreeSiblingPath } from "./worktree";
+import { safeGitConfigArgs, validateWorktreeName, worktreeAddCommand, worktreeSiblingPath } from "./worktree";
 
 export const WORKTREE_POOL_DEFAULT_MAX = 8;
 export const WORKTREE_LOCK_FILENAME = ".hz-worktree.lock";
+export const WORKTREE_LOCK_EMPTY_GRACE_MS = 2_000;
 
 /** In-process set of resolved worktree paths currently leased. */
 const activeWorktreeLeases = new Set<string>();
@@ -40,26 +41,34 @@ export function worktreeLockPath(dest: string): string {
   return path.join(path.dirname(resolved), `.${path.basename(resolved)}${WORKTREE_LOCK_FILENAME}`);
 }
 
-function isLockFileActive(lockFile: string): boolean {
+function isLockFileActive(lockFile: string, emptyGraceMs = WORKTREE_LOCK_EMPTY_GRACE_MS): boolean {
   if (!existsSync(lockFile)) return false;
   try {
     const raw = readFileSync(lockFile, "utf8").trim();
-    if (raw !== "") {
-      const parsed = JSON.parse(raw) as { pid?: unknown };
-      if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-        try {
-          process.kill(parsed.pid, 0);
-          return true;
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException).code;
-          if (code === "ESRCH") {
-            // Provably dead process: clean up stale lock.
-            rmSync(lockFile, { force: true });
-            return false;
-          }
-          // EPERM or uncertain: fail closed (treat as active).
-          return true;
+    if (raw === "") {
+      // Empty lock file: allow a short grace window for an in-flight writer between
+      // openSync("wx") and writeSync; once older than emptyGraceMs, treat as crashed/stale.
+      const mtimeMs = statSync(lockFile).mtimeMs;
+      if (Date.now() - mtimeMs < emptyGraceMs) {
+        return true;
+      }
+      rmSync(lockFile, { force: true });
+      return false;
+    }
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    if (typeof parsed.pid === "number" && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+      try {
+        process.kill(parsed.pid, 0);
+        return true;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ESRCH") {
+          // Provably dead process: clean up stale lock.
+          rmSync(lockFile, { force: true });
+          return false;
         }
+        // EPERM or uncertain: fail closed (treat as active).
+        return true;
       }
     }
   } catch {
@@ -69,11 +78,11 @@ function isLockFileActive(lockFile: string): boolean {
 }
 
 /** True when `dest` is actively leased in-process or has a live `.hz-worktree.lock` file. */
-export function isWorktreeLeased(dest: string): boolean {
+export function isWorktreeLeased(dest: string, emptyGraceMs = WORKTREE_LOCK_EMPTY_GRACE_MS): boolean {
   const resolved = path.resolve(dest);
   if (activeWorktreeLeases.has(resolved)) return true;
-  if (isLockFileActive(worktreeLockPath(resolved))) return true;
-  if (isLockFileActive(path.join(resolved, WORKTREE_LOCK_FILENAME))) return true;
+  if (isLockFileActive(worktreeLockPath(resolved), emptyGraceMs)) return true;
+  if (isLockFileActive(path.join(resolved, WORKTREE_LOCK_FILENAME), emptyGraceMs)) return true;
   return false;
 }
 
@@ -154,7 +163,9 @@ export function releaseWorktreeLease(dest: string): void {
  */
 export function isWorktreeClean(dest: string): { clean: boolean; reason?: string } {
   const resolved = path.resolve(dest);
-  const r = spawnSync("git", ["-C", resolved, "status", "--porcelain"], { encoding: "utf8" });
+  const r = spawnSync("git", [...safeGitConfigArgs(), "-C", resolved, "status", "--porcelain"], {
+    encoding: "utf8",
+  });
   if (r.error || r.status !== 0) {
     const detail = (r.stderr || r.error?.message || `exit ${r.status ?? "unknown"}`).trim();
     return { clean: false, reason: `git status failed: ${detail}` };

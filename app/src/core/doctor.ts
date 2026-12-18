@@ -644,7 +644,8 @@ export function checkKernel(d: DoctorEnv): DoctorCheck[] {
   let scratch: string | undefined;
   try {
     scratch = mkdtempSync(path.join(tmpdir(), "hz-doctor-"));
-    const r = d.run(d.kernelBinary, ["--selftest", "--state-dir", scratch], 20_000);
+    const selftestTimeoutMs = (d.platform ?? process.platform) === "win32" ? 45_000 : 20_000;
+    const r = d.run(d.kernelBinary, ["--selftest", "--state-dir", scratch], selftestTimeoutMs);
     const tail = (r.stdout.trim().split("\n").pop() ?? "").trim();
     if (r.ok) {
       out.push(ok("kernel.selftest", "kernel selftest", tail !== "" ? tail : "passed"));
@@ -715,8 +716,12 @@ function checkConfig(d: DoctorEnv): DoctorCheck[] {
         // An inline key readable by other users is worth a warning (never its value).
         const inlineKey = typeof (parsed as { apiKey?: unknown }).apiKey === "string" && (parsed as { apiKey: string }).apiKey.trim() !== "";
         if (inlineKey) {
-          const mode = statSync(file).mode & 0o077;
-          if (mode !== 0) out.push(warn("config.perms", "config file mode", `${file} holds an apiKey and is readable by other users`, `chmod 600 ${file}`));
+          if ((d.platform ?? process.platform) === "win32") {
+            out.push(ok("config.perms", "config file mode", `${file} holds an apiKey (Windows NTFS ACLs apply; POSIX mode bits are not enforced)`));
+          } else {
+            const mode = statSync(file).mode & 0o077;
+            if (mode !== 0) out.push(warn("config.perms", "config file mode", `${file} holds an apiKey and is readable by other users`, `chmod 600 ${file}`));
+          }
         }
       }
     } catch (err) {
@@ -949,6 +954,10 @@ function checkWorkspace(d: DoctorEnv): DoctorCheck[] {
   const kdir = kernelStateDir(d.workspace);
   if (!existsSync(kdir)) {
     out.push(ok("state.perms", "state directory", `${kdir} not created yet (made private on first run)`));
+    return out;
+  }
+  if ((d.platform ?? process.platform) === "win32") {
+    out.push(ok("state.perms", "state directory", `${kdir} exists (Windows NTFS ACLs apply; POSIX mode bits are not enforced)`));
     return out;
   }
   const bad: string[] = [];

@@ -1,10 +1,5 @@
 # HorizonCode CI.
 #
-# Payload, not the live workflow: the automation identity's GitHub App token
-# has no `workflow` scope, so nothing under .github/workflows/ can be pushed
-# by it. `bash ops/install-ci.sh` copies this file to .github/workflows/ci.yml;
-# commit and push that with an identity that has the workflow scope.
-#
 # The `gates` job installs the two toolchains and hands verification to
 # ops/gates.sh — the same entry point a developer runs locally. The
 # `container-overlayfs` job runs Rust kernel tests and `--selftest` inside an

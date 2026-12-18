@@ -184,6 +184,27 @@ impl Receipts {
         Ok(receipt)
     }
 
+    /// A-03 default-on keyed verification:
+    /// - Explicitly required when `HZ_R172_REQUIRE_KEYED == "1"` (even if `issuer_key` is absent).
+    /// - Default-on whenever `self.issuer_key.is_some()` unless opted out via
+    ///   `HZ_R172_ALLOW_UNKEYED == "1"` or `HZ_R172_REQUIRE_KEYED == "0"`.
+    fn strict_v2_keyed_required(&self) -> bool {
+        let req = std::env::var("HZ_R172_REQUIRE_KEYED").ok();
+        let req_trim = req.as_deref().map(str::trim);
+        if req_trim == Some("1") {
+            return true;
+        }
+        if req_trim == Some("0") {
+            return false;
+        }
+        let allow_unkeyed = std::env::var("HZ_R172_ALLOW_UNKEYED")
+            .ok()
+            .as_deref()
+            .map(str::trim)
+            == Some("1");
+        self.issuer_key.is_some() && !allow_unkeyed
+    }
+
     pub fn verify(&self) -> Result<VerifyReport, String> {
         let _lock = LockFile::acquire(&self.path)?;
         let lines = crate::eventlog::read_lines(&self.path)?;
@@ -206,10 +227,10 @@ impl Receipts {
                 });
             }
         }
-        // R172 strict mode (TS `HZ_R172_REQUIRE_KEYED` mirror): a v2 receipt
-        // chain must be independently keyed by the kernel issuer key. A chain
-        // with no key available, or any unkeyed v2 row, fails closed.
-        if std::env::var("HZ_R172_REQUIRE_KEYED").ok().as_deref() == Some("1") {
+        // R172 strict mode (A-03 default-on when issuer_key is present): a v2
+        // receipt chain must be independently keyed by the kernel issuer key.
+        // A chain with no key available, or any unkeyed v2 row, fails closed.
+        if self.strict_v2_keyed_required() {
             let v2_seq = lines.iter().enumerate().find_map(|(index, line)| {
                 serde_json::from_str::<Value>(line)
                     .ok()
@@ -268,7 +289,7 @@ impl Receipts {
                 ));
             }
         }
-        if std::env::var("HZ_R172_REQUIRE_KEYED").ok().as_deref() == Some("1") {
+        if self.strict_v2_keyed_required() {
             let v2_seq = lines.iter().enumerate().find_map(|(index, line)| {
                 serde_json::from_str::<Value>(line)
                     .ok()
@@ -495,6 +516,53 @@ mod tests {
             .expect("sha256:<64 hex> postimageDigest should succeed");
         assert_eq!(r2["postimageDigest"].as_str(), Some(prefixed.as_str()));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_on_keyed_verify_refuses_unstamped_v2_when_issuer_key_present() {
+        let dir = temp_dir().join(format!("hz-rcp-a03-default-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let prev_req = std::env::var("HZ_R172_REQUIRE_KEYED").ok();
+        let prev_allow = std::env::var("HZ_R172_ALLOW_UNKEYED").ok();
+        std::env::remove_var("HZ_R172_REQUIRE_KEYED");
+        std::env::remove_var("HZ_R172_ALLOW_UNKEYED");
+
+        // Issue an unkeyed v2 receipt (no issuer key).
+        let unkeyed = Receipts::new_with_anchor(&dir, AnchorConfig::default(), None);
+        unkeyed
+            .issue(&json!({
+                "action": "tool.execute",
+                "tool": "write",
+                "argsDigest": "a",
+                "resultDigest": "b",
+                "schemaVersion": 2,
+                "effectId": "fx-unstamped"
+            }))
+            .unwrap();
+
+        // Verifying with an issuer key present MUST fail closed by default (A-03).
+        let keyed = Receipts::new_with_anchor(&dir, AnchorConfig::default(), Some(vec![0x22u8; 32]));
+        let report = keyed.verify().unwrap();
+        assert!(!report.ok, "expected default-on keyed verification to reject unstamped v2: {report:?}");
+        assert_eq!(report.broken_at, Some(1));
+        assert!(keyed.read_verified().is_err());
+
+        // Explicit opt-out via HZ_R172_ALLOW_UNKEYED=1 or HZ_R172_REQUIRE_KEYED=0 allows it.
+        std::env::set_var("HZ_R172_ALLOW_UNKEYED", "1");
+        assert!(keyed.verify().unwrap().ok);
+        std::env::remove_var("HZ_R172_ALLOW_UNKEYED");
+        std::env::set_var("HZ_R172_REQUIRE_KEYED", "0");
+        assert!(keyed.verify().unwrap().ok);
+
+        match prev_req {
+            Some(v) => std::env::set_var("HZ_R172_REQUIRE_KEYED", v),
+            None => std::env::remove_var("HZ_R172_REQUIRE_KEYED"),
+        }
+        match prev_allow {
+            Some(v) => std::env::set_var("HZ_R172_ALLOW_UNKEYED", v),
+            None => std::env::remove_var("HZ_R172_ALLOW_UNKEYED"),
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }

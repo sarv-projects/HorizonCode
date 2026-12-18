@@ -5893,13 +5893,17 @@ fn mcp_read_rpc_response(
     }
 }
 
+/// Bounded line-reader channel capacity (W3-2: prevents OOM DoS from noisy MCP children).
+const MCP_LINE_CHANNEL_CAPACITY: usize = 256;
+
 /// Spawn the stdout reader thread for an MCP child (ruling 1358 + A-15).
-/// Caps each line at `MCP_MAX_FRAME_BYTES` (16 MiB). Thread ends on EOF/error;
-/// channel disconnect surfaces as the closed-stdout error at read sites.
+/// Caps each line at `MCP_MAX_FRAME_BYTES` (16 MiB) and bounds queued lines at
+/// `MCP_LINE_CHANNEL_CAPACITY` (256). Thread ends on EOF/error; channel
+/// disconnect surfaces as the closed-stdout error at read sites.
 fn mcp_spawn_line_reader(
     reader: BufReader<std::process::ChildStdout>,
 ) -> std::sync::mpsc::Receiver<Result<String, String>> {
-    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Result<String, String>>(MCP_LINE_CHANNEL_CAPACITY);
     std::thread::spawn(move || {
         let mut reader = reader;
         loop {
@@ -6521,16 +6525,43 @@ fn mcp_stdio_tools_call(
         mcp_kill_child(&mut child);
         "HZ_PRECONDITION_FAILED: mcp.invoke child missing stdout".to_string()
     })?;
-    let mut stderr = child.stderr.take();
+    let stderr = child.stderr.take();
+    // W3-2: drain child stderr concurrently in a background thread (retaining
+    // at most `MCP_MAX_STDERR_BYTES` = 64 KiB, discarding overflow) so MCP
+    // servers writing >4 KiB to stderr on Windows never deadlock the pipe buffer.
+    let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let mut stderr_drain: Option<std::thread::JoinHandle<()>> = stderr.map(|mut err| {
+        let buf_arc = std::sync::Arc::clone(&stderr_buf);
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            let cap = MCP_MAX_STDERR_BYTES as usize;
+            loop {
+                match err.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if let Ok(mut guard) = buf_arc.lock() {
+                            if guard.len() < cap {
+                                let take = (cap - guard.len()).min(n);
+                                guard.extend_from_slice(&chunk[..take]);
+                            }
+                        }
+                    }
+                }
+            }
+        })
+    });
     let lines_rx = mcp_spawn_line_reader(BufReader::new(stdout));
     let deadline = Instant::now() + timeout;
 
-    let mcp_fail = |child: &mut Child, stderr: &mut Option<std::process::ChildStderr>, msg: String| {
+    let mcp_fail = |child: &mut Child,
+                    stderr_drain: &mut Option<std::thread::JoinHandle<()>>,
+                    msg: String| {
         mcp_kill_child(child);
+        if let Some(handle) = stderr_drain.take() {
+            let _ = handle.join();
+        }
         let mut detail = msg;
-        if let Some(err) = stderr.as_mut() {
-            let mut buf = Vec::new();
-            let _ = err.take(MCP_MAX_STDERR_BYTES).read_to_end(&mut buf);
+        if let Ok(buf) = stderr_buf.lock() {
             let text = String::from_utf8_lossy(&buf);
             let trimmed = text.trim();
             if !trimmed.is_empty() {
@@ -6557,21 +6588,21 @@ fn mcp_stdio_tools_call(
     })?;
     if let Err(e) = mcp_write_line(&mut stdin, &format!("{init_req}\n")) {
         drop(stdin);
-        return Err(mcp_fail(&mut child, &mut stderr, e));
+        return Err(mcp_fail(&mut child, &mut stderr_drain, e));
     }
     let (init_resp, mut list_changed, mut list_changed_kind) =
         match mcp_read_rpc_response(&lines_rx, 1, deadline) {
         Ok(v) => v,
         Err(e) => {
             drop(stdin);
-            return Err(mcp_fail(&mut child, &mut stderr, e));
+            return Err(mcp_fail(&mut child, &mut stderr_drain, e));
         }
     };
     if init_resp.get("error").is_some() {
         drop(stdin);
         return Err(mcp_fail(
             &mut child,
-            &mut stderr,
+            &mut stderr_drain,
             format!("HZ_PRECONDITION_FAILED: mcp.invoke initialize error: {init_resp}"),
         ));
     }
@@ -6583,7 +6614,7 @@ fn mcp_stdio_tools_call(
     });
     if let Err(e) = mcp_write_line(&mut stdin, &format!("{initialized}\n")) {
         drop(stdin);
-        return Err(mcp_fail(&mut child, &mut stderr, e));
+        return Err(mcp_fail(&mut child, &mut stderr_drain, e));
     }
 
     let call_req = if list_only {
@@ -6611,14 +6642,14 @@ fn mcp_stdio_tools_call(
     };
     if let Err(e) = mcp_write_line(&mut stdin, &format!("{call_req}\n")) {
         drop(stdin);
-        return Err(mcp_fail(&mut child, &mut stderr, e));
+        return Err(mcp_fail(&mut child, &mut stderr_drain, e));
     }
     let (call_resp, call_list_changed, call_list_changed_kind) =
         match mcp_read_rpc_response(&lines_rx, 2, deadline) {
         Ok(v) => v,
         Err(e) => {
             drop(stdin);
-            return Err(mcp_fail(&mut child, &mut stderr, e));
+            return Err(mcp_fail(&mut child, &mut stderr_drain, e));
         }
     };
     list_changed = list_changed || call_list_changed;

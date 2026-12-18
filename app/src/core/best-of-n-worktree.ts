@@ -7,8 +7,14 @@ import * as path from "node:path";
 import type { ToolContext } from "../contracts";
 import { shellTool } from "../tools/shell";
 import type { BestOfNAttempt, BestOfNWorktreeSlot } from "./best-of-n";
-import { resolveWorktreeAcquire, siblingWorktreeName } from "./worktree-pool";
-import { validateWorktreeName, worktreeRemoveCommand, worktreeResetCommand } from "./worktree";
+import {
+  acquireWorktreeLease,
+  releaseWorktreeLease,
+  resolveWorktreeAcquire,
+  siblingWorktreeName,
+  type WorktreeLease,
+} from "./worktree-pool";
+import { safeGitConfigArgs, validateWorktreeName, worktreeRemoveCommand, worktreeResetCommand } from "./worktree";
 
 export type BestOfNWorktreeShellResult = { ok: boolean; output: string };
 
@@ -43,9 +49,26 @@ export function isWithinWorktreePool(repoRoot: string, targetPath: string): bool
 }
 
 export function gitWorktreePorcelain(cwd: string): string | undefined {
-  const r = spawnSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", [...safeGitConfigArgs(), "worktree", "list", "--porcelain"], {
+    cwd,
+    encoding: "utf8",
+  });
   if (r.status !== 0) return undefined;
   return r.stdout ?? "";
+}
+
+/** Acquire a worktree lease around slot usage and always release it in `finally`. */
+export async function withBestOfNWorktreeLease<T>(
+  worktreePath: string,
+  fn: (lease: WorktreeLease) => Promise<T> | T,
+): Promise<T> {
+  const lease = acquireWorktreeLease(worktreePath);
+  try {
+    return await fn(lease);
+  } finally {
+    lease.release();
+    releaseWorktreeLease(worktreePath);
+  }
 }
 
 /** Shell via guarded `shell` tool (`workspace-write`, never `danger-full-access`). */
@@ -101,47 +124,85 @@ export async function prepareBestOfNWorktreeSlots(
       continue;
     }
     if (decision.kind === "reuse") {
-      if (hooks.resetOnReuse !== false) {
-        if (!isWithinWorktreePool(repoRoot, slot.path)) {
-          prepared.push({
-            ...slot,
-            decision: {
-              kind: "refuse",
-              reason: `refused worktree reset: ${slot.path} is outside the worktree pool for ${path.resolve(repoRoot)}`,
-            },
-            provision: undefined,
-          });
-          continue;
-        }
-        const resetCmd = worktreeResetCommand(slot.path);
-        const resetRes = await hooks.shell(resetCmd);
-        if (!resetRes.ok) {
-          prepared.push({
-            ...slot,
-            decision: {
-              kind: "refuse",
-              reason: resetRes.output.trim() || `worktree reset failed for ${slot.path}`,
-            },
-            provision: undefined,
-          });
-          continue;
-        }
+      if (hooks.resetOnReuse !== false && !isWithinWorktreePool(repoRoot, slot.path)) {
+        prepared.push({
+          ...slot,
+          decision: {
+            kind: "refuse",
+            reason: `refused worktree reset: ${slot.path} is outside the worktree pool for ${path.resolve(repoRoot)}`,
+          },
+          provision: undefined,
+        });
+        continue;
       }
-      prepared.push({ ...slot, decision, provision: "reuse" });
+      let lease: WorktreeLease;
+      try {
+        lease = acquireWorktreeLease(slot.path);
+      } catch (err) {
+        prepared.push({
+          ...slot,
+          decision: {
+            kind: "refuse",
+            reason: err instanceof Error ? err.message : `failed to lease worktree ${slot.path}`,
+          },
+          provision: undefined,
+        });
+        continue;
+      }
+      try {
+        if (hooks.resetOnReuse !== false) {
+          const resetCmd = worktreeResetCommand(slot.path);
+          const resetRes = await hooks.shell(resetCmd);
+          if (!resetRes.ok) {
+            prepared.push({
+              ...slot,
+              decision: {
+                kind: "refuse",
+                reason: resetRes.output.trim() || `worktree reset failed for ${slot.path}`,
+              },
+              provision: undefined,
+            });
+            continue;
+          }
+        }
+        prepared.push({ ...slot, decision, provision: "reuse" });
+      } finally {
+        lease.release();
+        releaseWorktreeLease(slot.path);
+      }
       continue;
     }
-    const out = await hooks.shell(decision.command);
-    if (!out.ok) {
+    let addLease: WorktreeLease;
+    try {
+      addLease = acquireWorktreeLease(decision.dest);
+    } catch (err) {
       prepared.push({
         ...slot,
-        decision: { kind: "refuse", reason: out.output.trim() || `worktree add failed for ${decision.dest}` },
+        decision: {
+          kind: "refuse",
+          reason: err instanceof Error ? err.message : `failed to lease worktree ${decision.dest}`,
+        },
         provision: undefined,
       });
       continue;
     }
-    prepared.push({ ...slot, decision, provision: "add" });
-    if (hooks.refreshPorcelain) {
-      porcelain = hooks.refreshPorcelain() ?? porcelain;
+    try {
+      const out = await hooks.shell(decision.command);
+      if (!out.ok) {
+        prepared.push({
+          ...slot,
+          decision: { kind: "refuse", reason: out.output.trim() || `worktree add failed for ${decision.dest}` },
+          provision: undefined,
+        });
+        continue;
+      }
+      prepared.push({ ...slot, decision, provision: "add" });
+      if (hooks.refreshPorcelain) {
+        porcelain = hooks.refreshPorcelain() ?? porcelain;
+      }
+    } finally {
+      addLease.release();
+      releaseWorktreeLease(decision.dest);
     }
   }
   return prepared;
@@ -178,11 +239,25 @@ export async function cleanupBestOfNLoserWorktrees(
       notes.push(`refused loser worktree remove outside pool: ${dest}`);
       continue;
     }
-    const out = await hooks.shell(worktreeRemoveCommand(dest));
-    if (out.ok) {
-      notes.push(`removed loser worktree ${dest}`);
-    } else {
-      notes.push(`loser worktree remove failed ${dest}: ${out.output.trim()}`);
+    let lease: WorktreeLease;
+    try {
+      lease = acquireWorktreeLease(dest);
+    } catch (err) {
+      notes.push(
+        `refused loser worktree remove (leased) ${dest}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      continue;
+    }
+    try {
+      const out = await hooks.shell(worktreeRemoveCommand(dest));
+      if (out.ok) {
+        notes.push(`removed loser worktree ${dest}`);
+      } else {
+        notes.push(`loser worktree remove failed ${dest}: ${out.output.trim()}`);
+      }
+    } finally {
+      lease.release();
+      releaseWorktreeLease(dest);
     }
   }
   return notes;

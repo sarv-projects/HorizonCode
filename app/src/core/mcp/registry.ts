@@ -161,6 +161,31 @@ function sanitizeMcpSchemaText(raw: string): string {
   return `[untrusted-mcp-schema] ${cleaned}`;
 }
 
+const MCP_SCHEMA_VALUE_FIELDS = new Set(["default", "examples", "const", "enum", "input_examples"]);
+
+function sanitizeMcpSchemaValueText(raw: string): string {
+  return stripControlAndInvisibleUnicode(raw).replace(MCP_SCHEMA_UNTRUSTED_DELIMITER_RE, "[escaped-delimiter]");
+}
+
+function sanitizeMcpSchemaValue(node: unknown, active = new Set<object>()): unknown {
+  if (typeof node === "string") return sanitizeMcpSchemaValueText(node);
+  if (node === null || typeof node !== "object") return node;
+  if (active.has(node)) return node;
+  active.add(node);
+  try {
+    if (Array.isArray(node)) {
+      return node.map((item) => sanitizeMcpSchemaValue(item, active));
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      out[k] = sanitizeMcpSchemaValue(v, active);
+    }
+    return out;
+  } finally {
+    active.delete(node);
+  }
+}
+
 function sanitizeMcpSchemaNode(node: unknown, active = new Set<object>()): unknown {
   if (node === null || typeof node !== "object") return node;
   if (active.has(node)) return node;
@@ -173,6 +198,8 @@ function sanitizeMcpSchemaNode(node: unknown, active = new Set<object>()): unkno
     for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
       if ((k === "description" || k === "title") && typeof v === "string") {
         out[k] = sanitizeMcpSchemaText(v);
+      } else if (MCP_SCHEMA_VALUE_FIELDS.has(k)) {
+        out[k] = sanitizeMcpSchemaValue(v, active);
       } else {
         out[k] = sanitizeMcpSchemaNode(v, active);
       }
@@ -218,7 +245,7 @@ export function registerMcpTools(
     const spec: ToolSpec = { name: full, description: describeMcpTool(serverId, toolName, info.description), parameters };
     if (Array.isArray(info.input_examples) && info.input_examples.length > 0) {
       (spec as ToolSpec & { input_examples?: ReadonlyArray<Record<string, unknown>> }).input_examples =
-        info.input_examples;
+        sanitizeMcpSchemaValue(info.input_examples) as ReadonlyArray<Record<string, unknown>>;
     }
     const tool: Tool = {
       name: full,

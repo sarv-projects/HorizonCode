@@ -39,7 +39,17 @@ async function runJj(ctx: ToolContext, repoRoot: string, argv: string[]): Promis
   const denied = await guardWorkspaceRead(ctx, repoRoot);
   if (denied !== null) return fail(denied);
   if (ctx.signal.aborted) return fail("aborted");
-  const cmd = ["jj", "--no-pager", "--color=never", "-R", repoRoot, ...argv];
+  const cmd = [
+    "jj",
+    "--ignore-working-copy",
+    "--no-pager",
+    "--color=never",
+    "--config=ui.pager=never",
+    "--config=ui.diff-formatter=:git",
+    "-R",
+    repoRoot,
+    ...argv,
+  ];
   let proc: Awaited<ReturnType<typeof spawnOwned>>["proc"];
   try {
     ({ proc } = await spawnOwned(cmd, {

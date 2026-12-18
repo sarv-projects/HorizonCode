@@ -268,19 +268,25 @@ struct OwnerState {
     count: usize,
 }
 
-/// A-22: On-disk fingerprint for the owner EventLog and Receipts chain.
-/// Any change to `.head` anchors, file lengths, or mtimes invalidates the
-/// in-memory verified checkpoint and forces a full fail-closed `rebuild()` +
-/// `receipts.verify()` + `verify_settlement_receipt_links()`.
+/// A-22 / W3-2: On-disk fingerprint for the owner EventLog and Receipts chain.
+/// Captures `.head` anchors, file lengths, mtimes, and a bounded SHA-256 sample
+/// digest (first 4 KiB + last 4 KiB + length) of both JSONL logs so same-length,
+/// same-mtime-tick in-place tampering invalidates the in-memory verified
+/// checkpoint and forces a full fail-closed `rebuild()` + `receipts.verify()` +
+/// `verify_settlement_receipt_links()`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct DiskCheckpointFingerprint {
     owner_head_hash: Option<String>,
     owner_file_len: u64,
     owner_mtime: Option<SystemTime>,
+    owner_sample_digest: Option<[u8; 32]>,
     receipt_head_hash: Option<String>,
     receipt_file_len: u64,
     receipt_mtime: Option<SystemTime>,
+    receipt_sample_digest: Option<[u8; 32]>,
 }
+
+const FINGERPRINT_SAMPLE_BYTES: u64 = 4096;
 
 #[derive(Clone)]
 struct VerifiedOwnerCheckpoint {
@@ -321,32 +327,95 @@ fn read_head_fingerprint(path: &Path) -> Option<String> {
     }
 }
 
-fn file_len_and_mtime(path: &Path) -> (u64, Option<SystemTime>) {
-    match fs::metadata(path) {
-        Ok(meta) => (meta.len(), meta.modified().ok()),
-        Err(_) => (0, None),
+fn read_exact_or_eof(file: &mut File, buf: &mut [u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut total = 0usize;
+    while total < buf.len() {
+        match file.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
     }
+    Ok(total)
+}
+
+fn file_len_mtime_and_sample(path: &Path) -> (u64, Option<SystemTime>, Option<[u8; 32]>) {
+    use sha2::{Digest, Sha256};
+    use std::io::{Seek, SeekFrom};
+
+    let mut file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return (0, None, None),
+    };
+    let meta = match file.metadata() {
+        Ok(m) => m,
+        Err(_) => return (0, None, None),
+    };
+    let len = meta.len();
+    let mtime = meta.modified().ok();
+    let mut hasher = Sha256::new();
+    hasher.update(b"hz-owner-fp-v1:");
+    hasher.update(len.to_le_bytes());
+    if len == 0 {
+        let digest: [u8; 32] = hasher.finalize().into();
+        return (0, mtime, Some(digest));
+    }
+    if len <= FINGERPRINT_SAMPLE_BYTES * 2 {
+        let mut buf = vec![0u8; len as usize];
+        let Ok(n) = read_exact_or_eof(&mut file, &mut buf) else {
+            return (len, mtime, None);
+        };
+        hasher.update(b":full:");
+        hasher.update(&buf[..n]);
+    } else {
+        let mut head = vec![0u8; FINGERPRINT_SAMPLE_BYTES as usize];
+        let Ok(head_n) = read_exact_or_eof(&mut file, &mut head) else {
+            return (len, mtime, None);
+        };
+        hasher.update(b":head:");
+        hasher.update(&head[..head_n]);
+
+        if file.seek(SeekFrom::Start(len - FINGERPRINT_SAMPLE_BYTES)).is_err() {
+            return (len, mtime, None);
+        }
+        let mut tail = vec![0u8; FINGERPRINT_SAMPLE_BYTES as usize];
+        let Ok(tail_n) = read_exact_or_eof(&mut file, &mut tail) else {
+            return (len, mtime, None);
+        };
+        hasher.update(b":tail:");
+        hasher.update(&tail[..tail_n]);
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    (len, mtime, Some(digest))
 }
 
 impl DiskCheckpointFingerprint {
     fn capture(state_dir: &Path) -> Self {
-        let (owner_file_len, owner_mtime) = file_len_and_mtime(&owner_log_path(state_dir));
+        let (owner_file_len, owner_mtime, owner_sample_digest) =
+            file_len_mtime_and_sample(&owner_log_path(state_dir));
         let owner_head_hash = read_head_fingerprint(&owner_head_path(state_dir));
-        let (receipt_file_len, receipt_mtime) = file_len_and_mtime(&receipt_log_path(state_dir));
+        let (receipt_file_len, receipt_mtime, receipt_sample_digest) =
+            file_len_mtime_and_sample(&receipt_log_path(state_dir));
         let receipt_head_hash = read_head_fingerprint(&receipt_head_path(state_dir));
         Self {
             owner_head_hash,
             owner_file_len,
             owner_mtime,
+            owner_sample_digest,
             receipt_head_hash,
             receipt_file_len,
             receipt_mtime,
+            receipt_sample_digest,
         }
     }
 
     fn is_cacheable(&self) -> bool {
-        (self.owner_file_len == 0 || self.owner_head_hash.is_some())
-            && (self.receipt_file_len == 0 || self.receipt_head_hash.is_some())
+        (self.owner_file_len == 0
+            || (self.owner_head_hash.is_some() && self.owner_sample_digest.is_some()))
+            && (self.receipt_file_len == 0
+                || (self.receipt_head_hash.is_some() && self.receipt_sample_digest.is_some()))
     }
 }
 

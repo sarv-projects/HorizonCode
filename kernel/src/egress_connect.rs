@@ -560,21 +560,12 @@ fn pipe_forward_with_optional_tls_peek(
     let _ = client.set_nonblocking(false);
     let _ = upstream.set_nonblocking(false);
     let initial_owned: Vec<u8> = initial_body.to_vec();
-    // Peek enforcement (ruling **1278**): refuse ECH / SNI-mismatch hellos
-    // fail-closed (tunnel teardown) instead of log-only. A hello completing
-    // in the pipelined initial bytes is refused before anything is forwarded.
-    if tls_peek && !initial_owned.is_empty() {
-        if let Some(reason) = peek_refusal_reason(&initial_owned, &expected_host) {
-            eprintln!(
-                "[egress.tls.peek] refused authority={} reason={}",
-                authority_log, reason
-            );
-            let _ = client.shutdown(std::net::Shutdown::Both);
-            let _ = upstream.shutdown(std::net::Shutdown::Both);
-            return;
-        }
-    }
-    if !initial_owned.is_empty() {
+    // Peek enforcement (ruling **1278** / W3-2): when `tls_peek` is enabled,
+    // buffer initial client bytes until the TLS ClientHello is parsed (or the
+    // bytes are proven non-TLS / reach `TLS_PEEK_ACCUM_MAX`) BEFORE forwarding
+    // anything to `upstream`, so fragmented disallowed SNIs never leak early
+    // bytes to blocked upstreams.
+    if !tls_peek && !initial_owned.is_empty() {
         let _ = upstream.write_all(&initial_owned);
     }
     let (mut c_read, mut u_write, mut u_read, mut c_write) = match (
@@ -593,34 +584,75 @@ fn pipe_forward_with_optional_tls_peek(
         // Hold ConnectionPermit in the spawned forwarding thread until client->upstream closes.
         let _permit = permit_thread;
         let mut peek_buf = Vec::new();
-        let mut peek_decided = false;
+        let mut peek_decided = !peek_flag;
         let mut buf = [0u8; 4096];
-        if peek_flag && !initial_owned.is_empty() {
-            peek_buf.extend_from_slice(&initial_owned);
-            if peek_refusal_reason(&peek_buf, &expected_host).is_some() {
-                // Already refused pre-forward by the caller path; belt-and-braces.
-                let _ = u_write.shutdown(std::net::Shutdown::Both);
-                let _ = c_read.shutdown(std::net::Shutdown::Both);
-                return;
+
+        // Evaluate buffered peek bytes; returns:
+        // - `Ok(true)` if decided & safe to forward (caller flushes `peek_buf`),
+        // - `Ok(false)` if still buffering an incomplete TLS ClientHello,
+        // - `Err(reason)` if refused (caller tears down without forwarding).
+        let eval_peek = |peek_buf: &[u8]| -> Result<bool, &'static str> {
+            if peek_buf.is_empty() {
+                return Ok(false);
             }
-            if client_hello_verdict(&peek_buf, &expected_host) == Some(ClientHelloVerdict::Ok) {
-                peek_decided = true;
-                if let Some(sni) = parse_tls_client_hello_sni(&peek_buf) {
+            if let Some(reason) = peek_refusal_reason(peek_buf, &expected_host) {
+                return Err(reason);
+            }
+            if client_hello_verdict(peek_buf, &expected_host) == Some(ClientHelloVerdict::Ok) {
+                if let Some(sni) = parse_tls_client_hello_sni(peek_buf) {
                     eprintln!("[egress.tls.peek] authority={} sni={sni}", authority_log);
                 }
+                return Ok(true);
+            }
+            // Non-TLS traffic (first byte != 0x16 Handshake) or non-ClientHello
+            // handshake record (byte 5 != 0x01) can never become a ClientHello:
+            // flush immediately without waiting for `TLS_PEEK_ACCUM_MAX`.
+            if peek_buf[0] != 0x16 || (peek_buf.len() >= 6 && peek_buf[5] != 0x01) {
+                return Ok(true);
+            }
+            // If we have the full TLS record header and either the complete
+            // record is buffered (unparseable) or the record exceeds our cap,
+            // stop buffering and forward.
+            if peek_buf.len() >= 5 {
+                let record_len = u16::from_be_bytes([peek_buf[3], peek_buf[4]]) as usize;
+                let total_record = 5usize.saturating_add(record_len);
+                if peek_buf.len() >= total_record || peek_buf.len() >= TLS_PEEK_ACCUM_MAX {
+                    return Ok(true);
+                }
+            } else if peek_buf.len() >= TLS_PEEK_ACCUM_MAX {
+                return Ok(true);
+            }
+            Ok(false)
+        };
+
+        if peek_flag && !initial_owned.is_empty() {
+            peek_buf.extend_from_slice(&initial_owned);
+            match eval_peek(&peek_buf) {
+                Err(reason) => {
+                    eprintln!(
+                        "[egress.tls.peek] refused authority={} reason={}",
+                        authority_log, reason
+                    );
+                    let _ = u_write.shutdown(std::net::Shutdown::Both);
+                    let _ = c_read.shutdown(std::net::Shutdown::Both);
+                    return;
+                }
+                Ok(true) => {
+                    peek_decided = true;
+                    if u_write.write_all(&peek_buf).is_err() {
+                        let _ = u_write.shutdown(std::net::Shutdown::Write);
+                        return;
+                    }
+                    peek_buf.clear();
+                }
+                Ok(false) => {}
             }
         }
         loop {
             match c_read.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    let chunk = &buf[..n];
-                    if peek_flag && !peek_decided && peek_buf.len() < TLS_PEEK_ACCUM_MAX {
-                        peek_buf.extend_from_slice(chunk);
+                Ok(0) => {
+                    if peek_flag && !peek_decided && !peek_buf.is_empty() {
                         if let Some(reason) = peek_refusal_reason(&peek_buf, &expected_host) {
-                            // Refuse BEFORE forwarding the completing chunk:
-                            // teardown tears down both directions (the main
-                            // thread's copy then ends on EOF/error).
                             eprintln!(
                                 "[egress.tls.peek] refused authority={} reason={}",
                                 authority_log, reason
@@ -629,16 +661,36 @@ fn pipe_forward_with_optional_tls_peek(
                             let _ = c_read.shutdown(std::net::Shutdown::Both);
                             return;
                         }
-                        if client_hello_verdict(&peek_buf, &expected_host)
-                            == Some(ClientHelloVerdict::Ok)
-                        {
-                            peek_decided = true;
-                            if let Some(sni) = parse_tls_client_hello_sni(&peek_buf) {
-                                eprintln!("[egress.tls.peek] authority={} sni={sni}", authority_log);
+                        let _ = u_write.write_all(&peek_buf);
+                    }
+                    break;
+                }
+                Ok(n) => {
+                    let chunk = &buf[..n];
+                    if !peek_decided {
+                        peek_buf.extend_from_slice(chunk);
+                        match eval_peek(&peek_buf) {
+                            Err(reason) => {
+                                eprintln!(
+                                    "[egress.tls.peek] refused authority={} reason={}",
+                                    authority_log, reason
+                                );
+                                let _ = u_write.shutdown(std::net::Shutdown::Both);
+                                let _ = c_read.shutdown(std::net::Shutdown::Both);
+                                return;
+                            }
+                            Ok(true) => {
+                                peek_decided = true;
+                                if u_write.write_all(&peek_buf).is_err() {
+                                    break;
+                                }
+                                peek_buf.clear();
+                            }
+                            Ok(false) => {
+                                // Still buffering fragmented ClientHello; do not forward yet.
                             }
                         }
-                    }
-                    if u_write.write_all(chunk).is_err() {
+                    } else if u_write.write_all(chunk).is_err() {
                         break;
                     }
                 }
@@ -711,15 +763,14 @@ fn park_ask_until_decided(
     let decision_path = egress_park_decision_path(&config.state_dir, &stamp_id);
     let expires_at_ms = crate::time::now_millis() + config.park_timeout.as_millis() as i64;
     let _ = fs::create_dir_all(&park_dir);
-    let _ = fs::write(
-        &stamp_path,
-        serde_json::json!({
-            "id": stamp_id,
-            "authority": authority,
-            "expiresAtMs": expires_at_ms,
-        })
-        .to_string(),
-    );
+    let _ = crate::permm::private_dir(&park_dir);
+    let stamp_bytes = serde_json::json!({
+        "id": stamp_id,
+        "authority": authority,
+        "expiresAtMs": expires_at_ms,
+    })
+    .to_string();
+    let _ = crate::permm::write_new(&stamp_path, stamp_bytes.as_bytes());
     let cleanup = |decision_path: &Path, stamp_path: &Path| {
         let _ = fs::remove_file(decision_path);
         let _ = fs::remove_file(stamp_path);

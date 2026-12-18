@@ -18,6 +18,18 @@ if (Test-Path $ExePath) {
     $src = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
     if ($src) {
       Copy-Item -Force $src (Join-Path $BinDir $artifact)
+    } else {
+      Write-Warning "Companion artifact '$artifact' not found; skipping (runtime trust/sandbox features may be degraded)."
+    }
+  }
+  $installedKernel = Join-Path $BinDir "hz-kernel.exe"
+  $installedPin = Join-Path $BinDir "kernel.sha256.win32"
+  if ((Test-Path $installedKernel) -and (Test-Path $installedPin)) {
+    $expectedLine = (Get-Content -Path $installedPin -TotalCount 1).Trim()
+    $expectedHash = ($expectedLine -split '\s+')[0].ToLowerInvariant()
+    $actualHash = (Get-FileHash -Algorithm SHA256 -Path $installedKernel).Hash.ToLowerInvariant()
+    if ($expectedHash -ne $actualHash) {
+      throw "Kernel SHA-256 mismatch: installed hz-kernel.exe ($actualHash) does not match kernel.sha256.win32 ($expectedHash)"
     }
   }
   Write-Host "Installed hzcode binaries to $BinDir"

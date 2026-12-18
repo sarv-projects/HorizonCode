@@ -2,7 +2,7 @@
 
 ## Remediation addendum (2026-12-16)
 
-All 8 security and architecture findings from the post-Wave-5 audit have been implemented and verified locally (`bunx tsc --noEmit -p .`: 0 errors; targeted TS security/OwnerLog suites: 27/27 pass; `cargo test --locked -- eventlog receipt_issuer`: clean compile and unit passes). Status remains **pre-release / NOT RELEASED** pending root `LICENSE` decision and full release-gate sign-off.
+All 8 security and architecture findings from the post-Wave-5 audit have been implemented and verified locally (`bunx tsc --noEmit -p .`: 0 errors; targeted TS security/OwnerLog suites: 27/27 pass; `cargo test --locked -- eventlog receipt_issuer`: clean compile and unit passes). Status remains **pre-release / NOT RELEASED** pending full release-gate sign-off (root `LICENSE` adopted: Apache-2.0).
 
 ### Closed findings (2026-12-16)
 
@@ -36,7 +36,7 @@ Commit: `a6863d6` (Phases 0–2 P0/P1 audit remediation, refreshed release kerne
 
 ### Open items (honest status)
 
-- Root `LICENSE` remains absent (owner decision; see `docs/LICENSE-STATUS.md`).
+- Root `LICENSE` adopted under Apache-2.0 (`LICENSE` + `NOTICE` present at repo root).
 - Shell-net egress is **not** claimed `enforced` (routed egress / MITM product E2E remains open).
 - Remaining `effect_owner.rs` incremental verification / high-mutation scaling work and full release gate qualification remain open.
 
@@ -482,3 +482,4 @@ The two adversarial agents for this dimension died mid-run; the checklist was th
 ## 5. Verdict
 
 **No blockers. The spec set is internally consistent, traceable and complete as a design baseline.** The only thing “missing” is the one thing a specification cannot contain: implementation evidence. Every capability is `DESIGNED`; documents `17–23` are reserved-but-unwritten proposals tracked in `25-roadmap-and-glossary.md` §8; MCP/ACP revision pinning and similar items are recorded as open questions per document rather than hidden.
+

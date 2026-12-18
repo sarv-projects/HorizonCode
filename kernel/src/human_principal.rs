@@ -13,12 +13,16 @@
 //!
 //! Never shell-net `enforced`.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 use ring::signature::{UnparsedPublicKey, ED25519};
+use serde_json::Value;
 use uuid::Uuid;
+
+use crate::os_file_lock::ExclusiveOsFileLock;
 
 pub const HUMAN_APPROVAL_PRINCIPAL: &str = "human";
 pub const PARENT_CONTROL_PRINCIPAL: &str = "parent";
@@ -26,6 +30,8 @@ pub const POLICY_ALLOW_PRINCIPAL: &str = "policy";
 const HUMAN_PRINCIPAL_STRICT_ENV: &str = "HZ_HUMAN_PRINCIPAL_STRICT";
 const HUMAN_PRINCIPAL_PUBKEY_ENV: &str = "HZ_HUMAN_PRINCIPAL_PUBKEY_HEX";
 const REPLAY_NONCES_FILENAME: &str = ".human-replay-nonces.json";
+const REPLAY_NONCES_LOCK_FILENAME: &str = ".human-replay-nonces.lock";
+const REPLAY_LOCK_MAX_WAIT: Duration = Duration::from_secs(5);
 
 /// Fixed 12-byte ASN.1 SubjectPublicKeyInfo (SPKI) DER prefix for Ed25519
 /// (`302a300506032b6570032100`). Followed by the 32-byte raw public key.
@@ -37,109 +43,148 @@ const MAX_REPLAY_NONCES: usize = 4096;
 const MAX_ISSUED_AT_SKEW_MS: i64 = 5 * 60 * 1_000;
 
 struct ReplayNonceCache {
-    seen: HashSet<String>,
-    order: VecDeque<String>,
+    /// Maps consumed nonce -> issued_at_ms (Unix milliseconds).
+    entries: HashMap<String, i64>,
     persist_path: Option<PathBuf>,
 }
 
 impl ReplayNonceCache {
     fn new() -> Self {
         Self {
-            seen: HashSet::with_capacity(256),
-            order: VecDeque::with_capacity(256),
+            entries: HashMap::with_capacity(256),
             persist_path: None,
         }
     }
 
     fn contains(&self, nonce: &str) -> bool {
-        self.seen.contains(nonce)
+        self.entries.contains_key(nonce)
     }
 
-    fn insert(&mut self, nonce: String) -> bool {
-        if self.seen.contains(&nonce) {
-            return false;
-        }
-        while self.seen.len() >= MAX_REPLAY_NONCES {
-            if let Some(oldest) = self.order.pop_front() {
-                self.seen.remove(&oldest);
-            } else {
-                break;
-            }
-        }
-        self.order.push_back(nonce.clone());
-        self.seen.insert(nonce);
-        true
+    /// Prune nonces whose freshness window (`MAX_ISSUED_AT_SKEW_MS`) has elapsed.
+    fn prune_expired(&mut self, now_ms: i64) {
+        self.entries
+            .retain(|_, issued_at_ms| now_ms.saturating_sub(*issued_at_ms) <= MAX_ISSUED_AT_SKEW_MS);
     }
 
-    fn remove(&mut self, nonce: &str) {
-        if self.seen.remove(nonce) {
-            if let Some(pos) = self.order.iter().position(|n| n == nonce) {
-                self.order.remove(pos);
-            }
+    /// Insert a nonce with its `issued_at_ms`. Prunes expired nonces first when
+    /// at capacity; if still at `MAX_REPLAY_NONCES` with live nonces, refuses
+    /// fail-closed rather than evicting live nonces (A-28).
+    fn insert_at(&mut self, nonce: String, issued_at_ms: i64, now_ms: i64) -> Result<(), String> {
+        self.prune_expired(now_ms);
+        if self.entries.contains_key(&nonce) {
+            return Err(
+                "HZ_PRECONDITION_FAILED: humanNonce already used (replayed human approval rejected)"
+                    .to_string(),
+            );
         }
-    }
-
-    /// Configure optional disk-backed persistence (A-27).
-    /// When `Some(dir)` is passed, loads existing nonces from
-    /// `<dir>/.human-replay-nonces.json` (if present) so replay protection
-    /// survives kernel restarts. Passing `None` disables persistence.
-    fn configure_state_dir(&mut self, state_dir: Option<&Path>) -> Result<(), String> {
-        let Some(dir) = state_dir else {
-            self.persist_path = None;
-            return Ok(());
-        };
-        let path = dir.join(REPLAY_NONCES_FILENAME);
-        let mut loaded_seen = HashSet::with_capacity(256);
-        let mut loaded_order = VecDeque::with_capacity(256);
-        if let Ok(meta) = std::fs::symlink_metadata(&path) {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(format!(
-                    "HZ_PRECONDITION_FAILED: replay nonce store {} must be a regular file",
-                    path.display()
-                ));
-            }
-            let text = std::fs::read_to_string(&path).map_err(|e| {
-                format!(
-                    "HZ_PRECONDITION_FAILED: cannot read replay nonce store {}: {e}",
-                    path.display()
-                )
-            })?;
-            let entries: Vec<String> = serde_json::from_str(&text).map_err(|e| {
-                format!(
-                    "HZ_PRECONDITION_FAILED: corrupt replay nonce store {}: {e}",
-                    path.display()
-                )
-            })?;
-            for nonce in entries {
-                if !nonce.is_empty() && !loaded_seen.contains(&nonce) {
-                    while loaded_seen.len() >= MAX_REPLAY_NONCES {
-                        if let Some(oldest) = loaded_order.pop_front() {
-                            loaded_seen.remove(&oldest);
-                        } else {
-                            break;
-                        }
-                    }
-                    loaded_order.push_back(nonce.clone());
-                    loaded_seen.insert(nonce);
-                }
-            }
+        if self.entries.len() >= MAX_REPLAY_NONCES {
+            return Err(
+                "HZ_PRECONDITION_FAILED: replay nonce cache at capacity with live nonces; refusing new nonce"
+                    .to_string(),
+            );
         }
-        self.seen = loaded_seen;
-        self.order = loaded_order;
-        self.persist_path = Some(path);
+        self.entries.insert(nonce, issued_at_ms);
         Ok(())
     }
 
-    fn persist(&self) -> Result<(), String> {
-        let Some(ref path) = self.persist_path else {
-            return Ok(());
-        };
+    fn lock_path_for(path: &Path) -> PathBuf {
+        path.parent()
+            .map(|p| p.join(REPLAY_NONCES_LOCK_FILENAME))
+            .unwrap_or_else(|| PathBuf::from(REPLAY_NONCES_LOCK_FILENAME))
+    }
+
+    fn acquire_disk_lock(path: &Path) -> Result<ExclusiveOsFileLock, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
             crate::permm::private_dir(parent)
                 .map_err(|e| format!("cannot secure {}: {}", parent.display(), e))?;
         }
+        let lock_path = Self::lock_path_for(path);
+        ExclusiveOsFileLock::acquire(&lock_path, REPLAY_LOCK_MAX_WAIT)
+            .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot lock replay nonce store {}: {e}", lock_path.display()))
+    }
+
+    fn load_entries_from_disk(path: &Path, now_ms: i64) -> Result<HashMap<String, i64>, String> {
+        let mut loaded = HashMap::with_capacity(256);
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(format!(
+                    "HZ_PRECONDITION_FAILED: replay nonce store {} must be a regular file",
+                    path.display()
+                ));
+            }
+            let text = std::fs::read_to_string(path).map_err(|e| {
+                format!(
+                    "HZ_PRECONDITION_FAILED: cannot read replay nonce store {}: {e}",
+                    path.display()
+                )
+            })?;
+            let val: Value = serde_json::from_str(&text).map_err(|e| {
+                format!(
+                    "HZ_PRECONDITION_FAILED: corrupt replay nonce store {}: {e}",
+                    path.display()
+                )
+            })?;
+            match val {
+                Value::Object(map) => {
+                    for (k, v) in map {
+                        if !k.is_empty() {
+                            if let Some(ts) = v.as_i64() {
+                                loaded.insert(k, ts);
+                            }
+                        }
+                    }
+                }
+                Value::Array(arr) => {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            if !s.is_empty() {
+                                loaded.entry(s.to_string()).or_insert(now_ms);
+                            }
+                        } else if let Some(obj) = item.as_object() {
+                            if let (Some(n), Some(ts)) = (
+                                obj.get("nonce").and_then(Value::as_str),
+                                obj.get("issuedAtMs").and_then(Value::as_i64),
+                            ) {
+                                if !n.is_empty() {
+                                    loaded.insert(n.to_string(), ts);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "HZ_PRECONDITION_FAILED: corrupt replay nonce store {}: expected JSON object or array",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Ok(loaded)
+    }
+
+    /// Configure optional disk-backed persistence (A-27).
+    /// When `Some(dir)` is passed, loads existing nonces from
+    /// `<dir>/.human-replay-nonces.json` under an exclusive OS lock so replay
+    /// protection survives kernel restarts. Passing `None` disables persistence.
+    fn configure_state_dir(&mut self, state_dir: Option<&Path>) -> Result<(), String> {
+        let Some(dir) = state_dir else {
+            self.persist_path = None;
+            return Ok(());
+        };
+        let path = dir.join(REPLAY_NONCES_FILENAME);
+        let _lock = Self::acquire_disk_lock(&path)?;
+        let now_ms = crate::time::now_millis();
+        let mut loaded = Self::load_entries_from_disk(&path, now_ms)?;
+        loaded.retain(|_, ts| now_ms.saturating_sub(*ts) <= MAX_ISSUED_AT_SKEW_MS);
+        self.entries = loaded;
+        self.persist_path = Some(path);
+        Ok(())
+    }
+
+    fn persist_locked(&self, path: &Path) -> Result<(), String> {
         if let Ok(meta) = std::fs::symlink_metadata(path) {
             if meta.file_type().is_symlink() {
                 return Err(format!(
@@ -148,8 +193,7 @@ impl ReplayNonceCache {
                 ));
             }
         }
-        let nonces: Vec<&str> = self.order.iter().map(String::as_str).collect();
-        let bytes = serde_json::to_vec(&nonces)
+        let bytes = serde_json::to_vec(&self.entries)
             .map_err(|e| format!("cannot serialize replay nonces: {e}"))?;
         let tmp_name = format!(".human-replay-nonces.tmp.{}", Uuid::new_v4());
         let tmp_path = path
@@ -163,6 +207,49 @@ impl ReplayNonceCache {
             return Err(format!("cannot atomically replace {}: {}", path.display(), e));
         }
         Ok(())
+    }
+
+    /// Load-merge-insert-save under `ExclusiveOsFileLock` when disk-backed (A-27/A-28).
+    fn consume_at(&mut self, nonce: String, issued_at_ms: i64, now_ms: i64) -> Result<(), String> {
+        if let Some(path) = self.persist_path.clone() {
+            let _lock = Self::acquire_disk_lock(&path)?;
+            let disk = Self::load_entries_from_disk(&path, now_ms)?;
+            for (k, ts) in disk {
+                self.entries
+                    .entry(k)
+                    .and_modify(|cur| {
+                        if ts > *cur {
+                            *cur = ts;
+                        }
+                    })
+                    .or_insert(ts);
+            }
+            self.insert_at(nonce.clone(), issued_at_ms, now_ms)?;
+            if let Err(err) = self.persist_locked(&path) {
+                self.entries.remove(&nonce);
+                return Err(err);
+            }
+            Ok(())
+        } else {
+            self.insert_at(nonce, issued_at_ms, now_ms)
+        }
+    }
+
+    fn release(&mut self, nonce: &str) {
+        if let Some(path) = self.persist_path.clone() {
+            if let Ok(_lock) = Self::acquire_disk_lock(&path) {
+                let now_ms = crate::time::now_millis();
+                if let Ok(disk) = Self::load_entries_from_disk(&path, now_ms) {
+                    for (k, ts) in disk {
+                        self.entries.entry(k).or_insert(ts);
+                    }
+                }
+                self.entries.remove(nonce);
+                let _ = self.persist_locked(&path);
+            }
+        } else {
+            self.entries.remove(nonce);
+        }
     }
 }
 
@@ -524,30 +611,29 @@ pub fn verify_human_approval_without_consuming(
 }
 
 /// Atomically consume a verified human approval nonce, rejecting replays.
-/// Persists to disk when `set_replay_state_dir` is configured, rolling back on I/O failure.
+/// Persists to disk under `ExclusiveOsFileLock` when `set_replay_state_dir` is
+/// configured, rolling back on I/O failure.
 pub fn consume_human_approval_nonce(nonce: &str) -> Result<(), String> {
+    let now_ms = crate::time::now_millis();
+    consume_human_approval_nonce_with_issued_at(nonce, now_ms)
+}
+
+fn consume_human_approval_nonce_with_issued_at(
+    nonce: &str,
+    issued_at_ms: i64,
+) -> Result<(), String> {
     let trimmed = nonce.trim();
+    let now_ms = crate::time::now_millis();
     let mut cache = replay_nonce_cache()
         .lock()
         .map_err(|_| "HZ_PRECONDITION_FAILED: replay nonce lock poisoned".to_string())?;
-    if !cache.insert(trimmed.to_string()) {
-        return Err(
-            "HZ_PRECONDITION_FAILED: humanNonce already used (replayed human approval rejected)"
-                .to_string(),
-        );
-    }
-    if let Err(err) = cache.persist() {
-        cache.remove(trimmed);
-        return Err(err);
-    }
-    Ok(())
+    cache.consume_at(trimmed.to_string(), issued_at_ms, now_ms)
 }
 
 /// Roll back a consumed human approval nonce if durable persistence fails.
 pub fn release_human_approval_nonce(nonce: &str) {
     if let Ok(mut cache) = replay_nonce_cache().lock() {
-        cache.remove(nonce.trim());
-        let _ = cache.persist();
+        cache.release(nonce.trim());
     }
 }
 
@@ -560,7 +646,8 @@ pub fn release_human_approval_nonce(nonce: &str) {
 /// (so callers never stamp `principalVerified: true` for a self-signed ephemeral key).
 pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Result<bool, String> {
     let verified = verify_human_approval_without_consuming(proof)?;
-    consume_human_approval_nonce(&verified.nonce)?;
+    let issued_at_ms = i64::try_from(verified.issued_at_ms).unwrap_or_else(|_| crate::time::now_millis());
+    consume_human_approval_nonce_with_issued_at(&verified.nonce, issued_at_ms)?;
     Ok(verified.pinned_verified)
 }
 
@@ -1041,5 +1128,37 @@ mod tests {
 
         clear_replay_state_dir();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_nonce_cache_refuses_new_nonce_instead_of_evicting_live_nonces() {
+        let mut cache = ReplayNonceCache::new();
+        let now_ms = 1_700_000_000_000i64;
+
+        // Fill cache to capacity with live nonces.
+        for i in 0..MAX_REPLAY_NONCES {
+            cache
+                .insert_at(format!("live-nonce-{i}"), now_ms, now_ms)
+                .expect("live nonce within capacity should succeed");
+        }
+
+        // At capacity with live nonces -> MUST fail closed and NOT evict oldest live nonce.
+        let err = cache
+            .insert_at("overflow-nonce".to_string(), now_ms, now_ms)
+            .expect_err("full live-nonce cache must refuse fail-closed");
+        assert!(err.contains("capacity"), "{err}");
+        assert!(
+            cache.contains("live-nonce-0"),
+            "oldest live nonce must NOT be evicted"
+        );
+        assert!(!cache.contains("overflow-nonce"));
+
+        // Once time advances past MAX_ISSUED_AT_SKEW_MS, expired nonces are pruned and new inserts succeed.
+        let later_ms = now_ms + MAX_ISSUED_AT_SKEW_MS + 1;
+        cache
+            .insert_at("fresh-after-expiry".to_string(), later_ms, later_ms)
+            .expect("pruning expired nonces should free capacity");
+        assert!(!cache.contains("live-nonce-0"));
+        assert!(cache.contains("fresh-after-expiry"));
     }
 }

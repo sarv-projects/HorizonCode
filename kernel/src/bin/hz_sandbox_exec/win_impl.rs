@@ -850,6 +850,31 @@ fn is_trusted_bun_path(
     if base != "bun.exe" && base != "bun" {
         return false;
     }
+    // Explicitly reject anything under %TEMP% / %TMP% or %LOCALAPPDATA%\Temp so
+    // attacker-writable temp dirs can never bypass Low Integrity.
+    for env_key in ["TEMP", "TMP"] {
+        if let Ok(raw) = std::env::var(env_key) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let t_path = std::path::Path::new(trimmed);
+                let t_canon = std::fs::canonicalize(t_path).unwrap_or_else(|_| t_path.to_path_buf());
+                let t_norm = normalize_win_path_lower(&t_canon);
+                let t_prefix = format!("{}\\", t_norm.trim_end_matches('\\'));
+                if norm.starts_with(&t_prefix) {
+                    return false;
+                }
+            }
+        }
+    }
+    if let Some(lad) = local_app_data.map(str::trim).filter(|s| !s.is_empty()) {
+        let lad_path = std::path::Path::new(lad);
+        let lad_canon = std::fs::canonicalize(lad_path).unwrap_or_else(|_| lad_path.to_path_buf());
+        let lad_norm = normalize_win_path_lower(&lad_canon);
+        let lad_trim = lad_norm.trim_end_matches('\\');
+        if norm.starts_with(&format!(r"{lad_trim}\temp\")) {
+            return false;
+        }
+    }
     if let Some(bi) = bun_install.map(str::trim).filter(|s| !s.is_empty()) {
         let bi_path = std::path::Path::new(bi);
         let bi_canon = std::fs::canonicalize(bi_path).unwrap_or_else(|_| bi_path.to_path_buf());
@@ -894,8 +919,10 @@ fn is_trusted_bun_path(
         let lad_path = std::path::Path::new(lad);
         let lad_canon = std::fs::canonicalize(lad_path).unwrap_or_else(|_| lad_path.to_path_buf());
         let lad_norm = normalize_win_path_lower(&lad_canon);
-        let prefix = format!("{}\\", lad_norm.trim_end_matches('\\'));
-        if norm.starts_with(&prefix) {
+        let lad_trim = lad_norm.trim_end_matches('\\');
+        if norm.starts_with(&format!(r"{lad_trim}\bun\bin\"))
+            || norm.starts_with(&format!(r"{lad_trim}\programs\bun\"))
+        {
             return true;
         }
     }
@@ -1602,5 +1629,56 @@ mod tests {
     #[test]
     fn restricted_token_rejects_bad_capability_sid() {
         assert!(create_restricted_low_integrity_token(Some("S-1-5-32-544"), false).is_err());
+    }
+
+    #[test]
+    fn is_trusted_bun_path_rejects_localappdata_temp_and_arbitrary_subdirs() {
+        let lad = r"C:\Users\Alice\AppData\Local";
+        let up = r"C:\Users\Alice";
+        let pf = r"C:\Program Files";
+
+        // %LOCALAPPDATA%\Temp\bun.exe and arbitrary %LOCALAPPDATA% subdirs MUST be rejected.
+        assert!(!is_trusted_bun_path(
+            std::path::Path::new(r"C:\Users\Alice\AppData\Local\Temp\bun.exe"),
+            None,
+            Some(up),
+            Some(pf),
+            None,
+            Some(lad),
+        ));
+        assert!(!is_trusted_bun_path(
+            std::path::Path::new(r"C:\Users\Alice\AppData\Local\Evil\bun.exe"),
+            None,
+            Some(up),
+            Some(pf),
+            None,
+            Some(lad),
+        ));
+
+        // Known Bun install locations MUST be accepted.
+        assert!(is_trusted_bun_path(
+            std::path::Path::new(r"C:\Users\Alice\AppData\Local\bun\bin\bun.exe"),
+            None,
+            Some(up),
+            Some(pf),
+            None,
+            Some(lad),
+        ));
+        assert!(is_trusted_bun_path(
+            std::path::Path::new(r"C:\Users\Alice\.bun\bin\bun.exe"),
+            None,
+            Some(up),
+            Some(pf),
+            None,
+            Some(lad),
+        ));
+        assert!(is_trusted_bun_path(
+            std::path::Path::new(r"C:\Program Files\bun\bun.exe"),
+            None,
+            Some(up),
+            Some(pf),
+            None,
+            Some(lad),
+        ));
     }
 }

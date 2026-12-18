@@ -38,7 +38,17 @@ const SAFE_GIT_CONFIG = [
   "-c",
   "core.fsmonitor=false",
   "-c",
-  "core.hooksPath=/dev/null",
+  process.platform === "win32" ? "core.hooksPath=NUL" : "core.hooksPath=/dev/null",
+  "-c",
+  "filter.lfs.clean=",
+  "-c",
+  "filter.lfs.smudge=",
+  "-c",
+  "filter.lfs.process=",
+  "-c",
+  "core.sshCommand=false",
+  "-c",
+  "credential.helper=",
   "-c",
   "diff.external=",
   "-c",
@@ -226,8 +236,8 @@ export const gitLogTool: Tool = {
     const n = Math.min(MAX_LOG_COUNT, Math.max(1, nRaw));
     const argv =
       args.oneline !== false
-        ? ["log", "--oneline", "-n", String(n), "--date=short"]
-        : ["log", "-n", String(n), "--date=short", "--format=%h %ad %s"];
+        ? ["log", "--no-textconv", "--oneline", "-n", String(n), "--date=short"]
+        : ["log", "--no-textconv", "-n", String(n), "--date=short", "--format=%h %ad %s"];
     const checked = optionalRelPath(ctx, args.path, dir);
     if (checked.ok === false) return fail(checked.error);
     if (checked.rel !== undefined) argv.push("--", checked.rel);
@@ -255,12 +265,12 @@ export const gitBlameTool: Tool = {
     const checked = optionalRelPath(ctx, args.path, dir);
     if (checked.ok === false) return fail(checked.error);
     if (checked.rel === undefined) return fail("path is required and must stay inside the workspace");
-    const argv = ["blame", "--", checked.rel];
+    const argv = ["blame", "--no-textconv", "--", checked.rel];
     const start = typeof args.startLine === "number" ? Math.floor(args.startLine) : undefined;
     const end = typeof args.endLine === "number" ? Math.floor(args.endLine) : undefined;
     if (start !== undefined && start > 0) {
       const last = end !== undefined && end >= start ? end : start;
-      argv.splice(1, 0, `-L`, `${start},${last}`);
+      argv.splice(2, 0, `-L`, `${start},${last}`);
     }
     return await runGit(ctx, dir, argv);
   },

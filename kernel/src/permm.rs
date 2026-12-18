@@ -29,6 +29,24 @@ pub fn private_dir(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Restrict a file to its owner (0600 on unix, an owner-only DACL on windows).
+pub fn private_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(windows)]
+    {
+        set_owner_only_dacl(path, false)?;
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
 /// Tighten a non-root, explicit parent before creating a sensitive state file.
 /// Avoid changing the process working directory or a filesystem root when callers
 /// pass a bare filename or a file directly under a root.
@@ -155,6 +173,34 @@ pub fn append_options() -> AppendOptions {
     AppendOptions { inner: options }
 }
 
+/// Best-effort parent directory sync after atomic rename on Unix and Windows.
+fn sync_parent_dir_best_effort(path: &Path) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if parent.as_os_str().is_empty() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_data();
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        if let Ok(dir) = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(parent)
+        {
+            let _ = dir.sync_all();
+        }
+    }
+}
+
 fn write_new_with_hardener<F>(path: &Path, contents: &[u8], harden: F) -> std::io::Result<()>
 where
     F: FnOnce(&Path) -> std::io::Result<()>,
@@ -187,6 +233,7 @@ where
         drop(file);
         harden(&tmp_path)?;
         std::fs::rename(&tmp_path, path)?;
+        sync_parent_dir_best_effort(path);
         Ok(())
     })();
 
@@ -289,26 +336,85 @@ fn ensure_owner_only_dacl(path: &Path, directory: bool, force: bool) -> std::io:
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn resolve_whoami_path_from(system_root: Option<&str>) -> std::path::PathBuf {
+    let root = system_root
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(r"C:\Windows");
+    let trimmed = root.trim_end_matches(['\\', '/']);
+    std::path::PathBuf::from(format!(r"{trimmed}\System32\whoami.exe"))
+}
+
+#[cfg(any(windows, test))]
+fn parse_whoami_sid_csv(output: &str) -> Option<String> {
+    let line = output.lines().find(|l| !l.trim().is_empty())?.trim();
+    let (_, raw_sid) = line.rsplit_once(',')?;
+    let sid = raw_sid.trim().trim_matches('"').trim();
+    if sid.starts_with("S-1-")
+        && sid.len() > 4
+        && sid[2..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    {
+        Some(sid.to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn resolve_current_user_sid() -> Option<&'static str> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static CACHED_SID: OnceLock<Option<String>> = OnceLock::new();
+    CACHED_SID
+        .get_or_init(|| {
+            let env_root = std::env::var("SystemRoot").ok();
+            let whoami_path = resolve_whoami_path_from(env_root.as_deref());
+            let out = Command::new(whoami_path)
+                .args(["/user", "/fo", "csv", "/nh"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&out.stdout);
+            parse_whoami_sid_csv(&text)
+        })
+        .as_deref()
+}
+
 /// Windows: replace the DACL with one that grants the current user full control
-/// and nobody else, removing inherited entries. Spawn and nonzero-exit failures
-/// are returned so state callers can refuse instead of claiming hardening.
+/// and nobody else, removing inherited entries. Prefers the OS-resolved current
+/// user SID via `whoami /user /fo csv /nh` (cached in `OnceLock`) with fallback
+/// to `USERDOMAIN\USERNAME` to avoid spoofable env-only identity. Spawn and
+/// nonzero-exit failures are returned so state callers can refuse instead of
+/// claiming hardening.
 #[cfg(windows)]
 fn set_owner_only_dacl(path: &Path, directory: bool) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    if user.is_empty() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "USERNAME is unavailable; cannot apply state ACL",
-        ));
-    }
-    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
-    let principal = if !domain.is_empty() && !user.contains('\\') {
-        format!("{domain}\\{user}")
+    let principal = if let Some(sid) = resolve_current_user_sid() {
+        format!("*{sid}")
     } else {
-        user
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        if user.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "USERNAME is unavailable; cannot apply state ACL",
+            ));
+        }
+        let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+        if !domain.is_empty() && !user.contains('\\') {
+            format!("{domain}\\{user}")
+        } else {
+            user
+        }
     };
     let permissions = if directory { "(OI)(CI)F" } else { "F" };
     let grant = format!("{principal}:{permissions}");

@@ -47,15 +47,13 @@ afterEach(() => {
   } catch {}
 });
 
-test("repo.license is honest when root LICENSE is absent", () => {
+test("repo.license is ok when root LICENSE is present", () => {
   const line = checkRepoLicense(repoRoot);
   expect(line.id).toBe("repo.license");
-  expect(line.status).toBe("warn");
-  expect(line.detail).toContain("no LICENSE");
-  expect(line.detail).not.toMatch(/\bApache-2\.0\b/);
-  expect(line.hint).toContain("LICENSE-STATUS");
+  expect(line.status).toBe("ok");
+  expect(line.detail).toContain("LICENSE present at repo root");
   const checks = runDoctor(fakeEnv());
-  expect(byId(checks, "repo.license").status).toBe("warn");
+  expect(byId(checks, "repo.license").status).toBe("ok");
 });
 
 test("events.rc18 doctor line reports literal emission fraction", () => {
@@ -657,14 +655,19 @@ describe("config file", () => {
     writeConfig('{"provider":"anthropic","apiKey":"sk-inline-SECRET"}', 0o644);
     const checks = runDoctor(fakeEnv({ env: { LANG: "C.UTF-8" } }));
     const c = byId(checks, "config.perms");
-    expect(c.status).toBe("warn");
-    expect(c.hint).toContain("chmod 600");
+    if (process.platform === "win32") {
+      expect(c.status).toBe("ok");
+      expect(c.detail).toContain("NTFS");
+    } else {
+      expect(c.status).toBe("warn");
+      expect(c.hint).toContain("chmod 600");
+    }
     expect(renderDoctor(checks)).not.toContain("sk-inline-SECRET");
     expect(renderDoctorJson(checks)).not.toContain("sk-inline-SECRET");
   });
   test("a private file with a key raises no permission warning", () => {
     writeConfig('{"provider":"anthropic","apiKey":"sk-x"}', 0o600);
-    expect(runDoctor(fakeEnv({ env: { LANG: "C.UTF-8" } })).some((c) => c.id === "config.perms")).toBe(false);
+    expect(runDoctor(fakeEnv({ env: { LANG: "C.UTF-8" } })).some((c) => c.id === "config.perms" && c.status !== "ok")).toBe(false);
   });
 });
 
@@ -798,8 +801,13 @@ describe("workspace and state directory", () => {
     writeFileSync(path.join(kdir, "receipts.jsonl"), "");
     chmodSync(path.join(kdir, "receipts.jsonl"), 0o644);
     const bad = byId(runDoctor(fakeEnv()), "state.perms");
-    expect(bad.status).toBe("warn");
-    expect(bad.hint).toBe(`chmod -R go-rwx ${kdir}`);
+    if (process.platform === "win32") {
+      expect(bad.status).toBe("ok");
+      expect(bad.detail).toContain("NTFS");
+    } else {
+      expect(bad.status).toBe("warn");
+      expect(bad.hint).toBe(`chmod -R go-rwx ${kdir}`);
+    }
     chmodSync(kdir, 0o700);
     chmodSync(path.join(kdir, "receipts.jsonl"), 0o600);
     expect(byId(runDoctor(fakeEnv()), "state.perms").status).toBe("ok");
@@ -856,8 +864,23 @@ describe("diagnose only", () => {
 
 describe("the real CLI", () => {
   const main = path.resolve(import.meta.dir, "../../src/main.ts");
-  const run = (args: string[], env: Record<string, string>) =>
-    Bun.spawnSync([process.execPath || "bun", main, ...args], { env: { PATH: process.env.PATH ?? "", HOME: home, LANG: "C.UTF-8", ...env }, stdout: "pipe", stderr: "pipe" });
+  const run = (args: string[], env: Record<string, string>) => {
+    const baseEnv: Record<string, string> = {
+      PATH: process.env.PATH ?? "",
+      HOME: home,
+      USERPROFILE: home,
+      LANG: "C.UTF-8",
+    };
+    for (const k of ["SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "USERNAME", "USERDOMAIN", "COMSPEC", "ComSpec"]) {
+      const v = process.env[k];
+      if (typeof v === "string" && v !== "") baseEnv[k] = v;
+    }
+    return Bun.spawnSync([process.execPath || "bun", "--no-env-file", main, ...args], {
+      env: { ...baseEnv, ...env },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  };
 
   test("--json is machine readable, exits 0, and the key is not in it", () => {
     // Pin provider: Bun may load a repo `.env` that sets HZ_PROVIDER=openai and

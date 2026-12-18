@@ -16,11 +16,12 @@ Upstream attributions:
 - oh-my-pi — MIT (toolconv specs, fuzzy constants, OAuth patterns)
 - opencode / Cline — MIT (hooks, apply_patch grammar)
 - deepseek-harness — MIT (sandbox marker strings, repeat-tool reminder text)
-- grok-build — project LICENSE (egress/sandbox design references)
-- forgecode — project LICENSE (T-8..T-20 take list)
+- grok-build — see upstream repository license (egress/sandbox design references)
+- forgecode — see upstream repository license (T-8..T-20 take list)
 
 models.dev catalog snapshot (`app/src/core/catalog/models-dev.snapshot.json`):
   Normalized provider/model metadata fetched from the opencode mirror
-  (`https://models.opencode.ai`, same JSON shape as models.dev). Refreshed by
-  `app/scripts/refresh-models-snapshot.ts`. Third-party data — see models.dev /
-  opencode license terms for redistribution requirements.
+  (`https://models.opencode.ai`, same JSON shape as models.dev) and refreshed
+  via `app/scripts/refresh-models-snapshot.ts`. Bundled as third-party catalog
+  data; see upstream models.dev / opencode license terms for redistribution
+  requirements.

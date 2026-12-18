@@ -210,8 +210,21 @@ export class AcpAgent {
         error: { code: ERR_INVALID_REQUEST, message: "invalid JSON-RPC 2.0 request" },
       };
     }
-    // Notification (no id): ignore until we emit agent→client traffic.
+    // Notification (no id): handle `session/cancel` (ACP v2 notification); ignore others.
     if (!("id" in raw) || raw.id === undefined || raw.id === null) {
+      if (
+        raw.method === "session/cancel" &&
+        this.initialized &&
+        isRecord(raw.params) &&
+        typeof raw.params.sessionId === "string" &&
+        this.sessions.has(raw.params.sessionId)
+      ) {
+        const inflight = this.inflightPrompts.get(raw.params.sessionId);
+        if (inflight) {
+          inflight.abort();
+          this.inflightPrompts.delete(raw.params.sessionId);
+        }
+      }
       return null;
     }
     const id = raw.id as AcpJsonRpcId;

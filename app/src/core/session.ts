@@ -36,7 +36,7 @@ import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { withFileLock, withFileLockSync } from "./file-lock";
 import type { KernelClient } from "./kernel-client";
-import { chmodSqliteFiles, sessionDbPath } from "./paths";
+import { chmodSqliteFiles, sessionDbPath, setOwnerOnly } from "./paths";
 import { migrateSessionDb } from "./session-migrate";
 import { parsePermissionMode, type PermissionMode } from "./permission-mode";
 import {
@@ -75,43 +75,6 @@ export interface SessionRecovery {
 /** Owner-only modes for the state dir and the database files (docs/03 D12). */
 const STATE_DIR_MODE = 0o700;
 const STATE_FILE_MODE = 0o600;
-
-const isUnix = process.platform !== "win32";
-
-/**
- * Post-create owner-only permissions: chmod on Unix (umask-proof), and
- * best-effort `icacls` owner-only ACL on Windows when the target exists (A-31).
- */
-function setOwnerOnly(target: string, mode: number): void {
-  if (isUnix) {
-    try {
-      chmodSync(target, mode);
-    } catch {
-      /* best effort */
-    }
-    return;
-  }
-  if (!existsSync(target)) return;
-  let user = process.env.USERNAME;
-  if (!user) {
-    try {
-      user = userInfo().username;
-    } catch {
-      return;
-    }
-  }
-  if (!user) return;
-  const grant = mode === STATE_DIR_MODE ? `${user}:(OI)(CI)(F)` : `${user}:(F)`;
-  try {
-    spawnSync("icacls", [target, "/inheritance:r", "/grant:r", grant], {
-      stdio: "ignore",
-      windowsHide: true,
-      timeout: 5000,
-    });
-  } catch {
-    /* best effort when icacls is unavailable in a restricted environment */
-  }
-}
 
 /** SQLite's two "this file is not a healthy database" messages. */
 function isCorruptDatabaseError(err: unknown): boolean {

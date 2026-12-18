@@ -36,21 +36,22 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 
-/** Guardrails: the supervisor polls at least every 10 ms, default 100 ms. */
+/** Guardrails: the supervisor polls at least every 10 ms, default 100 ms (500 ms on win32). */
 const MIN_POLL_MS = 10;
 const DEFAULT_POLL_MS = 100;
+const DEFAULT_WIN32_POLL_MS = 500;
 
 export interface OwnerDeathSupervisorOptions {
   /** The process whose death must take the worker tree down (the owner). */
   ownerPid: number;
   /** The long-lived child (already detached, leading its own process group). */
   workerPid: number;
-  /** Poll interval in ms; the sh loop sleeps this long between checks. */
+  /** Poll interval in ms; the supervisor loop sleeps this long between checks. */
   pollMs?: number;
 }
 
 export interface OwnerDeathSupervisor {
-  /** The supervisor `sh` process; -1 never appears (start throws instead). */
+  /** The supervisor process; -1 never appears (start throws instead). */
   readonly pid: number;
   /** Resolves with the supervisor's exit code when it exits on its own. */
   readonly exited: Promise<number | null>;
@@ -65,7 +66,7 @@ function requirePid(value: unknown, name: string): number {
   return value as number;
 }
 
-/** The exact shell script, exported so tests can pin it without re-deriving it. */
+/** The exact POSIX shell script, exported so tests can pin it without re-deriving it. */
 export function ownerDeathSupervisorScript(ownerPid: number, workerPid: number, pollMs = DEFAULT_POLL_MS): string {
   const owner = requirePid(ownerPid, "ownerPid");
   const worker = requirePid(workerPid, "workerPid");
@@ -76,21 +77,59 @@ export function ownerDeathSupervisorScript(ownerPid: number, workerPid: number, 
 }
 
 /**
+ * The Windows inline Bun watcher script, exported so tests can verify it.
+ * Polls `process.kill(pid, 0)` every `pollMs` (default 500ms); exits cleanly
+ * when worker dies, and terminates the worker tree (`taskkill /T /F /PID` +
+ * `process.kill(worker, "SIGKILL")`) when owner dies.
+ */
+export function ownerDeathSupervisorWindowsScript(
+  ownerPid: number,
+  workerPid: number,
+  pollMs = DEFAULT_WIN32_POLL_MS,
+): string {
+  const owner = requirePid(ownerPid, "ownerPid");
+  const worker = requirePid(workerPid, "workerPid");
+  const poll =
+    Number.isFinite(pollMs) && pollMs > 0 ? Math.max(MIN_POLL_MS, Math.floor(pollMs)) : DEFAULT_WIN32_POLL_MS;
+  return [
+    `const o=${owner},w=${worker};`,
+    `const alive=p=>{try{process.kill(p,0);return true}catch(e){return !!(e&&e.code==="EPERM")}};`,
+    `const killWorker=()=>{try{Bun.spawnSync(["taskkill","/T","/F","/PID",String(w)],{stdout:"ignore",stderr:"ignore"})}catch{}try{process.kill(w,"SIGKILL")}catch{}};`,
+    `const tick=()=>{if(!alive(w))process.exit(0);if(!alive(o)){killWorker();process.exit(0)}};`,
+    `tick();setInterval(tick,${poll});`,
+  ].join("");
+}
+
+/**
  * Start the owner-death supervisor. It exits by itself once either process is
  * gone, so a caller never needs stop() in normal operation; stop() exists for
  * teardown paths that are tearing everything down anyway.
  */
 export function startOwnerDeathSupervisor(opts: OwnerDeathSupervisorOptions): OwnerDeathSupervisor {
-  const script = ownerDeathSupervisorScript(opts.ownerPid, opts.workerPid, opts.pollMs);
-  const child: ChildProcess = spawn("sh", ["-c", script], {
-    stdio: "ignore",
-    // Own process group + unref: a killpg of the owner's group must not take the
-    // supervisor down before it can fire, and a live supervisor must not keep
-    // the owner's event loop alive.
-    detached: true,
-  });
+  const isWin32 = process.platform === "win32";
+  const child: ChildProcess = isWin32
+    ? spawn(
+        process.execPath,
+        [
+          "--no-env-file",
+          "-e",
+          ownerDeathSupervisorWindowsScript(opts.ownerPid, opts.workerPid, opts.pollMs ?? DEFAULT_WIN32_POLL_MS),
+        ],
+        {
+          stdio: "ignore",
+          detached: true,
+          windowsHide: true,
+        },
+      )
+    : spawn("sh", ["-c", ownerDeathSupervisorScript(opts.ownerPid, opts.workerPid, opts.pollMs)], {
+        stdio: "ignore",
+        // Own process group + unref: a killpg of the owner's group must not take the
+        // supervisor down before it can fire, and a live supervisor must not keep
+        // the owner's event loop alive.
+        detached: true,
+      });
   if (typeof child.pid !== "number" || child.pid <= 0) {
-    throw new Error("startOwnerDeathSupervisor: sh did not start");
+    throw new Error(`startOwnerDeathSupervisor: ${isWin32 ? "bun watcher" : "sh"} did not start`);
   }
   const pid = child.pid;
   const exited = new Promise<number | null>((resolve) => {
@@ -102,10 +141,13 @@ export function startOwnerDeathSupervisor(opts: OwnerDeathSupervisorOptions): Ow
   } catch {
     /* this runtime has no unref: the supervisor is still correct, just ref'd */
   }
+  let stopped = false;
   return {
     pid,
     exited,
     stop: () => {
+      if (stopped) return;
+      stopped = true;
       try {
         child.kill("SIGKILL");
       } catch {

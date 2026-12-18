@@ -1153,6 +1153,11 @@ export const codemodeTool: Tool = {
             output: receiptRes.error,
             error: receiptRes.error,
           });
+          finish({
+            ok: false,
+            output: receiptRes.error,
+            error: receiptRes.error,
+          });
           return;
         }
         reply(message.rpcId, result);

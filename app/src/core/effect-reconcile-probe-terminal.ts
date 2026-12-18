@@ -10,12 +10,19 @@ import { spawnSync } from "node:child_process";
 export type ReadOnlyProbeArgv = readonly [program: string, ...args: string[]];
 
 /** Reduced allow-list aligned with docs/06 (observation-only workspace probes). */
-export const READ_ONLY_PROBE_ARGV_ALLOWLIST: readonly ReadOnlyProbeArgv[] = [
-  ["true"],
-  ["pwd"],
-  ["git", "rev-parse", "--is-inside-work-tree"],
-  ["git", "rev-parse", "--show-toplevel"],
-] as const;
+export const READ_ONLY_PROBE_ARGV_ALLOWLIST: readonly ReadOnlyProbeArgv[] =
+  process.platform === "win32"
+    ? ([
+        ["cmd", "/c", "cd"],
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        ["git", "rev-parse", "--show-toplevel"],
+      ] as const)
+    : ([
+        ["true"],
+        ["pwd"],
+        ["git", "rev-parse", "--is-inside-work-tree"],
+        ["git", "rev-parse", "--show-toplevel"],
+      ] as const);
 
 export const DEFAULT_WORKSPACE_TERMINAL_PROBES: readonly ReadOnlyProbeArgv[] = READ_ONLY_PROBE_ARGV_ALLOWLIST;
 

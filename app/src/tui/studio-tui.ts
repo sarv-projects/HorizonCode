@@ -17,6 +17,7 @@
 import * as readline from "node:readline";
 import type { Runtime } from "../contracts";
 import { detectAvailableProviders, persistThemeMode, saveUserEnvVar } from "../core/config";
+import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { parsePermissionMode } from "../core/permission-mode";
 import { BUILTIN_SLASH_REGISTRY } from "../core/slash-registry";
 import { fuzzyScore } from "./fuzzy";
@@ -1263,7 +1264,7 @@ export async function runStudioTui(
             effort: state.effort,
             theme: themeMode(),
             agentProfile: currentAgentProfile(),
-            effectHostMode: process.env.HZ_EFFECT_HOST_KERNEL ?? "require",
+            effectHostMode: effectHostKernelMode(),
             workspace: state.workspace,
             configPath: "~/.config/horizon/config.json",
             mcpCount: state.mcpCount,
@@ -1292,16 +1293,25 @@ export async function runStudioTui(
           if (rt.refreshMcp === undefined) {
             state.messages.push({ role: "notice", text: "MCP refresh not supported by this runtime" });
           } else {
-            void rt.refreshMcp(target).then((n) => {
-              state.messages.push({
-                role: "notice",
-                text:
-                  n > 0
-                    ? `MCP kernel-listed refresh: ${n} server(s) re-listed (oneshot snapshot; list_changed polled on invoke; push not live)`
-                    : "MCP kernel-listed refresh: no kernel-listed servers refreshed",
+            void rt
+              .refreshMcp(target)
+              .then((n) => {
+                state.messages.push({
+                  role: "notice",
+                  text:
+                    n > 0
+                      ? `MCP kernel-listed refresh: ${n} server(s) re-listed (oneshot snapshot; list_changed polled on invoke; push not live)`
+                      : "MCP kernel-listed refresh: no kernel-listed servers refreshed",
+                });
+                paint();
+              })
+              .catch((err) => {
+                state.messages.push({
+                  role: "notice",
+                  text: `MCP refresh failed: ${err instanceof Error ? err.message : String(err)}`,
+                });
+                paint();
               });
-              paint();
-            });
             return;
           }
           paint();
@@ -1363,11 +1373,20 @@ export async function runStudioTui(
       }
       if (verb === "/fork") {
         if (rt.forkSession && rt.switchSession) {
-          void rt.forkSession().then((child) => {
-            rt.switchSession?.(child.id);
-            state.messages.push({ role: "notice", text: `forked session → ${child.id.slice(0, 8)}` });
-            paint();
-          });
+          void rt
+            .forkSession()
+            .then((child) => {
+              rt.switchSession?.(child.id);
+              state.messages.push({ role: "notice", text: `forked session → ${child.id.slice(0, 8)}` });
+              paint();
+            })
+            .catch((err) => {
+              state.messages.push({
+                role: "notice",
+                text: `fork failed: ${err instanceof Error ? err.message : String(err)}`,
+              });
+              paint();
+            });
         } else {
           state.messages.push({ role: "notice", text: "fork not supported by this runtime" });
           paint();
@@ -1399,10 +1418,18 @@ export async function runStudioTui(
       if (verb === "/apply") {
         const applyFn = rt.applyPlan ?? rt.applyStaged;
         if (applyFn) {
-          void Promise.resolve(applyFn.call(rt)).then(() => {
-            state.messages.push({ role: "notice", text: "applied staged changes" });
-            paint();
-          });
+          void Promise.resolve(applyFn.call(rt))
+            .then(() => {
+              state.messages.push({ role: "notice", text: "applied staged changes" });
+              paint();
+            })
+            .catch((err) => {
+              state.messages.push({
+                role: "notice",
+                text: `apply failed: ${err instanceof Error ? err.message : String(err)}`,
+              });
+              paint();
+            });
         } else {
           state.messages.push({ role: "notice", text: "no staged changes to apply" });
           paint();
@@ -1436,14 +1463,23 @@ export async function runStudioTui(
       }
       if (verb === "/unknown" || verb === "/reconcile") {
         if (rt.reconcileUnknownEffectsNow) {
-          void rt.reconcileUnknownEffectsNow().then((remaining) => {
-            const released = rt.tryReleaseReconcileBlockIfClean?.() ?? false;
-            state.messages.push({
-              role: "notice",
-              text: `reconcile complete · open UNKNOWN: ${remaining}${released ? " · latch released" : ""}`,
+          void rt
+            .reconcileUnknownEffectsNow()
+            .then((remaining) => {
+              const released = rt.tryReleaseReconcileBlockIfClean?.() ?? false;
+              state.messages.push({
+                role: "notice",
+                text: `reconcile complete · open UNKNOWN: ${remaining}${released ? " · latch released" : ""}`,
+              });
+              paint();
+            })
+            .catch((err) => {
+              state.messages.push({
+                role: "notice",
+                text: `reconcile failed: ${err instanceof Error ? err.message : String(err)}`,
+              });
+              paint();
             });
-            paint();
-          });
         } else {
           const unk = rt.unknownEffects?.()?.length ?? 0;
           state.messages.push({ role: "notice", text: `open UNKNOWN effects: ${unk}` });
@@ -1855,7 +1891,13 @@ export async function runStudioTui(
         if (submitted.startsWith("/")) {
           executeSlash(submitted);
         } else if (!state.busy) {
-          void runPromptTurn(submitted);
+          void runPromptTurn(submitted).catch((err) => {
+            state.messages.push({
+              role: "notice",
+              text: `turn failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            paint();
+          });
         }
         return;
       }
@@ -1888,7 +1930,13 @@ export async function runStudioTui(
         if (initial.startsWith("/")) {
           executeSlash(initial);
         } else {
-          void runPromptTurn(initial);
+          void runPromptTurn(initial).catch((err) => {
+            state.messages.push({
+              role: "notice",
+              text: `turn failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            paint();
+          });
         }
       }
     } catch {

@@ -32,11 +32,46 @@ type SseSubscriber = {
   close: () => void;
 };
 
+const MAX_ACP_RPC_BODY_BYTES = 16 * 1024 * 1024;
+
 function constantTimeTokenMatch(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, "utf8");
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length) return false;
   return timingSafeEqual(a, b);
+}
+
+async function readBoundedBodyText(
+  req: Request,
+  maxBytes: number,
+): Promise<{ ok: true; text: string } | { ok: false }> {
+  const cl = req.headers.get("content-length");
+  if (cl !== null) {
+    const declared = Number(cl);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false };
+    }
+  }
+  if (!req.body) return { ok: true, text: "" };
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return { ok: true, text: Buffer.concat(chunks, total).toString("utf8") };
 }
 
 /**
@@ -73,12 +108,10 @@ export function startAcpServer(opts: AcpServerOptions = {}): RunningAcpServer {
     onNotification: broadcast,
   });
 
-  const checkAuth = (req: Request, url: URL): boolean => {
+  const checkAuth = (req: Request): boolean => {
     const header = req.headers.get("authorization") ?? "";
     const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-    const queryTok = url.searchParams.get("token") ?? "";
-    const candidate = bearer || queryTok;
-    return candidate !== "" && constantTimeTokenMatch(candidate, authToken);
+    return bearer !== "" && constantTimeTokenMatch(bearer, authToken);
   };
 
   const server = Bun.serve({
@@ -95,14 +128,21 @@ export function startAcpServer(opts: AcpServerOptions = {}): RunningAcpServer {
         });
       }
 
-      if (!checkAuth(req, url)) {
+      if (!checkAuth(req)) {
         return Response.json({ error: "unauthorized" }, { status: 401 });
       }
 
       if (url.pathname === "/acp/rpc" && req.method === "POST") {
+        const rawBody = await readBoundedBodyText(req, MAX_ACP_RPC_BODY_BYTES);
+        if (!rawBody.ok) {
+          return Response.json(
+            { jsonrpc: "2.0", id: null, error: { code: -32600, message: "request body too large (max 16 MiB)" } },
+            { status: 413 },
+          );
+        }
         let body: unknown;
         try {
-          body = await req.json();
+          body = JSON.parse(rawBody.text);
         } catch {
           return Response.json(
             { jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } },

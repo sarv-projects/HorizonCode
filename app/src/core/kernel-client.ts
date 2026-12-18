@@ -67,8 +67,20 @@ function kernelBinOverride(env: Record<string, string | undefined>): string {
 }
 
 const KERNEL_ENV_STRIP_EXACT = new Set([
+  "AWS_ACCESS_KEY_ID",
   "AWS_SECRET_ACCESS_KEY",
   "AWS_SESSION_TOKEN",
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "NPM_TOKEN",
+  "DOCKER_AUTH_CONFIG",
+  "HF_TOKEN",
+  "SLACK_TOKEN",
+  "STRIPE_SECRET",
+  "STRIPE_API_KEY",
+  "DATABASE_URL",
+  "PGPASSWORD",
+  "SSH_AUTH_SOCK",
   "GOOGLE_APPLICATION_CREDENTIALS",
 ]);
 
@@ -870,20 +882,39 @@ export class KernelClient {
   }
 
   /** A-13: Best-effort cancel notification before tearing down an aborted call. */
-  private sendCancelNotification(id: number, method: string): void {
+  private sendCancelNotification(id: number, method: string): Promise<void> {
     const socket = this.socket;
     const child = this.child;
-    if (this.closed || (!socket && !child)) return;
+    if (this.closed || (!socket && !child)) return Promise.resolve();
     const payload = JSON.stringify({ method: "cancel", params: { id, method } }) + "\n";
-    try {
-      if (socket && !socket.destroyed) {
-        socket.write(payload, "utf8");
-      } else if (child?.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
-        child.stdin.write(payload, "utf8");
-      }
-    } catch {
-      /* best-effort cancel notification */
-    }
+    const writePromise = this.writeChain.then(
+      () =>
+        new Promise<void>((done) => {
+          try {
+            if (this.closed) {
+              done();
+            } else if (socket && !socket.destroyed) {
+              socket.write(payload, "utf8", () => done());
+            } else if (child?.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
+              child.stdin.write(payload, "utf8", () => done());
+            } else {
+              done();
+            }
+          } catch {
+            done();
+          }
+        }),
+      () => undefined,
+    );
+    this.writeChain = writePromise;
+    return new Promise<void>((resolve) => {
+      const cap = setTimeout(resolve, 50);
+      cap.unref?.();
+      writePromise.finally(() => {
+        clearTimeout(cap);
+        resolve();
+      });
+    });
   }
 
   private fallBack(reason: string): Promise<KernelKillResult> {
@@ -1002,6 +1033,24 @@ export class KernelClient {
     }
     await waitExit(25);
     if (!isExited()) {
+      const pid = child.pid;
+      if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
+        try {
+          spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], {
+            stdio: "ignore",
+            windowsHide: true,
+            timeout: 2000,
+          });
+        } catch {
+          /* fall through to direct kill */
+        }
+      } else if (process.platform !== "win32" && typeof pid === "number" && pid > 0) {
+        try {
+          process.kill(-pid, "SIGKILL");
+        } catch {
+          /* not a process group leader or already gone */
+        }
+      }
       try {
         child.kill("SIGKILL");
       } catch {
@@ -1077,8 +1126,8 @@ export class KernelClient {
             clearTimeout(call.timer);
             call.cleanup?.();
             this.recordTimedOutId(idKey);
-            this.sendCancelNotification(id, method);
             void (async () => {
+              await this.sendCancelNotification(id, method);
               const killResult = await this.fallBack(`kernel call ${method} aborted by caller`);
               const reasonText =
                 signal.reason instanceof Error

@@ -429,9 +429,30 @@ impl Guard {
         };
         let mut admitted_leases = Vec::with_capacity(targets.len());
         let mut consumed_any = false;
-        let rollback = |guard: &Guard, snapshot: Vec<Lease>| {
+        let rollback = |guard: &Guard, mut snapshot: Vec<Lease>| {
             if let Ok(mut held) = guard.leases.lock() {
+                // W3-2: keep any matched lease that failed `stamp.still_valid()`
+                // burned instead of restoring it on rollback.
+                let mut burned_invalid = false;
+                snapshot.retain(|lease| {
+                    let still_present = held.iter().any(|h| h.lease_id == lease.lease_id);
+                    if !still_present
+                        && lease
+                            .workspace_binding
+                            .as_ref()
+                            .is_some_and(|stamp| !stamp.still_valid())
+                    {
+                        burned_invalid = true;
+                        return false;
+                    }
+                    true
+                });
                 *held = snapshot;
+                if burned_invalid {
+                    if let Ok(held_grants) = guard.grants.lock() {
+                        let _ = guard.persist_tables_locked(&held, &held_grants, now_millis());
+                    }
+                }
             }
         };
         for (guard_kind, target) in targets {
@@ -1688,8 +1709,9 @@ fn load_persisted_approvals(state_dir: &Path, now_ms: i64) -> PersistedApprovals
     parsed
 }
 
-/// Atomically persist `payload` to `<state_dir>/leases.json` with owner-only
-/// permissions (`0o600` on Unix) and symlink refusal.
+/// Atomically persist `payload` to `<state_dir>/leases.json` with cross-process
+/// `ExclusiveOsFileLock`, owner-only permissions (`0o600` on Unix, owner-only
+/// DACL via `permm::private_file` on Windows), and symlink refusal.
 fn write_persisted_approvals_atomic(
     state_dir: &Path,
     payload: &PersistedApprovals,
@@ -1698,6 +1720,13 @@ fn write_persisted_approvals_atomic(
         .map_err(|e| format!("cannot create {}: {}", state_dir.display(), e))?;
     permm::private_dir(state_dir)
         .map_err(|e| format!("cannot secure {}: {}", state_dir.display(), e))?;
+
+    let lock_path = state_dir.join("leases.json.lock");
+    let _file_lock = crate::os_file_lock::ExclusiveOsFileLock::acquire(
+        &lock_path,
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|e| format!("HZ_PRECONDITION_FAILED: cannot acquire leases.json.lock: {e}"))?;
 
     let path = state_dir.join("leases.json");
     if let Ok(meta) = fs::symlink_metadata(&path) {
@@ -1728,12 +1757,8 @@ fn write_persisted_approvals_atomic(
             .map_err(|e| format!("cannot flush {}: {}", tmp_path.display(), e))?;
         let _ = file.sync_all();
         drop(file);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
-                .map_err(|e| format!("cannot chmod {}: {}", tmp_path.display(), e))?;
-        }
+        permm::private_file(&tmp_path)
+            .map_err(|e| format!("cannot secure {}: {}", tmp_path.display(), e))?;
         fs::rename(&tmp_path, &path).map_err(|e| {
             format!(
                 "cannot atomically replace {}: {}",

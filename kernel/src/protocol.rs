@@ -50,6 +50,8 @@ pub struct Kernel {
     /// Group G: construction time for the loopback `doctor.statusz` uptime
     /// counter (content-free, no egress/sandbox enforcement claim).
     started_ms: i64,
+    /// A-13: tracks cancelled RPC request IDs.
+    cancelled_requests: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Kernel {
@@ -96,6 +98,7 @@ impl Kernel {
             supervisor_binary_sha: Mutex::new(None),
             socket_serve: AtomicBool::new(false),
             started_ms: crate::time::now_millis(),
+            cancelled_requests: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -377,6 +380,31 @@ impl Kernel {
                     if let Some(obj) = out.as_object_mut() {
                         obj.insert("supervisorBinarySha256".to_string(), json!(sha));
                     }
+                }
+                Ok(out)
+            }
+
+            // A-13: Acknowledge RPC cancellation and record cancelled request IDs.
+            "cancel" => {
+                let request_id = params.get("requestId").and_then(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .or_else(|| v.as_i64().map(|n| n.to_string()))
+                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                });
+                if let Some(ref rid) = request_id {
+                    let mut set = self
+                        .cancelled_requests
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if set.len() >= 1024 {
+                        set.clear();
+                    }
+                    set.insert(rid.clone());
+                }
+                let mut out = json!({ "ok": true, "cancelled": true });
+                if let (Some(rid), Some(obj)) = (request_id, out.as_object_mut()) {
+                    obj.insert("requestId".to_string(), json!(rid));
                 }
                 Ok(out)
             }
@@ -1094,6 +1122,33 @@ mod wave6_protocol_tests {
         assert_eq!(ping["result"]["supervisorBinarySha256"], json!("abc123"));
         kernel.set_supervisor_binary_sha(Some("def456".to_string()));
         assert_eq!(kernel.supervisor_binary_sha().as_deref(), Some("def456"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancel_rpc_returns_ok_and_tracks_request_id() {
+        let dir = env::temp_dir().join(format!("hz-proto-cancel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let kernel = Kernel::new_with_anchor(&dir, AnchorConfig::default());
+
+        let resp = kernel.handle(&json!({
+            "id": 9,
+            "method": "cancel",
+            "params": { "requestId": 42 }
+        }));
+        assert_eq!(resp["result"]["ok"], json!(true));
+        assert_eq!(resp["result"]["cancelled"], json!(true));
+        assert_eq!(resp["result"]["requestId"], json!("42"));
+
+        let resp2 = kernel.handle(&json!({
+            "id": 10,
+            "method": "cancel",
+            "params": {}
+        }));
+        assert_eq!(resp2["result"]["ok"], json!(true));
+        assert_eq!(resp2["result"]["cancelled"], json!(true));
 
         let _ = fs::remove_dir_all(&dir);
     }

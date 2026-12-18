@@ -443,22 +443,49 @@ fn serve(
             let stdin_kernel = Arc::clone(&kernel);
             let stdin_gate = Arc::clone(&handle_gate);
             std::thread::spawn(move || {
-                let _ = serve_stdin(&stdin_kernel, &stdin_gate);
+                let _ = serve_stdin(stdin_kernel, stdin_gate);
             });
             return socket_serve::serve_forever(&socket_path, dir, kernel, lease, handle_gate);
         }
     }
     let _lease = lease;
-    serve_stdin(&kernel, &handle_gate)
+    serve_stdin(kernel, handle_gate)
 }
 
-fn serve_stdin(kernel: &Kernel, handle_gate: &std::sync::Mutex<()>) -> i32 {
+fn write_stdout_response(
+    out: &std::sync::Mutex<BufWriter<std::io::Stdout>>,
+    response: &Value,
+) -> bool {
+    let mut guard = out.lock().unwrap_or_else(|e| e.into_inner());
+    serde_json::to_writer(&mut *guard, response).is_ok()
+        && guard.write_all(b"\n").is_ok()
+        && guard.flush().is_ok()
+}
+
+fn serve_stdin(kernel: Arc<Kernel>, handle_gate: Arc<std::sync::Mutex<()>>) -> i32 {
     use std::io::Read;
     const MAX_STDIN_FRAME_BYTES: usize = 16 * 1024 * 1024;
     let stdin = std::io::stdin();
     let mut reader = std::io::BufReader::new(stdin.lock());
-    let mut out = BufWriter::new(std::io::stdout().lock());
+    let out = Arc::new(std::sync::Mutex::new(BufWriter::new(std::io::stdout())));
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    let worker_kernel = Arc::clone(&kernel);
+    let worker_gate = Arc::clone(&handle_gate);
+    let worker_out = Arc::clone(&out);
+    let worker = std::thread::spawn(move || {
+        while let Ok(request) = rx.recv() {
+            let response = {
+                let _guard = worker_gate.lock().unwrap_or_else(|e| e.into_inner());
+                worker_kernel.handle(&request)
+            };
+            if !write_stdout_response(&worker_out, &response) {
+                break;
+            }
+        }
+    });
+
     let mut buf: Vec<u8> = Vec::new();
+    let mut exit_code = 0;
 
     loop {
         buf.clear();
@@ -467,7 +494,8 @@ fn serve_stdin(kernel: &Kernel, handle_gate: &std::sync::Mutex<()>) -> i32 {
             Ok(n) => n,
             Err(e) => {
                 eprintln!("error: cannot read stdin: {}", e);
-                return 1;
+                exit_code = 1;
+                break;
             }
         };
         if n == 0 {
@@ -483,11 +511,9 @@ fn serve_stdin(kernel: &Kernel, handle_gate: &std::sync::Mutex<()>) -> i32 {
                 Value::Null,
                 &format!("request frame exceeded maximum size ({MAX_STDIN_FRAME_BYTES} bytes)"),
             );
-            if serde_json::to_writer(&mut out, &response).is_err()
-                || out.write_all(b"\n").is_err()
-                || out.flush().is_err()
-            {
-                return 1;
+            if !write_stdout_response(&out, &response) {
+                exit_code = 1;
+                break;
             }
             continue;
         }
@@ -495,11 +521,9 @@ fn serve_stdin(kernel: &Kernel, handle_gate: &std::sync::Mutex<()>) -> i32 {
             Ok(s) => s,
             Err(e) => {
                 let response = canon::error_response(Value::Null, &format!("invalid utf-8 request line: {}", e));
-                if serde_json::to_writer(&mut out, &response).is_err()
-                    || out.write_all(b"\n").is_err()
-                    || out.flush().is_err()
-                {
-                    return 1;
+                if !write_stdout_response(&out, &response) {
+                    exit_code = 1;
+                    break;
                 }
                 continue;
             }
@@ -507,27 +531,36 @@ fn serve_stdin(kernel: &Kernel, handle_gate: &std::sync::Mutex<()>) -> i32 {
         if line.trim().is_empty() {
             continue;
         }
-        let response = match serde_json::from_str::<Value>(line) {
+        match serde_json::from_str::<Value>(line) {
             Ok(request) => {
-                // A-24: Dispatch read-only `ping` without acquiring `handle_gate`
-                // so health/liveness checks never block behind long-running effects.
-                if request.get("method").and_then(Value::as_str) == Some("ping") {
-                    kernel.handle(&request)
-                } else {
-                    let _guard = handle_gate.lock().unwrap_or_else(|e| e.into_inner());
-                    kernel.handle(&request)
+                // A-24 & A-13: Dispatch `ping` and `cancel` immediately on the
+                // reader thread without waiting on `handle_gate`, while
+                // mutating/effect requests run sequentially on the worker thread.
+                let method = request.get("method").and_then(Value::as_str);
+                if matches!(method, Some("ping") | Some("cancel")) {
+                    let response = kernel.handle(&request);
+                    if !write_stdout_response(&out, &response) {
+                        exit_code = 1;
+                        break;
+                    }
+                } else if tx.send(request).is_err() {
+                    exit_code = 1;
+                    break;
                 }
             }
-            Err(e) => canon::error_response(Value::Null, &format!("malformed request line: {}", e)),
-        };
-        if serde_json::to_writer(&mut out, &response).is_err()
-            || out.write_all(b"\n").is_err()
-            || out.flush().is_err()
-        {
-            return 1;
+            Err(e) => {
+                let response =
+                    canon::error_response(Value::Null, &format!("malformed request line: {}", e));
+                if !write_stdout_response(&out, &response) {
+                    exit_code = 1;
+                    break;
+                }
+            }
         }
     }
-    0
+    drop(tx);
+    let _ = worker.join();
+    exit_code
 }
 
 /* --------------------------------- selftest --------------------------------- */

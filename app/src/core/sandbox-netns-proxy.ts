@@ -107,8 +107,23 @@ export function netnsProxyEndpointFromEnv(env: Record<string, string | undefined
 }
 
 function isLoopbackProxyHost(host: string): boolean {
-  const h = host.trim().toLowerCase();
-  return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+  const h = host.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const unrooted = h.endsWith(".") ? h.slice(0, -1) : h;
+  if (
+    unrooted === "localhost" ||
+    unrooted === "0.0.0.0" ||
+    unrooted === "::" ||
+    unrooted === "::1" ||
+    unrooted === "0:0:0:0:0:0:0:0" ||
+    unrooted === "0:0:0:0:0:0:0:1"
+  ) {
+    return true;
+  }
+  if (/^127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(unrooted)) return true;
+  if (/^::ffff:127\.(?:\d{1,3}\.){2}\d{1,3}$/.test(unrooted)) return true;
+  // WHATWG URL normalizes IPv4-mapped IPv6 loopback (::ffff:127.x.y.z) to ::ffff:7fXX:XXXX.
+  if (/^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(unrooted)) return true;
+  return false;
 }
 
 export function proxyUrlTargetsParentLoopback(proxyUrl: string): boolean {

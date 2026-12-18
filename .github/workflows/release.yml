@@ -114,6 +114,10 @@ jobs:
             (cd release-stage && shasum -a 256 hz-kernel hz-sandbox-exec hz-pty-daemon | awk -v t="${TARGET}" '{print $1 "  " t "/" $2}' > "../release-out/bin-sums-${TARGET}.txt")
           fi
           cp "release-stage/kernel.sha256.${PLATFORM}" "release-out/kernel.sha256.${PLATFORM}"
+          SMOKE_WS="$(mktemp -d)"
+          SMOKE_HOME="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_WS" "$SMOKE_HOME"' EXIT
+          HOME="$SMOKE_HOME" HZ_ALLOW_MOCK_PROVIDER=1 ./release-stage/hzcode --mock --workspace "$SMOKE_WS" -p "hello" --output-format json >/dev/null
           tar -czf "release-out/hzcode-${TAG}-${TARGET}.tar.gz" -C release-stage .
 
       - name: Build standalone binary and stage Windows release bundle
@@ -144,6 +148,23 @@ jobs:
             $binSums += "$h  $($env:TARGET)/$item"
           }
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "release-out/bin-sums-$($env:TARGET).txt"), (($binSums -join "`n") + "`n"), $utf8NoBom)
+          $smokeWs = Join-Path ([System.IO.Path]::GetTempPath()) ("hz-release-smoke-ws-" + [System.Guid]::NewGuid().ToString("N"))
+          $smokeHome = Join-Path ([System.IO.Path]::GetTempPath()) ("hz-release-smoke-home-" + [System.Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $smokeWs, $smokeHome | Out-Null
+          try {
+            $prevMock = $env:HZ_ALLOW_MOCK_PROVIDER
+            $prevHome = $env:HOME
+            $env:HZ_ALLOW_MOCK_PROVIDER = "1"
+            $env:HOME = $smokeHome
+            & "release-stage/hzcode.exe" --mock --workspace $smokeWs -p "hello" --output-format json | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              throw "release-stage/hzcode.exe --mock smoke check failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            $env:HZ_ALLOW_MOCK_PROVIDER = $prevMock
+            $env:HOME = $prevHome
+            Remove-Item -Recurse -Force $smokeWs, $smokeHome -ErrorAction SilentlyContinue
+          }
           Compress-Archive -Path "release-stage/*" -DestinationPath "release-out/hzcode-$($env:TAG)-$($env:TARGET).zip" -Force
 
       - name: Upload release artifacts
