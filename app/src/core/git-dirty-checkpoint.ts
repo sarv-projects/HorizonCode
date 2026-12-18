@@ -12,6 +12,7 @@
 import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import { insideGitRepo } from "./prompt/environment";
+import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 
 /**
  * E-1 (default-on, opt-out): commit dirty pre-edit state so every edit has a
@@ -73,12 +74,14 @@ function commitDirtyRelPath(
   const rel = normalizeRel(relPath);
   if (rel === "" || rel === ".") return { attempted: false, committed: false };
 
-  const diff = spawnSync("git", ["diff", "--quiet", "--", rel], { cwd: workspace, encoding: "utf8" });
-  const staged = spawnSync("git", ["diff", "--cached", "--quiet", "--", rel], { cwd: workspace, encoding: "utf8" });
+  const gitPrefix = safeGitExecArgs();
+  const gitEnv = safeGitEnv();
+  const diff = spawnSync("git", [...gitPrefix, "diff", "--quiet", "--", rel], { cwd: workspace, env: gitEnv, encoding: "utf8" });
+  const staged = spawnSync("git", [...gitPrefix, "diff", "--cached", "--quiet", "--", rel], { cwd: workspace, env: gitEnv, encoding: "utf8" });
   const dirty = diff.status !== 0 || staged.status !== 0;
   if (!dirty) return { attempted: true, committed: false };
 
-  const add = spawnSync("git", ["add", "--", rel], { cwd: workspace, encoding: "utf8" });
+  const add = spawnSync("git", [...gitPrefix, "add", "--", rel], { cwd: workspace, env: gitEnv, encoding: "utf8" });
   if (add.status !== 0) {
     return {
       attempted: true,
@@ -86,7 +89,7 @@ function commitDirtyRelPath(
       error: (add.stderr || "git add failed").trim(),
     };
   }
-  const commit = spawnSync("git", ["commit", "-m", message, "--", rel], { cwd: workspace, encoding: "utf8" });
+  const commit = spawnSync("git", [...gitPrefix, "commit", "-m", message, "--", rel], { cwd: workspace, env: gitEnv, encoding: "utf8" });
   if (commit.status !== 0) {
     return {
       attempted: true,

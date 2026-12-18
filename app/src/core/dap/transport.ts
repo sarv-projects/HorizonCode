@@ -15,10 +15,16 @@ export interface DapTcpEndpoint {
 const LISTEN_RE =
   /(?:(?:DAP|API)\s+server\s+)?listening\s+(?:at|on):?\s*(?:tcp:\/\/)?(?:\[)?([^\s\]:]+)(?:\])?:(\d+)/i;
 
+function isLoopbackDapHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return h === "127.0.0.1" || h === "::1" || h === "localhost";
+}
+
 export function parseDapListenLine(line: string): DapTcpEndpoint | null {
   const m = LISTEN_RE.exec(line);
   if (!m) return null;
   const host = m[1] === "*" || m[1] === "0.0.0.0" ? "127.0.0.1" : m[1]!;
+  if (!isLoopbackDapHost(host)) return null;
   const port = Number(m[2]);
   if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
   return { host, port };
@@ -37,6 +43,7 @@ export async function waitForDapListenEndpoint(
   readChunk: () => Promise<Uint8Array | null>,
   timeoutMs = 10_000,
 ): Promise<DapTcpEndpoint> {
+  const MAX_LISTEN_BUF_CHARS = 64 * 1024;
   const deadline = Date.now() + timeoutMs;
   let buf = "";
   while (Date.now() < deadline) {
@@ -47,6 +54,9 @@ export async function waitForDapListenEndpoint(
     ]);
     if (chunk && chunk.length > 0) {
       buf += new TextDecoder().decode(chunk);
+      if (buf.length > MAX_LISTEN_BUF_CHARS) {
+        throw new Error(`DAP adapter stdout exceeded ${MAX_LISTEN_BUF_CHARS} chars before announcing a listen address`);
+      }
       const hit = findDapListenEndpoint(buf);
       if (hit) return hit;
     }
@@ -63,6 +73,9 @@ export interface DapTcpPipe {
 
 /** Open a TCP connection to a DAP adapter listen endpoint. */
 export async function connectDapTcp(endpoint: DapTcpEndpoint): Promise<DapTcpPipe> {
+  if (!isLoopbackDapHost(endpoint.host)) {
+    throw new Error(`DAP TCP transport refused non-loopback host: ${endpoint.host}`);
+  }
   let dataHandler: ((chunk: Uint8Array) => void) | undefined;
   const early: Uint8Array[] = [];
   let closeResolve: (() => void) | undefined;

@@ -1421,16 +1421,38 @@ pub fn entry() {
                 std::process::exit(2);
             }
         }
-        for path in &allow_acl_paths {
-            if let Err(e) = apply_allow_ace_for_sid(std::path::Path::new(path), sid_text) {
-                eprintln!("hz-sandbox-exec (windows): apply allow ACL failed: {e}");
-                std::process::exit(2);
+        // Under --mode read-only, do not grant write ACEs via --allow-acl-path
+        // and automatically enforce a write-deny ACE on the workspace root.
+        if mode != "read-only" {
+            for path in &allow_acl_paths {
+                if let Err(e) = apply_allow_ace_for_sid(std::path::Path::new(path), sid_text) {
+                    eprintln!("hz-sandbox-exec (windows): apply allow ACL failed: {e}");
+                    std::process::exit(2);
+                }
             }
         }
         for path in &deny_acl_paths {
             if let Err(e) = apply_deny_ace_for_sid(std::path::Path::new(path), sid_text) {
                 eprintln!("hz-sandbox-exec (windows): apply deny ACL failed: {e}");
                 std::process::exit(2);
+            }
+        }
+        if mode == "read-only" {
+            let ro_target = cwd_override
+                .as_deref()
+                .map(std::path::PathBuf::from)
+                .or_else(|| std::env::current_dir().ok());
+            match ro_target {
+                Some(ws) => {
+                    if let Err(e) = apply_deny_ace_for_sid(&ws, sid_text) {
+                        eprintln!("hz-sandbox-exec (windows): read-only workspace deny ACL failed: {e}");
+                        std::process::exit(2);
+                    }
+                }
+                None => {
+                    eprintln!("hz-sandbox-exec (windows): --mode read-only requires a resolvable workspace path");
+                    std::process::exit(2);
+                }
             }
         }
     }
@@ -1487,6 +1509,12 @@ pub fn entry() {
         }
     } else {
         let skip_low_il = program_is_bun(&cmd_args[0]);
+        if mode == "read-only" && skip_low_il && capability_sid_arg.is_none() {
+            eprintln!(
+                "hz-sandbox-exec (windows): --mode read-only for bun requires --capability-sid to enforce write restriction"
+            );
+            std::process::exit(2);
+        }
         let restricted_token = match create_restricted_low_integrity_token(capability_sid_arg.as_deref(), skip_low_il) {
             Ok(t) => t,
             Err(e) => {

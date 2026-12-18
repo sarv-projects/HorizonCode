@@ -194,10 +194,16 @@ fn cmd_grep(args: &[String]) -> Result<serde_json::Value, String> {
                         local_truncated = true;
                         return Ok(false);
                     }
+                    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+                    let capped: String = if trimmed.chars().count() > 4096 {
+                        trimmed.chars().take(4096).collect()
+                    } else {
+                        trimmed.to_string()
+                    };
                     local.push(GrepMatch {
                         file: rel.clone(),
                         line: lnum,
-                        text: line.trim_end_matches(&['\r', '\n'][..]).to_string(),
+                        text: capped,
                     });
                     Ok(true)
                 }),
@@ -369,16 +375,30 @@ fn parse_file_symbols(path: &Path, display_name: &str) -> Result<(String, Vec<As
 
 fn cmd_ast_outline(args: &[String]) -> Result<serde_json::Value, String> {
     let mut file = PathBuf::new();
+    let mut root: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--file" && i + 1 < args.len() {
             file = PathBuf::from(&args[i + 1]);
+            i += 1;
+        } else if args[i] == "--root" && i + 1 < args.len() {
+            root = Some(PathBuf::from(&args[i + 1]));
             i += 1;
         }
         i += 1;
     }
     if file.as_os_str().is_empty() {
         return Err("missing --file".to_string());
+    }
+    if let Some(root_dir) = root {
+        let root_canon = fs::canonicalize(&root_dir)
+            .map_err(|e| format!("invalid --root: {e}"))?;
+        let file_canon = fs::canonicalize(&file)
+            .map_err(|e| format!("invalid --file: {e}"))?;
+        if !file_canon.starts_with(&root_canon) {
+            return Err("--file escapes --root boundary".to_string());
+        }
+        file = file_canon;
     }
     let display = file.to_string_lossy().replace('\\', "/");
     let (lang, symbols) = parse_file_symbols(&file, &display)?;

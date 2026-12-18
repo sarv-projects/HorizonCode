@@ -409,8 +409,8 @@ pub fn assert_rename_destination_endpoints_unchanged(
     assert_dir_identity_unchanged(parent, parent_identity)?;
     if let Some(expected) = dest_leaf {
         assert_path_identity_unchanged(to_resolved, expected)?;
-    } else if to_resolved.exists() {
-        // Absent-at-pin → present-before-commit is an alias race.
+    } else if std::fs::symlink_metadata(to_resolved).is_ok() {
+        // Absent-at-pin → present-before-commit is an alias race (including dangling symlinks).
         return Err(
             "HZ_PRECONDITION_FAILED: fs.rename destination appeared between pin and commit"
                 .to_string(),

@@ -183,7 +183,8 @@ const SHELL_CONTROL_FLOW_KEYWORDS: &[&str] = &[
 /// Strictly whitelisted benign environment variables that `strip_safe_wrappers`
 /// may strip for ALLOW matching. Never includes `LD_*`, `DYLD_*`, `PATH`,
 /// `PYTHONPATH`, `NODE_OPTIONS`, `DOCKER_HOST`, `KUBECONFIG`,
-/// `GIT_SSH_COMMAND`, `GIT_CONFIG*`, `BASH_ENV`, `ENV`, `IFS`, etc.
+/// `GIT_SSH_COMMAND`, `GIT_CONFIG*`, `BASH_ENV`, `ENV`, `IFS`, `PAGER`,
+/// `GIT_PAGER` (executed via `/bin/sh -c` by git/man/psql/gh), etc.
 const SAFE_ALLOW_ENV_VARS: &[&str] = &[
     "LANG",
     "LC_ALL",
@@ -200,8 +201,6 @@ const SAFE_ALLOW_ENV_VARS: &[&str] = &[
     "CLICOLOR_FORCE",
     "FORCE_COLOR",
     "CI",
-    "PAGER",
-    "GIT_PAGER",
     "COLUMNS",
     "LINES",
     "RUST_BACKTRACE",
@@ -460,7 +459,10 @@ fn extract_env_split_string_payload(tokens: &[String]) -> Option<String> {
 
 fn is_shell_expansion_start(next: char) -> bool {
     next.is_ascii_alphanumeric()
-        || matches!(next, '_' | '(' | '{' | '*' | '@' | '?' | '#' | '$' | '-' | '!')
+        || matches!(
+            next,
+            '_' | '(' | '{' | '*' | '@' | '?' | '#' | '$' | '-' | '!' | '\'' | '"'
+        )
 }
 
 /// Strip additional execution wrappers (`command`, `exec`, `time`, `sudo`,

@@ -22,6 +22,7 @@ import { spawnSync } from "node:child_process";
 import type { ChatMsgContent, ProviderFailureCode } from "../contracts";
 import { chatContentText } from "./chat-content";
 import { estimateTokens } from "./output-budget";
+import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 import { SessionStore } from "./session";
 
 /** Largest diff handed to the model; the rest is dropped with a note. */
@@ -72,8 +73,9 @@ export type CommitConversationTurn = {
 };
 
 export function stagedDiff(workspace: string): { diff: string; truncated: boolean } | { error: string } {
-  const res = spawnSync("git", ["diff", "--staged", "--no-color", "--no-ext-diff"], {
+  const res = spawnSync("git", [...safeGitExecArgs(), "diff", "--staged", "--no-color", "--no-ext-diff"], {
     cwd: workspace,
+    env: safeGitEnv(),
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });

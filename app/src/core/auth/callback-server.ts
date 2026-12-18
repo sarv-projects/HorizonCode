@@ -2,6 +2,8 @@
  * One-shot loopback OAuth redirect capture (docs/33 §5.6).
  */
 
+import { timingSafeEqual } from "node:crypto";
+
 export interface OAuthCallbackResult {
   code?: string;
   error?: string;
@@ -27,8 +29,17 @@ export function startOAuthCallbackListener(opts: {
   let server: ReturnType<typeof Bun.serve> | undefined;
   let settled = false;
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let rejectResult: ((err: Error) => void) | undefined;
+  const timingSafeStateMatch = (received: string, expected: string): boolean => {
+    const a = Buffer.from(received, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    if (a.length !== b.length) return false;
+    return timingSafeEqual(a, b);
+  };
   const result = new Promise<OAuthCallbackResult>((resolve, reject) => {
-    const timer = setTimeout(() => {
+    rejectResult = reject;
+    timer = setTimeout(() => {
       if (!settled) {
         settled = true;
         server?.stop();
@@ -42,11 +53,13 @@ export function startOAuthCallbackListener(opts: {
       fetch(req) {
         const url = new URL(req.url);
         if (url.pathname !== normalizedPath) return new Response("not found", { status: 404 });
-        if ((url.searchParams.get("state") ?? "") !== opts.state) return new Response("state mismatch", { status: 400 });
+        if (!timingSafeStateMatch(url.searchParams.get("state") ?? "", opts.state)) {
+          return new Response("state mismatch", { status: 400 });
+        }
         const finish = (value: OAuthCallbackResult): Response => {
           if (!settled) {
             settled = true;
-            clearTimeout(timer);
+            if (timer !== undefined) clearTimeout(timer);
             server?.stop();
             resolve(value);
           }
@@ -67,6 +80,13 @@ export function startOAuthCallbackListener(opts: {
     port,
     redirectUri,
     result,
-    stop: () => server?.stop(),
+    stop: () => {
+      if (timer !== undefined) clearTimeout(timer);
+      server?.stop();
+      if (!settled) {
+        settled = true;
+        rejectResult?.(new Error("oauth callback listener stopped"));
+      }
+    },
   };
 }

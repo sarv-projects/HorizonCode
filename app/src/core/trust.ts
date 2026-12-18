@@ -123,12 +123,18 @@ export function digestDirectory(root: string): string | null {
         const st = lstatSync(full);
         if (st.isSymbolicLink()) continue;
         if (st.isDirectory()) {
-          if (depth < 4) walk(full, r, depth + 1);
+          if (depth < 4) {
+            walk(full, r, depth + 1);
+          } else {
+            truncated = true;
+            return;
+          }
         } else if (st.isFile()) {
           files.push(r);
         }
       } catch {
-        /* unreadable */
+        truncated = true;
+        return;
       }
     }
   };
@@ -142,7 +148,7 @@ export function digestDirectory(root: string): string | null {
     try {
       h.update(readFileSync(path.join(root, rel)));
     } catch {
-      h.update("?");
+      return TRUST_DIR_DIGEST_TRUNCATED;
     }
     h.update("\0");
   }

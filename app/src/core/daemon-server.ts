@@ -13,6 +13,7 @@ import { spawnSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 import { CURATED_MODELS } from "../tui/interactive-model-picker";
 import { readGitBranch } from "../tui/live";
 import { currentAgentProfile } from "../tui/agent-config-modals";
@@ -81,6 +82,7 @@ interface WsClientData {
 
 const FS_SKIP_DIRS = new Set([".git", "node_modules", ".hz", ".hzcode"]);
 const FS_MAX_READ_BYTES = 256 * 1024;
+const MAX_JSON_BODY_BYTES = 1024 * 1024;
 
 function timingSafeEqualStr(a: string, b: string): boolean {
   const ab = Buffer.from(a, "utf8");
@@ -94,6 +96,38 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { "content-type": "application/json; charset=utf-8" },
   });
+}
+
+function safeDecodeUriComponent(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function readJsonBounded<T>(req: Request): Promise<{ ok: true; value: T } | { ok: false; status: number; error: string }> {
+  const cl = Number(req.headers.get("content-length"));
+  if (Number.isFinite(cl) && cl > MAX_JSON_BODY_BYTES) {
+    return { ok: false, status: 413, error: "request body exceeds 1 MiB cap" };
+  }
+  const raw = await req.text();
+  if (Buffer.byteLength(raw, "utf8") > MAX_JSON_BODY_BYTES) {
+    return { ok: false, status: 413, error: "request body exceeds 1 MiB cap" };
+  }
+  if (raw.trim() === "") return { ok: true, value: {} as T };
+  try {
+    return { ok: true, value: JSON.parse(raw) as T };
+  } catch {
+    return { ok: false, status: 400, error: "invalid json" };
+  }
+}
+
+function hasSkippedDirSegment(workspaceRoot: string, resolvedTarget: string): boolean {
+  const rootReal = resolveRealWithNonexistentLeaf(path.resolve(workspaceRoot)) ?? path.resolve(workspaceRoot);
+  const rel = path.relative(rootReal, resolvedTarget);
+  if (rel === "" || rel === ".") return false;
+  return rel.split(path.sep).some((seg) => FS_SKIP_DIRS.has(seg));
 }
 
 function resolveRealWithNonexistentLeaf(p: string): string | null {
@@ -276,8 +310,9 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
       // GET /vcs/status
       if (req.method === "GET" && pathname === "/vcs/status") {
         const branch = readGitBranch(defaultWorkspace) ?? null;
-        const res = spawnSync("git", ["status", "--porcelain"], {
+        const res = spawnSync("git", [...safeGitExecArgs(), "status", "--porcelain"], {
           cwd: defaultWorkspace,
+          env: safeGitEnv(),
           encoding: "utf8",
           timeout: 3000,
         });
@@ -293,8 +328,9 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
 
       // GET /worktrees
       if (req.method === "GET" && pathname === "/worktrees") {
-        const res = spawnSync("git", ["worktree", "list", "--porcelain"], {
+        const res = spawnSync("git", [...safeGitExecArgs(), "worktree", "list", "--porcelain"], {
           cwd: defaultWorkspace,
+          env: safeGitEnv(),
           encoding: "utf8",
           timeout: 3000,
         });
@@ -336,7 +372,9 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
         const rel = url.searchParams.get("path") ?? "";
         if (rel.trim() === "") return jsonResponse({ error: "path is required" }, 400);
         const target = resolveContainedPath(defaultWorkspace, rel);
-        if (!target) return jsonResponse({ error: "path outside workspace or restricted" }, 403);
+        if (!target || hasSkippedDirSegment(defaultWorkspace, target)) {
+          return jsonResponse({ error: "path outside workspace or restricted" }, 403);
+        }
         try {
           const stat = fs.statSync(target);
           if (!stat.isFile()) return jsonResponse({ error: "not a file" }, 400);
@@ -354,7 +392,8 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
       }
       const mcpToggleMatch = /^\/mcp\/([^/]+)\/toggle$/.exec(pathname);
       if (req.method === "POST" && mcpToggleMatch) {
-        const name = decodeURIComponent(mcpToggleMatch[1]!);
+        const name = safeDecodeUriComponent(mcpToggleMatch[1]!);
+        if (name === null) return jsonResponse({ error: "invalid path encoding" }, 400);
         const srvObj = mcpServers.get(name);
         if (!srvObj) return jsonResponse({ error: "mcp server not found" }, 404);
         srvObj.enabled = !srvObj.enabled;
@@ -382,15 +421,13 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
       }
       const permMatch = /^\/permissions\/([^/]+)\/respond$/.exec(pathname);
       if (req.method === "POST" && permMatch) {
-        const id = decodeURIComponent(permMatch[1]!);
+        const id = safeDecodeUriComponent(permMatch[1]!);
+        if (id === null) return jsonResponse({ error: "invalid path encoding" }, 400);
         const entry = permissions.get(id);
         if (!entry) return jsonResponse({ error: "permission request not found" }, 404);
-        let body: { decision?: string } = {};
-        try {
-          body = (await req.json()) as { decision?: string };
-        } catch {
-          return jsonResponse({ error: "invalid json" }, 400);
-        }
+        const parsed = await readJsonBounded<{ decision?: string }>(req);
+        if ("error" in parsed) return jsonResponse({ error: parsed.error }, parsed.status);
+        const body = parsed.value;
         if (body.decision !== "allow" && body.decision !== "deny") {
           return jsonResponse({ error: "decision must be 'allow' or 'deny'" }, 400);
         }
@@ -413,12 +450,9 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
 
       // POST /sessions
       if (req.method === "POST" && pathname === "/sessions") {
-        let body: { title?: string; workspace?: string } = {};
-        try {
-          body = (await req.json()) as { title?: string; workspace?: string };
-        } catch {
-          /* empty body is fine */
-        }
+        const parsed = await readJsonBounded<{ title?: string; workspace?: string }>(req);
+        if ("error" in parsed) return jsonResponse({ error: parsed.error }, parsed.status);
+        const body = parsed.value;
         let sessionWorkspace = defaultWorkspace;
         if (typeof body.workspace === "string" && body.workspace.trim() !== "") {
           const contained = resolveContainedPath(defaultWorkspace, body.workspace.trim());
@@ -443,7 +477,8 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
       // /sessions/:id (GET, PATCH rename, DELETE) and /sessions/:id/messages (POST)
       const sessMatch = /^\/sessions\/([^/]+)(\/messages)?$/.exec(pathname);
       if (sessMatch) {
-        const id = decodeURIComponent(sessMatch[1]!);
+        const id = safeDecodeUriComponent(sessMatch[1]!);
+        if (id === null) return jsonResponse({ error: "invalid path encoding" }, 400);
         const isMessages = sessMatch[2] === "/messages";
         const session = sessions.get(id);
         if (!session) return jsonResponse({ error: "session not found" }, 404);
@@ -453,12 +488,9 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
         }
 
         if (!isMessages && req.method === "PATCH") {
-          let body: { title?: string } = {};
-          try {
-            body = (await req.json()) as { title?: string };
-          } catch {
-            return jsonResponse({ error: "invalid json" }, 400);
-          }
+          const parsed = await readJsonBounded<{ title?: string }>(req);
+          if ("error" in parsed) return jsonResponse({ error: parsed.error }, parsed.status);
+          const body = parsed.value;
           const nextTitle = (body.title ?? "").trim().slice(0, 120);
           if (nextTitle === "") return jsonResponse({ error: "title is required" }, 400);
           session.title = nextTitle;
@@ -473,12 +505,9 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
         }
 
         if (isMessages && req.method === "POST") {
-          let body: { text?: string } = {};
-          try {
-            body = (await req.json()) as { text?: string };
-          } catch {
-            return jsonResponse({ error: "invalid json" }, 400);
-          }
+          const parsed = await readJsonBounded<{ text?: string }>(req);
+          if ("error" in parsed) return jsonResponse({ error: parsed.error }, parsed.status);
+          const body = parsed.value;
           const text = (body.text ?? "").trim();
           if (text === "") return jsonResponse({ error: "text is required" }, 400);
 

@@ -22,6 +22,7 @@
 
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
+import { safeGitEnv, safeGitExecArgs } from "../safe-git";
 import {
   closeSync,
   existsSync,
@@ -730,8 +731,9 @@ export function extractReferencedFilePaths(text: string): string[] {
  */
 export function listWorkspaceTrackedFiles(workspace: string): Set<string> | undefined {
   try {
-    const proc = Bun.spawnSync(["git", "ls-files"], {
+    const proc = Bun.spawnSync(["git", ...safeGitExecArgs(), "ls-files"], {
       cwd: workspace,
+      env: safeGitEnv(),
       stdout: "pipe",
       stderr: "ignore",
     });

@@ -413,7 +413,7 @@ fn resolve_veth_iface_names() -> (String, String) {
     (host, peer)
 }
 
-/// Parent-prepared netns: absolute path or name under `/var/run/netns/`.
+/// Parent-prepared netns: absolute path or single safe name under `/var/run/netns/`.
 fn resolve_veth_netns_path() -> Option<PathBuf> {
     let raw = env::var("HZ_SANDBOX_VETH_NETNS").ok()?;
     let trimmed = raw.trim();
@@ -423,8 +423,17 @@ fn resolve_veth_netns_path() -> Option<PathBuf> {
     let p = Path::new(trimmed);
     if p.is_absolute() {
         Some(p.to_path_buf())
-    } else {
+    } else if trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
         Some(PathBuf::from("/var/run/netns").join(trimmed))
+    } else {
+        None
     }
 }
 
@@ -772,6 +781,8 @@ fn apply_landlock(_fs_root: &Path, _mode: FsMode, _deny_net: bool) -> io::Result
 const MANDATORY_WORKSPACE_RO_REL_PATHS: &[&str] = &[
     ".git/hooks",
     ".git/config",
+    ".github/workflows",
+    ".hz",
     ".mcp.json",
     ".vscode",
 ];

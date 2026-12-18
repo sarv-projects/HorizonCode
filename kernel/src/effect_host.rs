@@ -3585,10 +3585,19 @@ fn execute_sqlite_exec(
             Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
         )
     };
+    let may_quarantine_db = resolved
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| {
+            ext.eq_ignore_ascii_case("db")
+                || ext.eq_ignore_ascii_case("sqlite")
+                || ext.eq_ignore_ascii_case("sqlite3")
+        })
+        .unwrap_or(false);
     let mut conn = match rusqlite::Connection::open(&resolved) {
         Ok(c) => c,
         Err(e) => {
-            if is_corrupt(&e) {
+            if may_quarantine_db && is_corrupt(&e) {
                 if let Ok(quarantined) = replace_corrupt_database(&resolved) {
                     return Err(format!(
                         "HZ_PRECONDITION_FAILED: effect.execute sqlite.exec corrupt database quarantined to {}: {e}",
@@ -3603,7 +3612,7 @@ fn execute_sqlite_exec(
     };
     conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
     if let Err(e) = conn.execute_batch("PRAGMA busy_timeout = 5000;") {
-        if is_corrupt(&e) {
+        if may_quarantine_db && is_corrupt(&e) {
             drop(conn);
             if let Ok(quarantined) = replace_corrupt_database(&resolved) {
                 return Err(format!(
@@ -3617,7 +3626,7 @@ fn execute_sqlite_exec(
         ));
     }
     if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE;") {
-        if is_corrupt(&e) {
+        if may_quarantine_db && is_corrupt(&e) {
             drop(conn);
             if let Ok(quarantined) = replace_corrupt_database(&resolved) {
                 return Err(format!(

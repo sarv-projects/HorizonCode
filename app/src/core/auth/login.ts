@@ -39,7 +39,17 @@ export async function runPkceLogin(
   const callbackPath = entry.oauth.callbackPath ?? "/callback";
   const listener = startOAuthCallbackListener({ state, path: callbackPath });
 
-  const authUrl = new URL(entry.oauth.authorizeUrl);
+  const assertSafeOAuthUrl = (raw: string, label: string): URL => {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+      throw new Error(`oauth: ${label} must use https:// (got ${parsed.protocol})`);
+    }
+    return parsed;
+  };
+  const authUrl = assertSafeOAuthUrl(entry.oauth.authorizeUrl, "authorizeUrl");
+  assertSafeOAuthUrl(entry.oauth.tokenUrl, "tokenUrl");
   authUrl.searchParams.set("response_type", "code");
   authUrl.searchParams.set("client_id", entry.oauth.clientId);
   authUrl.searchParams.set("redirect_uri", listener.redirectUri);

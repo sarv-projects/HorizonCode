@@ -321,6 +321,11 @@ class Semaphore {
   }
 }
 
+function isLoopbackMcpHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower.startsWith("127.");
+}
+
 /* --------------------------------- client --------------------------------- */
 
 /**
@@ -383,6 +388,9 @@ export class McpClient implements McpToolCaller {
       }
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         throw new McpError("config", opts.serverId, "url must be an http(s) URL");
+      }
+      if (parsed.protocol === "http:" && !isLoopbackMcpHost(parsed.hostname)) {
+        throw new McpError("config", opts.serverId, "url must use https:// for non-loopback hosts");
       }
     }
     this.serverId = opts.serverId;
@@ -620,13 +628,68 @@ export class McpClient implements McpToolCaller {
     return tools;
   }
 
+  private async httpFetchSafe(
+    initialUrl: string,
+    init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal },
+  ): Promise<Response> {
+    const MAX_REDIRECTS = 5;
+    let currentUrl = initialUrl;
+    let currentHeaders = { ...init.headers };
+    const initialOrigin = new URL(initialUrl).origin;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const response = await fetch(currentUrl, {
+        method: init.method,
+        headers: currentHeaders,
+        body: init.body,
+        signal: init.signal,
+        redirect: "manual",
+      });
+      if (response.status < 300 || response.status >= 400) {
+        return response;
+      }
+      const location = response.headers.get("location");
+      if (!location) return response;
+      if (hop === MAX_REDIRECTS) {
+        throw new McpTransportError(this.serverId, `too many HTTP redirects (>${MAX_REDIRECTS})`);
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new McpTransportError(this.serverId, `invalid HTTP redirect location: ${location}`);
+      }
+      if (nextUrl.protocol !== "https:" && !(nextUrl.protocol === "http:" && isLoopbackMcpHost(nextUrl.hostname))) {
+        throw new McpTransportError(this.serverId, `blocked insecure HTTP redirect to ${nextUrl.protocol}//${nextUrl.host}`);
+      }
+      if (nextUrl.origin !== initialOrigin) {
+        const stripped: Record<string, string> = {};
+        for (const [k, v] of Object.entries(currentHeaders)) {
+          const lower = k.toLowerCase();
+          if (
+            lower === "authorization" ||
+            lower === "proxy-authorization" ||
+            lower === "cookie" ||
+            lower === "x-api-key" ||
+            lower === "mcp-session-id"
+          ) {
+            continue;
+          }
+          stripped[k] = v;
+        }
+        currentHeaders = stripped;
+      }
+      currentUrl = nextUrl.toString();
+    }
+    throw new McpTransportError(this.serverId, "HTTP redirect loop exceeded");
+  }
+
   private async httpNotify(method: string, params: unknown, timeoutMs: number): Promise<void> {
     const url = this.httpUrl as string;
     const controller = new AbortController();
     this.httpControllers.add(controller);
     const timer = setTimeout(() => controller.abort(), Math.max(1, timeoutMs));
     try {
-      await fetch(url, {
+      await this.httpFetchSafe(url, {
         method: "POST",
         headers: this.httpHeadersForRequest(),
         body: JSON.stringify(params === undefined ? { jsonrpc: "2.0", method } : { jsonrpc: "2.0", method, params }),
@@ -668,7 +731,7 @@ export class McpClient implements McpToolCaller {
     try {
       let response: Response;
       try {
-        response = await fetch(url, {
+        response = await this.httpFetchSafe(url, {
           method: "POST",
           headers: this.httpHeadersForRequest(),
           body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),

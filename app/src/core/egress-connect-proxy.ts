@@ -179,9 +179,16 @@ function handleConnectClient(
   env: Record<string, string | undefined>,
   credentialInjection?: TlsCredentialInjection,
 ): void {
+  const MAX_CONNECT_HEAD_BYTES = 16 * 1024;
   let buffer = Buffer.alloc(0);
   const onData = (chunk: Buffer) => {
     buffer = Buffer.concat([buffer, chunk]);
+    if (buffer.length > MAX_CONNECT_HEAD_BYTES) {
+      socket.off("data", onData);
+      records.push({ authority: "", decision: "deny", status: 431 });
+      writeHttpResponse(socket, 431, "CONNECT header too large");
+      return;
+    }
     const headerEnd = buffer.indexOf("\r\n\r\n");
     if (headerEnd < 0) return;
     socket.off("data", onData);

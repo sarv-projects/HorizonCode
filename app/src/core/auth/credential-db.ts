@@ -6,7 +6,7 @@
 
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { canonicalJson } from "../canon";
@@ -76,6 +76,11 @@ function openCredentialsDb(home: string): Database {
   const dbPath = oauthCredentialsDbPath(home);
   const dir = path.dirname(dbPath);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!existsSync(dbPath)) {
+    // Pre-create with 0600 before SQLite opens it to avoid a Unix umask window.
+    const fd = openSync(dbPath, "a", 0o600);
+    closeSync(fd);
+  }
   const db = new Database(dbPath, { create: true });
   ensureSchema(db);
   ensureDbMode0600(dbPath);
@@ -285,7 +290,11 @@ async function landMutatedCredentialsDb(
       : null;
     if (existsSync(dbPath)) {
       copyFileSync(dbPath, tmpPath);
+    } else {
+      const fd = openSync(tmpPath, "a", 0o600);
+      closeSync(fd);
     }
+    ensureDbMode0600(tmpPath);
     const db = new Database(tmpPath, { create: true });
     let changes = 0;
     try {

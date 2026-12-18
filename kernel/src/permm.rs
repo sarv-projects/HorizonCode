@@ -287,6 +287,37 @@ pub fn write_create_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     file.sync_data()
 }
 
+#[cfg(windows)]
+fn resolve_windows_system32_dir() -> Option<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    extern "system" {
+        fn GetSystemDirectoryW(lpBuffer: *mut u16, uSize: u32) -> u32;
+    }
+    let mut buf = vec![0u16; 260];
+    let len = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+    if len == 0 {
+        return None;
+    }
+    if (len as usize) >= buf.len() {
+        buf.resize(len as usize + 1, 0);
+        let len2 = unsafe { GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) };
+        if len2 == 0 || (len2 as usize) >= buf.len() {
+            return None;
+        }
+        buf.truncate(len2 as usize);
+    } else {
+        buf.truncate(len as usize);
+    }
+    let os = OsString::from_wide(&buf);
+    let path = std::path::PathBuf::from(os);
+    if path.as_os_str().is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
 #[cfg(any(windows, test))]
 fn resolve_icacls_path_from(system_root: Option<&str>) -> std::path::PathBuf {
     let root = system_root
@@ -299,6 +330,9 @@ fn resolve_icacls_path_from(system_root: Option<&str>) -> std::path::PathBuf {
 
 #[cfg(windows)]
 fn resolve_icacls_path() -> std::path::PathBuf {
+    if let Some(sys32) = resolve_windows_system32_dir() {
+        return sys32.join("icacls.exe");
+    }
     let env_root = std::env::var("SystemRoot").ok();
     resolve_icacls_path_from(env_root.as_deref())
 }
@@ -370,8 +404,12 @@ fn resolve_current_user_sid() -> Option<&'static str> {
     static CACHED_SID: OnceLock<Option<String>> = OnceLock::new();
     CACHED_SID
         .get_or_init(|| {
-            let env_root = std::env::var("SystemRoot").ok();
-            let whoami_path = resolve_whoami_path_from(env_root.as_deref());
+            let whoami_path = resolve_windows_system32_dir()
+                .map(|dir| dir.join("whoami.exe"))
+                .unwrap_or_else(|| {
+                    let env_root = std::env::var("SystemRoot").ok();
+                    resolve_whoami_path_from(env_root.as_deref())
+                });
             let out = Command::new(whoami_path)
                 .args(["/user", "/fo", "csv", "/nh"])
                 .stdin(Stdio::null())

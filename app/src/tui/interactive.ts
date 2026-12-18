@@ -26,6 +26,7 @@ import { BUILTIN_COMMANDS, loadCommands, resolveCommandForMessage } from "../cor
 import { BUILTIN_SLASH_REGISTRY } from "../core/slash-registry";
 import { combineQueuedMessages } from "../core/prompt-combine";
 import { defaultConfigPath, detectAvailableProviders, loadConfig, type HzConfig } from "../core/config";
+import { safeGitEnv, safeGitExecArgs } from "../core/safe-git";
 import { getSkill } from "../core/skills";
 import { maskSecrets } from "../core/compaction";
 import { chainLine, convoStats, lastOfRole, renderExportHtml, renderExportJson, renderStats, type ChainStatus } from "../core/convo";
@@ -2568,8 +2569,9 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
           // read-only; a failed probe simply omits that section.
           let recentFiles: string[] = [];
           try {
-            const status = spawnSync("git", ["status", "--short"], {
+            const status = spawnSync("git", [...safeGitExecArgs(), "status", "--short"], {
               cwd: workspace,
+              env: safeGitEnv(),
               encoding: "utf8",
               timeout: 2000,
             });

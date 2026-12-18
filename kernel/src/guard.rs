@@ -524,7 +524,7 @@ impl Guard {
         let claimed = claimed.filter(|s| !s.is_empty());
         let path_kind = matches!(
             action.kind.as_str(),
-            "fs.read" | "fs.write" | "fs.edit" | "fs.delete" | "fs.rename"
+            "fs.read" | "fs.write" | "fs.edit" | "fs.delete" | "fs.rename" | "sqlite.exec"
         );
         if path_kind {
             if let Some(binding) = &self.workspace_binding {
@@ -595,11 +595,12 @@ impl Guard {
         // policy that says otherwise is itself part of what this rule protects.
         // It cannot be lifted by policy.json, a caller-supplied lease, or a
         // held lease.
-        // NOTE: keyed to `fs.write` + `shell.exec`. Any future mutating kind
+        // NOTE: keyed to `fs.write`, `sqlite.exec` + `shell.exec`. Any future mutating kind
         // must be added HERE as well as to KNOWN_KINDS.
-        if action.kind == "fs.write"
+        if matches!(action.kind.as_str(), "fs.write" | "sqlite.exec")
             && resolves_inside(&self.state_dir, Path::new(&action.target))
-            && !kernel_state_ledger_exempt(&self.state_dir, Path::new(&action.target))
+            && !(action.kind == "fs.write"
+                && kernel_state_ledger_exempt(&self.state_dir, Path::new(&action.target)))
         {
             return Ok((
                 GuardDecision {
@@ -823,7 +824,9 @@ impl Guard {
         // blocks policy allow, wildcard leases, and grants. An EXACT-pattern
         // one-use lease (human "once" approval for this target) is consumed
         // here so OwnerLog re-check under EffectHost=require can proceed.
-        if action.kind == "fs.write" && is_sensitive_write(Path::new(&action.target)) {
+        if matches!(action.kind.as_str(), "fs.write" | "sqlite.exec")
+            && is_sensitive_write(Path::new(&action.target))
+        {
             let (taken, mutated) =
                 self.take_exact_matching_lease_inner(action, session_id, now_ms, persist_on_consume);
             if let Some(lease) = taken {
@@ -1913,9 +1916,15 @@ fn read_policy_rules(path: &Path) -> Result<Option<Vec<PolicyRule>>, PolicyError
                     ))
                 }
             };
-            // Managed-policy envelope (ruling **1280**): when present, verify
+            // Managed-policy envelope (ruling **1280**): when present — or when
+            // trusted managed-policy pubkeys are configured via env — verify
             // identity -> signature -> payload hash -> expiry BEFORE any rule
-            // is served. Absent envelope = legacy unsigned local policy.
+            // is served. Unsigned policy.json must not silently bypass verification
+            // when `HZ_MANAGED_POLICY_PUBKEYS` is set.
+            let managed_keys_configured = std::env::var(crate::managed_policy::MANAGED_POLICY_PUBKEYS_ENV)
+                .ok()
+                .map(|v| !v.trim().is_empty())
+                .unwrap_or(false);
             if let Some(envelope) = map.get(crate::managed_policy::MANAGED_POLICY_ENVELOPE_KEY) {
                 let keys = crate::managed_policy::trusted_managed_policy_keys_from_env()
                     .map_err(PolicyError::Shape)?;
@@ -1926,6 +1935,10 @@ fn read_policy_rules(path: &Path) -> Result<Option<Vec<PolicyRule>>, PolicyError
                     crate::time::now_millis(),
                 )
                 .map_err(PolicyError::Shape)?;
+            } else if managed_keys_configured {
+                return Err(PolicyError::Shape(
+                    "managed policy signature envelope required when HZ_MANAGED_POLICY_PUBKEYS is configured".to_string(),
+                ));
             }
             match rules_value {
                 Value::Array(items) => items,

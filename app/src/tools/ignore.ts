@@ -17,6 +17,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { kernelStateDir, spawnOwned } from "../core/owned-spawn";
+import { safeGitEnv, safeGitExecArgs } from "../core/safe-git";
 
 /** Is `dir` (or an ancestor) inside a git worktree? Cheap, no spawn. */
 function inGitWorktree(dir: string): boolean {
@@ -42,9 +43,10 @@ export async function gitIgnoredPaths(
   // spawn entirely: no worktree, no ignore rules, no filter.
   if (!inGitWorktree(cwd)) return ignored;
   try {
-    const { proc } = await spawnOwned(["git", "-C", cwd, "check-ignore", "--no-index", "-z", "--stdin"], {
+    const { proc } = await spawnOwned(["git", ...safeGitExecArgs(), "-C", cwd, "check-ignore", "--no-index", "-z", "--stdin"], {
       stateDir,
       label: "ignore:check",
+      env: safeGitEnv(),
       stdio: { stdin: "pipe", stdout: "pipe", stderr: "ignore" },
       longLived: false,
     });

@@ -122,6 +122,21 @@ pub fn normalize_host(raw: &str) -> String {
     without_port.trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Match `req_path` against `prefix` on a path segment boundary so `"/v1"`
+/// matches `"/v1"`, `"/v1/"`, `"/v1/messages"`, and `"/v1?a=1"` but NOT `"/v1-evil"`.
+fn path_matches_prefix(req_path: &str, prefix: &str) -> bool {
+    if prefix.is_empty() || prefix == "/" {
+        return req_path.starts_with('/');
+    }
+    let Some(rest) = req_path.strip_prefix(prefix) else {
+        return false;
+    };
+    if prefix.ends_with('/') {
+        return true;
+    }
+    rest.is_empty() || rest.starts_with('/') || rest.starts_with('?')
+}
+
 /// Cached per-host leaf certificate material + ready-to-use `rustls::ServerConfig`.
 #[derive(Clone)]
 pub struct CachedLeafCert {
@@ -668,7 +683,7 @@ impl CredentialBroker {
             None
         };
 
-        // Match rules strictly by host, method, and path_prefix.
+        // Match rules strictly by host, method, and path_prefix on a segment boundary.
         let matching_rules: Vec<&CredentialRule> = self
             .rules
             .iter()
@@ -676,7 +691,7 @@ impl CredentialBroker {
                 !rule.placeholder.is_empty()
                     && normalize_host(&rule.host) == target_host
                     && rule.methods.iter().any(|m| m.eq_ignore_ascii_case(method))
-                    && req_path.starts_with(&rule.path_prefix)
+                    && path_matches_prefix(req_path, &rule.path_prefix)
             })
             .collect();
 

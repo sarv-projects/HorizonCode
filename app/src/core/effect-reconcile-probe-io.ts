@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import * as path from "node:path";
 import type { EffectRecord } from "./effect-host";
 import type { EffectReconcileMismatch } from "./effect-reconcile-probe";
+import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 
 export interface ResourceProbeResult {
   path: string;
@@ -64,7 +65,7 @@ export type GitPorcelainRunner = (
 ) => { ok: boolean; stdout: string; stderr: string };
 
 const defaultGitPorcelain: GitPorcelainRunner = (cwd) => {
-  const r = spawnSync("git", ["status", "--porcelain"], { cwd, encoding: "utf8", timeout: 8_000 });
+  const r = spawnSync("git", [...safeGitExecArgs(), "status", "--porcelain"], { cwd, env: safeGitEnv(), encoding: "utf8", timeout: 8_000 });
   return {
     ok: r.status === 0,
     stdout: r.stdout ?? "",

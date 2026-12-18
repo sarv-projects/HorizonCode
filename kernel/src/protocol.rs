@@ -963,7 +963,10 @@ impl Kernel {
                     .map_err(|_| "egress.connect.listen: listener lock poisoned".to_string())?;
                 match action {
                     "start" => {
-                        let port = number_param(params, "port").unwrap_or(0) as u16;
+                        let raw_port = number_param(params, "port").unwrap_or(0);
+                        let port = u16::try_from(raw_port).map_err(|_| {
+                            format!("egress.connect.listen.port {raw_port} out of range (0..=65535)")
+                        })?;
                         let forward = params.get("forward").and_then(|v| v.as_bool());
                         let tls_peek = params.get("tlsPeek").and_then(|v| v.as_bool());
                         slot.start(self.guard.state_dir(), port, forward, tls_peek)

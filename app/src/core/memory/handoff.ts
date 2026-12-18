@@ -20,6 +20,7 @@ import {
   workspaceStateFile,
 } from "../paths";
 import { metricContract } from "../metrics";
+import { safeGitEnv, safeGitExecArgs } from "../safe-git";
 import { assertSqliteReconcileBarrierClear } from "../session";
 import { mmrLiteSelect, type ScoredMemoryCandidate } from "./mmr-lite";
 import { listOpenTodos, type MemoryTodo } from "./todos";
@@ -115,8 +116,11 @@ export function resolveHandoffBranch(workspace: string, override?: string): { br
   try {
     const ws = path.resolve(workspace);
     const hasGit = existsSync(path.join(ws, ".git"));
-    const topRes = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    const gitPrefix = safeGitExecArgs();
+    const gitEnv = safeGitEnv();
+    const topRes = spawnSync("git", [...gitPrefix, "rev-parse", "--show-toplevel"], {
       cwd: workspace,
+      env: gitEnv,
       encoding: "utf8",
       timeout: 2000,
     });
@@ -127,8 +131,9 @@ export function resolveHandoffBranch(workspace: string, override?: string): { br
         return { branch: `detached:${workspaceScopeId(workspace)}`, detached: true };
       }
     }
-    const res = spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+    const res = spawnSync("git", [...gitPrefix, "rev-parse", "--abbrev-ref", "HEAD"], {
       cwd: workspace,
+      env: gitEnv,
       encoding: "utf8",
       timeout: 2000,
     });

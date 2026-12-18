@@ -221,12 +221,24 @@ export function startAcpServer(opts: AcpServerOptions = {}): RunningAcpServer {
 /**
  * Serve ACP v2 over NDJSON stdio (single-client IDE hosts like Zed / Neovim).
  */
+const MAX_ACP_STDIO_LINE_BYTES = 16 * 1024 * 1024;
+
 export async function serveAcpStdio(
   agent: AcpAgent,
   input: AsyncIterable<string>,
   writeLine: (line: string) => void,
 ): Promise<void> {
   for await (const rawLine of input) {
+    if (Buffer.byteLength(rawLine, "utf8") > MAX_ACP_STDIO_LINE_BYTES) {
+      writeLine(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32600, message: `request line exceeded maximum size (${MAX_ACP_STDIO_LINE_BYTES} bytes)` },
+        }),
+      );
+      continue;
+    }
     let parsed: unknown | null;
     try {
       parsed = parseAcpLine(rawLine);

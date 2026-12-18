@@ -41,6 +41,25 @@ if [[ -x "$ROOT/dist/hzcode" ]]; then
   fi
   if [[ "$PIN_COPIED" -eq 0 ]]; then
     echo "WARNING: platform kernel pin 'kernel.sha256.$PLATFORM' not found; skipping (kernel pin verification may fail closed)." >&2
+  else
+    PIN_FILE="$PREFIX/kernel.sha256.$PLATFORM"
+    if [[ ! -f "$PIN_FILE" && -f "$PREFIX/kernel.sha256" ]]; then
+      PIN_FILE="$PREFIX/kernel.sha256"
+    fi
+    if [[ -x "$PREFIX/hz-kernel" && -f "$PIN_FILE" ]]; then
+      EXPECTED_HASH="$(head -n 1 "$PIN_FILE" | awk '{print tolower($1)}')"
+      if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL_HASH="$(sha256sum "$PREFIX/hz-kernel" | awk '{print tolower($1)}')"
+      elif command -v shasum >/dev/null 2>&1; then
+        ACTUAL_HASH="$(shasum -a 256 "$PREFIX/hz-kernel" | awk '{print tolower($1)}')"
+      else
+        ACTUAL_HASH=""
+      fi
+      if [[ -n "$ACTUAL_HASH" && "$EXPECTED_HASH" != "$ACTUAL_HASH" ]]; then
+        echo "ERROR: Kernel SHA-256 mismatch: installed hz-kernel ($ACTUAL_HASH) does not match $PIN_FILE ($EXPECTED_HASH)" >&2
+        exit 1
+      fi
+    fi
   fi
 else
   ln -sf "$ROOT/bin/hzcode" "$PREFIX/hzcode"

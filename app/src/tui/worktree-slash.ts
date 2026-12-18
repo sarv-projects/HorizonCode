@@ -4,6 +4,7 @@
 
 import { spawnSync } from "node:child_process";
 import type { Renderer } from "./render";
+import { safeGitEnv, safeGitExecArgs } from "../core/safe-git";
 import {
   formatWorktreePoolLines,
   inspectWorktreePool,
@@ -11,7 +12,7 @@ import {
 } from "../core/worktree-pool";
 
 function gitPorcelain(cwd: string): string | undefined {
-  const r = spawnSync("git", ["worktree", "list", "--porcelain"], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", [...safeGitExecArgs(), "worktree", "list", "--porcelain"], { cwd, env: safeGitEnv(), encoding: "utf8" });
   if (r.status !== 0) return undefined;
   return r.stdout ?? "";
 }

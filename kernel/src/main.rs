@@ -502,10 +502,24 @@ fn serve_stdin(kernel: Arc<Kernel>, handle_gate: Arc<std::sync::Mutex<()>>) -> i
             break;
         }
         if buf.len() > MAX_STDIN_FRAME_BYTES {
-            // Drain remainder of oversized line so framing stays synchronized.
+            // Drain remainder of oversized line in bounded chunks so framing stays
+            // synchronized without unbounded heap growth.
             if !buf.ends_with(b"\n") {
-                let mut discard = Vec::new();
-                let _ = reader.read_until(b'\n', &mut discard);
+                loop {
+                    let avail = match reader.fill_buf() {
+                        Ok(slice) => slice,
+                        Err(_) => break,
+                    };
+                    if avail.is_empty() {
+                        break;
+                    }
+                    if let Some(nl) = avail.iter().position(|&b| b == b'\n') {
+                        reader.consume(nl + 1);
+                        break;
+                    }
+                    let len = avail.len();
+                    reader.consume(len);
+                }
             }
             let response = canon::error_response(
                 Value::Null,

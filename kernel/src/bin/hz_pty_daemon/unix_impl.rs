@@ -864,7 +864,10 @@ pub fn main() {
             }
         }
     }
-    let listener = match UnixListener::bind(&socket_path) {
+    let prev_umask = unsafe { libc::umask(0o077) };
+    let bind_res = UnixListener::bind(&socket_path);
+    let _ = unsafe { libc::umask(prev_umask) };
+    let listener = match bind_res {
         Ok(l) => l,
         Err(e) => {
             eprintln!("hz-pty-daemon: bind failed: {e}");

@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "path";
+import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 
 export interface DeliverableLineStat {
   rel: string;
@@ -25,8 +26,9 @@ function countFileLines(abs: string): number {
 }
 
 function gitNumstat(workspace: string, rel: string): string | undefined {
-  const r = spawnSync("git", ["diff", "--numstat", "HEAD", "--", rel], {
+  const r = spawnSync("git", [...safeGitExecArgs(), "diff", "--numstat", "HEAD", "--", rel], {
     cwd: workspace,
+    env: safeGitEnv(),
     encoding: "utf8",
     timeout: 5000,
   });
