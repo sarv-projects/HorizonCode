@@ -67,6 +67,27 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
             All launchers invoke Bun with <code class="inline">--no-env-file</code> so cloning an untrusted repository can never hijack provider URLs, keys, or kernel env flags. User env files are ACL/mode-verified outside the workspace.
           </p>
         </div>
+        <div class="card">
+          <div class="chip chip-cyan" style="margin-bottom:14px;">Windows Path Confinement</div>
+          <h3 style="margin-bottom:8px;">DOS-Device &amp; ADS Guard</h3>
+          <p style="color:var(--text-muted);font-size:0.9rem;">
+            <code class="inline">sandbox_path_verify.rs</code> rejects Windows reserved DOS device names (<code class="inline">CON</code>, <code class="inline">PRN</code>, <code class="inline">AUX</code>, <code class="inline">NUL</code>, <code class="inline">COM1</code>–<code class="inline">COM9</code>, <code class="inline">LPT1</code>–<code class="inline">LPT9</code>) and NTFS Alternate Data Streams during workspace re-verification.
+          </p>
+        </div>
+        <div class="card">
+          <div class="chip chip-green" style="margin-bottom:14px;">Rust Supply-Chain Gate</div>
+          <h3 style="margin-bottom:8px;">Allowlist &amp; Clippy Guardrails</h3>
+          <p style="color:var(--text-muted);font-size:0.9rem;">
+            The Rust kernel enforces an explicit crate allowlist (<code class="inline">kernel/deps-allow.txt</code>), <code class="inline">kernel/deny.toml</code>, <code class="inline">clippy.toml</code> disallowed-methods (<code class="inline">set_var</code>/<code class="inline">remove_var</code>), and a dependency DAG check via <code class="inline">ops/check-rust-guardrails.mjs</code>.
+          </p>
+        </div>
+        <div class="card">
+          <div class="chip chip-cyan" style="margin-bottom:14px;">Session Durability</div>
+          <h3 style="margin-bottom:8px;">Inbox &amp; Instruction Deltas</h3>
+          <p style="color:var(--text-muted);font-size:0.9rem;">
+            <code class="inline">SessionInboxStore</code> adds durable steer-vs-queue delivery with crash-time orphan-failing of interrupted tool calls, while <code class="inline">InstructionBlobStore</code> emits SHA-256 <code class="inline">hz.session.instructions.updated</code> deltas for prompt-cache stability.
+          </p>
+        </div>
       </div>
     </div>
   </section>

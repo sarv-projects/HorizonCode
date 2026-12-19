@@ -3,7 +3,7 @@ title: Models & Providers
 description: Connect LLM providers, switch models interactively, configure thinking effort, and use mock mode for offline testing.
 ---
 
-HorizonCode is provider-agnostic and ships with **8 built-in adapters** (`anthropic`, `openai`, `azure-openai`, `google`, `google-vertex`, `bedrock` including Bedrock Mantle, `openrouter`, and `ollama`) plus **32 curated OpenAI-compatible presets** (including NVIDIA NIM, Groq, DeepSeek, Fireworks, Together, xAI, `byteplus`, and `volcengine`), as well as a gated mock provider (`HZ_ALLOW_MOCK_PROVIDER=1`) for deterministic offline demos and tests.
+HorizonCode is provider-agnostic and ships with **8 built-in adapters** (`anthropic`, `openai`, `azure-openai`, `google`, `google-vertex`, `bedrock` including Bedrock Mantle, `openrouter`, and `ollama`) plus **33 curated OpenAI-compatible presets** (including NVIDIA NIM, Groq, DeepSeek, Fireworks, Together, xAI, `byteplus`, and `volcengine`), as well as a gated mock provider (`HZ_ALLOW_MOCK_PROVIDER=1`) for deterministic offline demos and tests.
 
 ## Connecting a Provider
 

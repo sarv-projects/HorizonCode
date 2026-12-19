@@ -50,6 +50,13 @@ import {
   type DrainedInterjection,
 } from "./interjection";
 import { drainSteering, enqueueSteering, pendingSteeringCount } from "./steering-drain";
+import {
+  InstructionBlobStore,
+  computeInstructionDelta,
+  type InstructionSectionInput,
+  type InstructionSnapshot,
+} from "./instruction-blob";
+import { SessionInboxStore } from "./session-inbox";
 import { hydrateSavedGrants } from "./saved-allows";
 import { durableAutoMergeEnabled, durableTodosEnabled, maybeAutoMergeDurableOnBranchChange } from "./durable-todos";
 import { hydrateTodosFromDurable } from "../tools/todo";
@@ -405,6 +412,11 @@ class HzRuntimeImpl implements HzRuntime {
   private planOn = false;
   /** HorizonCode incremental environment deltas: first-turn environment for this runtime. */
   private readonly promptEnvironmentSlot: { current?: EnvironmentInfo; turns?: number } = {};
+  /** Content-addressed instruction blob store & last emitted snapshot digest for cache-stable prefixes. */
+  private readonly instructionBlobs = new InstructionBlobStore();
+  private lastInstructionSnapshot: InstructionSnapshot | null = null;
+  /** Durable in-process session inbox tracking queued/steered entries and in-flight tools. */
+  private readonly sessionInbox = new SessionInboxStore(":memory:");
   /** The non-plan permission mode (default | accept-edits | read-only). */
   private mode: Exclude<PermissionMode, "plan"> = "default";
   /**
@@ -2141,6 +2153,18 @@ class HzRuntimeImpl implements HzRuntime {
         });
       }
       this.flushPendingSteeredUserMessages(cb);
+      let inboxEntryId: string | undefined;
+      try {
+        const entry = this.sessionInbox.enqueue({
+          sessionId: this.session.id,
+          kind: "prompt",
+          payload: { admissionId, inputDigest: sha256Hex(text) },
+        });
+        const claimed = this.sessionInbox.claimNextQueued(this.session.id);
+        inboxEntryId = claimed?.id ?? entry.id;
+      } catch {
+        /* fail-soft when SQLite reconcile barrier is active */
+      }
       let outcome: Awaited<ReturnType<typeof runTurn>> | undefined;
       outcome = await runTurn(
         {
@@ -2169,6 +2193,17 @@ class HzRuntimeImpl implements HzRuntime {
           askUser: this.instanceAskUser ?? getAskUserHandler(),
           systemExtra: skillSections.length > 0 ? skillSections.join("\n\n") : undefined,
           promptEnvironmentSlot: this.promptEnvironmentSlot,
+          onInstructionsAssembled: async (sections: readonly InstructionSectionInput[]) => {
+            const { snapshot } = this.instructionBlobs.snapshot(sections);
+            const delta = computeInstructionDelta(this.lastInstructionSnapshot, snapshot);
+            if (delta === null) return;
+            this.lastInstructionSnapshot = snapshot;
+            await this.append(
+              streamFor(this.session.id),
+              EventTypes.sessionInstructionsUpdated,
+              delta as unknown as Record<string, unknown>,
+            );
+          },
           ledger,
           effectHost: this.effectHost,
           trustedWorkspaceHooks: this.config.trustedWorkspaceHooks,
@@ -2232,6 +2267,13 @@ class HzRuntimeImpl implements HzRuntime {
           emit(cb, { type: "notice", message: `markdown transcript: ${md.error}` });
         } else if (md.written && md.created) {
           emit(cb, { type: "notice", message: this.transcriptNotice(md.path) });
+        }
+      }
+      if (inboxEntryId !== undefined) {
+        try {
+          this.sessionInbox.markDone(inboxEntryId);
+        } catch {
+          /* fail-soft when SQLite reconcile barrier is active */
         }
       }
       // Ruling 452: reduced post-turn trajectory digest (not full learn storage).

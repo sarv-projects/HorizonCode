@@ -24,10 +24,10 @@
 > - **Prior P0 spine reduce (rulings 997–1399):** ambient Bun refuse/skip sweep (**1167–1209**+), `code_mode` OwnerLog detach/framed/write-chain/Landlock (**1223–1229**), MCP catalog retention + subscribe honesty pins (**1230**/**1239**/**1240**/**1246**/**1250**), reduced `tee`/`sponge` in-kernel + postimage + stdin ferry (**1232–1259**), kernel routes for memory/journal/checkpoint/transcript/blob/KV/spend/postmortem/sqlite.exec/CDP/user-config (**1357–1399**).
 >
 > ### Not done (hard bars still OPEN)
-> - **P0-1** Universal EffectHost — real Windows ConPTY OwnerLog; full MCP live push subscribe; hooks.json OwnerLog execute; remaining ambient spine writers (`SessionStore` SQLite OwnerLog closed 2026-12-16).
-> - **P0-2** Full postimage / historical replay — shell pipe-stage→stdin rewrite; arbitrary FS/net observe; sponge reduced shape **1259** TESTED (pipe-stage→stdin still OPEN).
-> - **P0-3** Full R170 — mandatory cross-process Bun/SQLite/MCP kernel barrier; arbitrary shell UNKNOWN settle.
-> - **P0-4** Product routed egress — never advertise shell-net **`enforced`**.
+> - **P0-1** Universal EffectHost — real Windows ConPTY OwnerLog; true server-push MCP `list_changed` subscribe (500ms poll default-on); remaining ambient spine writers (`SessionStore` SQLite OwnerLog closed 2026-12-16; `HZ_EFFECT_HOST_KERNEL_EXTENDED=1` `hooks.json` `hook.exec`/MCP OwnerLog default-on).
+> - **P0-2** Full postimage / historical replay — shell pipe-stage→stdin rewrite; arbitrary FS/net observe; sponge reduced shape **1259** TESTED (`HZ_VERIFY_POSTIMAGE_REPLAY` auto-enables under `=require`).
+> - **P0-3** Full R170 — mandatory cross-process Bun/SQLite/MCP kernel barrier; arbitrary shell UNKNOWN settle (`HZ_R170_SQLITE_BARRIER=1` default-on under `=require`).
+> - **P0-4** Product routed egress — OS-confined netns/WFP TLS MITM (`kernel_terminate_owns_connect()` stays `false` without OS confinement); never advertise shell-net **`enforced`**.
 > - Wave-0: full R172 human issuer; G1 untrusted-path residuals; H-29 Windows detach; H-31 TOCTOU. (Root `LICENSE` adopted: Apache-2.0.)
 >
 > Progress: [`docs/GOAL-PROGRESS.md`](docs/GOAL-PROGRESS.md). Queue: [`docs/FULL-BACKLOG-2026-11-13.md`](docs/FULL-BACKLOG-2026-11-13.md) §Z. Inventory: [`docs/STOP-OF-DAY-2026-12-18.md`](docs/STOP-OF-DAY-2026-12-18.md) (prior: [`docs/STOP-OF-DAY-2026-12-15.md`](docs/STOP-OF-DAY-2026-12-15.md), [`docs/STOP-OF-DAY-2026-11-20.md`](docs/STOP-OF-DAY-2026-11-20.md)).

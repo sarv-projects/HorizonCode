@@ -47,4 +47,4 @@ Set whichever provider credentials match your chosen model (or configure via `/c
 - **Google Vertex AI:** `GOOGLE_VERTEX_PROJECT`, `GOOGLE_VERTEX_LOCATION` (plus `GOOGLE_APPLICATION_CREDENTIALS` or ADC)
 - **Amazon Bedrock & Mantle:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` (or `AWS_PROFILE`), and `BEDROCK_MANTLE_API_KEY` / `BEDROCK_MANTLE_BASE_URL`
 - **OpenRouter & Ollama:** `OPENROUTER_API_KEY`, `OLLAMA_HOST`
-- **Curated Presets (32):** `NVIDIA_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `BYTEPLUS_API_KEY`, `VOLCENGINE_API_KEY`, and other preset keys listed in `/connect`
+- **Curated Presets (33):** `NVIDIA_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `BYTEPLUS_API_KEY`, `VOLCENGINE_API_KEY`, and other preset keys listed in `/connect`

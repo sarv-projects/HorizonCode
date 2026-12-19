@@ -26,6 +26,9 @@ When a trusted Rust kernel binary is present, HorizonCode defaults to fail-close
 - **Keyed Issuer Stamps (`HZ_R172_REQUIRE_KEYED=1`)**: Requires keyed v2 issuer stamps on guarded receipts (with race-safe concurrent issuer key initialization).
 - **Human Principal Gates (`HZ_HUMAN_PRINCIPAL_STRICT=1`, `HZ_HUMAN_CRYPTO_PRINCIPAL=1`)**: Ties interactive user approvals to a verified local human principal signature (`humanSig`) on the approval path.
 - **Cross-Platform Sandbox Helper Canary & Digest Pinning**: `hz-sandbox-exec` (Linux) and `hz-sandbox-exec.exe` (Windows) run a live startup canary check that captures their SHA-256 digest; HorizonCode re-verifies that exact digest immediately before every sandboxed spawn to prevent post-canary binary substitution.
+- **Windows DOS-Device & ADS Confinement**: `kernel/src/sandbox_path_verify.rs` blocks Windows reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, including extension and NTFS Alternate Data Stream forms) during workspace path verification.
+- **Rust Supply-Chain & Lint Guardrails**: `kernel/deps-allow.txt`, `kernel/deny.toml`, `kernel/clippy.toml` (`disallowed-methods` for `std::env::set_var`/`remove_var`), and `ops/check-rust-guardrails.mjs` enforce crate allowlisting, DAG checks, and compile-time safety gates on `hz-kernel`.
+- **Durable Session Inbox & Content-Addressed Instruction Deltas**: `SessionInboxStore` (`app/src/core/session-inbox.ts`) tracks durable steer-vs-queue prompts and orphan-fails interrupted streaming tool calls on crash recovery, while `InstructionBlobStore` (`app/src/core/instruction-blob.ts`) SHA-256 hashes assembled instructions and emits `hz.session.instructions.updated` value deltas.
 
 ## Session-Scoped Receipt Reconciliation & Ledger Integrity
 

@@ -53,6 +53,7 @@ export const SHIPPED_EVENT_CATALOGUE: readonly string[] = [
   EventTypes.learnTrajectoryRecorded,
   EventTypes.goalUpdated,
   EventTypes.sessionMoved,
+  EventTypes.sessionInstructionsUpdated,
   EventTypes.error,
   COMPACTION_EVENT,
   "hook.decision",

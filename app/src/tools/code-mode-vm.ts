@@ -142,9 +142,22 @@ export const codeModeVmTool: Tool = {
         return { ok: false, output: "", error: `result string exceeds MAX_STRING_LEN (${MAX_STRING_LEN})` };
       }
       const shown = result.value === undefined ? "undefined" : JSON.stringify(result.value);
+      const summary = `halted=${result.halted} fuel=${result.fuel} steps=${result.steps} value=${shown}`;
       return {
         ok: true,
-        output: `halted=${result.halted} fuel=${result.fuel} steps=${result.steps} value=${shown}`,
+        output: summary,
+        content: summary,
+        data: {
+          halted: result.halted,
+          fuel: result.fuel,
+          steps: result.steps,
+          value: result.value,
+        },
+        metadata: {
+          halted: result.halted,
+          fuel: result.fuel,
+          steps: result.steps,
+        },
       };
     } catch (err) {
       return { ok: false, output: "", error: err instanceof Error ? err.message : String(err) };

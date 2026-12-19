@@ -40,3 +40,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Threading",
   "Win32_System_Memory",
 ] }
+
+# Faster dev compiles while keeping usable backtrace file:line info (ported from opencode cli-rs).
+[profile.dev]
+debug = "line-tables-only"

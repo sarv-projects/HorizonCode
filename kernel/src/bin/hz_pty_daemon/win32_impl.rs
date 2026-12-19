@@ -1049,6 +1049,8 @@ pub fn main() {
         .filter(|s| !s.is_empty());
     // Scrub daemon secret from process env immediately after reading so ConPTY
     // (CreateProcessW with lpEnvironment = null) and piped children never inherit it.
+    // SAFETY: runs at single-threaded process startup before any threads or pipes exist.
+    #[allow(clippy::disallowed_methods)]
     std::env::remove_var("HZ_PTY_DAEMON_SECRET");
     let secret = match secret {
         Some(s) => s,

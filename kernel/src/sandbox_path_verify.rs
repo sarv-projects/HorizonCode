@@ -7,18 +7,58 @@ use std::path::{Path, PathBuf};
 
 use crate::guard;
 
+/// Returns true if any normal path component names a reserved Windows DOS device
+/// (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`), including with
+/// extensions (`CON.txt`), NTFS alternate data streams (`NUL:stream`), or
+/// trailing dots/spaces (`AUX .`). Checked on all platforms so cross-platform
+/// workspaces stay safe on Windows hosts.
+pub fn has_windows_reserved_device_component(path: &Path) -> bool {
+    use std::path::Component;
+    for comp in path.components() {
+        if let Component::Normal(os) = comp {
+            let raw = os.to_string_lossy();
+            let trimmed = raw.trim_end_matches(|c| c == '.' || c == ' ');
+            let stem = trimmed.split(['.', ':']).next().unwrap_or("");
+            if stem.is_empty() || stem.len() > 4 {
+                continue;
+            }
+            let upper = stem.to_ascii_uppercase();
+            let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || (upper.len() == 4
+                    && (upper.starts_with("COM") || upper.starts_with("LPT"))
+                    && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+            if reserved {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Lexical re-resolve + `path_contained_in` immediately before an effect.
 pub fn recheck_path_in_sandbox(
     sandbox_root: &Path,
     candidate: &Path,
     expected_resolved: Option<&Path>,
 ) -> Result<PathBuf, String> {
+    if has_windows_reserved_device_component(candidate) {
+        return Err(
+            "HZ_PRECONDITION_FAILED: mutation path targets reserved Windows DOS device name"
+                .to_string(),
+        );
+    }
     if !guard::path_contained_in(sandbox_root, candidate) {
         return Err("HZ_PRECONDITION_FAILED: mutation path outside sandboxRoot".to_string());
     }
     let resolved = guard::lexical_resolve(candidate).ok_or_else(|| {
         "HZ_PRECONDITION_FAILED: mutation path could not be re-resolved".to_string()
     })?;
+    if has_windows_reserved_device_component(&resolved) {
+        return Err(
+            "HZ_PRECONDITION_FAILED: re-resolved mutation path targets reserved Windows DOS device name"
+                .to_string(),
+        );
+    }
     if !guard::path_contained_in(sandbox_root, &resolved) {
         return Err(
             "HZ_PRECONDITION_FAILED: re-resolved mutation path outside sandboxRoot".to_string(),
@@ -615,6 +655,45 @@ mod tests {
             !windows_path_within_root(&root, &sibling_prefix),
             "sibling prefix must not match sandbox root"
         );
+    }
+
+    #[test]
+    fn windows_reserved_dos_device_components_are_rejected() {
+        for bad in [
+            "CON",
+            "con.txt",
+            "sub/NUL",
+            "sub/nul.json",
+            "AUX .",
+            "PRN:stream",
+            "a/b/COM1",
+            "a/b/com9.log",
+            "LPT1",
+            "lpt9.dat",
+        ] {
+            assert!(
+                has_windows_reserved_device_component(Path::new(bad)),
+                "expected reserved DOS device rejection for {bad}"
+            );
+        }
+        for ok in [
+            "config.json",
+            "console.ts",
+            "null.txt",
+            "COM0",
+            "COM10.txt",
+            "LPT0",
+            "src/aux_helper.rs",
+        ] {
+            assert!(
+                !has_windows_reserved_device_component(Path::new(ok)),
+                "expected safe path for {ok}"
+            );
+        }
+        let sandbox = fresh_sandbox("dos-dev");
+        let err = recheck_path_in_sandbox(&sandbox, &sandbox.join("CON.txt"), None).unwrap_err();
+        assert!(err.contains("reserved Windows DOS device"), "{err}");
+        let _ = fs::remove_dir_all(&sandbox);
     }
 
     #[test]

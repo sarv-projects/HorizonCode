@@ -49,7 +49,7 @@ import { chmod, mkdir, readFile, rename, stat } from "node:fs/promises";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { appendJsonl } from "./jsonl-append";
 import * as path from "node:path";
-import { kernelStateDir as resolveKernelStateDir, userConfigDir } from "./paths";
+import { kernelStateDir, userConfigDir } from "./paths";
 import { workspaceHooksFile } from "./trust";
 import { spawnBirthLedgerNotice } from "./boot-birth-honesty";
 import { birthIdentityOf, readProcessFacts, recordIdentity, type ProcessIdentity } from "./worker-identity";
@@ -344,14 +344,7 @@ export interface SpawnLedgerRead {
   reason?: string;
 }
 
-/**
- * `<workspace>/.hz/state/kernel` (canonical) or `<workspace>/.hzcode/kernel`
- * (legacy, honoured in place) — the same default KernelClient resolves.
- * paths.ts owns the rule.
- */
-export function kernelStateDir(workspace: string): string {
-  return resolveKernelStateDir(workspace);
-}
+export { kernelStateDir } from "./paths";
 
 /** The absolute ledger path for a state directory. */
 export function spawnLedgerPath(stateDir: string): string {

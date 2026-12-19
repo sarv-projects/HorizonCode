@@ -1,0 +1,6 @@
+# Compile-time disallowed-methods guardrails for HorizonCode's trust kernel (`kernel/`).
+# Ported from opencode cli-rs clippy.toml and tailored to hz-kernel's security invariants.
+disallowed-methods = [
+    { path = "std::env::set_var", reason = "unsound in multi-threaded processes; pass explicit env maps to Command::env instead" },
+    { path = "std::env::remove_var", reason = "unsound in multi-threaded processes; pass explicit env maps to Command::env_remove instead" },
+]

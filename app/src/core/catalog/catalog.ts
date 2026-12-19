@@ -67,23 +67,38 @@ import {
   type ResolvedApiRoute,
 } from "./v1-to-v2";
 
+import {
+  applyCatalogTransforms,
+  CatalogTransformPipeline,
+  catalogTransforms,
+  registerCatalogTransform,
+  type CatalogTransformFn,
+  type CatalogTransformOptions,
+} from "./transforms";
+
 export {
+  applyCatalogTransforms,
+  CatalogTransformPipeline,
+  catalogTransforms,
   isV1Catalog,
   mapProtocolIdentifier,
   normalizeSdkPackageName,
   normalizeV1ToV2,
+  registerCatalogTransform,
   resolveApiRoute,
   SUPPORTED_CATALOG_PROTOCOLS,
   type CatalogProviderProtocol,
+  type CatalogTransformFn,
+  type CatalogTransformOptions,
   type ResolvedApiRoute,
 };
 
-/** HorizonCode's build-time floor (packages/core/script/models-snapshot.ts). */
+/** Build-time provider floor (adapted from opencode packages/core/script/models-snapshot.ts). */
 export const MINIMUM_PROVIDERS = 100;
 
 /**
- * The v2 experimental models.dev API (matches HorizonCode `ModelsDev.catalogPath`),
- * fetched from `https://models.HorizonCode.ai`, `HZ_MODELS_URL`, or models.dev directly.
+ * The v2 experimental models.dev API (matches opencode `ModelsDev.catalogPath`),
+ * fetched from `https://models.opencode.ai`, `HZ_MODELS_URL`, or models.dev directly.
  */
 export const CATALOG_PATH = "/experimental/v2.0/api.json?type=chat,decision,image";
 /** Legacy models.dev v1 endpoint used as a 404 fallback on custom v1 mirrors. */
@@ -1285,14 +1300,14 @@ export function loadCatalog(env: CatalogEnv = process.env, home: string = homedi
   if (localPath !== undefined) {
     const fromLocal = loadSnapshotFileWithDigest(localPath, 1);
     if (fromLocal) {
-      return applyFreeModelsFilter({ ...fromLocal.catalog, source: "override", digest: fromLocal.digest }, env);
+      return applyCatalogTransforms(applyFreeModelsFilter({ ...fromLocal.catalog, source: "override", digest: fromLocal.digest }, env));
     }
   }
   const override = typeof env.HZ_MODELS_SNAPSHOT === "string" ? env.HZ_MODELS_SNAPSHOT.trim() : "";
   if (override !== "") {
     const fromFile = loadSnapshotFileWithDigest(override);
     if (fromFile) {
-      return applyFreeModelsFilter({ ...fromFile.catalog, source: "override", digest: fromFile.digest }, env);
+      return applyCatalogTransforms(applyFreeModelsFilter({ ...fromFile.catalog, source: "override", digest: fromFile.digest }, env));
     }
   }
   const cached = readCatalogCache(home);
@@ -1305,13 +1320,13 @@ export function loadCatalog(env: CatalogEnv = process.env, home: string = homedi
         /* best effort */
       }
     }
-    return applyFreeModelsFilter({ ...cached.catalog, source: "cache", digest }, env);
+    return applyCatalogTransforms(applyFreeModelsFilter({ ...cached.catalog, source: "cache", digest }, env));
   }
   const committed = loadCommittedCatalogWithDigest(env);
   if (committed) {
-    return applyFreeModelsFilter({ ...committed.catalog, source: "snapshot", digest: committed.digest }, env);
+    return applyCatalogTransforms(applyFreeModelsFilter({ ...committed.catalog, source: "snapshot", digest: committed.digest }, env));
   }
-  return applyFreeModelsFilter({ ...curatedCatalog(), source: "curated", digest: curatedCatalogDigest() }, env);
+  return applyCatalogTransforms(applyFreeModelsFilter({ ...curatedCatalog(), source: "curated", digest: curatedCatalogDigest() }, env));
 }
 
 /* ------------------------------- lookups --------------------------------- */

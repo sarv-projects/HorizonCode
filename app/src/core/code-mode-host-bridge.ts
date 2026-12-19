@@ -12,7 +12,11 @@
  * feeds the settled value (or error) back. No eval, no authority, no egress.
  */
 
+import type { Tool, ToolContext } from "../contracts";
+import { extractToolChannels } from "../tools/tool-make";
 import { Op, type BytecodeProgram } from "./code-mode-vm";
+
+const BLOCKED_BRIDGE_PROPS = new Set(["__proto__", "constructor", "prototype"]);
 
 /** Internal opcode for a host call (outside the upstream numeric range's core subset). */
 export const HOST_CALL = 200;
@@ -86,6 +90,20 @@ export function createHostBridge(program: BytecodeProgram, opts: HostBridgeOptio
           pc += 2;
           return { kind: "suspended", call: pendingCall };
         }
+        case Op.GET_PROP: {
+          const keyIdx = words[pc + 1]!;
+          const key = keyIdx >= 0 && keyIdx < consts.length ? String(consts[keyIdx]) : "";
+          if (BLOCKED_BRIDGE_PROPS.has(key)) {
+            return resolve("fault", undefined, `forbidden property access ${key}`);
+          }
+          const obj = stack.pop();
+          if (obj === null || typeof obj !== "object") {
+            return resolve("fault", undefined, "GET_PROP on non-object");
+          }
+          stack.push(Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined);
+          pc += 2;
+          break;
+        }
         case Op.RETURN:
           return resolve("done", stack.pop());
         case Op.NOP: pc += 1; break;
@@ -107,4 +125,55 @@ export function createHostBridge(program: BytecodeProgram, opts: HostBridgeOptio
       return run(value);
     },
   };
+}
+
+/**
+ * Execute a `code_mode_vm` bytecode program against a map of 3-channel `Tool`s,
+ * unpacking `extractToolChannels(res).data` onto the VM stack on each `HOST_CALL`.
+ */
+export async function runProgramWithTools(
+  program: BytecodeProgram,
+  tools: Readonly<Record<string, Tool>>,
+  ctx: ToolContext,
+  maxCalls: number = 64,
+): Promise<BridgeResult> {
+  const hosts: Record<string, HostFunction> = {};
+  for (const [name, tool] of Object.entries(tools)) {
+    hosts[name] = async (arg: unknown) => {
+      const argsObj =
+        arg !== null && typeof arg === "object" && !Array.isArray(arg)
+          ? (arg as Record<string, unknown>)
+          : arg === undefined
+            ? {}
+            : { input: arg };
+      const res = await tool.execute(argsObj, ctx);
+      if (!res.ok) throw new Error(res.error ?? `tool ${name} failed`);
+      return extractToolChannels(res).data;
+    };
+  }
+  const bridge = createHostBridge(program, { hosts });
+  let step = await bridge.start();
+  let calls = 0;
+  while (step.kind === "suspended") {
+    const currentCall = step.call;
+    calls += 1;
+    if (calls > maxCalls) {
+      return { kind: "fault", error: `host call budget exceeded (${maxCalls})` };
+    }
+    const fn = hosts[currentCall.name];
+    if (!fn) {
+      return bridge.resolveCall(currentCall.id, undefined, new Error(`unknown host ${currentCall.name}`));
+    }
+    try {
+      const val = await fn(...currentCall.args);
+      step = await bridge.resolveCall(currentCall.id, val);
+    } catch (err) {
+      step = await bridge.resolveCall(
+        currentCall.id,
+        undefined,
+        err instanceof Error ? err : new Error(String(err)),
+      );
+    }
+  }
+  return step;
 }

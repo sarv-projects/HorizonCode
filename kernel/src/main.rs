@@ -196,7 +196,9 @@ fn run() -> i32 {
     let dir = state_dir.unwrap_or_else(default_state_dir);
     // Ruling **1318**: shell_session proxy executors find the PTY daemon's
     // state dir here (write/resize/close carry no sandboxRoot).
+    // SAFETY: runs at single-threaded process startup before any threads or sockets exist.
     if std::env::var_os("HZ_PTY_DAEMON_STATE_DIR").is_none() {
+        #[allow(clippy::disallowed_methods)]
         std::env::set_var("HZ_PTY_DAEMON_STATE_DIR", &dir);
     }
     if let Err(e) = std::fs::create_dir_all(&dir) {

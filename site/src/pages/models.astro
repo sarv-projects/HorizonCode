@@ -12,17 +12,17 @@ const providers = [
   { name: "AWS Bedrock & Mantle", env: "AWS_ACCESS_KEY_ID / AWS_REGION / BEDROCK_MANTLE_API_KEY", badge: "Built-in", desc: "Native Bedrock Converse API and Bedrock Mantle adapters for enterprise cloud deployments." },
   { name: "OpenRouter", env: "OPENROUTER_API_KEY", badge: "Built-in", desc: "Unified routing across hundreds of frontier and open-weight coding models." },
   { name: "Ollama & Local", env: "OLLAMA_HOST / OPENAI_BASE_URL", badge: "Built-in", desc: "Run local open-weight models or any OpenAI-compatible server with zero cloud lock-in." },
-  { name: "32 Curated Presets", env: "NVIDIA_API_KEY · GROQ_API_KEY · BYTEPLUS_API_KEY · VOLCENGINE_API_KEY …", badge: "32 Presets", desc: "Pre-configured OpenAI-compatible presets including NVIDIA NIM, Groq, DeepSeek, Fireworks, Together, xAI, BytePlus, and Volcengine." },
+  { name: "33 Curated Presets", env: "NVIDIA_API_KEY · GROQ_API_KEY · BYTEPLUS_API_KEY · VOLCENGINE_API_KEY …", badge: "33 Presets", desc: "Pre-configured OpenAI-compatible presets including NVIDIA NIM, Groq, DeepSeek, Fireworks, Together, xAI, BytePlus, and Volcengine." },
 ];
 ---
 <MarketingLayout
   title="Models & Providers — HorizonCode"
-  description="Bring your own API key across 8 built-in adapters (Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, AWS Bedrock & Mantle, OpenRouter, Ollama) plus 32 curated presets, or test offline with HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock."
+  description="Bring your own API key across 8 built-in adapters (Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, AWS Bedrock & Mantle, OpenRouter, Ollama) plus 33 curated presets, or test offline with HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock."
   active="models"
 >
   <section class="page-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> 8 Built-In Adapters · 32 Curated Presets · Gated Offline --mock</div>
+      <div class="pill"><span class="pulse-dot"></span> 8 Built-In Adapters · 33 Curated Presets · Gated Offline --mock</div>
       <h1>Every frontier model, <span class="grad">zero lock-in</span></h1>
       <p class="sub">
         Connect any cloud or local provider via <code class="inline">/connect</code> or standard environment variables. HorizonCode automatically applies per-provider quirk shims, reasoning timeouts, and cross-model fallback chains. For offline demos/tests, run <code class="inline">HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code>.

@@ -197,6 +197,7 @@ import {
   resolveModelInstructions,
   touchedPaths,
 } from "./instructions";
+import type { InstructionSectionInput } from "./instruction-blob";
 import { memoryPromptSection } from "./memory/manifest";
 // The model->tool routing table (docs/28; research A.7): resolved ONCE per run
 // against the active model/provider and composed with deps.toolFilter, so a
@@ -2216,6 +2217,8 @@ export interface LoopDeps {
   maxTransientRetries?: number;
   /** Optional backoff schedule (ms) for in-loop transient retries (used by tests/overrides). */
   transientRetryDelaysMs?: readonly number[];
+  /** Optional callback receiving content-addressable instruction sections once assembled for this turn. */
+  onInstructionsAssembled?: (sections: readonly InstructionSectionInput[]) => Promise<void> | void;
 }
 
 const DEFAULT_LOOP_TRANSIENT_RETRIES = 4;
@@ -5295,6 +5298,20 @@ export async function runTurn(
         },
       });
       const mem = memoryPromptSection(deps.workspace, promptFlat);
+      if (deps.onInstructionsAssembled !== undefined) {
+        const sections: InstructionSectionInput[] = [];
+        if (projectBlocks !== "") sections.push({ key: "agents:project", kind: "agents", content: projectBlocks });
+        if (perModel !== "") sections.push({ key: "system:model", kind: "system", content: perModel });
+        if (mem !== undefined && mem !== "") sections.push({ key: "custom:memory", kind: "custom", content: mem });
+        if (deps.systemExtra !== undefined && deps.systemExtra !== "") {
+          sections.push({ key: "skill:extra", kind: "skill", content: deps.systemExtra });
+        }
+        try {
+          void deps.onInstructionsAssembled(sections);
+        } catch {
+          /* instruction delta telemetry is fail-soft */
+        }
+      }
       const base = perModel === "" ? projectBlocks : `${projectBlocks}\n\n${perModel}\n`;
       if (mem === undefined) return base;
       return `${base}\n\n${mem}\n`;

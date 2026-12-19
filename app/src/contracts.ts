@@ -135,6 +135,8 @@ export const EventTypes = {
   goalUpdated: "hz.goal.updated",
   /** Literal hz.* workspace relocation for a resumed session (ruling 454). */
   sessionMoved: "hz.session.moved",
+  /** Literal hz.* content-addressed instruction section delta (cache-stable prefixes). */
+  sessionInstructionsUpdated: "hz.session.instructions.updated",
   error: "error",
 } as const;
 export type EventType = (typeof EventTypes)[keyof typeof EventTypes] | string;
@@ -677,6 +679,12 @@ export interface ToolResult {
   observation?: ObservationV1;
   /** Child effect ids spawned during this tool (e.g. `agent` / subagent; R172). */
   childEffectIds?: string[];
+  /** 3-channel Tool.make: structured machine value for Code Mode / programmatic callers. */
+  data?: unknown;
+  /** 3-channel Tool.make: bounded/spooled model-facing content channel (defaults to `output`). */
+  content?: string;
+  /** 3-channel Tool.make: compact UI-only metadata (never injected into model history). */
+  metadata?: Record<string, unknown>;
 }
 
 /**
