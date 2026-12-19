@@ -3,25 +3,52 @@ Copyright 2026 HorizonCode Contributors
 
 HorizonCode is licensed under the Apache License, Version 2.0 (Apache-2.0; see LICENSE).
 
-This NOTICE file records third-party attributions for adapted or referenced
-material included in or informing HorizonCode.
+This NOTICE file records third-party attributions and upstream license notices for
+adapted or referenced material informing HorizonCode.
 
-Provenance ledger:
-  Detailed internal licensing and provenance ledgers are maintained separately
-  outside the public repository tree. For public clones, see LICENSE, README.md,
-  and this NOTICE file for licensing terms and third-party attributions.
+Upstream Attributions (All Permissive — Apache-2.0 / MIT):
 
-Upstream attributions:
-- OpenAI Codex — Apache-2.0 (sandbox patterns, provider shapes)
-- oh-my-pi — MIT (toolconv specs, fuzzy constants, OAuth patterns)
-- opencode / Cline — MIT (hooks, apply_patch grammar)
-- deepseek-harness — MIT (sandbox marker strings, repeat-tool reminder text)
-- grok-build — see upstream repository license (egress/sandbox design references)
-- forgecode — see upstream repository license (T-8..T-20 take list)
+1. OpenAI Codex (https://github.com/openai/codex)
+   License: Apache License, Version 2.0
+   Copyright: OpenAI
+   Scope: Sandbox confinement patterns, apply_patch grammar, provider adapter shapes.
 
-models.dev catalog snapshot (`app/src/core/catalog/models-dev.snapshot.json`):
-  Normalized provider/model metadata fetched from the opencode mirror
-  (`https://models.opencode.ai`, same JSON shape as models.dev) and refreshed
-  via `app/scripts/refresh-models-snapshot.ts`. Bundled as third-party catalog
-  data; see upstream models.dev / opencode license terms for redistribution
-  requirements.
+2. xAI Grok Build (https://github.com/xai-org/grok-build)
+   License: Apache License, Version 2.0
+   Copyright: xAI / SpaceXAI
+   Scope: Egress, sandbox, and hook-trust design references.
+
+3. ForgeCode (https://github.com/antinomyhq/forge / https://github.com/tailcallhq/forgecode)
+   License: Apache License, Version 2.0
+   Copyright: Antinomy HQ / ForgeCode Contributors
+   Scope: CLI/TUI workflow and tool-take design references.
+
+4. Cline (https://github.com/cline/cline)
+   License: Apache License, Version 2.0
+   Copyright: Cline Bot Inc.
+   Scope: Investigative command-guard and plan/act safety patterns.
+
+5. OpenCode (https://github.com/anomalyco/opencode / https://github.com/sst/opencode)
+   License: MIT License
+   Copyright (c) 2025 opencode
+   Scope: Hooks, catalog v2 normalization shapes, content-addressed instruction deltas,
+   durable session inbox, 3-channel Tool.make contract, replayable catalog transforms,
+   and Rust supply-chain/path-confinement guardrail conventions.
+
+6. oh-my-pi (https://github.com/can1357/oh-my-pi)
+   License: MIT License
+   Copyright: oh-my-pi Contributors
+   Scope: Tool-conversion specs, fuzzy-match constants, and OAuth/provider patterns.
+
+7. deepseek-harness
+   License: MIT License
+   Copyright: deepseek-harness Contributors
+   Scope: Sandbox marker strings, repeat-tool loop monitoring, and reminder conventions.
+
+Model Catalog Data Policy:
+  Release packages and binary archives ship only the small curated boot floor
+  (`app/src/core/catalog/models-dev.curated.json`, ~3.2 KB) and exclude the
+  8.2 MB `models-dev.snapshot.json` file (`app/package.json` `"files"`).
+  Full model catalogs are fetched and cached locally on demand via
+  `hzcode models refresh` (from `https://models.opencode.ai` or a user-configured
+  `HZ_MODELS_URL` / `HZ_MODELS_PATH`).

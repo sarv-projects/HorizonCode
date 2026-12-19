@@ -5,6 +5,7 @@
   "type": "module",
   "files": [
     "src/",
+    "!src/core/catalog/models-dev.snapshot.json",
     "schema/"
   ],
   "bin": {

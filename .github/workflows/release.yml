@@ -105,6 +105,7 @@ jobs:
           cp kernel/target/release/hz-kernel release-stage/hz-kernel
           cp kernel/target/release/hz-sandbox-exec release-stage/hz-sandbox-exec
           cp kernel/target/release/hz-pty-daemon release-stage/hz-pty-daemon
+          cp LICENSE NOTICE release-stage/
           chmod +x release-stage/hzcode release-stage/hz-kernel release-stage/hz-sandbox-exec release-stage/hz-pty-daemon
           if command -v sha256sum >/dev/null 2>&1; then
             (cd release-stage && sha256sum hz-kernel > "kernel.sha256.${PLATFORM}")
@@ -138,6 +139,8 @@ jobs:
           foreach ($item in @("hzcode.exe", "hz-kernel.exe", "hz-sandbox-exec.exe", "hz-pty-daemon.exe")) {
             Copy-Item -Force "dist/$item" "release-stage/$item"
           }
+          Copy-Item -Force "LICENSE" "release-stage/LICENSE"
+          Copy-Item -Force "NOTICE" "release-stage/NOTICE"
           $hash = (Get-FileHash -Algorithm SHA256 -Path "release-stage/hz-kernel.exe").Hash.ToLowerInvariant()
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           [System.IO.File]::WriteAllText((Join-Path (Get-Location) "release-stage/kernel.sha256.win32"), "$hash  hz-kernel.exe`n", $utf8NoBom)
