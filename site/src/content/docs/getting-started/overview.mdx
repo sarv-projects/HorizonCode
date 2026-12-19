@@ -16,7 +16,7 @@ import { Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
 <CardGrid>
   <LinkCard
     title="Quickstart & Install"
-    description="Build the Rust kernel, install dev types with Bun, run doctor, connect a provider, or test offline with --mock."
+    description="Install the standalone hzcode binary, verify the Rust kernel pin with doctor, and connect a provider or local Ollama."
     href="/HorizonCode/getting-started/quickstart/"
   />
   <LinkCard
@@ -59,7 +59,7 @@ import { Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
 
 | What you want to do | Command or workflow |
 | --- | --- |
-| Try HorizonCode offline with no API key | `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` *(gated for offline demos/tests)* |
+| Run local models with zero cloud API spend | Connect local Ollama (`OLLAMA_HOST=http://localhost:11434`) or pick Free models in `/model` |
 | Connect a provider API key or OAuth flow safely | `/connect` in chat, or `hzcode login` |
 | Migrate rules, MCP servers, and skills from another agent | `/import` inside the TUI |
 | Review diffs before touching the working tree | `/mode plan`, then inspect with `/diff` before applying |

@@ -274,17 +274,14 @@ export function freePickerModels(env: NodeJS.ProcessEnv = process.env): CuratedM
 }
 
 /**
- * Return ONLY models belonging to providers that are currently connected
- * (API key present in `env`, stored OAuth token, active non-mock provider, or Ollama if OLLAMA_HOST set).
+ * Return ONLY models belonging to providers that are genuinely connected
+ * (API key present in `env`, stored OAuth token, or Ollama if OLLAMA_HOST set).
  */
 export function connectedPickerModels(
   env: NodeJS.ProcessEnv = process.env,
   currentProvider?: string,
 ): CuratedModelOption[] {
   const available = new Set<string>([...detectAvailableProviders(env), ...detectConfiguredPresets(env)]);
-  if (currentProvider && currentProvider !== "mock" && currentProvider !== "unknown") {
-    available.add(currentProvider.toLowerCase());
-  }
   const ollamaReady = Boolean(env.OLLAMA_HOST?.trim()) || currentProvider === "ollama";
 
   // Also detect any non-preset models.dev provider whose env var or OAuth token is set
@@ -364,9 +361,12 @@ function runArrowModelPicker(
     const wasRaw = input.isRaw === true;
     const availableProviders = new Set<string>([...detectAvailableProviders(env), ...detectConfiguredPresets(env)]);
     const connectedModels = connectedPickerModels(env, currentProvider);
+    const freeModels = freePickerModels(env);
     const catalogModels = allPickerModels();
-    let showAll = false;
-    const activePool = (): readonly CuratedModelOption[] => (showAll ? catalogModels : connectedModels);
+    type PickerScope = "connected" | "free" | "all";
+    let scope: PickerScope = connectedModels.length > 0 ? "connected" : freeModels.length > 0 ? "free" : "all";
+    const activePool = (): readonly CuratedModelOption[] =>
+      scope === "connected" ? connectedModels : scope === "free" ? freeModels : catalogModels;
     const persisted = loadModelPreferences();
     const favorites = new Set<string>(persisted.favorites);
     const recentOrder = new Map<string, number>(persisted.recent.map((id, idx) => [id, idx]));
@@ -390,7 +390,12 @@ function runArrowModelPicker(
         filtered = [...filtered].sort((a, b) => Number(favorites.has(b.id)) - Number(favorites.has(a.id)));
       }
       if (state.index >= filtered.length) state.index = 0;
-      const scopeTag = showAll ? yellow("[all providers]") : green("[connected only]");
+      const scopeTag =
+        scope === "connected"
+          ? green("[connected]")
+          : scope === "free"
+            ? cyan("[free models]")
+            : yellow("[all providers]");
       const width = Math.max(40, terminalWidth() - 1);
       const header =
         bold(cyan("◆ Select Model")) +
@@ -402,8 +407,11 @@ function runArrowModelPicker(
           `  current: ${bold(sanitizeDisplay(currentModel))} ${dim(`(${sanitizeDisplay(currentProvider)})`)}   search: ${state.query === "" ? dim("(type to filter)") : cyan(sanitizeDisplay(state.query))}`,
           width,
         ),
-        "",
       ];
+      if (connectedModels.length === 0) {
+        lines.push(truncate(dim("  No API key connected yet — press Ctrl+A to connect a provider, or pick a Free model below."), width));
+      }
+      lines.push("");
       const pageSize = 14;
       const start = Math.max(0, Math.min(state.index - Math.floor(pageSize / 2), Math.max(0, filtered.length - pageSize)));
       const shown = filtered.slice(start, start + pageSize);
@@ -412,8 +420,8 @@ function runArrowModelPicker(
         const m = shown[i]!;
         const isCurrent = m.id === currentModel;
         const isSel = globalIdx === state.index;
-        const ready = isModelProviderConfigured(m, availableProviders, env);
-        const badge = isCurrent ? green("● active") : ready ? cyan("○ ready ") : yellow("⚠ no key");
+        const ready = m.isFree === true || isModelProviderConfigured(m, availableProviders, env);
+        const badge = isCurrent ? green("● active") : m.isFree ? cyan("★ free  ") : ready ? cyan("○ ready ") : dim("○ key   ");
         const fav = favorites.has(m.id) ? yellow(" ★") : "";
         const think = m.supportsThinking ? cyan(" [thinking]") : "";
         const rail = isSel ? cyan("┃") : dim("┃");
@@ -431,9 +439,9 @@ function runArrowModelPicker(
       if (filtered.length === 0) {
         lines.push(
           dim(
-            !showAll && connectedModels.length === 0
-              ? "┃  no providers connected yet — press Ctrl+A to /connect a provider, or Tab to browse all"
-              : "┃  no matching models — press Tab to toggle scope or Ctrl+A to connect a provider",
+            scope === "connected" && connectedModels.length === 0
+              ? "┃  no providers connected yet — press Ctrl+A to connect a provider, or Tab to browse Free / All"
+              : "┃  no matching models — press Tab to switch scope or Ctrl+A to connect a provider",
           ),
         );
       }
@@ -462,7 +470,7 @@ function runArrowModelPicker(
       if (key === undefined) return;
       if (key.name === "escape" || (key.ctrl === true && key.name === "c")) return finish({ kind: "cancel" });
       if (key.name === "tab") {
-        showAll = !showAll;
+        scope = scope === "connected" ? (freeModels.length > 0 ? "free" : "all") : scope === "free" ? "all" : "connected";
         state = { ...state, index: 0 };
         draw();
         return;

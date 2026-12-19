@@ -10,7 +10,7 @@ import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
 - [Bun](https://bun.sh/) `1.3+`
 - [Rust](https://rustup.rs/) `1.92+` (`cargo`) for building `hz-kernel`
 - `git` (recommended for diffs, PageRank repo maps, and `--worktree`)
-- An API key or OAuth login for any supported provider — or use `HZ_ALLOW_MOCK_PROVIDER=1` with `--mock` to test offline
+- An API key, OAuth login, Free model, or local Ollama instance
 
 <Steps>
 
@@ -85,10 +85,10 @@ import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
        bun run app/src/main.ts --provider nvidia
        ```
      </TabItem>
-     <TabItem label="Offline Demo (--mock)">
+     <TabItem label="Local Ollama">
        ```bash
-       # Mock provider is explicitly gated for offline demos/tests
-       HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock
+       export OLLAMA_HOST="http://localhost:11434"
+       hzcode --provider ollama
        ```
      </TabItem>
    </Tabs>

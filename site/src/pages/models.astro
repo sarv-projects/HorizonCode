@@ -17,19 +17,19 @@ const providers = [
 ---
 <MarketingLayout
   title="Models & Providers — HorizonCode"
-  description="Bring your own API key across 8 built-in adapters (Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, AWS Bedrock & Mantle, OpenRouter, Ollama) plus 33 curated presets, or test offline with HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock."
+  description="Bring your own API key, OAuth login, or local Ollama across 8 built-in adapters (Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, AWS Bedrock & Mantle, OpenRouter, Ollama) plus 33 curated presets."
   active="models"
 >
   <section class="page-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> 8 Built-In Adapters · 33 Curated Presets · Gated Offline --mock</div>
+      <div class="pill"><span class="pulse-dot"></span> 8 Built-In Adapters · 33 Curated Presets · OAuth &amp; Local Ollama</div>
       <h1>Every frontier model, <span class="grad">zero lock-in</span></h1>
       <p class="sub">
-        Connect any cloud or local provider via <code class="inline">/connect</code> or standard environment variables. HorizonCode automatically applies per-provider quirk shims, reasoning timeouts, and cross-model fallback chains. For offline demos/tests, run <code class="inline">HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code>.
+        Connect any cloud or local provider via <code class="inline">hzcode login</code>, <code class="inline">/connect</code>, or standard environment variables. HorizonCode automatically applies per-provider quirk shims, reasoning timeouts, and cross-model fallback chains.
       </p>
       <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
         <a class="btn btn-primary" href={`${base}/everyday-use/models-and-providers/`}>Provider Docs</a>
-        <a class="btn btn-ghost" href={`${base}/install/`}>Try Offline (Gated --mock)</a>
+        <a class="btn btn-ghost" href={`${base}/install/`}>Install hzcode</a>
       </div>
     </div>
   </section>

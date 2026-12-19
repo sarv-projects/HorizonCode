@@ -434,7 +434,6 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
               <div class="install-tab-group" role="tablist">
                 <button class="install-tab active" data-install="unix" role="tab">macOS / Linux</button>
                 <button class="install-tab" data-install="win" role="tab">Windows (PS)</button>
-                <button class="install-tab" data-install="mock" role="tab">Offline Demo</button>
                 <button class="install-tab" data-install="headless" role="tab">Headless CI</button>
               </div>
               <span style="font-family:var(--mono);font-size:0.72rem;color:var(--text-dim);">Standalone Binary · Auto-PATH</span>
@@ -626,7 +625,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       <section class="section reveal" style="padding-top: 24px;">
         <div class="container" style="text-align:center;">
           <div class="eyebrow">Any Model · Zero Lock-In</div>
-          <p style="color:var(--text-muted);margin-bottom:20px;">Built-in OAuth/Device Flow + API keys + Free models in <code>/connect</code>, backed by OS keyring storage, automatic provider-quirk shims, and gated offline <code>HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code>.</p>
+          <p style="color:var(--text-muted);margin-bottom:20px;">Built-in OAuth/Device Flow + API keys + Free models in <code>/connect</code>, backed by OS keyring storage, automatic provider-quirk shims, and local Ollama support.</p>
           <div class="providers">
             <span class="provider-pill">OpenAI (OAuth / Key)</span>
             <span class="provider-pill">Anthropic (OAuth / Key)</span>
@@ -704,7 +703,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         <div class="container">
           <div class="cta-banner">
             <h2>Ready to run HorizonCode in your repo?</h2>
-            <p>Launch the interactive TUI, test offline with <code>HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> (gated for offline demos/tests), or drop read-only <code>--permission-mode plan</code> audits into CI in under two minutes.</p>
+            <p>Install the standalone <code>hzcode</code> binary, connect your preferred provider or local Ollama model via <code>hzcode login</code>, or drop read-only <code>--permission-mode plan</code> audits into CI in under two minutes.</p>
             <div class="hero-cta" style="margin-bottom:0;">
               <a href={`${base}/getting-started/quickstart/`} class="btn btn-primary">Start the Quickstart →</a>
               <a href={`${base}/reference/cli/`} class="btn btn-ghost">CLI &amp; Env Reference</a>
@@ -735,7 +734,6 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       const INSTALL_CMDS = {
         unix: `curl -fsSL ${originBase}/install.sh | bash`,
         win: `irm ${originBase}/install.ps1 | iex`,
-        mock: 'HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock -p "Map this repo and summarize key entrypoints"',
         headless: 'git diff origin/main...HEAD | hzcode --permission-mode plan -p "Review for security issues"'
       };
       const installText = document.getElementById('install-cmd-text');

@@ -290,7 +290,7 @@ export async function runAuthWizard(opts: {
     WIZARD_PROVIDERS.forEach((prov, idx) => {
       write(`  ${bold(`[${idx + 1}]`)} ${cyan(prov.name.padEnd(16))} ${dim(prov.description)}\n`);
     });
-    write(`  ${bold(`[0]`)} ${dim("Skip for now (offline mock / manual config)")}\n\n`);
+    write(`  ${bold(`[0]`)} ${dim("Skip for now (configure later via /connect)")}\n\n`);
   }
 
   let muteOutput = false;

@@ -61,7 +61,7 @@ powershell -ExecutionPolicy Bypass -File ops\build-binary.ps1
 powershell -ExecutionPolicy Bypass -File ops\install.ps1
 ```
 
-### Verify, Connect a Provider, or Try Offline
+### Verify & Connect a Provider
 
 HorizonCode never loads untrusted `.env` files from arbitrary repositories. Store credentials safely outside your repo in the OS keyring (`0600` SQLite fallback):
 
@@ -71,9 +71,6 @@ hzcode --help      # View all subcommands & flags
 hzcode doctor      # Verify kernel SHA-256 pin & sandbox health
 hzcode login       # Connect OpenAI, Anthropic, Gemini, Copilot, or free models
 hzcode             # Launch the interactive Studio TUI
-
-# Or try offline with zero API keys (explicitly gated for offline demos/tests)
-HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock -p "Map this repository and summarize key entrypoints"
 ```
 
 ---
