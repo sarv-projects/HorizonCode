@@ -225,6 +225,7 @@ pub fn receipt_preimage(receipt: &Value) -> Value {
     Value::Object(map)
 }
 
+#[allow(dead_code)]
 pub fn hash_receipt(receipt: &Value) -> String {
     sha256_hex(&canonical_json(&receipt_preimage(receipt)))
 }

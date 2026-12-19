@@ -85,7 +85,9 @@ struct Session {
     backend: String,
     cols: u16,
     rows: u16,
+    #[allow(dead_code)]
     record_path: PathBuf,
+    #[allow(dead_code)]
     log_path: PathBuf,
     truncated: Arc<std::sync::atomic::AtomicBool>,
 }

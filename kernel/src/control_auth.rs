@@ -473,6 +473,7 @@ fn validate_secret(value: &str) -> Result<(), String> {
 /// Require the launcher-owned control credential in product-bound kernels
 /// before minting or widening permissions. Unbound standalone kernels remain
 /// legacy-compatible and explicitly do NOT provide authenticated approvals.
+#[allow(dead_code)]
 pub fn authorize_mint(bound: Option<&str>, supplied: Option<&str>) -> Result<(), String> {
     authorize_mint_for_transport(bound, supplied, false)
 }

@@ -1,4 +1,4 @@
-# OS junk
+# OS files
 .DS_Store
 Thumbs.db
 
@@ -7,42 +7,39 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Build outputs (once implementation begins)
+# Dependencies and build outputs
 node_modules/
 dist/
 target/
 *.tsbuildinfo
 
-# Local runtime state — a workspace's own log/state is never committed
+# Local runtime state — workspace logs and state are never committed
 .hz/
 .hzcode/
 
-# Stray Bun test-runner binary produced by a mis-invoked runner
+# Stray Bun test-runner output
 /bun:test
 
-# PowerShell transcripts / scripts captured during debugging
+# Local debug transcripts and scratch artifacts
 *.ps
-
-# Local verification logs and scratch toolchain artifacts (never commit)
 .scratch/
 
-# Local secrets (provider keys, etc.)
+# Local environment secrets (configure credentials via `hzcode login` or `/connect`)
 .env
 .env.*
-!.env.example
 
-# Reference clones of studied projects live OUTSIDE the repo (repo-tour/).
-# Guard against accidental copies inside the worktree (a 1.5G move-in happened once).
-repo-tour/
+# Runtime-fetched model catalog snapshot (shipped curated floor only; refreshed via `hzcode models refresh`)
+app/src/core/catalog/models-dev.snapshot.json
 
-# Competitive steal/learn clones + notes (never commit)
-repo_take/
+# Internal workspace docs, audit logs, and research directories (root-anchored so site/src/content/docs/ is tracked)
+/docs/
+/research/
+/repo-tour/
+/repo_take/
+/AUDIT.md
+/CURRENT_RUN.md
 
-# Internal planning docs and research notes (kept local, not exposed in repo)
-docs/
-research/
-
-# Local runtime config, code-intelligence cache, and Playwright MCP state
+# Local runtime config, code-intelligence cache, and browser automation state
 app/.config/
 .code-intelligence/
 .playwright-mcp/

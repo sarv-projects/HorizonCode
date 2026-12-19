@@ -436,6 +436,7 @@ fn lookup_verified_owner_cache(
         return None;
     }
     let key = canonical_cache_key(state_dir);
+    #[allow(unused_mut)]
     let mut cache = verified_owner_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -2257,6 +2258,7 @@ fn authorize_direct_effect(
 /// the entire effect, independent postimage/digest observation and settlement.
 /// A crash after prepare leaves a durably observable unresolved record; all
 /// later kernel-owned mutations refuse until independently reconciled.
+#[allow(dead_code)]
 pub fn execute(
     events: &EventLog,
     receipts: &Receipts,

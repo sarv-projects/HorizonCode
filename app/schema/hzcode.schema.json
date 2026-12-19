@@ -4,6 +4,10 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema URI for editor autocompletion and validation."
+    },
     "provider": {
       "type": "string",
       "description": "Built-in provider id or a registered provider id."

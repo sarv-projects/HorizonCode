@@ -958,6 +958,7 @@ pub fn observe_shell_fs_postimages(
 }
 
 /// `resultDigest` at observe matches tool output digest (fail-closed when false).
+#[allow(dead_code)]
 pub fn assess_result_digest_stable(claimed: &str, observed: &str) -> bool {
     claimed == observed
 }
@@ -1086,6 +1087,7 @@ pub fn shell_exec_result_digest_stable(
 }
 
 /// Expected mutating postimage path resolvable but file absent at observe.
+#[allow(dead_code)]
 pub fn assess_postimage_missing_at_observe(expect_postimage: bool, file_present: bool) -> bool {
     expect_postimage && !file_present
 }

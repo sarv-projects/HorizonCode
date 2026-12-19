@@ -5863,6 +5863,7 @@ fn mcp_list_changed_kind(frame: &Value) -> Option<&'static str> {
     }
 }
 
+#[allow(dead_code)]
 fn mcp_frame_is_list_changed(frame: &Value) -> bool {
     mcp_list_changed_kind(frame).is_some()
 }
@@ -8194,7 +8195,6 @@ fn pty_daemon_secret(state_dir: &Path) -> Result<String, String> {
 
 #[cfg(unix)]
 fn ensure_pty_daemon(state_dir: &Path) -> Result<PathBuf, String> {
-    use std::io::Write as _;
     use std::os::unix::net::UnixStream;
     use std::os::unix::process::CommandExt;
     let socket = state_dir.join("pty-daemon.sock");
@@ -9370,7 +9370,7 @@ fn execute_hook_exec(
             crate::effect_evidence::shell_side_effect_class_label(side_effect)
         ));
     }
-    let (mut spawn_spec, sandbox_wrapped, sandbox_wrap_reason, sandbox_exec_path) =
+    let (spawn_spec, sandbox_wrapped, sandbox_wrap_reason, sandbox_exec_path) =
         shell_exec_spawn(&argv, root, &resolved_cwd, stdin_bytes)?;
     let proc_out = run_hardened_process(
         &spawn_spec,

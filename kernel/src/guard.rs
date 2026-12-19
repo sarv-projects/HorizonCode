@@ -556,6 +556,7 @@ impl Guard {
     /// a silent drop of the rules the parser did not understand: a dropped
     /// `deny` rule would be a fail-open. A genuinely absent file returns the
     /// built-in policy.
+    #[allow(dead_code)]
     pub fn policy(&self) -> Result<Vec<PolicyRule>, PolicyError> {
         match self.load_explicit_policy()? {
             Some(rules) => Ok(rules),

@@ -106,6 +106,7 @@ impl ExclusiveOsFileLock {
         Err(file)
     }
 
+    #[allow(dead_code)]
     pub fn file(&self) -> &File {
         &self.file
     }

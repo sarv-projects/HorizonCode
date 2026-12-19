@@ -63,6 +63,7 @@ export default defineConfig({
           items: [
             { label: "Headless & CI Scripting", slug: "automation/headless-and-ci" },
             { label: "Subagents & Code Mode", slug: "automation/subagents-and-codemode" },
+            { label: "Custom Agents & Subagents", slug: "automation/custom-agents" },
             { label: "Editors & Protocols (ACP / Serve)", slug: "automation/editors-and-protocols" },
           ],
         },
@@ -77,6 +78,7 @@ export default defineConfig({
           label: "Security & Trust",
           items: [
             { label: "Kernel Guard & Receipts", slug: "security/kernel-and-receipts" },
+            { label: "Policies & Governance", slug: "security/policies-and-governance" },
           ],
         },
         {

@@ -1,0 +1,12 @@
+id = "horizoncode"
+name = "HorizonCode"
+version = "0.1.0"
+schema_version = 1
+authors = ["HorizonCode Contributors"]
+description = "Terminal-first coding agent backed by a Rust security kernel, permission modes, and verifiable receipts (ACP v2)."
+repository = "https://github.com/sarv-projects/HorizonCode"
+
+[agent_servers.horizoncode]
+name = "HorizonCode (hzcode)"
+command = "hzcode"
+args = ["acp"]

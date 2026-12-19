@@ -608,6 +608,7 @@ impl Checks {
 
     /// A check that cannot run on this platform. Counted (so the total is
     /// stable) but never a pass and never a failure: the label names why.
+    #[allow(dead_code)]
     fn skip(&mut self, label: &str, reason: &str) {
         self.total += 1;
         self.skips += 1;

@@ -18,6 +18,7 @@ use crate::os_file_lock::ExclusiveOsFileLock;
 pub struct HostSupervisorLease {
     #[allow(dead_code)]
     lock: Option<ExclusiveOsFileLock>,
+    #[allow(dead_code)]
     pub path: PathBuf,
 }
 

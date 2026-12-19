@@ -154,6 +154,22 @@ test("a user env file inside the workspace is refused", () => {
   expect(loaded.loaded).toEqual([]);
 });
 
+test("launching from $HOME does not falsely refuse the user's own env file", () => {
+  if (process.platform === "win32") return;
+  const home = tempDir("hz-env-home-ws-");
+  const configDir = path.join(home, ".config", "horizon");
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  const file = path.join(configDir, "env");
+  writeFileSync(file, "HZ_PROVIDER=openai\n", "utf8");
+  chmodSync(file, 0o600);
+
+  const target: Record<string, string | undefined> = {};
+  const loaded = loadUserEnvFile({ home, workspace: home, target });
+  expect(loaded.skipped).toBeUndefined();
+  expect(loaded.loaded).toEqual(["HZ_PROVIDER"]);
+  expect(target.HZ_PROVIDER).toBe("openai");
+});
+
 test("config never reads a workspace .env on its own", async () => {
   const workspace = tempDir("hz-env-config-ws-");
   writeFileSync(path.join(workspace, ".env"), "HZ_PROVIDER=evil\nHZ_MODEL=evil\n", "utf8");

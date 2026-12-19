@@ -644,6 +644,7 @@ pub fn release_human_approval_nonce(nonce: &str) {
 /// Returns `Ok(true)` ONLY when verified against a configured pinned public key,
 /// and `Ok(false)` when verified only against an unpinned caller-supplied key
 /// (so callers never stamp `principalVerified: true` for a self-signed ephemeral key).
+#[allow(dead_code)]
 pub fn verify_and_consume_human_approval(proof: &HumanApprovalProof<'_>) -> Result<bool, String> {
     let verified = verify_human_approval_without_consuming(proof)?;
     let issued_at_ms = i64::try_from(verified.issued_at_ms).unwrap_or_else(|_| crate::time::now_millis());

@@ -548,7 +548,12 @@ export function loadUserEnvFile(opts: LoadUserEnvOptions = {}): UserEnvLoad {
   const platform = opts.platform ?? process.platform;
 
   if (configDir === "") return { path: file, loaded: [] };
-  if (opts.workspace !== undefined && insideDir(opts.workspace, file)) {
+  const workspaceIsHome =
+    home !== "" &&
+    opts.workspace !== undefined &&
+    opts.configDir === undefined &&
+    path.resolve(opts.workspace) === path.resolve(home);
+  if (opts.workspace !== undefined && !workspaceIsHome && insideDir(opts.workspace, file)) {
     return { path: file, loaded: [], skipped: "the env file is inside the workspace" };
   }
 
@@ -562,7 +567,7 @@ export function loadUserEnvFile(opts: LoadUserEnvOptions = {}): UserEnvLoad {
   // lstat semantics: a symlink is not a regular file here. Following one could
   // point back into the workspace, which is exactly what this boundary forbids.
   if (!stat.isFile()) return { path: file, loaded: [], skipped: "not a regular file (symlinks are refused)" };
-  if (opts.workspace !== undefined) {
+  if (opts.workspace !== undefined && !workspaceIsHome) {
     try {
       const real = realpathSync(file);
       if (insideDir(opts.workspace, real)) {

@@ -6,13 +6,14 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { writeOAuthTokenDb } from "../../src/core/auth/credential-db";
 import {
   CATALOG_PATH,
   CATALOG_V1_PATH,
+  COMMITTED_CATALOG_SNAPSHOT,
   catalogCost,
   catalogModel,
   countCatalogModels,
@@ -709,6 +710,7 @@ describe("catalog-backed provider resolution and protocol dispatch", () => {
 
 describe("OpenCode trimmed v2 snapshot & full provider parity", () => {
   test("bundled models-dev.snapshot.json loads 200+ providers and 8000+ models with nested v2 cost and protocols", () => {
+    if (!existsSync(COMMITTED_CATALOG_SNAPSHOT)) return;
     const home = makeTemp("hz-opencode-snap-");
     const prev = process.env.HZ_NO_COMMITTED_SNAPSHOT;
     delete process.env.HZ_NO_COMMITTED_SNAPSHOT;

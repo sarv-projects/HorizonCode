@@ -1014,6 +1014,7 @@ pub fn windows_sandbox_probe() -> Option<&'static WindowsSandboxProbe> {
 
 impl SandboxExecProbe {
     pub fn to_json(&self) -> Value {
+        #[allow(unused_mut)]
         let mut out = json!({
             "probed": self.probed,
             "ok": self.ok,

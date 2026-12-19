@@ -87,6 +87,8 @@ fn client_hello_extensions(bytes: &[u8]) -> Option<Vec<(u16, usize, usize)>> {
 }
 
 /// `true` when a complete ClientHello carries an ECH extension (0xFE0D).
+#[allow(dead_code)]
+#[allow(dead_code)]
 pub fn client_hello_has_ech(bytes: &[u8]) -> bool {
     match client_hello_extensions(bytes) {
         Some(exts) => exts.iter().any(|(ty, _, _)| *ty == EXT_ENCRYPTED_CLIENT_HELLO),

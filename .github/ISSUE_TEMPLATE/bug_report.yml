@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in HorizonCode
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal commands or prompts to reproduce the problem.
+      placeholder: |
+        1. Run `hzcode ...`
+        2. Execute `/model` or prompt ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Output of `hzcode --version` and `hzcode doctor` (redact any secrets).
+      placeholder: |
+        - OS: Linux / macOS / Windows (WSL2)
+        - HorizonCode version:
+        - Provider / model:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or screenshots
+      description: Paste any terminal output, stack traces, or screenshots.

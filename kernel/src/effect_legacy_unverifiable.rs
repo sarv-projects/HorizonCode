@@ -102,6 +102,7 @@ pub fn collect_legacy_unverifiable_rows(owner_events: &[Value]) -> Vec<Value> {
     rows
 }
 
+#[allow(dead_code)]
 pub fn legacy_row_count(owner_events: &[Value]) -> usize {
     let mut count = 0usize;
     for event in owner_events {
