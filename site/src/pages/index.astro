@@ -15,17 +15,17 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
       rel="stylesheet"
     />
     <style>
       :root {
-        --bg: #07080c;
-        --bg-elev: #0d1017;
-        --bg-card: #111520;
+        --bg: #05070b;
+        --bg-elev: #0c1018;
+        --bg-card: #111725;
         --border: rgba(255, 255, 255, 0.08);
         --border-strong: rgba(255, 255, 255, 0.16);
-        --text: #f4f6fb;
+        --text: #f4f7fc;
         --text-muted: #94a3b8;
         --text-dim: #64748b;
         --cyan: #22d3ee;
@@ -36,6 +36,7 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         --violet: #a78bfa;
         --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
         --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --display: 'Space Grotesk', 'Inter', -apple-system, sans-serif;
       }
 
       * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -45,9 +46,11 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         overflow-x: hidden;
         background-color: var(--bg);
         background-image:
-          radial-gradient(ellipse 80% 50% at 50% -10%, rgba(34, 211, 238, 0.14), transparent 65%),
-          radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.045) 1px, transparent 0);
-        background-size: 100% 100%, 28px 28px;
+          radial-gradient(ellipse 85% 50% at 50% -12%, rgba(34, 211, 238, 0.17), transparent 62%),
+          radial-gradient(ellipse 48% 36% at 86% 6%, rgba(167, 139, 250, 0.12), transparent 60%),
+          radial-gradient(ellipse 46% 34% at 14% 16%, rgba(52, 211, 153, 0.09), transparent 60%),
+          radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.042) 1px, transparent 0);
+        background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
         line-height: 1.6;
         -webkit-font-smoothing: antialiased;
       }
@@ -118,14 +121,45 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
       }
       .hero h1 {
-        font-size: clamp(2.4rem, 5.6vw, 4.3rem);
-        font-weight: 800; line-height: 1.07; letter-spacing: -0.04em;
-        max-width: 880px; margin: 0 auto 20px;
+        font-family: var(--display);
+        font-size: clamp(2.6rem, 5.8vw, 4.55rem);
+        font-weight: 700; line-height: 1.04; letter-spacing: -0.04em;
+        max-width: 900px; margin: 0 auto 20px;
       }
       .hero h1 .grad {
-        background: linear-gradient(95deg, #f8fafc 0%, #67e8f9 55%, #34d399 100%);
+        background: linear-gradient(95deg, #ffffff 0%, #67e8f9 48%, #34d399 82%, #a78bfa 100%);
         -webkit-background-clip: text; background-clip: text; color: transparent;
       }
+      .metrics-strip {
+        max-width: 820px; margin: 28px auto 0;
+        display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px;
+      }
+      .metric-box {
+        background: rgba(12, 16, 24, 0.72);
+        border: 1px solid var(--border);
+        border-radius: 12px; padding: 12px 10px;
+        backdrop-filter: blur(8px);
+        transition: border-color 0.18s ease, transform 0.18s ease;
+      }
+      .metric-box:hover { border-color: rgba(34, 211, 238, 0.35); transform: translateY(-2px); }
+      .metric-val {
+        font-family: var(--display); font-size: 1.32rem; font-weight: 700;
+        color: #f8fafc; letter-spacing: -0.03em; line-height: 1.2;
+      }
+      .metric-lbl { font-family: var(--mono); font-size: 0.7rem; color: var(--text-dim); margin-top: 3px; }
+      .theme-bar {
+        display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+        gap: 6px; margin-bottom: 14px;
+      }
+      .theme-swatch {
+        display: inline-flex; align-items: center; gap: 6px;
+        background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border);
+        color: var(--text-muted); font-family: var(--mono); font-size: 0.74rem;
+        padding: 5px 10px; border-radius: 999px; cursor: pointer; transition: all 0.15s;
+      }
+      .theme-swatch:hover { border-color: var(--border-strong); color: var(--text); }
+      .theme-swatch.active { border-color: var(--cyan); color: #f8fafc; background: rgba(34, 211, 238, 0.12); }
+      .swatch-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
       .hero-sub {
         font-size: clamp(1.02rem, 1.8vw, 1.2rem);
         color: var(--text-muted); max-width: 680px; margin: 0 auto 32px;
@@ -274,17 +308,26 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       }
 
       /* Bento Grid */
-      .bento { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+      .bento { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
       .card {
-        background: var(--bg-elev); border: 1px solid var(--border);
-        border-radius: 14px; padding: 24px;
-        transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+        position: relative; overflow: hidden;
+        background: linear-gradient(180deg, rgba(16, 21, 33, 0.85), rgba(10, 13, 21, 0.94));
+        border: 1px solid var(--border);
+        border-radius: 16px; padding: 26px;
+        backdrop-filter: blur(8px);
+        transition: border-color 0.22s ease, transform 0.22s ease, box-shadow 0.22s ease;
+      }
+      .card::before {
+        content: ""; position: absolute; inset: 0 0 auto 0; height: 1px;
+        background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.45), transparent);
+        opacity: 0; transition: opacity 0.22s ease;
       }
       .card:hover {
-        border-color: rgba(34, 211, 238, 0.4);
+        border-color: rgba(34, 211, 238, 0.42);
         transform: translateY(-3px);
-        box-shadow: 0 14px 40px rgba(0, 0, 0, 0.45);
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(34, 211, 238, 0.1);
       }
+      .card:hover::before { opacity: 1; }
       .card-icon {
         display: inline-flex; align-items: center; justify-content: center;
         width: 36px; height: 36px; border-radius: 9px; margin-bottom: 14px;
@@ -331,10 +374,12 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         .arch-flow { grid-template-columns: repeat(2, 1fr); }
         .arch-detail { grid-template-columns: 1fr; }
         .bento { grid-template-columns: repeat(2, 1fr); }
+        .metrics-strip { grid-template-columns: repeat(3, 1fr); }
       }
       @media (max-width: 640px) {
         .nav-links { display: none; }
         .arch-flow, .bento { grid-template-columns: 1fr; }
+        .metrics-strip { grid-template-columns: repeat(2, 1fr); }
         .hero { padding-top: 56px; }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -370,13 +415,13 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         <div class="container">
           <div class="pill">
             <span class="pulse-dot"></span>
-            <span>Terminal-Native · Compiled Rust Security Kernel · 46 Built-In Tools</span>
+            <span>Rust Security Kernel · 38+ Live Themes · OAuth &amp; Free Models · 46 Native Tools</span>
           </div>
           <h1>
             The terminal coding agent <span class="grad">you can actually trust.</span>
           </h1>
           <p class="hero-sub">
-            Explore, edit, run, and verify code directly in your terminal — backed by a compiled Rust security kernel, permission modes, 46 native tools, scoped subagents, and verifiable receipts.
+            Explore, edit, run, and verify code directly in your terminal — with a SHA-256-pinned Rust security kernel, OS keyring &amp; sandboxing, 38+ JSON themes, Vim mode, unified <code>@</code> mentions, and verifiable receipts.
           </p>
           <div class="hero-cta">
             <a href={`${base}/install/`} class="btn btn-primary">Install HorizonCode →</a>
@@ -400,6 +445,29 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
               <button class="copy-btn" id="copy-install-btn">Copy</button>
             </div>
           </div>
+
+          <div class="metrics-strip" aria-label="Key HorizonCode metrics">
+            <div class="metric-box">
+              <div class="metric-val">46</div>
+              <div class="metric-lbl">Native Tools</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">38+</div>
+              <div class="metric-lbl">JSON Themes</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">OAuth</div>
+              <div class="metric-lbl">&amp; Free Models</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">OS</div>
+              <div class="metric-lbl">Keyring &amp; Sandbox</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">SHA-256</div>
+              <div class="metric-lbl">Rust Kernel</div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -413,20 +481,29 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
           </div>
 
           <div class="demo-tabs" role="tablist">
-            <button class="demo-tab active" data-demo="edit">01 · Edit &amp; Diff</button>
-            <button class="demo-tab" data-demo="model">02 · /model Picker</button>
-            <button class="demo-tab" data-demo="kernel">03 · Rust Kernel Guard</button>
-            <button class="demo-tab" data-demo="ci">04 · Headless CI &amp; Code Mode</button>
+            <button class="demo-tab active" data-demo="edit">01 · @ Mentions &amp; /diff</button>
+            <button class="demo-tab" data-demo="model">02 · /model &amp; /connect OAuth</button>
+            <button class="demo-tab" data-demo="kernel">03 · Rust Kernel &amp; Sandbox</button>
+            <button class="demo-tab" data-demo="ci">04 · /import &amp; Headless CI</button>
           </div>
 
-          <div class="terminal-shell">
-            <div class="terminal-bar">
+          <div class="theme-bar" role="group" aria-label="Preview TUI themes">
+            <button class="theme-swatch active" data-theme="horizon"><span class="swatch-dot" style="background:#22d3ee"></span>Horizon Dark</button>
+            <button class="theme-swatch" data-theme="tokyonight"><span class="swatch-dot" style="background:#7aa2f7"></span>Tokyo Night</button>
+            <button class="theme-swatch" data-theme="dracula"><span class="swatch-dot" style="background:#bd93f9"></span>Dracula</button>
+            <button class="theme-swatch" data-theme="catppuccin"><span class="swatch-dot" style="background:#89b4fa"></span>Catppuccin</button>
+            <button class="theme-swatch" data-theme="gruvbox"><span class="swatch-dot" style="background:#fabd2f"></span>Gruvbox</button>
+            <button class="theme-swatch" data-theme="rosepine"><span class="swatch-dot" style="background:#ebbcba"></span>Rosé Pine</button>
+          </div>
+
+          <div class="terminal-shell" id="terminal-shell">
+            <div class="terminal-bar" id="terminal-bar">
               <div class="dots"><span class="r"></span><span class="y"></span><span class="g"></span></div>
               <span id="term-title">hzcode — ~/HorizonCode (interactive TUI)</span>
               <button class="replay-btn" id="replay-demo-btn">↻ Replay</button>
             </div>
             <div class="terminal-body" id="term-body" aria-live="polite"></div>
-            <div class="terminal-status">
+            <div class="terminal-status" id="terminal-status">
               <div>
                 <span class="status-mode" id="term-mode">ACT</span>
                 <span id="term-status-left">eh:require · egress:advisory · minimaxai/minimax-m3.1-flash · nvidia</span>
@@ -501,43 +578,43 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
           <div class="bento">
             <article class="card">
               <div class="card-icon">⌘</div>
-              <h3>Permission Modes</h3>
-              <p>Switch instantaneously between <strong>default</strong> (confirm writes), <strong>plan</strong> (stage diffs), <strong>accept-edits</strong>, <strong>full-auto</strong> (bounded autonomy), <strong>read-only</strong>, and <strong>bypass-permissions</strong> without restarting your session.</p>
-              <a class="card-link" href={`${base}/core-concepts/permission-modes/`}>Permission modes →</a>
+              <h3>Interactive TUI Power-Ups</h3>
+              <p>38+ live-preview JSON themes (<code>/theme</code>), unified <code>@</code> mentions for files, skills &amp; MCP tools, <code>/vim</code> modal editing, plus interactive <code>/diff</code>, <code>/timeline</code>, <code>/find</code>, and <code>/config</code> popups.</p>
+              <a class="card-link" href={`${base}/everyday-use/terminal-ui/`}>Explore the TUI →</a>
             </article>
 
             <article class="card">
               <div class="card-icon">◈</div>
               <h3>AST &amp; LSP Code Intelligence</h3>
-              <p>Go beyond regex: <code>repo_map</code>, <code>code_navigate</code>, <code>ast_search</code>, <code>ast_edit</code>, <code>apply_patch</code>, and live <code>lsp</code> diagnostics with one-command <code>/undo</code>.</p>
+              <p>Go beyond regex: <code>repo_map</code>, <code>code_navigate</code>, <code>ast_search</code>, <code>ast_edit</code>, <code>apply_patch</code>, and live <code>lsp</code> diagnostics with one-command <code>/undo</code> and hunk-level <code>/diff</code>.</p>
               <a class="card-link" href={`${base}/features/`}>Browse all 46 tools →</a>
             </article>
 
             <article class="card">
               <div class="card-icon">⑂</div>
-              <h3>Subagents &amp; Code Mode</h3>
-              <p>Delegate to least-privilege profiles (<code>never</code>, <code>explore</code>, <code>plan</code>, <code>code</code>, <code>review</code>) or chain multi-tool queries in a single isolated Bun <code>code_mode</code> step.</p>
-              <a class="card-link" href={`${base}/automation/subagents-and-codemode/`}>Subagents &amp; Code Mode →</a>
+              <h3>OAuth, Free Models &amp; /import</h3>
+              <p>Sign in via built-in PKCE or Device Flow in <code>/connect</code> (GitHub Copilot, OpenAI, Anthropic, Google), browse Free models in <code>/model</code>, and migrate Claude Code, Codex, or OpenCode setups with <code>/import</code>.</p>
+              <a class="card-link" href={`${base}/models/`}>Providers &amp; OAuth →</a>
             </article>
 
             <article class="card">
               <div class="card-icon">⛨</div>
-              <h3>Rust Security Kernel</h3>
-              <p>Every file edit, shell command, MCP call, and session database write is checked by a SHA-256-pinned Rust binary with scoped approvals and verifiable receipts.</p>
+              <h3>Rust Kernel, Sandbox &amp; Keyring</h3>
+              <p>Every file edit, shell command, MCP call, and credential write routes through a SHA-256-pinned Rust kernel backed by OS keyring storage, Linux <code>bwrap</code> / Windows sandbox confinement, and SSRF non-public IP blocking.</p>
               <a class="card-link" href={`${base}/security/`}>Security architecture →</a>
             </article>
 
             <article class="card">
               <div class="card-icon">✦</div>
-              <h3>AGENTS.md, Skills &amp; MCP</h3>
-              <p>Hierarchical <code>AGENTS.md</code> discovery, reusable slash skills, <code>hooks.json</code>, and external MCP servers — all inspectable via <code>--show-prompts</code>.</p>
-              <a class="card-link" href={`${base}/customize/instructions-mcp-skills/`}>Customize HorizonCode →</a>
+              <h3>Permission Modes &amp; Subagents</h3>
+              <p>Switch between <strong>default</strong>, <strong>plan</strong>, <strong>accept-edits</strong>, <strong>full-auto</strong>, and <strong>read-only</strong> live, delegate to least-privilege subagents, or chain multi-tool queries in isolated <code>code_mode</code>.</p>
+              <a class="card-link" href={`${base}/core-concepts/permission-modes/`}>Permission modes →</a>
             </article>
 
             <article class="card">
               <div class="card-icon">▤</div>
               <h3>AI-Native Documentation</h3>
-              <p>Every doc page ships with a raw <code>.md</code> mirror plus full-site <code>/llms.txt</code> and <code>/llms-full.txt</code> indexes so coding agents can read HorizonCode's docs directly.</p>
+              <p>Hierarchical <code>AGENTS.md</code>, reusable skills, and MCP servers — plus raw <code>.md</code> mirrors, <code>/llms.txt</code>, and <code>/llms-full.txt</code> so coding agents can read HorizonCode's docs directly.</p>
               <a class="card-link" href={`${base}/llms.txt`}>Open /llms.txt →</a>
             </article>
           </div>
@@ -548,18 +625,16 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
       <section class="section reveal" style="padding-top: 24px;">
         <div class="container" style="text-align:center;">
           <div class="eyebrow">Any Model · Zero Lock-In</div>
-          <p style="color:var(--text-muted);margin-bottom:20px;">8 built-in adapters + 32 curated OpenAI-compatible presets via <code>/connect</code> or environment variables — with automatic provider-quirk shims and gated offline <code>HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> for demos/tests.</p>
+          <p style="color:var(--text-muted);margin-bottom:20px;">Built-in OAuth/Device Flow + API keys + Free models in <code>/connect</code>, backed by OS keyring storage, automatic provider-quirk shims, and gated offline <code>HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code>.</p>
           <div class="providers">
-            <span class="provider-pill">OpenAI</span>
-            <span class="provider-pill">Anthropic</span>
-            <span class="provider-pill">Google Gemini</span>
-            <span class="provider-pill">Google Vertex AI</span>
-            <span class="provider-pill">Amazon Bedrock &amp; Mantle</span>
-            <span class="provider-pill">Azure OpenAI</span>
-            <span class="provider-pill">OpenRouter</span>
-            <span class="provider-pill">Ollama</span>
-            <span class="provider-pill">32 Curated Presets (NVIDIA NIM · Groq · BytePlus · Volcengine…)</span>
-            <span class="provider-pill">Gated --mock</span>
+            <span class="provider-pill">OpenAI (OAuth / Key)</span>
+            <span class="provider-pill">Anthropic (OAuth / Key)</span>
+            <span class="provider-pill">Google Gemini (OAuth / Key)</span>
+            <span class="provider-pill">GitHub Copilot (Device Flow)</span>
+            <span class="provider-pill">OpenCode Free</span>
+            <span class="provider-pill">Amazon Bedrock &amp; Vertex AI</span>
+            <span class="provider-pill">OpenRouter &amp; Ollama</span>
+            <span class="provider-pill">32+ Curated Presets (NVIDIA NIM · Groq · DeepSeek…)</span>
           </div>
         </div>
       </section>
@@ -621,70 +696,94 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         }
       });
 
-      // 2. Interactive Animated TUI Showcase
+      // 2. Interactive Animated TUI Showcase + Live Theme Switcher
+      const THEMES = {
+        horizon:    { bg: '#0a0d14', bar: '#10141f', status: '#0d121d', accent: '#22d3ee', badgeBg: 'rgba(34,211,238,0.16)', border: 'rgba(34,211,238,0.22)' },
+        tokyonight: { bg: '#1a1b26', bar: '#16161e', status: '#16161e', accent: '#7aa2f7', badgeBg: 'rgba(122,162,247,0.18)', border: 'rgba(122,162,247,0.28)' },
+        dracula:    { bg: '#282a36', bar: '#21222c', status: '#21222c', accent: '#bd93f9', badgeBg: 'rgba(189,147,249,0.20)', border: 'rgba(189,147,249,0.30)' },
+        catppuccin: { bg: '#1e1e2e', bar: '#181825', status: '#181825', accent: '#89b4fa', badgeBg: 'rgba(137,180,250,0.18)', border: 'rgba(137,180,250,0.28)' },
+        gruvbox:    { bg: '#282828', bar: '#1d2021', status: '#1d2021', accent: '#fabd2f', badgeBg: 'rgba(250,189,47,0.18)', border: 'rgba(250,189,47,0.30)' },
+        rosepine:   { bg: '#191724', bar: '#1f1d2e', status: '#1f1d2e', accent: '#ebbcba', badgeBg: 'rgba(235,188,186,0.18)', border: 'rgba(235,188,186,0.30)' }
+      };
+      const termShell = document.getElementById('terminal-shell');
+      const termBar = document.getElementById('terminal-bar');
+      const termStatus = document.getElementById('terminal-status');
+      document.querySelectorAll('.theme-swatch').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const t = THEMES[btn.dataset.theme] || THEMES.horizon;
+          document.querySelectorAll('.theme-swatch').forEach((b) => b.classList.remove('active'));
+          btn.classList.add('active');
+          termShell.style.background = t.bg;
+          termShell.style.borderColor = t.border;
+          termBar.style.background = t.bar;
+          termStatus.style.background = t.status;
+          termMode.style.color = t.accent;
+          termMode.style.background = t.badgeBg;
+        });
+      });
+
       const DEMOS = {
         edit: {
-          title: 'hzcode — ~/HorizonCode (interactive TUI)',
-          mode: 'ACT',
-          left: 'eh:require · egress:advisory · minimaxai/minimax-m3.1-flash · nvidia',
-          right: '◑ 6% · 16k/262k · ⑂ main',
+          title: 'hzcode — ~/HorizonCode (interactive TUI · @ mentions · /diff · /vim)',
+          mode: 'VIM:N',
+          left: 'eh:require · egress:advisory · claude-3-7-sonnet · theme:horizon-dark',
+          right: '◑ 6% · 16k/200k · ⑂ main',
           lines: [
-            { html: '<span class="c-cyan">◆ HorizonCode v0.1</span> <span class="c-dim">· terminal coding agent · kernel trusted</span>', delay: 80 },
-            { html: '<span class="c-cyan">❯</span> Fix the cross-session reconcile false latch and verify with bun test', delay: 220 },
-            { html: '<span class="c-dim">· repo_map</span> <span class="c-muted">app/src/core/effect-reconcile-probe.ts</span>', delay: 320 },
-            { html: '<span class="c-dim">· ast_search</span> <span class="c-muted">3 matches for ledger receipts across effect-evidence-gate.ts</span>', delay: 300 },
-            { html: '<span class="c-violet">▸ apply_patch</span> <span class="c-muted">app/src/core/effect-reconcile-probe.ts</span>', delay: 340 },
+            { html: '<span class="c-cyan">◆ HorizonCode v0.1</span> <span class="c-dim">· terminal coding agent · kernel trusted · 38+ themes</span>', delay: 80 },
+            { html: '<span class="c-cyan">❯</span> Patch <span class="c-violet">@app/src/core/effect-reconcile-probe.ts</span> using <span class="c-amber">@skill:audit</span>', delay: 220 },
+            { html: '<span class="c-dim">· repo_map</span> <span class="c-muted">app/src/core/effect-reconcile-probe.ts</span>', delay: 300 },
+            { html: '<span class="c-violet">▸ apply_patch</span> <span class="c-muted">app/src/core/effect-reconcile-probe.ts</span>', delay: 320 },
             { html: '<span class="c-diff-del">- const receipts = ledger.readAll();</span>', delay: 140 },
             { html: '<span class="c-diff-add">+ const receipts = ledger.readForSession(activeSessionId);</span>', delay: 140 },
-            { html: '<span class="c-dim">· shell</span> <span class="c-muted">bun run typecheck &amp;&amp; bun test tests/core/</span>', delay: 360 },
-            { html: '<span class="c-green">✓ typecheck 0 errors · 185/185 tests passed</span>', delay: 280 },
-            { html: '<span class="c-green">✓ kernel receipt verified</span> <span class="c-dim">sha256:9f4c…e81b · undo checkpoint saved</span>', delay: 220 }
+            { html: '<span class="c-cyan">❯</span> /diff <span class="c-dim">(1 file · +1 / -1 · ↑/↓ files · j/k hunks)</span>', delay: 300 },
+            { html: '<span class="c-green">✓ typecheck 0 errors · 44/44 targeted tests passed</span>', delay: 260 },
+            { html: '<span class="c-green">✓ kernel receipt verified</span> <span class="c-dim">sha256:9f4c…e81b · /timeline checkpoint saved</span>', delay: 220 }
           ]
         },
         model: {
-          title: 'hzcode — /model picker (Tab: scope · Ctrl+A: connect · Ctrl+F: fav)',
+          title: 'hzcode — /model picker & /connect OAuth (Popular · Services · Free)',
           mode: 'ACT',
-          left: 'eh:require · egress:advisory · claude-3-7-sonnet · anthropic',
+          left: 'eh:require · OS keyring active · github-copilot · device-flow',
           right: '◑ 4% · 12k/200k · ⑂ main',
           lines: [
-            { html: '<span class="c-cyan">◆ Select Model</span> <span class="c-amber">[all providers]</span> <span class="c-dim">(1766/1766 · ↑/↓ move · Tab scope · Ctrl+F fav)</span>', delay: 90 },
-            { html: '<span class="c-dim">  current: minimaxai/minimax-m3.1-flash (nvidia)   search: sonnet</span>', delay: 180 },
+            { html: '<span class="c-cyan">◆ Select Model</span> <span class="c-amber">[Popular &amp; Free]</span> <span class="c-dim">(Tab scope · Ctrl+A connect · Ctrl+F fav)</span>', delay: 90 },
+            { html: '<span class="c-dim">  search: flash   ·   /connect → Popular: OpenCode · Google · OpenAI · Anthropic · Copilot</span>', delay: 180 },
             { html: ' ', delay: 80 },
-            { html: '<span class="c-hl">  ★ Claude 3.7 Sonnet  <span class="c-muted">(Anthropic)</span>  claude-3-7-sonnet-20250219  <span class="c-cyan">[thinking]</span></span>', delay: 200 },
-            { html: '<span class="c-muted">    Claude 3.5 Sonnet  (Anthropic)  claude-3-5-sonnet-20241022</span>', delay: 120 },
-            { html: '<span class="c-muted">    Gemini 2.5 Pro     (Google)     gemini-2.5-pro              <span class="c-cyan">[thinking]</span></span>', delay: 120 },
-            { html: '<span class="c-muted">    DeepSeek R1        (NVIDIA NIM) deepseek-ai/deepseek-r1     <span class="c-cyan">[thinking]</span></span>', delay: 120 },
-            { html: '<span class="c-muted">    o3-mini            (OpenAI)     o3-mini                     <span class="c-cyan">[thinking]</span></span>', delay: 120 },
-            { html: ' ', delay: 90 },
-            { html: '<span class="c-green">✓ Switched model → claude-3-7-sonnet-20250219 (anthropic)</span>', delay: 260 }
+            { html: '<span class="c-hl">  ★ DeepSeek V4.1 Flash Free  <span class="c-muted">(OpenCode Free)</span>  <span class="c-cyan">[reasoning]</span></span>', delay: 200 },
+            { html: '<span class="c-muted">    Claude 3.7 Sonnet         (Anthropic OAuth)  <span class="c-cyan">[reasoning]</span></span>', delay: 120 },
+            { html: '<span class="c-muted">    Gemini 2.5 Pro            (Google OAuth)     <span class="c-cyan">[reasoning]</span></span>', delay: 120 },
+            { html: '<span class="c-muted">    GPT-5 Codex               (OpenAI OAuth)     <span class="c-cyan">[reasoning]</span></span>', delay: 120 },
+            { html: '<span class="c-dim">  Text, Image · 200K · Reasoning · Tools</span>', delay: 140 },
+            { html: ' ', delay: 80 },
+            { html: '<span class="c-green">✓ Token stored in OS Keyring via Rust kernel · switched model</span>', delay: 260 }
           ]
         },
         kernel: {
-          title: 'hzcode — EffectHost Rust Kernel + Guard G1',
+          title: 'hzcode — EffectHost Rust Kernel + OS Sandbox + SSRF Guard',
           mode: 'ASK',
-          left: 'kernel trusted · guard active · egress:advisory',
+          left: 'kernel trusted · bwrap/win-sandbox · ssrf:blockNonPublicIps',
           right: 'signed receipts · ⑂ main',
           lines: [
-            { html: '<span class="c-cyan">❯</span> Run database migration script against local SQLite state', delay: 120 },
-            { html: '<span class="c-amber">⛨ Guard</span> <span class="c-muted">tool=shell · mutating=true · egress=none · requires approval</span>', delay: 280 },
-            { html: '<span class="c-cyan">  Approve once? [y/N]</span> y  <span class="c-dim">(human approval verified)</span>', delay: 320 },
-            { html: '<span class="c-violet">▸ Rust EffectHost</span> <span class="c-muted">admitting effect #42 · kernel-routed</span>', delay: 280 },
-            { html: '<span class="c-dim">· SQLite write barrier</span> <span class="c-green">LOCKED → COMMITTED</span>', delay: 220 },
+            { html: '<span class="c-cyan">❯</span> Run local test suite inside OS-confined sandbox', delay: 120 },
+            { html: '<span class="c-amber">⛨ Guard</span> <span class="c-muted">tool=shell · sandbox=bwrap/win-job · env scrubbed · rlimits active</span>', delay: 280 },
+            { html: '<span class="c-cyan">  Approve once? [y/N]</span> y  <span class="c-dim">(human approval verified)</span>', delay: 300 },
+            { html: '<span class="c-violet">▸ Rust EffectHost</span> <span class="c-muted">admitting effect #42 · kernel-routed</span>', delay: 260 },
+            { html: '<span class="c-dim">· SSRF egress check</span> <span class="c-green">non-public / IMDS IPs blocked</span>', delay: 220 },
             { html: '<span class="c-dim">· signed receipt stamp</span> <span class="c-green">v2:ed25519:valid</span>', delay: 220 },
-            { html: '<span class="c-cyan">❯</span> /unknown reconcile --probe', delay: 300 },
+            { html: '<span class="c-cyan">❯</span> /unknown reconcile --probe', delay: 280 },
             { html: '<span class="c-green">✓ session↔kernel ledger clean: 0 unpaired receipts, 0 open UNKNOWN effects</span>', delay: 260 }
           ]
         },
         ci: {
-          title: 'hzcode — headless CI (-p --permission-mode plan) + Code Mode',
+          title: 'hzcode — /import migration & headless CI (--permission-mode plan)',
           mode: 'PLAN',
           left: 'eh:require · read-only · code_mode:admitted · headless',
-          right: 'exit 0 · 4.2s',
+          right: 'exit 0 · 3.8s',
           lines: [
-            { html: '<span class="c-cyan">$</span> git diff origin/main...HEAD | bun run app/src/main.ts --permission-mode plan -p "Audit diff"', delay: 120 },
-            { html: '<span class="c-violet">▸ code_mode</span> <span class="c-muted">chaining git_diff + ast_search + grep in isolated Bun subprocess</span>', delay: 320 },
-            { html: '<span class="c-dim">  ↳ scanned 14 changed files in 1 LLM turn (saved ~9 round-trips)</span>', delay: 280 },
-            { html: '<span class="c-amber">! Finding 1</span> <span class="c-muted">app/src/core/config.ts:88 — unvalidated env fallback</span>', delay: 220 },
+            { html: '<span class="c-cyan">❯</span> /import <span class="c-dim">(scan Claude Code, Codex &amp; OpenCode rules, MCP servers, skills)</span>', delay: 120 },
+            { html: '<span class="c-green">✓ Imported 3 MCP servers (schema-validated), 4 skills, 1 AGENTS.md (0600)</span>', delay: 280 },
+            { html: '<span class="c-cyan">$</span> git diff origin/main...HEAD | bun run app/src/main.ts --permission-mode plan -p "Audit diff"', delay: 260 },
+            { html: '<span class="c-violet">▸ code_mode</span> <span class="c-muted">chaining git_diff + ast_search + grep in isolated Bun subprocess</span>', delay: 300 },
             { html: '<span class="c-green">✓ 0 mutating tools invoked (PLAN read-only invariant held)</span>', delay: 240 },
             { html: '<span class="c-dim">· transcript saved → .hz/state/transcripts/ci-audit-4821.md</span>', delay: 200 }
           ]

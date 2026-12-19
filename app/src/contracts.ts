@@ -1691,11 +1691,17 @@ export interface KernelRequestMap {
       | { url: string; port: number; forward: boolean; tlsPeek?: boolean }
       | { stopped: boolean; port?: number; reason?: string };
   };
+  /** A-13: Acknowledge RPC cancellation and record cancelled request IDs. */
+  "cancel": {
+    params: { requestId?: string | number };
+    result: { ok: boolean; cancelled?: string | number };
+  };
 }
 
 export type KernelMethod = keyof KernelRequestMap;
 export const KERNEL_METHODS: KernelMethod[] = [
   "ping",
+  "cancel",
   "doctor.statusz",
   "log.append",
   "log.read",

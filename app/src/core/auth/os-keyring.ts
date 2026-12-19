@@ -194,12 +194,18 @@ function createMacOsBackend(): OsKeyringBackend {
       return parsePayload(String(res.stdout ?? ""));
     },
     set(account, payload) {
-      const json = JSON.stringify(payload);
-      const res = spawnSync(
-        "/usr/bin/security",
-        ["add-generic-password", "-U", "-s", SERVICE_NAME, "-a", account, "-w", json],
-        { encoding: "utf8", timeout: 3000 },
+      const asciiJson = JSON.stringify(payload).replace(
+        /[^\x20-\x7e]/g,
+        (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`,
       );
+      const hex = Buffer.from(asciiJson, "utf8").toString("hex");
+      const safeService = SERVICE_NAME.replace(/["\\]/g, "\\$&");
+      const safeAccount = account.replace(/["\\]/g, "\\$&");
+      const res = spawnSync("/usr/bin/security", ["-i"], {
+        input: `add-generic-password -U -s "${safeService}" -a "${safeAccount}" -X ${hex}\n`,
+        encoding: "utf8",
+        timeout: 3000,
+      });
       return res.status === 0;
     },
     delete(account) {

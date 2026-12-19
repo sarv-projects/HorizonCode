@@ -25,7 +25,8 @@ import {
 import { runDeviceCodeLogin } from "../core/auth/device";
 import { runPkceLogin } from "../core/auth/login";
 import { osKeyringStatus } from "../core/auth/os-keyring";
-import { deleteOAuthToken } from "../core/auth/store";
+import { deleteOAuthToken, deleteOAuthTokenViaKernel } from "../core/auth/store";
+import type { KernelClient } from "../core/kernel-client";
 import { isFreeModelsDisabled } from "../core/catalog/catalog";
 import { detectAvailableProviders, persistThemeMode, readConfigFile, saveUserEnvVar, type ProviderRegistryEntry } from "../core/config";
 import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
@@ -1468,9 +1469,32 @@ export async function runStudioTui(
     reconcileBlockLatch?: () => { latched: boolean; reason?: string };
     /** P0-1 / **994**: kernel-listed MCP oneshot schema refresh. */
     refreshMcp?: (serverId?: string) => Promise<number>;
-    config?: { mcp?: { servers?: Record<string, { command?: string; url?: string; enabled?: boolean }> } & Record<string, { command?: string; url?: string; enabled?: boolean }> };
+    readonly kernelClient?: KernelClient;
+    config?: {
+      mcp?: {
+        servers?:
+          | ReadonlyArray<{ id: string; command?: string; url?: string; enabled?: boolean; tools?: readonly string[] }>
+          | Record<string, { command?: string; url?: string; enabled?: boolean; tools?: readonly string[] }>;
+      } & Record<string, unknown>;
+    };
   };
-  const mcpObj = (rt.config?.mcp?.servers ?? rt.config?.mcp ?? {}) as Record<string, { command?: string; url?: string; enabled?: boolean }>;
+  const mcpObj: Record<string, { command?: string; url?: string; enabled?: boolean; tools?: readonly string[] }> = {};
+  const rawMcpServers = rt.config?.mcp?.servers;
+  if (Array.isArray(rawMcpServers)) {
+    for (const srv of rawMcpServers) {
+      if (srv && typeof srv.id === "string" && srv.id) {
+        mcpObj[srv.id] = srv;
+      }
+    }
+  } else if (rawMcpServers && typeof rawMcpServers === "object") {
+    Object.assign(mcpObj, rawMcpServers);
+  } else if (rt.config?.mcp && typeof rt.config.mcp === "object") {
+    for (const [k, v] of Object.entries(rt.config.mcp)) {
+      if (k !== "servers" && k !== "rejected" && v && typeof v === "object") {
+        mcpObj[k] = v as { command?: string; url?: string; enabled?: boolean; tools?: readonly string[] };
+      }
+    }
+  }
   const promptStash = createPromptStash();
   const leaderMachine = createLeaderKeybindMachine();
 
@@ -1674,6 +1698,7 @@ export async function runStudioTui(
             method.oauthEntry as Parameters<typeof runDeviceCodeLogin>[0],
             {
               signal: abort.signal,
+              ...(rt.kernelClient ? { kernel: rt.kernelClient } : {}),
               onPrompt: ({ uri, userCode }) => {
                 pending.url = uri;
                 pending.userCode = userCode;
@@ -1686,6 +1711,7 @@ export async function runStudioTui(
         } else {
           await runPkceLogin(method.oauthEntry!, undefined, {
             signal: abort.signal,
+            ...(rt.kernelClient ? { kernel: rt.kernelClient } : {}),
             onAuthorizeUrl: ({ url }) => {
               pending.url = url;
               pending.status = "Waiting for browser OAuth callback…";
@@ -1942,7 +1968,7 @@ export async function runStudioTui(
         const themes = listStudioThemes({ workspace: state.workspace });
         if (arg) {
           const requested = arg.toLowerCase();
-          if (setActiveStudioTheme(requested)) {
+          if (setActiveStudioTheme(requested, { workspace: state.workspace })) {
             if (requested === "dark" || requested === "light" || requested === "auto" || requested === "mono") {
               void persistThemeMode(requested as ThemeMode).catch(() => {});
             }
@@ -1963,7 +1989,7 @@ export async function runStudioTui(
             active: prevTheme === t.id,
           })),
           (picked) => {
-            setActiveStudioTheme(picked.id);
+            setActiveStudioTheme(picked.id, { workspace: state.workspace });
             if (picked.id === "dark" || picked.id === "light" || picked.id === "auto" || picked.id === "mono") {
               void persistThemeMode(picked.id as ThemeMode).catch(() => {});
             }
@@ -1972,10 +1998,10 @@ export async function runStudioTui(
           "Arrow to live-preview · Enter to apply · Esc to revert",
           {
             onHighlight: (item) => {
-              setActiveStudioTheme(item.id);
+              setActiveStudioTheme(item.id, { workspace: state.workspace });
             },
             onCancel: () => {
-              setActiveStudioTheme(prevTheme);
+              setActiveStudioTheme(prevTheme, { workspace: state.workspace });
             },
           },
         );
@@ -2577,7 +2603,10 @@ export async function runStudioTui(
           state.messages = state.messages.slice(0, picked.messageIndex + 2);
           state.scrollOffset = 0;
           state.modal = { kind: "none" };
-          state.messages.push({ role: "notice", text: `rewound transcript to turn #${picked.turnNumber}` });
+          state.messages.push({
+            role: "notice",
+            text: `rewound TUI view to turn #${picked.turnNumber} (use /fork to branch runtime history)`,
+          });
           paint();
           return;
         }
@@ -2755,10 +2784,25 @@ export async function runStudioTui(
               return;
             }
             if (meth.kind === "disconnect") {
-              deleteOAuthToken(target.id);
-              state.messages.push({ role: "notice", text: `disconnected OAuth token for ${target.name}` });
               m.choosingMethodFor = undefined;
               m.methodIndex = 0;
+              if (rt.kernelClient) {
+                void deleteOAuthTokenViaKernel(rt.kernelClient, target.id)
+                  .then(() => {
+                    state.messages.push({ role: "notice", text: `disconnected OAuth token for ${target.name}` });
+                    paint();
+                  })
+                  .catch((err) => {
+                    state.messages.push({
+                      role: "notice",
+                      text: `disconnect failed for ${target.name}: ${err instanceof Error ? err.message : String(err)}`,
+                    });
+                    paint();
+                  });
+              } else {
+                deleteOAuthToken(target.id);
+                state.messages.push({ role: "notice", text: `disconnected OAuth token for ${target.name}` });
+              }
               paint();
               return;
             }

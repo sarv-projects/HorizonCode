@@ -359,54 +359,66 @@ export async function writeOAuthTokenDbViaKernel(
   home: string,
   opts: HomeWriteRouteOpts = {},
 ): Promise<void> {
-  await landMutatedCredentialsDb(
-    kernel,
-    home,
-    `oauth-cred-${token.provider}`,
-    (db) => {
-      const now = new Date().toISOString();
-      const storedInKeyring = writeOAuthSecretToKeyring(
-        token.provider,
-        {
-          accessToken: token.accessToken,
-          ...(token.refreshToken ? { refreshToken: token.refreshToken } : {}),
-        },
-        home,
-      );
-      const payload = canonicalJson({
-        provider: token.provider,
-        accessToken: storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
-        refreshToken: storedInKeyring ? undefined : token.refreshToken,
-        expiresAt: token.expiresAt,
-        obtainedAt: token.obtainedAt,
-        accountId: token.accountId,
-        credentialPinHash: token.accountId ? oauthCredentialPinHash(token.provider, token.accountId) : undefined,
-        ...(storedInKeyring ? { storage: "os-keyring" } : {}),
-      });
-      db.prepare(
-        `INSERT INTO oauth_token(
-          provider, access_token, refresh_token, expires_at, obtained_at, payload, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(provider) DO UPDATE SET
-          access_token=excluded.access_token,
-          refresh_token=excluded.refresh_token,
-          expires_at=excluded.expires_at,
-          obtained_at=excluded.obtained_at,
-          payload=excluded.payload,
-          updated_at=excluded.updated_at`,
-      ).run(
-        token.provider,
-        storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
-        storedInKeyring ? null : (token.refreshToken ?? null),
-        token.expiresAt ?? null,
-        token.obtainedAt,
-        payload,
-        now,
-      );
-      return 1;
+  const prevSecret = readOAuthSecretFromKeyring(token.provider, home);
+  const storedInKeyring = writeOAuthSecretToKeyring(
+    token.provider,
+    {
+      accessToken: token.accessToken,
+      ...(token.refreshToken ? { refreshToken: token.refreshToken } : {}),
     },
-    opts,
+    home,
   );
+  try {
+    await landMutatedCredentialsDb(
+      kernel,
+      home,
+      `oauth-cred-${token.provider}`,
+      (db) => {
+        const now = new Date().toISOString();
+        const payload = canonicalJson({
+          provider: token.provider,
+          accessToken: storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
+          refreshToken: storedInKeyring ? undefined : token.refreshToken,
+          expiresAt: token.expiresAt,
+          obtainedAt: token.obtainedAt,
+          accountId: token.accountId,
+          credentialPinHash: token.accountId ? oauthCredentialPinHash(token.provider, token.accountId) : undefined,
+          ...(storedInKeyring ? { storage: "os-keyring" } : {}),
+        });
+        db.prepare(
+          `INSERT INTO oauth_token(
+            provider, access_token, refresh_token, expires_at, obtained_at, payload, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(provider) DO UPDATE SET
+            access_token=excluded.access_token,
+            refresh_token=excluded.refresh_token,
+            expires_at=excluded.expires_at,
+            obtained_at=excluded.obtained_at,
+            payload=excluded.payload,
+            updated_at=excluded.updated_at`,
+        ).run(
+          token.provider,
+          storedInKeyring ? KEYRING_SENTINEL : token.accessToken,
+          storedInKeyring ? null : (token.refreshToken ?? null),
+          token.expiresAt ?? null,
+          token.obtainedAt,
+          payload,
+          now,
+        );
+        return 1;
+      },
+      opts,
+    );
+  } catch (err) {
+    if (storedInKeyring) {
+      if (prevSecret) {
+        writeOAuthSecretToKeyring(token.provider, prevSecret, home);
+      } else {
+        deleteOAuthSecretFromKeyring(token.provider, home);
+      }
+    }
+    throw err;
+  }
 }
 
 /** Kernel-routed credential delete (ruling **1301**); false when no row matched. */
@@ -416,7 +428,6 @@ export async function deleteOAuthTokenDbViaKernel(
   home: string,
   opts: HomeWriteRouteOpts = {},
 ): Promise<boolean> {
-  deleteOAuthSecretFromKeyring(provider, home);
   const changes = await landMutatedCredentialsDb(
     kernel,
     home,
@@ -424,6 +435,9 @@ export async function deleteOAuthTokenDbViaKernel(
     (db) => db.prepare(`DELETE FROM oauth_token WHERE provider=?`).run(provider).changes,
     opts,
   );
+  if (changes > 0) {
+    deleteOAuthSecretFromKeyring(provider, home);
+  }
   return changes > 0;
 }
 
@@ -431,8 +445,7 @@ export function deleteOAuthTokenDb(provider: string, home: string): boolean {
   // Ruling 1180: under EffectHost-on refuse ambient Bun home-path credential delete.
   if (effectHostKernelMode(process.env) !== "off") return false;
   const resolvedHome = path.resolve(home);
-  deleteOAuthSecretFromKeyring(provider, resolvedHome);
-  return withEffectR170BunMutationFenceSync(resolvedHome, () =>
+  const deleted = withEffectR170BunMutationFenceSync(resolvedHome, () =>
     withFileLockSync(oauthCredentialsLockPath(resolvedHome), () => {
       const db = openCredentialsDb(resolvedHome);
       try {
@@ -443,4 +456,8 @@ export function deleteOAuthTokenDb(provider: string, home: string): boolean {
       }
     }),
   );
+  if (deleted) {
+    deleteOAuthSecretFromKeyring(provider, resolvedHome);
+  }
+  return deleted;
 }

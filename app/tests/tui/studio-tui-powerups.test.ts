@@ -131,6 +131,8 @@ describe("36+ JSON Themes Engine", () => {
     expect(loaded[0]?.id).toBe("custom-sunset");
     const compiled = compileStudioTheme(loaded[0]!);
     expect(compiled.BG_CANVAS).toBe("\x1b[48;2;24;18;30m");
+    expect(setActiveStudioTheme("custom-sunset", { workspace: ws })).toBe(true);
+    expect(studioPalette({ COLORTERM: "truecolor" }, true).BG_CANVAS).toBe("\x1b[48;2;24;18;30m");
 
     const bad = parseStudioThemeJson({ foo: "bar" }, "bad");
     expect(bad).toBeNull();

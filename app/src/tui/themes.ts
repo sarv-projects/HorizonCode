@@ -264,27 +264,31 @@ const BASE_MODES: readonly StudioThemeOption[] = [
 ];
 
 let activeNamedTheme: string | undefined;
+let activeThemeCache: StudioThemeJson | undefined;
 
 export function activeStudioThemeId(): string {
   return activeNamedTheme ?? themeMode();
 }
 
-export function setActiveStudioTheme(id: string): boolean {
+export function setActiveStudioTheme(id: string, opts?: { workspace?: string; home?: string }): boolean {
   const norm = id.trim().toLowerCase();
   if (norm === "dark" || norm === "light" || norm === "auto" || norm === "mono") {
     activeNamedTheme = undefined;
+    activeThemeCache = undefined;
     setThemeMode(norm as ThemeMode);
     return true;
   }
-  const found = findStudioThemeById(norm);
+  const found = findStudioThemeById(norm, opts);
   if (!found) return false;
   activeNamedTheme = found.id;
+  activeThemeCache = found;
   setThemeMode(found.appearance === "light" ? "light" : "dark");
   return true;
 }
 
 export function resetActiveStudioTheme(): void {
   activeNamedTheme = undefined;
+  activeThemeCache = undefined;
 }
 
 export function listStudioThemes(opts?: { workspace?: string; home?: string }): StudioThemeOption[] {
@@ -341,7 +345,8 @@ export function resolveNamedStudioPalette(
   if (!candidate || candidate === "dark" || candidate === "light" || candidate === "auto" || candidate === "mono") {
     return undefined;
   }
-  const theme = findStudioThemeById(candidate, opts);
+  const theme =
+    activeThemeCache && activeThemeCache.id === candidate ? activeThemeCache : findStudioThemeById(candidate, opts);
   if (!theme) return undefined;
   // Respect detectTheme fallback only when auto; named themes apply their palette directly.
   void detectTheme;

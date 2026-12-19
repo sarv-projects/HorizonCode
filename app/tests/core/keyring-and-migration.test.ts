@@ -206,12 +206,13 @@ url = "https://mcp.example.com/sse"
     expect(agentsMd).toContain("Always run tests before committing.");
     expect(agentsMd).toContain("Be concise.");
 
-    // Verify HorizonCode config.json has all 3 MCP servers merged
+    // Verify HorizonCode config.json has all 3 MCP servers merged as schema-valid McpServerConfig[] array
     const hzCfg = JSON.parse(fs.readFileSync(path.join(home, ".config", "horizon", "config.json"), "utf8"));
-    const mcpMap = hzCfg.mcp?.servers ?? hzCfg.mcp;
-    expect(mcpMap.claude_fs.command).toBe("npx");
-    expect(mcpMap.codex_git.command).toBe("uvx");
-    expect(mcpMap.oc_docs.url).toBe("https://docs.example.com/mcp");
+    const servers = hzCfg.mcp?.servers as Array<{ id: string; command?: string; url?: string }>;
+    expect(Array.isArray(servers)).toBe(true);
+    expect(servers.find((s) => s.id === "claude-fs")?.command).toBe("npx");
+    expect(servers.find((s) => s.id === "codex-git")?.command).toBe("uvx");
+    expect(servers.find((s) => s.id === "oc-docs")?.url).toBe("https://docs.example.com/mcp");
 
     // Verify skills copied into .hz/skills
     expect(fs.existsSync(path.join(ws, ".hz", "skills", "tdd-helper", "SKILL.md"))).toBe(true);
@@ -222,5 +223,39 @@ url = "https://mcp.example.com/sse"
     expect(second.errors).toEqual([]);
     expect(second.imported.length).toBe(0);
     expect(second.skipped.length).toBe(items.length);
+
+    // Rejects path-traversal skill names (e.g. "..")
+    const traversal = applyExternalAgentMigration(
+      [
+        {
+          id: "evil:skill:..",
+          source: "claude-code",
+          kind: "skill",
+          label: "Skill: ..",
+          detail: "evil",
+          sourcePath: path.join(ws, "SKILL.md"),
+          skillName: "..",
+          skillContent: "# Escape\n",
+        },
+      ],
+      ws,
+      home,
+    );
+    expect(traversal.errors.length).toBe(1);
+    expect(fs.existsSync(path.join(ws, ".hz", "SKILL.md"))).toBe(false);
+  });
+
+  test("parseCodexMcpToml preserves # inside quotes and commas inside args", () => {
+    const toml = `
+[mcp_servers.quoted]
+command = "node" # trailing comment
+args = ["--filter", "a,b,c", "tag#v2"]
+[mcp_servers.quoted.env]
+TOKEN = "abc#123" # real comment
+`;
+    const servers = parseCodexMcpToml(toml);
+    expect(servers.length).toBe(1);
+    expect(servers[0]?.args).toEqual(["--filter", "a,b,c", "tag#v2"]);
+    expect(servers[0]?.env?.TOKEN).toBe("abc#123");
   });
 });

@@ -8,7 +8,7 @@
  * - Skills: copies `SKILL.md` into `<workspace>/.hz/skills/<name>/SKILL.md` without overwriting existing skills.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
 import { userConfigDir } from "./paths";
@@ -86,8 +86,72 @@ export function parseCodexMcpToml(tomlText: string): MigrationMcpServer[] {
     return t;
   };
 
+  const stripTomlComment = (raw: string): string => {
+    let quote: '"' | "'" | null = null;
+    let escaped = false;
+    for (let i = 0; i < raw.length; i += 1) {
+      const ch = raw[i]!;
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (quote === '"' && ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (quote) {
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === "#") {
+        return raw.slice(0, i);
+      }
+    }
+    return raw;
+  };
+
+  const parseTomlStringArray = (inner: string): string[] => {
+    const out: string[] = [];
+    let cur = "";
+    let quote: '"' | "'" | null = null;
+    let escaped = false;
+    for (let i = 0; i < inner.length; i += 1) {
+      const ch = inner[i]!;
+      if (escaped) {
+        cur += ch;
+        escaped = false;
+        continue;
+      }
+      if (quote === '"' && ch === "\\") {
+        escaped = true;
+        cur += ch;
+        continue;
+      }
+      if (quote) {
+        cur += ch;
+        if (ch === quote) quote = null;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+      } else if (ch === ",") {
+        const val = parseQuoted(cur);
+        if (val) out.push(val);
+        cur = "";
+      } else {
+        cur += ch;
+      }
+    }
+    const tail = parseQuoted(cur);
+    if (tail) out.push(tail);
+    return out;
+  };
+
   for (const rawLine of tomlText.split(/\r?\n/)) {
-    const line = rawLine.replace(/#.*$/, "").trim();
+    const line = stripTomlComment(rawLine).trim();
     if (!line) continue;
     const sec = line.match(/^\[([^\]]+)\]$/);
     if (sec) {
@@ -123,14 +187,7 @@ export function parseCodexMcpToml(tomlText: string): MigrationMcpServer[] {
       entry.url = parseQuoted(val);
     } else if (key === "args" && val.startsWith("[") && val.endsWith("]")) {
       const inner = val.slice(1, -1).trim();
-      if (inner) {
-        entry.args = inner
-          .split(",")
-          .map((x) => parseQuoted(x))
-          .filter(Boolean);
-      } else {
-        entry.args = [];
-      }
+      entry.args = inner ? parseTomlStringArray(inner) : [];
     }
   }
   return [...servers.values()].filter((s) => Boolean(s.command || s.url));
@@ -353,36 +410,59 @@ export function applyExternalAgentMigration(
     }
   }
 
-  // 2. MCP -> ~/.config/horizon/config.json
+  // 2. MCP -> ~/.config/horizon/config.json (schema: mcp.servers is McpServerConfig[])
   if (mcpItems.length > 0) {
     const cfgDir = userConfigDir(home);
     const cfgPath = path.join(cfgDir, "config.json");
     try {
       if (!existsSync(cfgDir)) mkdirSync(cfgDir, { recursive: true });
       const doc = readJsonSafe(cfgPath) ?? {};
-      const existingMcp =
+      const existingMcpObj =
         doc.mcp && typeof doc.mcp === "object" && !Array.isArray(doc.mcp)
-          ? { ...(doc.mcp as Record<string, unknown>) }
+          ? (doc.mcp as Record<string, unknown>)
           : {};
+      const existingServers: Array<Record<string, unknown>> = Array.isArray(existingMcpObj.servers)
+        ? [...(existingMcpObj.servers as Array<Record<string, unknown>>)]
+        : [];
+      const existingIds = new Set<string>(
+        existingServers
+          .map((s) => (typeof s?.id === "string" ? s.id.toLowerCase() : ""))
+          .filter(Boolean),
+      );
       let changed = false;
       for (const item of mcpItems) {
         const srv = item.mcpServer!;
-        if (Object.prototype.hasOwnProperty.call(existingMcp, srv.name)) {
+        const slug =
+          srv.name
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9-]+/g, "-")
+            .replace(/^-+|-+$/g, "") || "mcp-server";
+        if (existingIds.has(slug)) {
           skipped.push(`${item.label} (already configured)`);
           continue;
         }
-        existingMcp[srv.name] = {
+        existingIds.add(slug);
+        existingServers.push({
+          id: slug,
           ...(srv.command ? { command: srv.command } : {}),
           ...(srv.args ? { args: srv.args } : {}),
           ...(srv.url ? { url: srv.url } : {}),
           ...(srv.env ? { env: srv.env } : {}),
-        };
+        });
         changed = true;
         imported.push(item.label);
       }
       if (changed) {
-        doc.mcp = existingMcp;
-        writeFileSync(cfgPath, JSON.stringify(doc, null, 2) + "\n", "utf8");
+        doc.mcp = { servers: existingServers };
+        writeFileSync(cfgPath, JSON.stringify(doc, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+        if (process.platform !== "win32") {
+          try {
+            chmodSync(cfgPath, 0o600);
+          } catch {
+            // best-effort POSIX permissions
+          }
+        }
       }
     } catch (e) {
       errors.push(`MCP config write failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -390,9 +470,14 @@ export function applyExternalAgentMigration(
   }
 
   // 3. Skills -> <workspace>/.hz/skills/<name>/SKILL.md
+  const skillsRoot = path.resolve(workspace, ".hz", "skills");
   for (const item of skillItems) {
-    const safeName = item.skillName!.replace(/[^a-zA-Z0-9._-]+/g, "-");
-    const targetDir = path.join(workspace, ".hz", "skills", safeName);
+    const safeName = item.skillName!.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^\.+/, "");
+    const targetDir = path.resolve(skillsRoot, safeName);
+    if (!safeName || !targetDir.startsWith(skillsRoot + path.sep)) {
+      errors.push(`${item.label}: invalid skill name`);
+      continue;
+    }
     const targetFile = path.join(targetDir, "SKILL.md");
     if (existsSync(targetFile)) {
       skipped.push(`${item.label} (already exists)`);

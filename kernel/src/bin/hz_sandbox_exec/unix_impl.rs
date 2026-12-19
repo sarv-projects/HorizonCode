@@ -1072,6 +1072,7 @@ fn build_bwrap_args(
     fs_mode: FsMode,
     ro_paths: &[PathBuf],
     deny_net: bool,
+    unshare_user: bool,
     mask_wsl_interop: bool,
     mask_wslg_distro: bool,
     program: &str,
@@ -1082,8 +1083,24 @@ fn build_bwrap_args(
         "--new-session".to_string(),
         "--unshare-pid".to_string(),
     ];
+    if unshare_user {
+        out.push("--unshare-user".to_string());
+    }
     if deny_net {
         out.push("--unshare-net".to_string());
+    }
+    for var in [
+        "LD_PRELOAD",
+        "LD_LIBRARY_PATH",
+        "NODE_OPTIONS",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+        "RUBYOPT",
+        "PERL5OPT",
+        "BASH_ENV",
+        "ENV",
+    ] {
+        out.extend(["--unsetenv".to_string(), var.to_string()]);
     }
     out.extend([
         "--ro-bind".to_string(),
@@ -1171,11 +1188,17 @@ pub fn entry() {
         };
         let ro_paths = resolve_ro_paths(&fs_root);
         let deny_net = child_network_isolation_requested();
+        let unshare_user = unsafe { libc::geteuid() != 0 };
+        if let Err(e) = apply_rlimits() {
+            eprintln!("hz-sandbox-exec: apply_rlimits before bwrap failed: {e}");
+            std::process::exit(1);
+        }
         let bwrap_args = build_bwrap_args(
             &fs_root,
             fs_mode,
             &ro_paths,
             deny_net,
+            unshare_user,
             Path::new(WSL_INTEROP_DIR).exists(),
             Path::new(WSLG_DISTRO_ROOT).exists(),
             program,
@@ -1336,19 +1359,24 @@ mod tests {
             true,
             true,
             true,
+            true,
             "/bin/sh",
             &["-c".to_string(), "echo hi".to_string()],
         );
         assert!(args.contains(&"--die-with-parent".to_string()));
         assert!(args.contains(&"--unshare-pid".to_string()));
+        assert!(args.contains(&"--unshare-user".to_string()));
         assert!(args.contains(&"--unshare-net".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--unsetenv", "LD_PRELOAD"]));
+        assert!(args.windows(2).any(|w| w == ["--unsetenv", "NODE_OPTIONS"]));
         assert!(args.windows(3).any(|w| w == ["--ro-bind", "/", "/"]));
         assert!(args.windows(3).any(|w| w == ["--bind", "/tmp/hz-ws", "/tmp/hz-ws"]));
         assert!(args.windows(3).any(|w| w == ["--ro-bind", "/tmp/hz-ws/.git/hooks", "/tmp/hz-ws/.git/hooks"]));
         assert!(args.windows(2).any(|w| w == ["--tmpfs", "/run/WSL"]));
         assert!(args.windows(2).any(|w| w == ["--tmpfs", "/mnt/wslg/distro"]));
 
-        let ro_args = build_bwrap_args(&ws, FsMode::ReadOnly, &ro, false, false, false, "/bin/true", &[]);
+        let ro_args = build_bwrap_args(&ws, FsMode::ReadOnly, &ro, false, false, false, false, "/bin/true", &[]);
+        assert!(!ro_args.contains(&"--unshare-user".to_string()));
         assert!(!ro_args.contains(&"--unshare-net".to_string()));
         assert!(!ro_args.contains(&"--bind".to_string()));
     }

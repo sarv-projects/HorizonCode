@@ -244,7 +244,11 @@ export function openUrlInBrowser(rawUrl: string): boolean {
     const safeUrl = parsed.toString();
     let child;
     if (process.platform === "win32") {
-      child = spawn("cmd.exe", ["/c", "start", "", safeUrl], { detached: true, stdio: "ignore", windowsHide: true });
+      child = spawn("rundll32.exe", ["url.dll,FileProtocolHandler", safeUrl], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+      });
     } else if (process.platform === "darwin") {
       child = spawn("open", [safeUrl], { detached: true, stdio: "ignore" });
     } else {

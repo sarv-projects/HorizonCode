@@ -18,7 +18,8 @@ Explore, edit, run, and verify code directly in your terminal — backed by a co
 - **Four ways to run** — Launch the scrollback-native **Terminal UI**, automate scripts and CI with **Headless `-p`**, connect editors over **ACP**, or drive interactive CLIs via PTY-backed **`shell_session`**.
 - **Permission modes on tap** — Switch between `default`, `accept-edits`, `full-auto` (bounded workspace autonomy), `plan` (staged writes + read-only explore subagents), `read-only`, and `bypass-permissions` mid-session without restarting.
 - **Real code intelligence** — Ranked `repo_map`, `code_navigate`, `ast_search`, `ast_edit`, `apply_patch`, symbol-graph queries, and live `lsp` diagnostics — plus `/undo` checkpoints and `jj` / `git` inspection.
-- **Zero lock-in, zero runtime npm deps** — Connect **Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, Amazon Bedrock (including Bedrock Mantle), OpenRouter, Ollama**, plus **32 curated OpenAI-compatible presets** (including NVIDIA NIM, Groq, DeepSeek, Fireworks, Together, xAI, BytePlus, Volcengine, and any custom endpoint) via `/connect`, or test offline with `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` (gated for offline demos/tests).
+- **Studio TUI power-ups** — 38+ built-in JSON themes (`/theme`, plus custom `.hz/themes/*.json`), unified `@` mention popup (files, skills, MCP), modal `/vim` composer, split-pane `/diff`, `/timeline`, `/find`, `/config`, and `/import` to migrate rules, MCP servers, and skills from Claude Code, Codex, and OpenCode.
+- **Zero lock-in, zero runtime npm deps** — Connect **Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, Amazon Bedrock (including Bedrock Mantle), OpenRouter, Ollama**, plus **33 curated presets & 230+ models.dev providers** via `/connect` (API keys, built-in OAuth/Device Flow with OS keyring storage, or OpenCode Free models), or test offline with `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` (gated for offline demos/tests).
 
 ---
 

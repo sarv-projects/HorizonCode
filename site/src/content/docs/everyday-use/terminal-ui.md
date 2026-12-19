@@ -31,18 +31,26 @@ Type `/` in the prompt to run built-in commands:
 | --- | --- |
 | `/help` | List all available slash commands and shortcuts. |
 | `/mode [name]` | Switch permission mode (`default`, `plan`, `accept-edits`, `full-auto`, `read-only`, `bypass-permissions`). |
-| `/model` | Open the interactive model picker (filter, switch scope, favorite, or connect a provider). |
-| `/connect` | Configure API keys or provider credentials. |
+| `/model` | Open the interactive model picker (filter, switch Connected / Free / All scope, capability strip, favorite, or connect a provider). |
+| `/connect` | Connect providers via API key, built-in OAuth/Device Flow (GitHub Copilot, Google, OpenAI, Anthropic), or OpenCode Free models. |
+| `/theme [id]` | Live-preview and switch between 38+ built-in JSON themes (`tokyonight`, `dracula`, `catppuccin`, `gruvbox`, `rosepine`, etc.) plus custom `.hz/themes/*.json`. |
+| `/config` | Interactive configuration modal (theme, model, effort, mode, agent, Vim mode, OS keyring status, and `/import`). |
+| `/vim [on\|off]` | Toggle modal Vim editing (`INSERT` / `NORMAL`, motions, `dd`/`dw`/`x`/`A`/`I`) in the composer. |
+| `/diff` | Open the split-pane workspace diff viewer (file tree + scrollable hunks). |
+| `/timeline` | Browse session turns to jump, fork, or rewind the transcript view. |
+| `/find [query]` | Fuzzy-search conversation messages and jump straight to matches. |
+| `/import` | Discover and idempotently migrate rules, MCP servers, and skills from Claude Code, Codex, and OpenCode. |
 | `/compact` | Compact conversation history to free context window space. |
 | `/clear` | Clear the current conversation view and start fresh. |
 | `/undo` | Undo the agent's most recent workspace edit. |
-| `/diff` | Inspect uncommitted workspace changes. |
 | `/sessions` | List, resume, or fork saved sessions. |
 | `/unknown reconcile` | Reconcile or clear an active effect-reconcile block latch. |
 | `/quit` / `/exit` | Exit the TUI cleanly. |
 
-## Interactive Pickers & Diagnostics
+## Interactive Pickers, `@` Mentions & Diagnostics
 
-- **Model Picker (`/model`)**: Use `↑`/`↓` to navigate, type to fuzzy-filter by model or provider, press `Tab` to toggle between **connected only** and **all providers**, `Ctrl+A` to jump straight to `/connect`, `Ctrl+F` to favorite a model, and `Esc` to cancel.
+- **Model Picker (`/model`)**: Use `↑`/`↓` to navigate, type to fuzzy-filter by model or provider, inspect the capability/context strip (`Text, Image · 200K · Reasoning`), press `Tab` to cycle **connected**, **free**, and **all** scopes, `Ctrl+A` to jump straight to `/connect`, `Ctrl+F` to favorite a model, and `Esc` to cancel.
+- **Unified `@` Mention Popup**: Type `@` in the composer to fuzzy-pick workspace files, `.hz/skills/`, and configured MCP servers/tools inline.
+- **OS Keyring Credential Storage**: OAuth tokens are stored in the OS keyring (Windows Credential Manager, macOS Keychain, Linux `secret-tool`) when available, with automatic fallback to `0600` SQLite (`credentials.db`).
 - **Clean Transcript by Default**: Low-level kernel/runtime diagnostic notices are suppressed from normal chat output unless you enable verbose notices (`HZ_VERBOSE_NOTICES=1` or `HZ_DEBUG=1`).
 - **Markdown Transcripts**: Conversations are automatically mirrored to `.hz/state/transcripts/<session-id>.md` (set `HZ_MARKDOWN_TRANSCRIPT=0` to disable).
