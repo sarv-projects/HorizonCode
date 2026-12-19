@@ -32,10 +32,9 @@
 | 6 | [`docs/28-implementation-status.md`](docs/28-implementation-status.md) §3 | **What is actually shipped** (rulings through **1403**) |
 | 7 | [`docs/GOAL-PROGRESS.md`](docs/GOAL-PROGRESS.md) | P0 residuals, waves, SKIP list |
 | As needed | [`docs/09-tools.md`](docs/09-tools.md), [`docs/08-runtime.md`](docs/08-runtime.md) | Loop and tools (design; verify in code) |
-| As needed | [`docs/AGENT-DOC-NAVIGATION.md`](docs/AGENT-DOC-NAVIGATION.md) | When to open **`repo_take/`**; code landmarks |
-| As needed | [`docs/research/upstream-pins.md`](docs/research/upstream-pins.md) | Upstream SHAs; `repo_take/aider`, `repo_take/little-coder` |
+| As needed | [`docs/AGENT-DOC-NAVIGATION.md`](docs/AGENT-DOC-NAVIGATION.md) | Codebase landmarks and navigation |
 
-**Index:** [`docs/00-index.md`](docs/00-index.md). **Steal evidence:** [`docs/30-steal-list.md`](docs/30-steal-list.md).
+**Index:** [`docs/00-index.md`](docs/00-index.md).
 
 ---
 
@@ -43,8 +42,8 @@
 
 1. Run checks from `33-handoff` §2 (`typecheck`, targeted tests, `ops/gates.sh` when appropriate).
 2. Add a **numbered ruling** in `docs/28-implementation-status.md` §3 if you shipped a product slice.
-3. Update **`GOAL-PROGRESS`** and **FULL-BACKLOG** (§C / §R) if steal status changed.
-4. Project is licensed under **Apache-2.0** (root [`LICENSE`](LICENSE) + [`NOTICE`](NOTICE)); preserve third-party attributions in `NOTICE` when adapting upstream code.
+3. Update **`GOAL-PROGRESS`** and **FULL-BACKLOG** (§C / §R) if backlog status changed.
+4. Project is licensed under **Apache-2.0** (root [`LICENSE`](LICENSE) + [`NOTICE`](NOTICE)).
 
 ---
 
