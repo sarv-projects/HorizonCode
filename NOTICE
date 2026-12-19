@@ -1,54 +1,13 @@
 HorizonCode
 Copyright 2026 HorizonCode Contributors
 
-HorizonCode is licensed under the Apache License, Version 2.0 (Apache-2.0; see LICENSE).
+This product includes software developed by the HorizonCode Contributors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-This NOTICE file records third-party attributions and upstream license notices for
-adapted or referenced material informing HorizonCode.
+Third-party open-source dependencies (Rust crates and TypeScript/Bun packages)
+are governed by their respective licenses as declared in kernel/Cargo.lock
+and app/package.json.
 
-Upstream Attributions (All Permissive — Apache-2.0 / MIT):
-
-1. OpenAI Codex (https://github.com/openai/codex)
-   License: Apache License, Version 2.0
-   Copyright: OpenAI
-   Scope: Sandbox confinement patterns, apply_patch grammar, provider adapter shapes.
-
-2. xAI Grok Build (https://github.com/xai-org/grok-build)
-   License: Apache License, Version 2.0
-   Copyright: xAI / SpaceXAI
-   Scope: Egress, sandbox, and hook-trust design references.
-
-3. ForgeCode (https://github.com/antinomyhq/forge / https://github.com/tailcallhq/forgecode)
-   License: Apache License, Version 2.0
-   Copyright: Antinomy HQ / ForgeCode Contributors
-   Scope: CLI/TUI workflow and tool-take design references.
-
-4. Cline (https://github.com/cline/cline)
-   License: Apache License, Version 2.0
-   Copyright: Cline Bot Inc.
-   Scope: Investigative command-guard and plan/act safety patterns.
-
-5. OpenCode (https://github.com/anomalyco/opencode / https://github.com/sst/opencode)
-   License: MIT License
-   Copyright (c) 2025 opencode
-   Scope: Hooks, catalog v2 normalization shapes, content-addressed instruction deltas,
-   durable session inbox, 3-channel Tool.make contract, replayable catalog transforms,
-   and Rust supply-chain/path-confinement guardrail conventions.
-
-6. oh-my-pi (https://github.com/can1357/oh-my-pi)
-   License: MIT License
-   Copyright: oh-my-pi Contributors
-   Scope: Tool-conversion specs, fuzzy-match constants, and OAuth/provider patterns.
-
-7. deepseek-harness
-   License: MIT License
-   Copyright: deepseek-harness Contributors
-   Scope: Sandbox marker strings, repeat-tool loop monitoring, and reminder conventions.
-
-Model Catalog Data Policy:
-  Release packages and binary archives ship only the small curated boot floor
-  (`app/src/core/catalog/models-dev.curated.json`, ~3.2 KB) and exclude the
-  8.2 MB `models-dev.snapshot.json` file (`app/package.json` `"files"`).
-  Full model catalogs are fetched and cached locally on demand via
-  `hzcode models refresh` (from `https://models.opencode.ai` or a user-configured
-  `HZ_MODELS_URL` / `HZ_MODELS_PATH`).
+Model catalog metadata is fetched and cached on demand via `hzcode models refresh`;
+release distributions bundle only the minimal offline boot catalog
+(app/src/core/catalog/models-dev.curated.json).
