@@ -46,11 +46,13 @@ export default defineConfig({
             { label: "How HorizonCode Works", slug: "core-concepts/architecture" },
             { label: "Permission Modes", slug: "core-concepts/permission-modes" },
             { label: "Sessions & Context", slug: "core-concepts/sessions-and-context" },
+            { label: "Prompt Caching & Context", slug: "core-concepts/prompt-caching-and-context" },
           ],
         },
         {
           label: "Everyday Use",
           items: [
+            { label: "Common Workflows", slug: "everyday-use/common-workflows" },
             { label: "Terminal UIs", slug: "everyday-use/terminal-ui" },
             { label: "Models & Providers", slug: "everyday-use/models-and-providers" },
             { label: "Git, Commits & Replay", slug: "everyday-use/git-and-replay" },
@@ -67,6 +69,7 @@ export default defineConfig({
         {
           label: "Customize & Extend",
           items: [
+            { label: "Configuration & .hz/ Layout", slug: "customize/configuration" },
             { label: "Instructions, MCP & Skills", slug: "customize/instructions-mcp-skills" },
           ],
         },
@@ -79,6 +82,7 @@ export default defineConfig({
         {
           label: "Reference",
           items: [
+            { label: "Keybinds & Slash Commands", slug: "reference/keybinds-and-commands" },
             { label: "CLI Flags & Subcommands", slug: "reference/cli" },
             { label: "Built-in Tools", slug: "reference/tools" },
             { label: "Troubleshooting", slug: "reference/troubleshooting" },

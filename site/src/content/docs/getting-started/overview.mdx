@@ -3,58 +3,68 @@ title: Overview
 description: What HorizonCode (hzcode) is, its four surfaces, Rust security kernel, and where to start.
 ---
 
-import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+import { Aside, CardGrid, LinkCard } from "@astrojs/starlight/components";
 
-**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, navigates, edits, executes, and verifies code directly inside your repository while enforcing every file write, shell command, and tool call through a compiled Rust security kernel (`hz-kernel`).
+**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, navigates, edits, executes, and verifies code directly inside your repository while enforcing every file write, command approval, and tool effect through a compiled Rust security kernel (`hz-kernel`).
 
-## Explore by topic
+<Aside type="tip" title="AI-Native Documentation">
+  Feeding HorizonCode docs into an agent or LLM? Fetch [`/llms.txt`](/HorizonCode/llms.txt) for the structured index, [`/llms-full.txt`](/HorizonCode/llms-full.txt) for the complete single-file corpus, or append `.md` to any documentation URL for clean raw Markdown.
+</Aside>
+
+## Start here
 
 <CardGrid>
   <LinkCard
     title="Quickstart & Install"
-    description="Build the Rust kernel, install dev types with Bun, connect a provider, or test offline with --mock."
+    description="Build the Rust kernel, install dev types with Bun, run doctor, connect a provider, or test offline with --mock."
     href="/HorizonCode/getting-started/quickstart/"
   />
   <LinkCard
+    title="Common Workflows"
+    description="Copy-paste playbooks for bug fixing, test suites, Unix-piped PR audits, AST refactors, worktrees, and /import migration."
+    href="/HorizonCode/everyday-use/common-workflows/"
+  />
+  <LinkCard
     title="Rust Kernel & Receipts"
-    description="Binary SHA-256 pinning, kernel-managed session storage, sandbox verification, and tamper-evident receipts."
+    description="Binary SHA-256 pinning, Ed25519 human-signed leases, workspace path confinement, and tamper-evident receipts."
     href="/HorizonCode/security/kernel-and-receipts/"
   />
   <LinkCard
-    title="Permission Modes"
-    description="Switch between default, plan, accept-edits, full-auto, read-only, and bypass-permissions with one-key approval cards."
-    href="/HorizonCode/core-concepts/permission-modes/"
+    title="Prompt Caching & Context"
+    description="How InstructionBlobStore SHA-256 deltas, bounded head/tail tool spilling, and compaction keep latency and token costs low."
+    href="/HorizonCode/core-concepts/prompt-caching-and-context/"
   />
   <LinkCard
-    title="Built-in Tools (46)"
-    description="PageRank repo_map, code_navigate, AST search/edit, LSP diagnostics, PTY shell_session, Code Mode, and DNS-pinned web_fetch."
-    href="/HorizonCode/reference/tools/"
+    title="Configuration & .hz/ Layout"
+    description="Complete reference for hzcode.json, hooks.json, mcp.json, providers.json, themes, skills, and hzManagedPolicy."
+    href="/HorizonCode/customize/configuration/"
+  />
+  <LinkCard
+    title="Keybinds & Built-in Tools"
+    description="Scannable reference for all TUI keyboard shortcuts, slash commands, and 46 statically registered tools."
+    href="/HorizonCode/reference/keybinds-and-commands/"
   />
 </CardGrid>
 
 ## Four surfaces, one runtime
 
 | Surface | Command | Best for |
-|---|---|---|
-| **Scrollback TUI** *(default)* | `hzcode` | Everyday coding — copyable, pipe-safe scrollback with streaming Markdown, folded read-only tool runs, and one-key approval cards |
-| **Fullscreen / Studio TUI** | `hzcode --fullscreen` | Alt-screen layout with persistent status/latch banners and modal pickers |
-| **Headless / CI scripting** | `hzcode -p "prompt"` | Single-turn automation, shell pipelines, and JSON/NDJSON streams (`--output-format json\|stream-json`) |
-| **Editor & RPC protocols** | `hzcode acp` or `hzcode serve` | Driving HorizonCode from Zed, JetBrains, VS Code, Neovim (ACP v2) or custom NDJSON JSON-RPC clients |
+| --- | --- | --- |
+| **Scrollback TUI** *(default)* | `hzcode` | Everyday coding — native copyable scrollback with streaming Markdown, folded read-only tool runs, and one-key approval cards |
+| **Fullscreen Studio TUI** | `hzcode --fullscreen` | Alt-screen layout with persistent status bar, split-pane `/diff`, `/timeline`, `/find`, and 38+ themes |
+| **Headless & CI Scripting** | `hzcode -p "prompt"` | Single-turn automation, Unix pipelines, and machine-readable JSON/NDJSON streams (`--output-format json\|stream-json`) |
+| **Editor & RPC Protocols** | `hzcode acp` or `hzcode serve` | Driving HorizonCode from Zed, JetBrains, VS Code, Neovim (ACP v2) or custom NDJSON JSON-RPC clients |
 
-## What I want to do → Best option
+## Goal → Fastest path
 
-| Goal | Command or workflow |
-|---|---|
-| Try HorizonCode offline with no API key (gated for offline demos/tests) | `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` |
-| Connect a provider API key safely | `/connect` in chat, or `hzcode login` |
-| Review diffs before touching the working tree | `/plan` (or `--permission-mode plan`), then `/changes`, `/apply`, or `/discard` |
+| What you want to do | Command or workflow |
+| --- | --- |
+| Try HorizonCode offline with no API key | `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` *(gated for offline demos/tests)* |
+| Connect a provider API key or OAuth flow safely | `/connect` in chat, or `hzcode login` |
+| Migrate rules, MCP servers, and skills from another agent | `/import` inside the TUI |
+| Review diffs before touching the working tree | `/mode plan`, then inspect with `/diff` before applying |
 | Auto-approve workspace file edits | `/mode accept-edits` |
-| Run fully autonomously (keeping kernel hard denies) | `--permission-mode bypass-permissions` (or `--dangerously-skip-permissions`) |
-| Resume a previous conversation in this folder | `hzcode --continue`, `hzcode --resume <id>`, or `/sessions` |
-| Isolate a risky task on its own branch/folder | `hzcode --worktree <name>` |
-| Share a session replay with a teammate | `hzcode share [sessionId]` (offline HTML) or `hzcode web` (local viewer) |
-| Verify receipts and audit tool effects | `hzcode session verify <id>` or `hzcode receipt show <id>` |
-
-## AI-native documentation
-
-Need to feed HorizonCode's full documentation into an agent or LLM? Fetch [`/llms.txt`](/HorizonCode/llms.txt) for the structured index or [`/llms-full.txt`](/HorizonCode/llms-full.txt) for the complete single-file bundle.
+| Run autonomously while keeping kernel hard denies | `--permission-mode bypass-permissions` |
+| Resume or fork a previous conversation | `hzcode --continue`, `hzcode --resume <id>`, or `/sessions` |
+| Isolate a risky refactor on its own branch | `hzcode --worktree <name>` |
+| Verify receipts or share an offline replay | `hzcode session verify <id>` or `hzcode share [sessionId]` |

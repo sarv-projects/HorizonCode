@@ -1,94 +1,115 @@
 ---
 title: Quickstart
-description: Run HorizonCode from source with Bun, connect a model provider, and complete your first task.
+description: Build the Rust security kernel, install dev types with Bun, connect a provider, and run your first HorizonCode session.
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
+import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
 
 ## Prerequisites
 
 - [Bun](https://bun.sh/) `1.3+`
-- Git (recommended for diffs, repo maps, and `--worktree`)
-- An API key for any supported provider—or use `HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock` (gated for offline demos/tests) to test offline without a key
+- [Rust](https://rustup.rs/) `1.92+` (`cargo`) for building `hz-kernel`
+- `git` (recommended for diffs, PageRank repo maps, and `--worktree`)
+- An API key or OAuth login for any supported provider — or use `HZ_ALLOW_MOCK_PROVIDER=1` with `--mock` to test offline
 
-## 1. Clone and install
+<Steps>
 
-<Tabs>
-  <TabItem label="macOS / Linux / WSL">
-    ```bash
-    git clone https://github.com/sarv-projects/HorizonCode.git
-    cd HorizonCode/app
-    bun install
-    cd ..
-    bun run app/src/main.ts --version
-    ```
-  </TabItem>
-  <TabItem label="Windows (PowerShell)">
-    ```powershell
-    git clone https://github.com/sarv-projects/HorizonCode.git
-    cd HorizonCode\app
-    bun install
-    cd ..
-    bun run app/src/main.ts --version
-    ```
-  </TabItem>
-</Tabs>
+1. ### Clone and build the kernel
 
-## 2. Connect a provider
+   HorizonCode has zero runtime npm dependencies. Compile the Rust security kernel first, then install dev types with Bun:
 
-HorizonCode never reads untrusted `.env` files from arbitrary repositories as a trust boundary. Store credentials in your user-level config using `/connect` inside the TUI or `hzcode login`:
+   <Tabs>
+     <TabItem label="macOS / Linux / WSL">
+       ```bash
+       git clone https://github.com/sarv-projects/HorizonCode.git
+       cd HorizonCode
+       (cd kernel && cargo build --release --locked)
+       (cd app && bun install)
+       bun run app/src/main.ts --version
+       ```
+     </TabItem>
+     <TabItem label="Windows (PowerShell)">
+       ```powershell
+       git clone https://github.com/sarv-projects/HorizonCode.git
+       cd HorizonCode
+       cd kernel; cargo build --release --locked; cd ..
+       cd app; bun install; cd ..
+       bun run app/src/main.ts --version
+       ```
+     </TabItem>
+   </Tabs>
 
-```bash
-bun run app/src/main.ts login
-```
+2. ### Verify your environment
 
-Or launch directly and run `/connect` in the chat bar, or export a provider key in your shell:
+   Run `doctor` to confirm Bun, the compiled `hz-kernel` binary, SHA-256 pin status, git, and terminal capabilities:
 
-<Tabs>
-  <TabItem label="NVIDIA NIM">
-    ```bash
-    export NVIDIA_API_KEY="nvapi-..."
-    bun run app/src/main.ts --provider nvidia
-    ```
-  </TabItem>
-  <TabItem label="OpenAI">
-    ```bash
-    export OPENAI_API_KEY="sk-..."
-    bun run app/src/main.ts --provider openai
-    ```
-  </TabItem>
-  <TabItem label="Anthropic">
-    ```bash
-    export ANTHROPIC_API_KEY="sk-ant-..."
-    bun run app/src/main.ts --provider anthropic
-    ```
-  </TabItem>
-  <TabItem label="Google Gemini">
-    ```bash
-    export GEMINI_API_KEY="..."
-    bun run app/src/main.ts --provider google
-    ```
-  </TabItem>
-  <TabItem label="Offline Demo (--mock)">
-    ```bash
-    # Mock provider is gated for offline demos/tests
-    HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock
-    ```
-  </TabItem>
-</Tabs>
+   ```bash
+   bun run app/src/main.ts doctor
+   ```
 
-## 3. Start your first session
+3. ### Connect a provider
 
-Open HorizonCode in any project directory:
+   HorizonCode never loads untrusted `.env` files from arbitrary repositories. Store credentials safely outside your repo in the OS keyring (with `0600` SQLite fallback) via `login` or `/connect`:
 
-```bash
-bun run app/src/main.ts --workspace /path/to/your/project
-```
+   ```bash
+   bun run app/src/main.ts login
+   ```
 
-Try a few starter prompts:
+   Or export a provider key in your shell:
 
-- `Map this repository and explain where the entry point lives.`
-- `Find all TODO comments in src/ and prioritize the risky ones.`
-- `/plan` followed by `Add input validation to the login handler and write unit tests.`
+   <Tabs>
+     <TabItem label="OpenAI">
+       ```bash
+       export OPENAI_API_KEY="sk-..."
+       bun run app/src/main.ts --provider openai
+       ```
+     </TabItem>
+     <TabItem label="Anthropic">
+       ```bash
+       export ANTHROPIC_API_KEY="sk-ant-..."
+       bun run app/src/main.ts --provider anthropic
+       ```
+     </TabItem>
+     <TabItem label="Google Gemini">
+       ```bash
+       export GEMINI_API_KEY="..."
+       bun run app/src/main.ts --provider google
+       ```
+     </TabItem>
+     <TabItem label="NVIDIA NIM">
+       ```bash
+       export NVIDIA_API_KEY="nvapi-..."
+       bun run app/src/main.ts --provider nvidia
+       ```
+     </TabItem>
+     <TabItem label="Offline Demo (--mock)">
+       ```bash
+       # Mock provider is explicitly gated for offline demos/tests
+       HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock
+       ```
+     </TabItem>
+   </Tabs>
 
-Use `/help` inside chat to see all slash commands, `/model` to switch models live, and `/sessions` to jump back to earlier conversations.
+4. ### Launch in your repository
+
+   ```bash
+   bun run app/src/main.ts --workspace /path/to/your/project
+   ```
+
+   Try a few starter prompts:
+
+   - `Map this repository and explain where the entry point lives.`
+   - `Find all TODO comments in src/ and prioritize the risky ones.`
+   - `/mode plan` followed by `Add input validation to the login handler and write unit tests.`
+
+</Steps>
+
+<Aside type="note" title="Migrating from another coding agent?">
+  Run `/import` inside the TUI to discover and idempotently migrate project rules, MCP servers, and skills from existing Claude Code, Codex, or OpenCode setups.
+</Aside>
+
+## Next steps
+
+- Follow real-world copy-paste recipes in [Common Workflows](/HorizonCode/everyday-use/common-workflows/).
+- Learn all shortcuts and slash commands in [Keybinds & Slash Commands](/HorizonCode/reference/keybinds-and-commands/).
+- Customize `.hz/` files and hooks in [Configuration & `.hz/` Layout](/HorizonCode/customize/configuration/).

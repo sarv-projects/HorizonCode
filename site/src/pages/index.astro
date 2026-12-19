@@ -639,6 +639,65 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
         </div>
       </section>
 
+      <!-- Architecture Comparison -->
+      <section class="section reveal" id="compare">
+        <div class="container">
+          <div class="section-head">
+            <div class="eyebrow">Built Different</div>
+            <h2>How HorizonCode compares to standard coding agents</h2>
+            <p>Why splitting reasoning in TypeScript from enforcement in Rust changes what you can trust an agent to do in production repos.</p>
+          </div>
+          <div class="card" style="padding:0;overflow-x:auto;">
+            <table style="width:100%;border-collapse:collapse;font-size:0.9rem;text-align:left;">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border);background:rgba(255,255,255,0.03);">
+                  <th style="padding:14px 18px;font-family:var(--mono);font-size:0.76rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);">Capability</th>
+                  <th style="padding:14px 18px;font-family:var(--mono);font-size:0.76rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);">Typical Terminal Agents</th>
+                  <th style="padding:14px 18px;font-family:var(--mono);font-size:0.76rem;text-transform:uppercase;letter-spacing:0.06em;color:var(--cyan);">HorizonCode (hzcode)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr style="border-bottom:1px solid var(--border);">
+                  <td style="padding:14px 18px;font-weight:600;">Security Boundary</td>
+                  <td style="padding:14px 18px;color:var(--text-muted);">In-process prompt or regex checks</td>
+                  <td style="padding:14px 18px;">Out-of-process compiled Rust kernel (<code class="inline">hz-kernel</code>, 25 RPCs) with SHA-256 binary pin</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--border);">
+                  <td style="padding:14px 18px;font-weight:600;">Approval Authority</td>
+                  <td style="padding:14px 18px;color:var(--text-muted);">Ephemeral UI booleans</td>
+                  <td style="padding:14px 18px;">Ed25519 human-signed capability leases + 6 permission modes</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--border);">
+                  <td style="padding:14px 18px;font-weight:600;">Audit &amp; Replay</td>
+                  <td style="padding:14px 18px;color:var(--text-muted);">Plain text chat history</td>
+                  <td style="padding:14px 18px;">Hash-chained receipts (<code class="inline">session verify</code>), offline HTML replay, Markdown mirrors</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--border);">
+                  <td style="padding:14px 18px;font-weight:600;">Prompt Cache Stability</td>
+                  <td style="padding:14px 18px;color:var(--text-muted);">Mutates system prompt mid-session</td>
+                  <td style="padding:14px 18px;">SHA-256 <code class="inline">InstructionBlobStore</code> deltas + bounded head/tail tool spilling</td>
+                </tr>
+                <tr style="border-bottom:1px solid var(--border);">
+                  <td style="padding:14px 18px;font-weight:600;">Code Intelligence</td>
+                  <td style="padding:14px 18px;color:var(--text-muted);">Basic grep + raw file reads</td>
+                  <td style="padding:14px 18px;">PageRank <code class="inline">repo_map</code>, AST search/edit, LSP diagnostics, PTY shell, Code Mode VM</td>
+                </tr>
+                <tr>
+                  <td style="padding:14px 18px;font-weight:600;">Provider Lock-In</td>
+                  <td style="padding:14px 18px;color:var(--text-muted);">Single vendor or limited BYOK</td>
+                  <td style="padding:14px 18px;">8 native adapters + 33 curated presets, OAuth/Device Flow, OS keyring, local Ollama</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="text-align:center;margin-top:22px;display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
+            <a href={`${base}/everyday-use/common-workflows/`} class="btn btn-ghost btn-sm">Explore Common Workflows →</a>
+            <a href={`${base}/core-concepts/prompt-caching-and-context/`} class="btn btn-ghost btn-sm">Prompt Caching &amp; Context →</a>
+            <a href={`${base}/reference/keybinds-and-commands/`} class="btn btn-ghost btn-sm">Keybinds &amp; Commands →</a>
+          </div>
+        </div>
+      </section>
+
       <!-- Bottom CTA -->
       <section class="section reveal">
         <div class="container">
