@@ -3,7 +3,7 @@ title: Terminal UI & Slash Commands
 description: Interactive TUI layout, status bar indicators, keyboard shortcuts, and slash commands in HorizonCode.
 ---
 
-HorizonCode launches into an interactive terminal UI (TUI) by default when run without `--print` / `-p`.
+HorizonCode launches into its full-canvas interactive terminal UI (Studio TUI) by default on TTYs when run without `--print` / `-p`. Pass `--minimal` / `--scrollback` (or set `HZ_TUI_MODE=scrollback`) if you prefer the lightweight native scrollback prompt.
 
 ## Layout & Status Bar
 

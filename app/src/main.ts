@@ -174,9 +174,10 @@ const HELP = [
   "  --allow-untrusted    explicit dev opt-in: keep write/execution tools when the Rust kernel is absent or unverified (default: read-only)",
   "  --max-steps <n>      cap model steps per turn (0 = unlimited)",
   "  --max-tokens <n>     cap tokens per turn    --max-wall-ms <n>  cap wall clock per turn",
-  "  --studio             launch full-canvas Studio TUI (or --tui-mode studio)",
-  "  --fullscreen         reduced alt-screen chat (docs/33 §5.17; residuals remain)",
-  "  --tui-mode <m>       scrollback (default) | fullscreen | fullscreen-experimental | studio",
+  "  --minimal, --scrollback  lightweight scrollback TUI (instead of default full-canvas Studio TUI)",
+  "  --studio             explicitly select the default full-canvas Studio TUI",
+  "  --fullscreen         reduced alt-screen chat",
+  "  --tui-mode <m>       studio (default) | scrollback | minimal | fullscreen",
 ].join("\n");
 
 export interface CliOptions {
@@ -398,24 +399,37 @@ export function parseArgs(argv: string[]): CliOptions {
         }
         break;
       }
+      case "--minimal":
+      case "--scrollback":
+        opts.studio = false;
+        opts.tuiScreenMode = "scrollback";
+        break;
       case "--fullscreen":
+        opts.studio = false;
         opts.tuiScreenMode = "fullscreen";
         break;
       case "--tui-mode": {
         const value = nextValue();
         if (value === undefined || value.trim() === "") {
-          opts.errors.push("--tui-mode needs scrollback, fullscreen, fullscreen-experimental, or studio");
+          opts.errors.push("--tui-mode needs studio, scrollback, minimal, fullscreen, or fullscreen-experimental");
           break;
         }
         const key = value.trim().toLowerCase();
-        if (key === "scrollback" || key === "default" || key === "minimal") opts.tuiScreenMode = "scrollback";
-        else if (key === "fullscreen-experimental" || key === "fullscreen_experimental") opts.tuiScreenMode = "fullscreen-experimental";
-        else if (key === "fullscreen" || key === "full" || key === "alt") opts.tuiScreenMode = "fullscreen";
-        else if (key === "studio") {
+        if (key === "scrollback" || key === "minimal") {
+          opts.studio = false;
+          opts.tuiScreenMode = "scrollback";
+        } else if (key === "fullscreen-experimental" || key === "fullscreen_experimental") {
+          opts.studio = false;
+          opts.tuiScreenMode = "fullscreen-experimental";
+        } else if (key === "fullscreen" || key === "full" || key === "alt") {
+          opts.studio = false;
+          opts.tuiScreenMode = "fullscreen";
+        } else if (key === "studio" || key === "default") {
           opts.studio = true;
           opts.tuiScreenMode = "scrollback";
+        } else {
+          opts.errors.push("--tui-mode needs studio, scrollback, minimal, fullscreen, or fullscreen-experimental");
         }
-        else opts.errors.push("--tui-mode needs scrollback, fullscreen, fullscreen-experimental, or studio");
         break;
       }
       case "--worktree": {
@@ -2310,8 +2324,8 @@ export async function main(): Promise<number> {
 
   // Subcommand dispatch happens before the chat-first arg parse so no existing
   // flag behaviour changes: `serve` is additive, everything else is unchanged.
-  const wantsStudio =
-    process.argv.includes("--studio") || process.env.HZ_TUI_MODE?.trim().toLowerCase() === "studio";
+  const envTuiMode = process.env.HZ_TUI_MODE?.trim().toLowerCase() ?? "";
+  const explicitStudioFlag = process.argv.includes("--studio");
   const rawArgs = process.argv.slice(2).filter((a) => a !== "--studio");
   if (rawArgs[0] === "commit") return runCommitCommand(rawArgs.slice(1));
   if (rawArgs[0] === "suggest") return runSuggestCommand(rawArgs.slice(1));
@@ -2650,13 +2664,26 @@ export async function main(): Promise<number> {
           opts.continueSession || (opts.initialMessage !== undefined && opts.initialMessage.trim() !== ""),
         onboardingNotice,
       };
-      if (wantsStudio || opts.studio) {
+      const explicitNonStudioEnv =
+        envTuiMode === "scrollback" ||
+        envTuiMode === "minimal" ||
+        envTuiMode === "fullscreen" ||
+        envTuiMode === "full" ||
+        envTuiMode === "alt" ||
+        envTuiMode === "fullscreen-experimental" ||
+        envTuiMode === "fullscreen_experimental";
+      const useStudio =
+        opts.studio === true ||
+        explicitStudioFlag ||
+        (opts.studio !== false && !isFullscreenChatMode(screenMode) && !explicitNonStudioEnv);
+      if (useStudio) {
         const { runStudioTui } = await import("./tui/studio-tui");
         return signals.resolveExitCode(
           await runStudioTui(runtime, {
             version: VERSION,
             workspace,
             initialMessage: opts.initialMessage,
+            approvalUi: ui,
           }),
         );
       }
