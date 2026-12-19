@@ -2,37 +2,36 @@
 import MarketingLayout from "../layouts/MarketingLayout.astro";
 const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
+const siteOrigin = (Astro.site?.toString() || "https://sarv-projects.github.io").replace(/\/+$/, "");
+const installShUrl = `${siteOrigin}${base}/install.sh`;
+const installPs1Url = `${siteOrigin}${base}/install.ps1`;
 ---
 <MarketingLayout
   title="Install & Quickstart — HorizonCode"
-  description="Clone, build the Rust security kernel, verify your setup with hzcode doctor, and launch HorizonCode on macOS, Linux, WSL, or Windows."
+  description="Install the standalone hzcode binary and compiled Rust security kernel with a single command on macOS, Linux, WSL, or Windows."
   active="install"
 >
   <section class="page-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> Bun 1.3+ · Rust 1.92+ · macOS / Linux / WSL / Windows</div>
-      <h1>Up and running in <span class="grad">under two minutes</span></h1>
+      <div class="pill"><span class="pulse-dot"></span> Standalone Binary · Auto-PATH · macOS / Linux / WSL / Windows</div>
+      <h1>Install <code class="inline">hzcode</code> in <span class="grad">one command</span></h1>
       <p class="sub">
-        Zero runtime npm dependencies. Build the compiled Rust kernel, run <code class="inline">bun install</code> for dev types, and test offline with <code class="inline">HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> (gated for offline demos/tests).
+        Downloads prebuilt standalone binaries (or compiles from source automatically), pins the compiled Rust security kernel, adds <code class="inline">hzcode</code> to your PATH, and verifies checksums.
       </p>
     </div>
   </section>
 
   <section class="section" style="padding-top:8px;">
     <div class="container" style="max-width:860px;">
-      <div class="cmd-card">
+      <div class="cmd-card" data-sh={installShUrl} data-ps1={installPs1Url}>
         <div class="cmd-tabs" id="inst-tabs">
           <button class="c-tab active" data-os="unix">macOS / Linux / WSL</button>
           <button class="c-tab" data-os="win">Windows (PowerShell)</button>
+          <button class="c-tab" data-os="source">From Source</button>
           <button class="c-tab" data-os="mock">Offline Demo (--mock)</button>
-          <button class="c-tab" data-os="ci">Headless CI Audit</button>
         </div>
         <div class="cmd-body">
-          <pre id="inst-code"><code>git clone https://github.com/sarv-projects/HorizonCode.git
-cd HorizonCode
-(cd kernel &amp;&amp; cargo build --release --locked)
-(cd app &amp;&amp; bun install)
-bun run app/src/main.ts</code></pre>
+          <pre id="inst-code"><code>{`curl -fsSL ${installShUrl} | bash`}</code></pre>
           <button class="copy-btn" id="inst-copy" type="button">Copy</button>
         </div>
       </div>
@@ -40,27 +39,27 @@ bun run app/src/main.ts</code></pre>
       <div class="grid-3" style="margin-top:28px;">
         <div class="card">
           <div class="eyebrow">Step 1</div>
-          <h3 style="margin-bottom:8px;">Run Diagnostics</h3>
+          <h3 style="margin-bottom:8px;">Verify &amp; Run Doctor</h3>
           <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
-            Verify Bun, kernel path, SHA-256 pin, sandbox helper canary, git, and terminal capabilities:
+            Confirm the binary, SHA-256 kernel pin, sandbox helper, git, and terminal capabilities:
           </p>
-          <code class="inline">bun run app/src/main.ts doctor</code>
+          <code class="inline">hzcode --version &amp;&amp; hzcode doctor</code>
         </div>
         <div class="card">
           <div class="eyebrow">Step 2</div>
           <h3 style="margin-bottom:8px;">Connect a Provider</h3>
           <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
-            Store API keys safely outside your repository via <code class="inline">/connect</code> inside the TUI or export a key:
+            Store API keys or OAuth tokens safely in your OS keyring via <code class="inline">login</code> or <code class="inline">/connect</code>:
           </p>
-          <code class="inline">bun run app/src/main.ts login</code>
+          <code class="inline">hzcode login</code>
         </div>
         <div class="card">
           <div class="eyebrow">Step 3</div>
-          <h3 style="margin-bottom:8px;">Verify Kernel Pin</h3>
+          <h3 style="margin-bottom:8px;">Launch &amp; Explore</h3>
           <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
-            Pin your release binary in <code class="inline">kernel/kernel.sha256</code> (or <code class="inline">.win32</code>) so <code class="inline">HZ_KERNEL_PIN=auto</code> enters trusted mode.
+            Start the interactive TUI in any repository or inspect all CLI subcommands and flags:
           </p>
-          <a href={`${base}/security/`} style="color:var(--cyan);font-size:0.85rem;font-weight:600;">Security Guide →</a>
+          <code class="inline">hzcode --help</code>
         </div>
       </div>
     </div>
@@ -98,21 +97,19 @@ bun run app/src/main.ts</code></pre>
   </style>
 
   <script>
+    const card = document.querySelector<HTMLElement>(".cmd-card")!;
+    const shUrl = card.dataset.sh!;
+    const ps1Url = card.dataset.ps1!;
     const snippets: Record<string, string> = {
-      unix: `git clone https://github.com/sarv-projects/HorizonCode.git
+      unix: `curl -fsSL ${shUrl} | bash`,
+      win: `irm ${ps1Url} | iex`,
+      source: `git clone https://github.com/sarv-projects/HorizonCode.git
 cd HorizonCode
-(cd kernel && cargo build --release --locked)
+(cd kernel && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
 (cd app && bun install)
-bun run app/src/main.ts`,
-      win: `git clone https://github.com/sarv-projects/HorizonCode.git
-cd HorizonCode
-cd kernel; cargo build --release --locked; cd ..
-cd app; bun install; cd ..
-bun run app/src/main.ts`,
-      mock: `# Mock provider is gated for offline demos/tests\nHZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock -p "Map this repository and explain where the entry point lives"`,
-      ci: `git diff origin/main...HEAD | bun run app/src/main.ts \\
-  --permission-mode plan \\
-  -p "Review this diff for regressions, missing tests, or security issues"`,
+bash ops/build-binary.sh && bash ops/install.sh`,
+      mock: `# Mock provider is gated for offline demos/tests
+HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock -p "Map this repository and explain where the entry point lives"`,
     };
     const tabs = document.querySelectorAll<HTMLButtonElement>("#inst-tabs .c-tab");
     const pre = document.querySelector<HTMLElement>("#inst-code code")!;

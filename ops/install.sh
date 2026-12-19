@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
 PREFIX="${HZ_PREFIX:-$HOME/.local/bin}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$PREFIX"
+
 if [[ -x "$ROOT/dist/hzcode" ]]; then
   cp "$ROOT/dist/hzcode" "$PREFIX/hzcode"
   chmod +x "$PREFIX/hzcode"
@@ -61,9 +63,53 @@ if [[ -x "$ROOT/dist/hzcode" ]]; then
       fi
     fi
   fi
+  echo "Installed standalone hzcode binaries -> $PREFIX"
 else
   ln -sf "$ROOT/bin/hzcode" "$PREFIX/hzcode"
   chmod +x "$PREFIX/hzcode"
+  echo "Installed hzcode launcher -> $PREFIX/hzcode"
 fi
-echo "Installed hzcode -> $PREFIX/hzcode"
-echo "Ensure $PREFIX is on your PATH, then run: hzcode"
+
+# Automatically add $PREFIX to shell PATH if missing (idempotent)
+add_to_path_file() {
+  local rc_file="$1"
+  local export_line="$2"
+  if [[ -f "$rc_file" ]] && grep -Fq "$PREFIX" "$rc_file" 2>/dev/null; then
+    return 0
+  fi
+  mkdir -p "$(dirname "$rc_file")"
+  printf '\n# HorizonCode CLI\n%s\n' "$export_line" >> "$rc_file"
+  echo "Added $PREFIX to $rc_file"
+}
+
+if [[ ":$PATH:" != *":$PREFIX:"* ]]; then
+  SHELL_NAME="$(basename "${SHELL:-sh}")"
+  case "$SHELL_NAME" in
+    zsh)
+      add_to_path_file "$HOME/.zshrc" "export PATH=\"$PREFIX:\$PATH\""
+      ;;
+    bash)
+      if [[ -f "$HOME/.bashrc" ]]; then
+        add_to_path_file "$HOME/.bashrc" "export PATH=\"$PREFIX:\$PATH\""
+      else
+        add_to_path_file "$HOME/.profile" "export PATH=\"$PREFIX:\$PATH\""
+      fi
+      ;;
+    fish)
+      add_to_path_file "$HOME/.config/fish/config.fish" "fish_add_path \"$PREFIX\""
+      ;;
+    *)
+      add_to_path_file "$HOME/.profile" "export PATH=\"$PREFIX:\$PATH\""
+      ;;
+  esac
+fi
+
+cat <<EOF
+
+HorizonCode is ready! Restart your shell (or run: export PATH="$PREFIX:\$PATH") and run:
+  hzcode --version   # Verify installation
+  hzcode --help      # View all commands & flags
+  hzcode doctor      # Check kernel pin & sandbox health
+  hzcode login       # Connect an LLM provider
+  hzcode             # Launch the interactive TUI
+EOF

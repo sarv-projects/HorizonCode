@@ -432,15 +432,16 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
           <div class="install-box">
             <div class="install-tabs">
               <div class="install-tab-group" role="tablist">
-                <button class="install-tab active" data-install="bun" role="tab">Bun (Interactive TUI)</button>
-                <button class="install-tab" data-install="mock" role="tab">Zero-Key Mock</button>
-                <button class="install-tab" data-install="headless" role="tab">Headless CI Audit</button>
+                <button class="install-tab active" data-install="unix" role="tab">macOS / Linux</button>
+                <button class="install-tab" data-install="win" role="tab">Windows (PS)</button>
+                <button class="install-tab" data-install="mock" role="tab">Offline Demo</button>
+                <button class="install-tab" data-install="headless" role="tab">Headless CI</button>
               </div>
-              <span style="font-family:var(--mono);font-size:0.72rem;color:var(--text-dim);">Windows · macOS · Linux</span>
+              <span style="font-family:var(--mono);font-size:0.72rem;color:var(--text-dim);">Standalone Binary · Auto-PATH</span>
             </div>
             <div class="install-cmd-row">
               <div class="install-cmd">
-                <span class="prompt">$</span><span id="install-cmd-text">bun run app/src/main.ts</span>
+                <span class="prompt">$</span><span id="install-cmd-text">{`curl -fsSL ${(Astro.site?.toString() || "https://sarv-projects.github.io").replace(/\/+$/, "")}${base}/install.sh | bash`}</span>
               </div>
               <button class="copy-btn" id="copy-install-btn">Copy</button>
             </div>
@@ -730,10 +731,12 @@ const base = rawBase.endsWith('/') ? rawBase.slice(0, -1) : rawBase;
     </footer>
     <script is:inline>
       // 1. Tabbed Install Bar + Copy
+      const originBase = (window.location.origin + '/HorizonCode').replace(/\/+$/, '');
       const INSTALL_CMDS = {
-        bun: 'bun run app/src/main.ts',
-        mock: 'HZ_ALLOW_MOCK_PROVIDER=1 bun run app/src/main.ts --mock -p "Map this repo and summarize key entrypoints"',
-        headless: 'git diff origin/main...HEAD | bun run app/src/main.ts --permission-mode plan -p "Review for security issues"'
+        unix: `curl -fsSL ${originBase}/install.sh | bash`,
+        win: `irm ${originBase}/install.ps1 | iex`,
+        mock: 'HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock -p "Map this repo and summarize key entrypoints"',
+        headless: 'git diff origin/main...HEAD | hzcode --permission-mode plan -p "Review for security issues"'
       };
       const installText = document.getElementById('install-cmd-text');
       const copyBtn = document.getElementById('copy-install-btn');

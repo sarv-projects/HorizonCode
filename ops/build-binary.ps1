@@ -17,9 +17,16 @@ $Entry = Join-Path $RepoRoot "app\src\cli.ts"
 $OutFile = Join-Path $DistDir "hzcode.exe"
 
 Write-Host "Building standalone hzcode.exe via bun build --compile..."
-& $Bun build --compile --minify --no-compile-autoload-dotenv $Entry --outfile $OutFile
-if ($LASTEXITCODE -ne 0) {
-  throw "bun build --compile failed with exit code $LASTEXITCODE"
+# Run from $RepoRoot with relative paths — Bun on Windows hits EPERM when --outfile is an absolute drive path.
+Push-Location $RepoRoot
+try {
+  Remove-Item -Force $OutFile -ErrorAction SilentlyContinue
+  & $Bun build --compile --minify --no-compile-autoload-dotenv "app\src\cli.ts" --outfile "dist\hzcode.exe"
+  if ($LASTEXITCODE -ne 0) {
+    throw "bun build --compile failed with exit code $LASTEXITCODE"
+  }
+} finally {
+  Pop-Location
 }
 
 $KernelReleaseDir = Join-Path $RepoRoot "kernel\target\release"

@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$BinDir = Join-Path $env:LOCALAPPDATA "HorizonCode\bin"
+$BinDir = if ($env:HZ_INSTALL_DIR) { $env:HZ_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "HorizonCode\bin" }
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
 $DistDir = Join-Path $RepoRoot "dist"
@@ -32,7 +32,7 @@ if (Test-Path $ExePath) {
       throw "Kernel SHA-256 mismatch: installed hz-kernel.exe ($actualHash) does not match kernel.sha256.win32 ($expectedHash)"
     }
   }
-  Write-Host "Installed hzcode binaries to $BinDir"
+  Write-Host "Installed standalone hzcode binaries -> $BinDir" -ForegroundColor Cyan
 } else {
   $CmdShim = @"
 @echo off
@@ -71,6 +71,34 @@ exit `$LASTEXITCODE
 "@
   Set-Content -Path (Join-Path $BinDir "hzcode.cmd") -Value $CmdShim -Encoding ASCII
   [System.IO.File]::WriteAllText((Join-Path $BinDir "hzcode.ps1"), "$Ps1Shim`n", [System.Text.UTF8Encoding]::new($false))
-  Write-Host "Installed checkout-bound hzcode launchers to $BinDir (repo: $RepoRoot)"
+  Write-Host "Installed checkout-bound hzcode launchers -> $BinDir (repo: $RepoRoot)" -ForegroundColor Cyan
 }
-Write-Host "Add $BinDir to your User PATH, then run: hzcode"
+
+# Automatically add $BinDir to User PATH if not already present (idempotent)
+$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+$pathEntries = @()
+if ($userPath) {
+  $pathEntries = $userPath -split ';' | Where-Object { $_ -and $_.Trim() -ne "" }
+}
+$normalizedBin = $BinDir.TrimEnd('\')
+$alreadyOnPath = $pathEntries | Where-Object { $_.TrimEnd('\') -ieq $normalizedBin }
+if (-not $alreadyOnPath) {
+  $newUserPath = if ($userPath) { "$userPath;$BinDir" } else { $BinDir }
+  [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
+  Write-Host "Added $BinDir to your User PATH." -ForegroundColor Green
+} else {
+  Write-Host "$BinDir is already on your User PATH." -ForegroundColor DarkGray
+}
+
+# Also expose in the current shell session
+if (($env:Path -split ';' | Where-Object { $_.TrimEnd('\') -ieq $normalizedBin }).Count -eq 0) {
+  $env:Path = "$BinDir;$env:Path"
+}
+
+Write-Host ""
+Write-Host "HorizonCode is ready! Open a new terminal (or use this one) and run:" -ForegroundColor Green
+Write-Host "  hzcode --version   # Verify installation"
+Write-Host "  hzcode --help      # View all commands & flags"
+Write-Host "  hzcode doctor      # Check kernel pin & sandbox health"
+Write-Host "  hzcode login       # Connect an LLM provider"
+Write-Host "  hzcode             # Launch the interactive TUI"

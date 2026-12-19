@@ -32,42 +32,48 @@ Most coding agents keep policy enforcement inside the same JavaScript or Python 
 
 ## Quickstart
 
+### Automatic One-Command Install (Standalone Binary + Auto-PATH)
+
+The hosted installer scripts (`install.sh` and `install.ps1` on the [Install page](https://sarv-projects.github.io/HorizonCode/)) download prebuilt standalone binaries when a release tag is published (or compile from source automatically), pin `hz-kernel`, verify SHA-256 checksums, and add `hzcode` to your `PATH`.
+
+### Build & Install Locally (Standalone `hzcode` Binary)
+
 **Prerequisites:** [Bun](https://bun.sh) (`1.3+`), [Rust](https://rustup.rs) (`1.92+`), and `git`.
 
-### macOS / Linux / WSL
+**macOS / Linux / WSL**
 
 ```bash
 git clone https://github.com/sarv-projects/HorizonCode.git
 cd HorizonCode
-(cd kernel && cargo build --release --locked)
+(cd kernel && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
 (cd app && bun install)
-bun --no-env-file run app/src/main.ts doctor
+bash ops/build-binary.sh && bash ops/install.sh
 ```
 
-### Windows (PowerShell)
+**Windows (PowerShell)**
 
 ```powershell
 git clone https://github.com/sarv-projects/HorizonCode.git
 cd HorizonCode
-cd kernel; cargo build --release --locked; cd ..
+cd kernel; cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon; cd ..
 cd app; bun install; cd ..
-bun --no-env-file run app/src/main.ts doctor
+powershell -ExecutionPolicy Bypass -File ops\build-binary.ps1
+powershell -ExecutionPolicy Bypass -File ops\install.ps1
 ```
 
-### Connect a Provider or Try Offline
+### Verify, Connect a Provider, or Try Offline
 
 HorizonCode never loads untrusted `.env` files from arbitrary repositories. Store credentials safely outside your repo in the OS keyring (`0600` SQLite fallback):
 
 ```bash
-# Interactive provider setup (API key, OAuth/Device Flow, or free models)
-bun --no-env-file run app/src/main.ts login
-
-# Or launch the Studio TUI and run /connect inside chat
-bun --no-env-file run app/src/main.ts
+hzcode --version   # Verify standalone binary
+hzcode --help      # View all subcommands & flags
+hzcode doctor      # Verify kernel SHA-256 pin & sandbox health
+hzcode login       # Connect OpenAI, Anthropic, Gemini, Copilot, or free models
+hzcode             # Launch the interactive Studio TUI
 
 # Or try offline with zero API keys (explicitly gated for offline demos/tests)
-HZ_ALLOW_MOCK_PROVIDER=1 bun --no-env-file run app/src/main.ts --mock \
-  -p "Map this repository and summarize key entrypoints"
+HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock -p "Map this repository and summarize key entrypoints"
 ```
 
 ---

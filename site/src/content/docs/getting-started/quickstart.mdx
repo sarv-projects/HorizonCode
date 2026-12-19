@@ -14,37 +14,40 @@ import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
 
 <Steps>
 
-1. ### Clone and build the kernel
+1. ### Install the standalone `hzcode` binary
 
-   HorizonCode has zero runtime npm dependencies. Compile the Rust security kernel first, then install dev types with Bun:
+   Use the automatic one-command installer on the [Install page](/HorizonCode/install/) (`install.sh` for macOS/Linux/WSL or `install.ps1` for Windows PowerShell) to install the standalone `hzcode` binary, pin `hz-kernel`, and configure your `PATH` automatically—or build and install directly from a local checkout:
 
    <Tabs>
      <TabItem label="macOS / Linux / WSL">
        ```bash
        git clone https://github.com/sarv-projects/HorizonCode.git
        cd HorizonCode
-       (cd kernel && cargo build --release --locked)
+       (cd kernel && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
        (cd app && bun install)
-       bun run app/src/main.ts --version
+       bash ops/build-binary.sh && bash ops/install.sh
        ```
      </TabItem>
      <TabItem label="Windows (PowerShell)">
        ```powershell
        git clone https://github.com/sarv-projects/HorizonCode.git
        cd HorizonCode
-       cd kernel; cargo build --release --locked; cd ..
+       cd kernel; cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon; cd ..
        cd app; bun install; cd ..
-       bun run app/src/main.ts --version
+       powershell -ExecutionPolicy Bypass -File ops\build-binary.ps1
+       powershell -ExecutionPolicy Bypass -File ops\install.ps1
        ```
      </TabItem>
    </Tabs>
 
-2. ### Verify your environment
+2. ### Verify your installation
 
-   Run `doctor` to confirm Bun, the compiled `hz-kernel` binary, SHA-256 pin status, git, and terminal capabilities:
+   Open a fresh terminal and confirm `hzcode`, the compiled `hz-kernel` binary, SHA-256 pin status, git, and terminal capabilities:
 
    ```bash
-   bun run app/src/main.ts doctor
+   hzcode --version
+   hzcode --help
+   hzcode doctor
    ```
 
 3. ### Connect a provider
@@ -52,7 +55,7 @@ import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
    HorizonCode never loads untrusted `.env` files from arbitrary repositories. Store credentials safely outside your repo in the OS keyring (with `0600` SQLite fallback) via `login` or `/connect`:
 
    ```bash
-   bun run app/src/main.ts login
+   hzcode login
    ```
 
    Or export a provider key in your shell:
