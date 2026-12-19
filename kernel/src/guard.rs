@@ -1829,6 +1829,7 @@ pub enum PolicyError {
     /// reachable under another name, so a plain write through that name would
     /// rewrite this policy in place — path checks cannot see hard links. A
     /// policy that another name can rewrite is refused, not served.
+    #[allow(dead_code)]
     Hardlinked(String),
     /// The command allowlist (`<state-dir>/allowlist.json`) is present but
     /// malformed. Surfaced through the SAME typed-refusal channel as a bad

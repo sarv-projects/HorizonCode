@@ -269,6 +269,7 @@ pub fn write_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 /// Atomically create a brand-new owner-only state file (fails with
 /// `ErrorKind::AlreadyExists` if the file already exists so concurrent writers
 /// cannot overwrite each other).
+#[allow(dead_code)]
 pub fn write_create_new(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = OpenOptions::new();

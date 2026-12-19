@@ -3,6 +3,7 @@
 //! receipt. This is not observation of ambient Bun, shell, network, or old rows.
 //! A failed archive operation turns the executing effect into durable UNKNOWN.
 use serde_json::{json, Value};
+#[allow(unused_imports)]
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

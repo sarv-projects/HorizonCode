@@ -131,6 +131,7 @@ fn b64_encode(data: &[u8]) -> String {
     out
 }
 
+#[allow(dead_code)]
 fn b64_decode_for_test(s: &str) -> Vec<u8> {
     fn val(c: u8) -> u32 {
         match c {
@@ -206,6 +207,7 @@ impl Write for WinStdin {
 }
 
 struct WinSession {
+    #[allow(dead_code)]
     id: String,
     pid: u32,
     child: WinChild,

@@ -8056,6 +8056,7 @@ fn execute_preview_stop(
 enum ShellSessionStdin {
     Pipe(ChildStdin),
     /// PTY master (native posix_openpt or util-linux `script` child stdin).
+    #[allow(dead_code)]
     Pty(fs::File),
 }
 
@@ -8950,6 +8951,7 @@ fn spawn_shell_session_native_pty(
 }
 
 #[cfg(not(unix))]
+#[allow(dead_code)]
 fn spawn_shell_session_native_pty(
     _command: &str,
     _resolved_cwd: &Path,
@@ -8963,6 +8965,7 @@ fn spawn_shell_session_native_pty(
     )
 }
 
+#[allow(unused_variables)]
 fn spawn_shell_session_child(
     command: &str,
     resolved_cwd: &Path,
@@ -9172,6 +9175,7 @@ fn execute_shell_session_resize(
                 "HZ_PRECONDITION_FAILED: effect.execute shell_session.resize unknown sessionId {session_id}"
             )
         })?;
+        #[allow(unused_mut, unused_variables)]
         let mut sigwinch_sent = false;
         match &session.stdin {
             ShellSessionStdin::Pty(file) => {
@@ -9203,6 +9207,7 @@ fn execute_shell_session_resize(
                 );
             }
         }
+        #[allow(unreachable_code)]
         let phases = ledger.record_hermetic(effect_id);
         let verdict = reconcile(
             &phases,

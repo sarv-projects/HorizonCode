@@ -15,6 +15,7 @@ use crate::supervisor_epoch;
 /// Held exclusive supervisor lease. Dropping unlocks (process exit also unlocks).
 #[derive(Debug)]
 pub struct SupervisorLease {
+    #[allow(dead_code)]
     lock: Option<ExclusiveOsFileLock>,
     #[allow(dead_code)]
     pub path: PathBuf,

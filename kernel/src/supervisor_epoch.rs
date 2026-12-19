@@ -10,6 +10,7 @@ use std::path::Path;
 
 /// Read `<state_dir>/hzk.epoch`, increment, rewrite, return the new epoch.
 /// Missing or unparseable files start at `1`.
+#[allow(dead_code)]
 pub fn advance_supervisor_epoch(state_dir: &Path) -> Result<u64, String> {
     let path = state_dir.join("hzk.epoch");
     let previous = read_supervisor_epoch(state_dir).unwrap_or(0);

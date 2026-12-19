@@ -367,6 +367,7 @@ pub fn write_bytes_atomic_in_sandbox_with_pins(
 }
 
 /// Remove `target` when it resolves inside `sandbox_root` (existing file only).
+#[allow(dead_code)]
 pub fn delete_file_in_sandbox(sandbox_root: &Path, target: &Path) -> Result<(), String> {
     delete_file_in_sandbox_with_pins(sandbox_root, target, None, None)
 }

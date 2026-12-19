@@ -78,7 +78,7 @@ pub fn read_from_file(path: &std::path::Path) -> Result<String, String> {
 /// win, so this is a reduction toward fd 3, not equality (ruling 917).
 #[cfg(windows)]
 pub fn read_from_pipe(pipe_path: &str) -> Result<String, String> {
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(pipe_path)

@@ -4,6 +4,7 @@
 //! digest of the running `hz-kernel` executable. Reattach clients compare the
 //! on-disk seal, their configured binary, and `ping.supervisorBinarySha256`.
 //! Does **not** claim Windows detach or cross-build hot-swap policy.
+#![allow(dead_code)]
 
 use std::fs::{self, File};
 use std::io::Read;

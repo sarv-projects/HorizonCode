@@ -10,15 +10,15 @@
   },
   "homepage": "https://sarv-projects.github.io/HorizonCode/",
   "scripts": {
-    "dev": "bun --cwd app run start",
-    "start": "bun --cwd app run start",
-    "typecheck": "bun --cwd app run typecheck",
-    "test": "bun --cwd app run test",
-    "build:bin": "bun --cwd app run build:bin",
+    "dev": "bun run --cwd app start",
+    "start": "bun run --cwd app start",
+    "typecheck": "bun run --cwd app typecheck",
+    "test": "bun run --cwd app test",
+    "build:bin": "bun run --cwd app build:bin",
     "build:kernel": "cargo build --release --locked --manifest-path kernel/Cargo.toml",
     "test:kernel": "cargo test --locked --manifest-path kernel/Cargo.toml",
-    "site:dev": "bun --cwd site run dev",
-    "site:build": "bun --cwd site run build",
-    "site:preview": "bun --cwd site run preview"
+    "site:dev": "bun run --cwd site dev",
+    "site:build": "bun run --cwd site build",
+    "site:preview": "bun run --cwd site preview"
   }
 }

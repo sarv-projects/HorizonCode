@@ -1473,6 +1473,7 @@ pub enum AllowlistError {
     Shape(String),
     Rule { index: usize, detail: String },
     Example { index: usize, detail: String },
+    #[allow(dead_code)]
     Hardlinked(String),
 }
 

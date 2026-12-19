@@ -113,6 +113,7 @@ impl Kernel {
     }
 
     /// Record the detach supervisor epoch after `hzk.epoch` advances (ruling 634).
+    #[allow(dead_code)]
     pub fn set_supervisor_epoch(&self, epoch: u64) {
         self.supervisor_epoch.store(epoch, Ordering::SeqCst);
     }
@@ -122,6 +123,7 @@ impl Kernel {
     }
 
     /// Running image digest after `--socket` bind (H-30 partial; unset on stdio-only).
+    #[allow(dead_code)]
     pub fn set_supervisor_binary_sha(&self, sha: Option<String>) {
         *self
             .supervisor_binary_sha
