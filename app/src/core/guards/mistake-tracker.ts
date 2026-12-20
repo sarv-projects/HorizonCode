@@ -115,7 +115,7 @@ export class MistakeTracker {
 
 /**
  * The line appended to a failed tool result so the model sees its budget
- * (forgecode renders the same on every failed result). `remaining` is the
+ * (rendered on every failed tool result). `remaining` is the
  * number of further failed steps allowed once the one being reported is
  * counted; 0 means this failure reached the limit and the run stops. Returns
  * "" for a disabled (infinite) limit, so no misleading number is shown.

@@ -24,6 +24,13 @@ use crate::workspace_binding::WorkspaceBinding;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+type MintApprovalTuple = (
+    Option<String>,
+    Option<String>,
+    Option<bool>,
+    Option<guard::ApprovalProofMetadata>,
+);
+
 pub struct Kernel {
     events: EventLog,
     receipts: Receipts,
@@ -182,15 +189,7 @@ impl Kernel {
         kind: &str,
         target: &str,
         ttl_ms: u64,
-    ) -> Result<
-        (
-            Option<String>,
-            Option<String>,
-            Option<bool>,
-            Option<guard::ApprovalProofMetadata>,
-        ),
-        String,
-    > {
+    ) -> Result<MintApprovalTuple, String> {
         let session = session_param(params);
         let (owner_in, principal_in) = mint_owner_and_principal(params);
 

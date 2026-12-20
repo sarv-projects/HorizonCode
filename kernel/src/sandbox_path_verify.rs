@@ -17,7 +17,7 @@ pub fn has_windows_reserved_device_component(path: &Path) -> bool {
     for comp in path.components() {
         if let Component::Normal(os) = comp {
             let raw = os.to_string_lossy();
-            let trimmed = raw.trim_end_matches(|c| c == '.' || c == ' ');
+            let trimmed = raw.trim_end_matches(['.', ' ']);
             let stem = trimmed.split(['.', ':']).next().unwrap_or("");
             if stem.is_empty() || stem.len() > 4 {
                 continue;

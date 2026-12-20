@@ -8,7 +8,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
 
 /** app/ — the package whose entry point is src/main.ts. */
@@ -17,11 +17,11 @@ export const APP_DIR = path.resolve(import.meta.dir, "..", "..");
 /** Every spawn is killed after this long unless the app has already exited. */
 export const DEFAULT_TIMEOUT_MS = 20_000;
 
-/** Bun is often not on PATH (`/home/forge/.bun/bin/bun`). */
+/** Bun may not be on PATH in non-interactive shells. */
 export const BUN_BIN = resolveBun();
 
 function resolveBun(): string {
-  const fallback = "/home/forge/.bun/bin/bun";
+  const fallback = path.join(homedir(), ".bun", "bin", process.platform === "win32" ? "bun.exe" : "bun");
   for (const candidate of [process.env.HZ_BUN, process.execPath, fallback]) {
     if (typeof candidate !== "string" || candidate === "") continue;
     if (/bun/i.test(path.basename(candidate)) && existsSync(candidate)) return candidate;

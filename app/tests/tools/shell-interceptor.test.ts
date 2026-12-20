@@ -1,6 +1,6 @@
 /**
  * shell-interceptor.test.ts — NF-074(d): the configurable bash interceptor rule
- * table in shell.ts, ported from oh-my-pi's bash-interceptor.
+ * table in shell.ts.
  *
  * Covers candidate derivation (whole command, per flat segment, env-assignment
  * stripped), quote/escape-aware tokenization, incomplete syntax handled safely,

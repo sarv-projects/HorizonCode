@@ -1,5 +1,5 @@
 /**
- * code-mode-vm.ts — minimal genuine stack bytecode VM (HorizonCode VM HorizonCode implementation).
+ * code-mode-vm.ts — minimal genuine stack bytecode VM (HorizonCode VM implementation).
  * Source: HorizonCode core (Op enum).
  *
  * A REAL interpreter over a meaningful subset of the upstream opcodes, with

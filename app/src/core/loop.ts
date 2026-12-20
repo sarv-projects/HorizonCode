@@ -3104,7 +3104,7 @@ async function collectAssistant(
         if (event.code !== undefined) turn.failureCode = event.code;
         break;
       }
-      // Live-steering providers claim via req.liveSteering (omp response.steer
+      // Live-steering providers claim via req.liveSteering (mid-stream response steering
       // reduced); do not hard-cut while they can still deliver mid-stream.
       if (
         deps.interjection !== undefined &&
@@ -5460,7 +5460,7 @@ export async function runTurn(
     let emergencyHistoryCap: number | undefined;
     let pendingCompactionTrigger: CompactionTrigger | undefined;
     const compactionHold = compactionHoldEnabled() ? new CompactionHoldBuffer() : undefined;
-    // B-5 / rulings 482, 489: provider-facing history sync cursor (omp
+    // B-5 / rulings 482, 489: provider-facing history sync cursor (append-only
     // syncMessages) with a frozen system+tools StablePrefix and a per-provider
     // gate resolved from LOCAL data only (no live calls). After compactHistory
     // (and after steer appends land in the store), keep the longest byte-stable

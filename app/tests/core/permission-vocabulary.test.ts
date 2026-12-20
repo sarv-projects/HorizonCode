@@ -1,16 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
   foldPermissionEffects,
-  openCodeActionForGuardKind,
+  permissionActionForGuardKind,
   permissionActionResourceLines,
   permissionMultiResourceLines,
 } from "../../src/core/permission-vocabulary";
 
 describe("permission-vocabulary", () => {
-  test("maps guard kinds to OpenCode actions", () => {
-    expect(openCodeActionForGuardKind("fs.read")).toBe("read");
-    expect(openCodeActionForGuardKind("shell.exec")).toBe("shell");
-    expect(openCodeActionForGuardKind("net.fetch")).toBe("webfetch");
+  test("maps guard kinds to HorizonCode actions", () => {
+    expect(permissionActionForGuardKind("fs.read")).toBe("read");
+    expect(permissionActionForGuardKind("shell.exec")).toBe("shell");
+    expect(permissionActionForGuardKind("net.fetch")).toBe("webfetch");
   });
 
   test("action/resource lines use exact grant target", () => {

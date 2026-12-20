@@ -222,7 +222,7 @@ export interface AllowlistPrefixRule {
   args?: AllowlistPatternToken[]; // trailing-arg pattern (per-token match)
   decision: PolicyRuleDecision;
   canonicalMatching?: boolean; // default true: Unicode-caseless match
-  match?: string[][]; // argv lines that MUST match (validated at load, codex R8)
+  match?: string[][]; // argv lines that MUST match (validated at load)
   notMatch?: string[][]; // argv lines that MUST NOT match
 }
 export type AllowlistNetworkProtocol = "http" | "https" | "socks5_tcp" | "socks5_udp";
@@ -855,7 +855,7 @@ export type ProviderEvent =
   | { type: "error"; message: string; code?: ProviderFailureCode };
 
 /**
- * ADDITIVE (C-9 / omp `response.steer` reduced): one claim a live-steering
+ * ADDITIVE (mid-stream live steering): one claim a live-steering
  * provider may take from the turn queue while streaming. `accept` records the
  * text as delivered into the in-flight response; `reject` defers it to the
  * next step boundary. Real Responses WebSocket wire is not required here.
@@ -866,7 +866,7 @@ export interface LiveSteerClaim {
   reject: () => void;
 }
 
-/** ADDITIVE: provider-side pull API for mid-stream steer (omp LiveSteering). */
+/** ADDITIVE: provider-side pull API for mid-stream steer (LiveSteering). */
 export interface LiveSteering {
   wait(signal: AbortSignal): Promise<void>;
   claim(signal: AbortSignal): Promise<LiveSteerClaim | undefined>;
@@ -916,7 +916,7 @@ export interface Provider {
   stream(req: ProviderRequest): AsyncIterable<ProviderEvent>;
   /**
    * ADDITIVE (C-9): when true, `stream` may claim {@link ProviderRequest.liveSteering}
-   * mid-flight (omp `response.steer` reduced). The loop skips hard stream-cut
+   * mid-flight (mid-stream live steering). The loop skips hard stream-cut
    * while the buffer can still be claimed live.
    */
   liveSteering?: boolean;

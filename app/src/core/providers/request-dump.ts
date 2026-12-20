@@ -1,5 +1,5 @@
 /**
- * request-dump.ts — forgecode T-9: HZ_DEBUG_REQUESTS (docs/33 §5.11).
+ * request-dump.ts — HZ_DEBUG_REQUESTS wire request dumper.
  *
  * Appends one JSON line per outgoing provider request. Secrets are masked; file
  * mode 0600 on create. Workspace config must never enable this.

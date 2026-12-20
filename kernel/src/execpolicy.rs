@@ -694,9 +694,9 @@ pub fn classify_shell_command(command: &str) -> ShellCommandClassification {
                         in_token = false;
                     }
                     i += 1;
-                } else if c == '\n' || c == '\r' {
-                    return ShellCommandClassification::TooComplex;
-                } else if c == '`'
+                } else if c == '\n'
+                    || c == '\r'
+                    || c == '`'
                     || c == '<'
                     || c == '>'
                     || c == '('
@@ -1808,7 +1808,7 @@ fn parse_network_rule(index: usize, item: &Value) -> Result<NetworkRule, Allowli
         .get("host")
         .and_then(|v| v.as_str())
         .ok_or_else(|| invalid("\"host\" must be a string".to_string()))?;
-    let host = normalize_network_rule_host(raw_host).map_err(|detail| invalid(detail))?;
+    let host = normalize_network_rule_host(raw_host).map_err(&invalid)?;
 
     let protocol = match obj.get("protocol") {
         None => NetworkProtocol::Https, // https by default

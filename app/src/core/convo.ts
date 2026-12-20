@@ -1,5 +1,5 @@
 /**
- * convo.ts - conversation management verbs (forgecode take T-12).
+ * convo.ts - conversation management verbs (session history & export verbs).
  *
  * Pure helpers behind /rename, /retry, /stats, /export and /copy: the last
  * user and assistant text, a stats summary, and the JSON / HTML exports. The

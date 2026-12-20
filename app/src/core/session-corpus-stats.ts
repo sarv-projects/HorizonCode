@@ -1,6 +1,6 @@
 /**
  * J-5: analyse the session/post-mortem corpus for tool usage histograms and
- * emit concrete tool/prompt tuning suggestions (omp session-stats idea).
+ * emit concrete tool/prompt tuning suggestions (session corpus diagnostics).
  * Pure and read-only: suggestions are derived from already-loaded records and
  * bounded, read-only scans of the session SQLite DB and Markdown transcripts.
  * No session/DB/transcript file is mutated and no network is used.

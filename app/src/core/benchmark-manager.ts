@@ -1,7 +1,7 @@
 /**
  * J-4 reduced: typed metric definitions and arms grouped by job id prefix.
  * Resume-without-re-spec recovers launch flags (including `--arm`) from the
- * J-2/466 `*.runner-config.json` sidecar — no full omp metaharness port.
+ * J-2/466 `*.runner-config.json` sidecar — compact benchmark harness.
  */
 
 import { metricContract } from "./metrics";
@@ -20,7 +20,7 @@ import {
 export { armPrefixFromJobId };
 
 export interface BenchmarkMetricDef {
-  /** Stable metric key (omp MetricDefinition.key spirit). */
+  /** Stable metric key (stable metric definition key). */
   key: string;
   label: string;
   format: "ratio" | "count";
@@ -52,7 +52,7 @@ export const DEFAULT_BENCHMARK_METRICS: BenchmarkMetricDef[] = [
   },
 ];
 
-/* ---- typed omp metaharness adapters (metric key → row computation) ---- */
+/* ---- typed benchmark metric adapters (metric key → row computation) ---- */
 
 /** The closed set of typed metric keys this manager can compute. */
 export type OmpMetricKey =
@@ -111,7 +111,7 @@ export function inFlightProjection(rows: readonly BatchJobRow[]): InFlightProjec
   };
 }
 
-/** Typed adapters from job rows to a metric value — the omp metaharness seam. */
+/** Typed adapters from job rows to a metric value — benchmark metric adapter seam. */
 export const OMP_METRIC_ADAPTERS: Record<OmpMetricKey, (rows: readonly BatchJobRow[]) => number> = {
   total: (rows) => rows.length,
   done: (rows) => rows.filter((r) => r.status === "done").length,
@@ -174,7 +174,7 @@ export interface ArmSummary {
   done: number;
   failed: number;
   pending: number;
-  /** Linear pass projection treating pending as not-yet-done (omp in-flight spirit). */
+  /** Linear pass projection treating pending as not-yet-done (in-flight projection). */
   projectedPassRate: number;
 }
 
@@ -242,7 +242,7 @@ export interface ResumedBenchmarkStatus {
   configPath: string;
   /** H-7: contracted numeric facts about this report. */
   published: string[];
-  /** J-4: typed metric values computed by the omp adapters for this subset. */
+  /** J-4: typed metric values computed by the metric adapters for this subset. */
   metrics: TypedMetricValue[];
   /** J-4: linear in-flight projection beyond the simple projectedPassRate. */
   projection: InFlightProjection;

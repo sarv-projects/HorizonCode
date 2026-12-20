@@ -3,7 +3,7 @@
  * ops/audit-dead-and-duplicates.mjs
  *
  * Full-codebase reachability, dead-module, and overlapping-seam auditor for HorizonCode.
- * Scans app/src/**\/*.ts, app/tests/**\/*.ts, and kernel/src/**\/*.rs (excluding repo_take).
+ * Scans app/src/**\/*.ts, app/tests/**\/*.ts, and kernel/src/**\/*.rs.
  * Zero runtime dependencies; works under Node.js or Bun.
  */
 

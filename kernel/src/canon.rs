@@ -149,7 +149,7 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 
 /// Decode lowercase/uppercase hex into bytes. Odd length or non-hex refused.
 pub fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
-    if hex.len() % 2 != 0 {
+    if !hex.len().is_multiple_of(2) {
         return Err("HZ_PRECONDITION_FAILED: hex length must be even".into());
     }
     let mut out = Vec::with_capacity(hex.len() / 2);

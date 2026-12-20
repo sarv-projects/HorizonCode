@@ -94,7 +94,7 @@ fn span_in_original_from_normalized(
 }
 
 fn trim_end_line(s: &str) -> String {
-    s.trim_end_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\u{000b}' | '\u{000c}'))
+    s.trim_end_matches([' ', '\t', '\r', '\u{000b}', '\u{000c}'])
         .to_string()
 }
 

@@ -1,6 +1,6 @@
 /**
  * egress-ip-classify.ts — advisory non-public-IP classifier for the forward
- * dial path (HorizonCode `is_non_public_ip` / HorizonCode egress HorizonCode implementation).
+ * dial path (HorizonCode `is_non_public_ip` egress implementation).
  *
  * Pure: classifies a literal IP (no DNS, no IO). Used by the advisory dial-pin
  * seam (790) to flag rebind targets in non-public ranges. Unknown/garbage is

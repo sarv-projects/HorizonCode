@@ -1,5 +1,5 @@
 /**
- * vm-fuel-meter.ts — Group D fuel-metered VM scheduler (HorizonCode VM HorizonCode implementation).
+ * vm-fuel-meter.ts — Group D fuel-metered VM scheduler (HorizonCode VM implementation).
  * Source: HorizonCode core
  *
  * Pure deterministic fuel accounting for a future bytecode VM: each instruction

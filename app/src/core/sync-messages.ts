@@ -1,6 +1,6 @@
 /**
  * sync-messages.ts — B-5: frozen fingerprinted StablePrefix + append-only log +
- * byte-stable `syncMessages` (omp `AppendOnlyContextManager` spirit; docs/28
+ * byte-stable `syncMessages` (append-only context cursor; docs/28
  * rulings 470, 482, 489).
  *
  * When rewritten history would otherwise clear the whole log (forcing a full
@@ -91,7 +91,7 @@ export function syncMessages(
 
 /**
  * In-memory fork truncation: keep the first `keep` parent messages via
- * `syncMessages` (omp compact/rewrite posture). SessionStore still persists a
+ * `syncMessages` (compact/rewrite posture). SessionStore still persists a
  * row copy; this helper is the provider-facing / test rewrite path.
  */
 export function syncForkedHistory(
@@ -110,7 +110,7 @@ export interface StablePrefixParts {
   tools: readonly unknown[];
 }
 
-/** A frozen (immutable, fingerprinted) system+tools prefix — omp `StablePrefix`. */
+/** A frozen (immutable, fingerprinted) system+tools prefix — immutable prefix snapshot. */
 export interface StablePrefix {
   /** sha256 of canonical `{ system, tools }` — the fast-path drift check. */
   readonly fingerprint: string;
@@ -207,7 +207,7 @@ export interface AppendOnlyLogOptions {
 }
 
 /**
- * Full append-only log (omp `AppendOnlyLog`): a byte-stable prefix that is kept
+ * Full append-only log (append-only log): a byte-stable prefix that is kept
  * across rewrites, an append-only tail, and a frozen system+tools fingerprint
  * whose drift rebuilds the log. Pure — no I/O, no provider calls.
  */
@@ -285,7 +285,7 @@ export interface ProviderHistorySyncOptions {
 }
 
 /**
- * Stateful sync cursor for the main loop (omp `AppendOnlyContextManager`
+ * Stateful sync cursor for the main loop (append-only context manager
  * `syncMessages` call pattern). Backed by {@link AppendOnlyLog}.
  *
  * Across dispatches, compact / steer / fork-shaped rewrites preserve prior

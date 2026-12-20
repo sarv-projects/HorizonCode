@@ -1691,6 +1691,7 @@ export async function runStudioTui(
       state.spinnerTick += 1;
       paint();
     }, 120);
+    (spinTimer as { unref?: () => void }).unref?.();
 
     const run = async (): Promise<void> => {
       try {
@@ -1755,6 +1756,7 @@ export async function runStudioTui(
       state.spinnerTick += 1;
       paint();
     }, 90);
+    (spinTimer as { unref?: () => void }).unref?.();
 
     try {
       const res = await runtime.send(text, {

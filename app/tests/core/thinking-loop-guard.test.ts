@@ -1,5 +1,5 @@
 /**
- * thinking-loop-guard.test.ts — port of oh-my-pi semantic thinking-loop
+ * thinking-loop-guard.test.ts — semantic thinking-loop guard tests
  * detectors (must-steal #13): word-trigram Jaccard near-duplicate clustering
  * + progress-lexicon stall with concrete-anchor reset.
  */
@@ -10,7 +10,7 @@ import {
   wordTrigrams,
 } from "../../src/core/guards/thinking-loop-guard";
 
-describe("semantic thinking-loop guard (oh-my-pi port)", () => {
+describe("semantic thinking-loop guard", () => {
   test("word trigrams are order-sensitive and whitespace-normalized", () => {
     const a = wordTrigrams("alpha beta gamma delta");
     const b = wordTrigrams("alpha  beta\ngamma delta");

@@ -5,11 +5,11 @@
  * A human (or CI) records approval of a case set in a small JSON file. Before a
  * run, the runner checks that the on-disk cases still match `casesContentHash`.
  * When `frozenSplit` is present, the host also refuses any train/held-out
- * reassignment that does not match the recorded partition (omp ratchet spirit:
+ * reassignment that does not match the recorded partition (ratchet invariant:
  * the model must not be able to argue with the split).
  *
  * `assertHeldOutLeakage` refuses train-side case ids / traces that name a
- * frozen held-out id (omp: traces are train-only). The ratchet section below
+ * frozen held-out id (traces are train-only). The ratchet section below
  * adds full keep/revert rounds: a documented decision per round driven by the
  * frozen-split metrics (held-out pass rate first, train as the tie-break),
  * persisted to an append-only decision log that never overwrites a kept result.
@@ -170,7 +170,7 @@ export function assertEvalFrozenSplit(
 }
 
 /**
- * omp-style train transcript basename → case id.
+ * Train transcript basename → case id.
  * Matches `{caseId}_rep{N}.json` (N digits); returns null when the name does not match.
  */
 export function evalTraceCaseId(filename: string): string | null {

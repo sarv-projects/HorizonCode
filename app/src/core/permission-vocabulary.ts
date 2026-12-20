@@ -8,7 +8,7 @@ import type { GuardKind } from "../contracts";
 export type PermissionEffect = "allow" | "ask" | "deny";
 
 /** Presentation / saved-row action name (HorizonCode built-ins). */
-export function openCodeActionForGuardKind(kind: GuardKind | string): string {
+export function permissionActionForGuardKind(kind: GuardKind | string): string {
   if (kind === "fs.read") return "read";
   if (kind === "fs.write") return "edit";
   if (kind === "shell.exec") return "shell";
@@ -22,7 +22,7 @@ export function openCodeActionForGuardKind(kind: GuardKind | string): string {
 export function permissionActionResourceLines(kind: GuardKind | string, target: string): string[] {
   const resource = target.trim();
   if (resource === "") return [];
-  const action = openCodeActionForGuardKind(kind);
+  const action = permissionActionForGuardKind(kind);
   return [`action: ${action}`, `resource: ${resource}`];
 }
 
@@ -57,6 +57,6 @@ export function permissionMultiResourceLines(
   }
   if (cleaned.length === 0) return [];
   if (cleaned.length === 1) return permissionActionResourceLines(kind, cleaned[0]!);
-  const action = openCodeActionForGuardKind(kind);
+  const action = permissionActionForGuardKind(kind);
   return [`action: ${action}`, ...cleaned.map((resource) => `resource: ${resource}`)];
 }

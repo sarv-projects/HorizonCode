@@ -7,16 +7,16 @@
 //! in `app/src/contracts.ts`.
 //!
 //! Coverage map:
-//!   - chain           : append/verify/read order, hash conformance to contracts.ts
-//!   - tamper          : one-byte corruption, middle-payload tamper, truncated line,
-//!                       tail truncation vs the `.head` anchor, rewritten/corrupt anchor,
-//!                       keyed (HMAC) anchors, legacy-anchor refusal + opt-in
-//!   - concurrency     : 4 separate processes × 5 appends on one stream
-//!   - receipts        : issue/verify/tamper, empty and absent file
-//!   - guard           : default policy matrix, policy.json override + deny precedence,
-//!                       docs/11 R1 ask-over-allow precedence, lease matching
-//!                       (exact / prefix `*` / `*`), expiry, scope `*`
-//!   - protocol        : malformed input, unknown methods, param validation, 1 MB payload
+//! - chain: append/verify/read order, hash conformance to contracts.ts
+//! - tamper: one-byte corruption, middle-payload tamper, truncated line,
+//!   tail truncation vs the `.head` anchor, rewritten/corrupt anchor,
+//!   keyed (HMAC) anchors, legacy-anchor refusal + opt-in
+//! - concurrency: 4 separate processes × 5 appends on one stream
+//! - receipts: issue/verify/tamper, empty and absent file
+//! - guard: default policy matrix, policy.json override + deny precedence,
+//!   docs/11 R1 ask-over-allow precedence, lease matching
+//!   (exact / prefix `*` / `*`), expiry, scope `*`
+//! - protocol: malformed input, unknown methods, param validation, 1 MB payload
 //!
 //! Determinism: every test owns a unique temp state dir; the only timing
 //! assumption is "sleep 40 ms to outlive a 1 ms lease TTL".

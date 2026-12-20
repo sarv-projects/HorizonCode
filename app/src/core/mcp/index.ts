@@ -32,6 +32,7 @@
  *    a successful reconnect re-registers them. There is no tool-call replay.
  */
 
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, watch, type FSWatcher } from "node:fs";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -547,7 +548,7 @@ export class McpManager {
       return true;
     }
 
-    const listEffectId = `mcp-list-${server.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const listEffectId = `mcp-list-${server.id}-${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`;
     const routed = await tryKernelMcpInvokeRoute(
       kernel,
       hooks.workspace,

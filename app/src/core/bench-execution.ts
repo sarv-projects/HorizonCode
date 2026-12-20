@@ -3,7 +3,7 @@
  * batch-runner rows and REUSES `executeBatchJob` (the real per-row engine),
  * with the guarded runtime injected. No changes to batch-runner.ts.
  *
- * Typed metrics come from benchmark-manager.ts's omp adapters; resume semantics
+ * Typed metrics come from benchmark-manager.ts metric adapters; resume semantics
  * are the batch engine's structural skip of done/failed rows, plus the arm id
  * stability that makes a second call a no-op. The full upstream metaharness is
  * external — this is only the shared execution seam.
@@ -63,7 +63,7 @@ export interface ExecuteBenchmarkArmsOptions {
   signal?: AbortSignal;
   concurrency?: number;
   onEvent?: (event: BatchExecutionEvent) => void;
-  /** Typed metric definitions; defaults to the shipped omp adapters. */
+  /** Typed metric definitions; defaults to the shipped metric adapters. */
   metricDefs?: readonly BenchmarkMetricDef[];
   /** Ruling 1369: when trusted, merge + row transitions persist via kernel OwnerLog. */
   kernel?: KernelClient;
@@ -74,7 +74,7 @@ export interface ExecuteBenchmarkArmsOptions {
 export interface BenchmarkArmsResult extends BatchExecutionSummary {
   /** Final on-disk rows after execution (the resume source for the next call). */
   rows: BatchJobRow[];
-  /** Typed metric values — computed only by registered omp adapters. */
+  /** Typed metric values — computed only by registered metric adapters. */
   metrics: TypedMetricValue[];
   arms: ArmSummary[];
   projection: InFlightProjection;

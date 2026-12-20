@@ -1,6 +1,6 @@
 /**
  * output-minimizer.test.ts — declarative shell-output minimizer filters
- * (oh-my-pi pi-shell minimizer defs ADAPT). Pure data-driven line/ANSI/row caps.
+ * (data-driven shell output minimizer). Pure data-driven line/ANSI/row caps.
  */
 import { describe, expect, test } from "bun:test";
 import {

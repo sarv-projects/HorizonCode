@@ -1,7 +1,7 @@
 /**
  * dap/session.ts — launch/attach/step sequencing per HorizonCode session.ts (pin 21f1188).
  *
- * OMP rule: many adapters do not answer `launch`/`attach` until after `configurationDone`.
+ * DAP rule: many adapters do not answer `launch`/`attach` until after `configurationDone`.
  * Subscribe to `stopped` before firing start; fire start without awaiting; send
  * configurationDone; then await start and optionally the initial stop.
  *
@@ -56,7 +56,7 @@ async function startWithConfigurationDone(
   const capabilities = await client.initialize();
   const needsConfigDone = capabilities.supportsConfigurationDoneRequest !== false;
 
-  // Subscribe BEFORE start so stopOnEntry / attach-stop is not missed (OMP).
+  // Subscribe BEFORE start so stopOnEntry / attach-stop is not missed.
   const stopPromise = client.waitForEvent<{ reason?: string }>("stopped", undefined, stopTimeoutMs);
 
   const startFailure: StartFailure = { rejected: false };
@@ -65,7 +65,7 @@ async function startWithConfigurationDone(
     startFailure.error = error;
     throw error;
   });
-  // Avoid unhandled rejection while configurationDone runs (OMP pattern).
+  // Avoid unhandled rejection while configurationDone runs.
   startPromise.catch(() => undefined);
 
   if (needsConfigDone) {
@@ -92,7 +92,7 @@ async function startWithConfigurationDone(
     stopReason = typeof body.reason === "string" ? body.reason : undefined;
     frames = await client.stack();
   } catch {
-    // Timeout is acceptable — the program may simply be running (OMP).
+    // Timeout is acceptable — the program may simply be running.
   }
 
   return {
@@ -184,7 +184,7 @@ export async function stepSession(
   const threadId = options.threadId ?? threads.threads?.[0]?.id ?? 1;
   const stopTimeout = options.stopTimeoutMs ?? 5_000;
 
-  // Subscribe BEFORE the command so a same-chunk stopped event is not missed (OMP).
+  // Subscribe BEFORE the command so a same-chunk stopped event is not missed.
   const stopPromise = client.waitForEvent<{ reason?: string }>("stopped", undefined, stopTimeout);
   await client.sendRequest(command, { threadId });
 

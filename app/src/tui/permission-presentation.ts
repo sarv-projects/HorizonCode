@@ -8,7 +8,7 @@
 import * as path from "node:path";
 import type { ApprovalRequest } from "../contracts";
 import {
-  openCodeActionForGuardKind,
+  permissionActionForGuardKind,
   permissionActionResourceLines,
   permissionMultiResourceLines,
 } from "../core/permission-vocabulary";
@@ -77,7 +77,7 @@ function relPath(target: string, workspace?: string): string {
 }
 
 function canonicalKind(kind: string): string {
-  return openCodeActionForGuardKind(kind);
+  return permissionActionForGuardKind(kind);
 }
 
 function withActionResource(

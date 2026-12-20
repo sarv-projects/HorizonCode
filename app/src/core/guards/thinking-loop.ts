@@ -1,7 +1,7 @@
 import { detectNearDuplicateSegments, detectProgressLexiconStall } from "./thinking-loop-guard";
 
 /**
- * thinking-loop.ts — reduced C-10 failure class (omp thinking-loop-redirect HorizonCode implementation).
+ * thinking-loop.ts — reduced C-10 failure class (thinking-loop-redirect guard).
  *
  * Detects repeated thinking / no-tool stalls:
  *  1. Exact suffix cycles inside thinking or assistant text (within one step).
@@ -10,7 +10,7 @@ import { detectNearDuplicateSegments, detectProgressLexiconStall } from "./think
  * Soft → `<system-interrupt reason="thinking_loop">` nudge (via guard-prompt).
  * Hard → loop exits with detail `thinking_loop`.
  *
- * Not the full omp Jaccard / progress-lexicon detector; empty-response is a
+ * Not the full Jaccard / progress-lexicon detector; empty-response is a
  * separate C-10 residual. Disable with `HZ_THINKING_LOOP=0`.
  */
 
@@ -20,7 +20,7 @@ export const NUDGE_AFTER_THINKING_STALLS = 2;
 export const MAX_THINKING_STALLS = 4;
 /** Below this material length, the step is not a thinking-loop stall. */
 export const MIN_THINKING_STALL_CHARS = 40;
-/** Exact-cycle unit floor / ceiling and coverage (reduced omp EXACT_*). */
+/** Exact-cycle unit floor / ceiling and coverage (exact-cycle thresholds). */
 export const EXACT_CYCLE_MIN_UNIT = 16;
 export const EXACT_CYCLE_MAX_UNIT = 256;
 export const EXACT_CYCLE_MIN_REPEATS = 3;
@@ -31,7 +31,7 @@ export interface ThinkingLoopStep {
   toolCallCount: number;
   thinkingText: string;
   assistantText: string;
-  /** ADDITIVE: prose segments for the omp semantic detectors (opt-in). */
+  /** ADDITIVE: prose segments for the semantic loop detectors (opt-in). */
   segments?: readonly string[];
 }
 
@@ -74,7 +74,7 @@ export function thinkingStallFingerprint(step: ThinkingLoopStep): string {
 }
 
 /**
- * Reduced omp exact-suffix cycle: a unit of 16–256 chars repeated ≥3× at the
+ * Exact-suffix cycle detector: a unit of 16–256 chars repeated ≥3× at the
  * end of the tail, covering ≥96 characters.
  */
 export function detectExactSuffixCycle(
@@ -113,7 +113,7 @@ export function checkThinkingLoopStep(
     return { kind: "ok" };
   }
 
-  // ADDITIVE omp semantic detectors (HorizonCode implementation): opt-in so the reduced
+  // Semantic loop detectors (HorizonCode implementation): opt-in so the reduced
   // byte-identical path is preserved. They judge prose only; tool calls already
   // reset the streak above.
   if (step.segments !== undefined && step.segments.length > 0) {

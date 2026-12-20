@@ -185,7 +185,7 @@ fn has_existing_head_files(state_dir: &Path) -> bool {
 }
 
 pub fn parse_hex_key(hex: &str) -> Result<Vec<u8>, String> {
-    if hex.len() % 2 != 0 || hex.len() < 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !hex.len().is_multiple_of(2) || hex.len() < 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(
             "HZ_ANCHOR_KEY must be an even-length hex string of at least 32 characters".to_string(),
         );
@@ -1153,7 +1153,7 @@ fn verify_periodic_interior_checkpoint(
     entry: &TailCacheEntry,
 ) -> Result<(), String> {
     if entry.seq <= 1
-        || entry.seq % INTERIOR_CHECKPOINT_INTERVAL != 0
+        || !entry.seq.is_multiple_of(INTERIOR_CHECKPOINT_INTERVAL)
         || entry.checkpoints.is_empty()
     {
         return Ok(());

@@ -1,5 +1,5 @@
 /**
- * suggest.ts — `hzcode suggest` (forgecode T-16 second half, docs/33 §5.16).
+ * suggest.ts — `hzcode suggest` (shell command suggestion helper).
  *
  * One model turn, no tools: print a shell command suggestion, never execute it.
  */

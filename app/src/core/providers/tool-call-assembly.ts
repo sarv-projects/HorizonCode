@@ -1,7 +1,7 @@
 /**
  * tool-call-assembly.ts — index-keyed tool-call delta assembler with cancel.
  *
- * HorizonCode implementation reduced from omp provider streaming + agent-loop `cancelArgStreams`:
+ * HorizonCode provider streaming + agent-loop `cancelArgStreams` implementation:
  * when a mid-stream steer/abort cuts the provider request, in-flight argument
  * JSON must be discarded before any `tool_call` event is emitted (C-9 /
  * assembly-cancel). OpenAI chat-completions uses this; other providers may.
@@ -80,7 +80,7 @@ export function validateFinalToolArguments(call: AssembledToolCall): AssembledAr
   }
   // Syntax repair was applied; feed the REPAIRED JSON downstream, never the raw
   // malformed bytes. The replay helper codifies the execution-fidelity contract
-  // (HorizonCode HorizonCode implementation): replay carries what actually executed.
+  // (HorizonCode implementation): replay carries what actually executed.
   return { ok: true, arguments: replayableToolCallArguments(call.arguments, parsed.args) };
 }
 

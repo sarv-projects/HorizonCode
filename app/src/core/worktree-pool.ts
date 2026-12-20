@@ -1,7 +1,7 @@
 /**
  * Process-local `hz/*` sibling worktree pool (docs/12 F11 reduced; ruling 266).
  *
- * ADAPTS forgecode T-15 sibling layout — not kernel leases or OwnerLog journals.
+ * Sibling worktree pool layout — distinct from kernel leases and OwnerLog journals.
  */
 
 import { spawnSync } from "node:child_process";

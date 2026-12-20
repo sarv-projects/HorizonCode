@@ -16,9 +16,9 @@ pub fn read_from_fd(fd: u32) -> Result<String, String> {
     #[cfg(not(unix))]
     {
         let _ = fd;
-        return Err(
+        Err(
             "HZ_PRECONDITION_FAILED: private kernel control pipe is unsupported on this OS".into(),
-        );
+        )
     }
     #[cfg(unix)]
     {

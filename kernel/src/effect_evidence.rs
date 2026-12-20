@@ -158,7 +158,7 @@ pub fn classify_shell_argv_side_effect(argv: &[String]) -> ShellSideEffectClass 
     }
     let base = program_basename(&argv[0]);
     let lower = base.to_ascii_lowercase();
-    if LIKELY_NET_PROGRAMS.iter().any(|p| *p == lower.as_str()) {
+    if LIKELY_NET_PROGRAMS.contains(&lower.as_str()) {
         return ShellSideEffectClass::LikelyNet;
     }
     // Common FS mutators / shells outside reduced shapes → arbitrary FS residual.
@@ -503,9 +503,7 @@ pub fn parse_reduced_shell_fs_mutate_argv(argv: &[String]) -> Option<ParsedShell
             if argv.len() < 3 {
                 return None;
             }
-            if parse_chmod_octal_mode(&argv[1]).is_none() {
-                return None;
-            }
+            parse_chmod_octal_mode(&argv[1])?;
             let paths = collect_reduced_multi_paths(&argv[2..])?;
             let mut iter = paths.into_iter();
             let raw_path = iter.next()?;

@@ -5,7 +5,7 @@
  * Each line is one job row. Resume skips rows whose status is `done` or `failed`.
  * Deterministic --filter/--shuffle/--slice selection is available for planning.
  * A sidecar `*.runner-config.json` snapshots those launch flags (plus optional
- * J-4 `--arm`) so a later `--resume` need not re-specify them (omp metaharness
+ * J-4 `--arm`) so a later `--resume` need not re-specify them (resumable batch harness
  * runner-config spirit). This module also drives the guarded per-row execution
  * engine (I-5/J-2/J-4): rows go through an injected guarded runtime, the existing
  * SpendLedger rail is reused for reserve-before-dispatch when a caller supplies
@@ -420,7 +420,7 @@ export async function readBatchJob(file: string): Promise<BatchJobLoad> {
 }
 
 /**
- * Launch-flag snapshot for resumable batch runs (J-2 / omp runner-config.json).
+ * Launch-flag snapshot for resumable batch runs (runner-config.json sidecar).
  * Selection fields only — row status lives in the job JSONL, not here.
  */
 export interface BatchRunnerConfigV1 {

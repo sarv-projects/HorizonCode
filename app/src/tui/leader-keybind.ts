@@ -1,7 +1,7 @@
 /**
- * leader-keybind.ts — HorizonCode-style Leader Keybind Dispatcher (Wave 26)
+ * leader-keybind.ts — Leader Keybind Dispatcher (Wave 26)
  *
- * Adapted from `HorizonCode core
+ * HorizonCode leader-key dispatcher:
  *   - Default leader key: `ctrl+x` (`LEADER_DEFAULT`)
  *   - 2-chord sequences (`<leader>m` models, `<leader>p` connect, `<leader>v` variant,
  *     `<leader>l` sessions, `<leader>n` new session, `<leader>t` theme, `<leader>s` status,
@@ -32,7 +32,7 @@ export interface LeaderBindingSpec {
   readonly description: string;
 }
 
-export const OPENCODE_LEADER_BINDINGS: readonly LeaderBindingSpec[] = [
+export const DEFAULT_LEADER_BINDINGS: readonly LeaderBindingSpec[] = [
   { chord: "ctrl+p", command: "command.palette.show", description: "Open command palette" },
   { chord: "ctrl+t", command: "variant.cycle", description: "Cycle reasoning effort variant" },
   { chord: "<leader>m", command: "model.list", description: "Open model selector" },
@@ -70,7 +70,7 @@ export function createLeaderKeybindMachine(opts: {
 } = {}): LeaderKeybindMachine {
   const leader = (opts.leader ?? LEADER_DEFAULT).toLowerCase();
   const timeoutMs = opts.timeoutMs ?? LEADER_TIMEOUT_MS;
-  const bindings = opts.bindings ?? OPENCODE_LEADER_BINDINGS;
+  const bindings = opts.bindings ?? DEFAULT_LEADER_BINDINGS;
 
   const directMap = new Map<string, LeaderCommand>();
   const leaderMap = new Map<string, LeaderCommand>();
