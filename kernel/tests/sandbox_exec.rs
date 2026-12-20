@@ -1,5 +1,6 @@
 //! Integration tests for `hz-sandbox-exec` (docs/33 §5.3).
 
+#[cfg(unix)]
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -9,6 +10,7 @@ use std::process::Command;
 /// host cannot exercise the confinement assertions; skip with a visible reason
 /// instead of reporting a false regression. The program never ran, which is the
 /// fail-closed outcome the canary test pins.
+#[cfg(unix)]
 fn host_refuses_confinement(out: &std::process::Output) -> bool {
     if out.status.success() {
         return false;
@@ -17,6 +19,7 @@ fn host_refuses_confinement(out: &std::process::Output) -> bool {
     stderr.contains("hz-sandbox-exec: exec") && stderr.contains("operation not permitted")
 }
 
+#[cfg(unix)]
 fn skip_if_host_refuses(out: &std::process::Output, test: &str) -> bool {
     if !host_refuses_confinement(out) {
         return false;
@@ -28,6 +31,7 @@ fn skip_if_host_refuses(out: &std::process::Output, test: &str) -> bool {
     true
 }
 
+#[cfg(unix)]
 fn bpf_fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bpf_probe.py")
 }
@@ -35,6 +39,7 @@ fn bpf_fixture() -> PathBuf {
 /// `python3` is absent on some Windows hosts (only `python` resolves, and
 /// the `python3` App Execution Alias stub can block when spawned without a
 /// console). Select at compile time; tests skip-guard on missing interpreters.
+#[cfg(unix)]
 fn python3_program() -> &'static str {
     #[cfg(windows)]
     {

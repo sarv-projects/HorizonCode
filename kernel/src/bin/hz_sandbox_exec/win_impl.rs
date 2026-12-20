@@ -14,9 +14,13 @@
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 
+#[allow(clippy::upper_case_acronyms)]
 type HANDLE = *mut c_void;
+#[allow(clippy::upper_case_acronyms)]
 type PSID = *mut c_void;
+#[allow(clippy::upper_case_acronyms)]
 type BOOL = i32;
+#[allow(clippy::upper_case_acronyms)]
 type DWORD = u32;
 #[allow(non_camel_case_types)]
 type ULONG_PTR = usize;
@@ -549,8 +553,10 @@ fn apply_explicit_ace_inherit(path: &std::path::Path, psid: PSID, mode: DWORD, m
         unsafe { LocalFree(sd) };
         return Err(format!("null DACL on {}: cannot apply ACE safely", path.display()));
     }
-    let mut trustee = TrusteeW::default();
-    trustee.name = psid.cast::<u16>();
+    let trustee = TrusteeW {
+        name: psid.cast::<u16>(),
+        ..Default::default()
+    };
     let explicit = ExplicitAccessW {
         access_permissions: mask,
         access_mode: mode,

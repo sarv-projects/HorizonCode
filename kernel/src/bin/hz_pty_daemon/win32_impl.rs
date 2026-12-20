@@ -119,7 +119,7 @@ fn clamp_dim(raw: Option<u64>, default: u16) -> u16 {
 const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn b64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
@@ -891,7 +891,7 @@ fn handle_read(state: &DaemonState, params: &Value) -> Result<Value, String> {
         }
     }
     let after = params.get("afterOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let bytes = std::fs::read(&state.log_path(id)).unwrap_or_default();
+    let bytes = std::fs::read(state.log_path(id)).unwrap_or_default();
     let start = after.min(bytes.len());
     Ok(json!({
         "sessionId": id,
@@ -1330,6 +1330,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn child_env_does_not_inherit_daemon_secret_win32() {
         let prev = std::env::var_os("HZ_PTY_DAEMON_SECRET");
         std::env::set_var("HZ_PTY_DAEMON_SECRET", "top-secret-daemon-token-win32");

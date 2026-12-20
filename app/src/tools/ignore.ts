@@ -51,17 +51,17 @@ export async function gitIgnoredPaths(
       longLived: false,
     });
     const stdin = proc.stdin as {
-      write(data: string): void;
-      end(): void;
+      write(data: string): number | Promise<number>;
+      end(): number | Promise<number>;
       on?: (event: string, listener: () => void) => void;
     };
-    // Swallow the write-side error: if the pipe closes under us the exit code
-    // below is still the answer, and an EPIPE must not escape as an uncaught
-    // exception in the caller's context.
+    // Swallow both sync and async write-side errors (Bun FileSink.write/end may
+    // return a Promise that rejects with EPIPE/EOF when git exits early, e.g.
+    // safe.directory refusal or corrupt .git; proc.exited still reports status).
     stdin.on?.("error", () => undefined);
     try {
-      stdin.write(absolutePaths.join("\0"));
-      stdin.end();
+      await Promise.resolve(stdin.write(absolutePaths.join("\0"))).catch(() => undefined);
+      await Promise.resolve(stdin.end()).catch(() => undefined);
     } catch {
       /* the pipe closed early; proc.exited still reports what happened */
     }

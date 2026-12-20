@@ -132,7 +132,13 @@ export const globTool: Tool = {
         if (fast) {
           usedRustFastPath = true;
           for (const rel of fast.matches) {
-            if (!skipPath(rel)) found.push(rel);
+            if (skipPath(rel)) continue;
+            if (broadRoot && relDepth(rel) > SHALLOW_DEPTH) {
+              depthCappedCount += 1;
+              continue;
+            }
+            if (excludeGlob && excludeGlob.match(rel.replace(/\\/g, "/"))) continue;
+            found.push(rel);
           }
           if (fast.truncated) stoppedBy = "collected";
         }
@@ -171,7 +177,7 @@ export const globTool: Tool = {
       const visible = found.filter((_, i) => !ignored.has(absolutes[i] as string));
       if (visible.length === 0 && stoppedBy === undefined) return { ok: true, output: "No files matched." };
 
-      const paths = visible.map((p) => relPath(ctx.cwd, path.resolve(root, p))).sort();
+      const paths = visible.map((p) => relPath(ctx.cwd, path.resolve(root, p)).replace(/\\/g, "/")).sort();
       const shown = paths.slice(0, MAX_RESULTS);
       const notices: string[] = [];
       if (paths.length > MAX_RESULTS) notices.push(`[truncated: first ${MAX_RESULTS} of ${paths.length} paths shown]`);

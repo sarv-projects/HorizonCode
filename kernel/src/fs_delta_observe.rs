@@ -1601,6 +1601,7 @@ mod fallback_ops {
 
         let file = fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .write(true)
             .open(&target)
             .map_err(|e| format!("in_kernel_touch open failed for '{}': {}", normalized, e))?;

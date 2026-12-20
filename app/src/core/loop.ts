@@ -1084,12 +1084,9 @@ function withCallIntent(action: GuardAction, args: Record<string, unknown>, work
 }
 
 /** Keep the newest messages, starting at a user turn so the replay stays valid. */
+import { trimHistory as _trimHistory } from "./loop-compaction";
 export function trimHistory(messages: ChatMsg[], limit = HISTORY_LIMIT): ChatMsg[] {
-  const list = Array.isArray(messages) ? messages : [];
-  if (list.length <= limit) return list;
-  const out = list.slice(-limit);
-  while (out.length > 0 && out[0]?.role !== "user") out.shift();
-  return out;
+  return _trimHistory(messages, limit);
 }
 
 /**

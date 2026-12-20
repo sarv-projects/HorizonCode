@@ -20,17 +20,9 @@ import * as path from "node:path";
 import type { ToolSpec } from "../contracts";
 import { withEffectR170BunMutationFenceSyncForStateFile } from "../core/effect-r170-bun-mutation-fence";
 import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
+import { stripInvisibleUnicode } from "../core/distill-sanitize";
 
-/**
- * Strip invisible Unicode tag characters (`U+E0000–U+E007F`), bidi override/isolate
- * controls, and zero-width formatters that can conceal prompt-injection payloads.
- */
-export function stripInvisibleUnicode(text: string): string {
-  if (typeof text !== "string" || text === "") return "";
-  return text
-    .replace(/[\u{E0000}-\u{E007F}]/gu, "")
-    .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\u061C\uFEFF]/g, "");
-}
+export { stripInvisibleUnicode };
 
 /**
  * Sanitize an MCP server or tool name into a safe single filesystem segment.
