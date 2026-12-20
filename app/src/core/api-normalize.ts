@@ -311,6 +311,119 @@ export function normalizeMessagesForAPI<T extends ApiMessageLike>(
   return out as T[];
 }
 
+/**
+ * Deterministically disambiguate duplicate `toolCalls[].id` values across
+ * assistant messages and rewrite matching downstream `tool` / `tool_result`
+ * references in lockstep so providers never reject replay with HTTP 400.
+ */
+export function deduplicateToolCallIds<T extends ApiMessageLike>(messages: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const activeRemap = new Map<string, string>();
+  const out: ApiMessageLike[] = [];
+
+  for (const msg of messages) {
+    if (!msg) continue;
+    if (msg.role === "assistant" && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+      let changed = false;
+      const nextCalls = msg.toolCalls.map((tc) => {
+        const orig = tc.id;
+        if (!seen.has(orig)) {
+          seen.add(orig);
+          activeRemap.delete(orig);
+          return tc;
+        }
+        changed = true;
+        let suffix = 2;
+        let candidate = `${orig}__dup${suffix}`;
+        while (seen.has(candidate)) {
+          suffix += 1;
+          candidate = `${orig}__dup${suffix}`;
+        }
+        seen.add(candidate);
+        activeRemap.set(orig, candidate);
+        return { ...tc, id: candidate };
+      });
+      out.push(changed ? { ...msg, toolCalls: nextCalls } : msg);
+      continue;
+    }
+
+    if (msg.role === "tool" && typeof msg.toolCallId === "string" && activeRemap.has(msg.toolCallId)) {
+      out.push({ ...msg, toolCallId: activeRemap.get(msg.toolCallId)! });
+      continue;
+    }
+
+    if (Array.isArray(msg.content) && activeRemap.size > 0) {
+      let blockChanged = false;
+      const nextBlocks = msg.content.map((b) => {
+        if (b && b.type === "tool_result" && typeof b.tool_use_id === "string" && activeRemap.has(b.tool_use_id)) {
+          blockChanged = true;
+          return { ...b, tool_use_id: activeRemap.get(b.tool_use_id)! };
+        }
+        return b;
+      });
+      out.push(blockChanged ? { ...msg, content: nextBlocks } : msg);
+      continue;
+    }
+
+    out.push(msg);
+  }
+  return out as T[];
+}
+
+/**
+ * Convert orphan `role: "tool"` messages (whose `toolCallId` does not match any
+ * preceding assistant `toolCalls[].id`) into `user` context messages so strict
+ * providers never reject replay with HTTP 400 unexpected `tool_result`.
+ */
+export function repairOrphanToolResults<T extends ApiMessageLike>(messages: readonly T[]): T[] {
+  const knownCallIds = new Set<string>();
+  const out: ApiMessageLike[] = [];
+
+  for (const msg of messages) {
+    if (!msg) continue;
+    if (msg.role === "assistant") {
+      if (Array.isArray(msg.toolCalls)) {
+        for (const tc of msg.toolCalls) {
+          if (typeof tc.id === "string" && tc.id !== "") knownCallIds.add(tc.id);
+        }
+      }
+      if (Array.isArray(msg.content)) {
+        for (const b of msg.content) {
+          if (b && b.type === "tool_use" && typeof b.id === "string" && b.id !== "") {
+            knownCallIds.add(b.id);
+          }
+        }
+      }
+      out.push(msg);
+      continue;
+    }
+
+    if (msg.role === "tool") {
+      const id = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
+      if (id === "" || !knownCallIds.has(id)) {
+        const bodyText =
+          typeof msg.content === "string"
+            ? msg.content
+            : Array.isArray(msg.content)
+              ? msg.content
+                  .map((b) => (typeof b?.text === "string" ? b.text : ""))
+                  .filter(Boolean)
+                  .join("\n")
+              : "";
+        const label = msg.toolName ? `${msg.toolName} (${id || "unknown"})` : id || "unknown";
+        out.push({
+          role: "user",
+          content: `[orphan tool result for ${label}]\n${bodyText}`.trim(),
+        });
+        continue;
+      }
+    }
+
+    out.push(msg);
+  }
+  return out as T[];
+}
+
 /* ---------------- Recoverable API error classification & gate ---------------- */
 
 const RECOVERABLE_PATTERNS: readonly RegExp[] = [

@@ -21,9 +21,27 @@ export interface SseMessage {
   data: string;
 }
 
+export const DEFAULT_SSE_TERMINAL_GRACE_MS = 5_000;
+
 export interface ReadSseOptions {
   /** Longest silence between chunks; default env/60s, 0 disables. */
   idleTimeoutMs?: number;
+  /** Optional separate timeout before the first chunk arrives (defaults to idleTimeoutMs). */
+  preTtfbTimeoutMs?: number;
+  /** Tightened grace timeout after a terminal SSE event (`[DONE]`, `message_stop`, `response.completed`). */
+  terminalGraceMs?: number;
+  /** Optional caller abort signal (takes strict priority over idle/grace timers). */
+  signal?: AbortSignal;
+}
+
+function isTerminalSseMessage(msg: SseMessage): boolean {
+  if (msg.data.trim() === "[DONE]") return true;
+  return (
+    msg.event === "message_stop" ||
+    msg.event === "response.completed" ||
+    msg.event === "response.failed" ||
+    msg.event === "response.incomplete"
+  );
 }
 
 function parseBlock(raw: string): SseMessage | null {
@@ -50,13 +68,38 @@ export async function* readSse(
   const reader = body.getReader();
   const decoder = new TextDecoder();
   const idleMs = resolveIdleTimeoutMs(options.idleTimeoutMs);
+  const preTtfbMs =
+    typeof options.preTtfbTimeoutMs === "number" && Number.isFinite(options.preTtfbTimeoutMs) && options.preTtfbTimeoutMs >= 0
+      ? Math.floor(options.preTtfbTimeoutMs)
+      : idleMs;
+  const terminalGraceMs =
+    typeof options.terminalGraceMs === "number" && Number.isFinite(options.terminalGraceMs) && options.terminalGraceMs >= 0
+      ? Math.floor(options.terminalGraceMs)
+      : idleMs > 0
+        ? Math.min(idleMs, DEFAULT_SSE_TERMINAL_GRACE_MS)
+        : 0;
   const MAX_SSE_BUFFER_CHARS = 16 * 1024 * 1024;
   let buffer = "";
   let trailingCr = false;
+  let sawFirstChunk = false;
+  let sawTerminal = false;
   try {
     for (;;) {
-      const { done, value } = await readWithIdleTimeout(reader, idleMs);
+      const activeTimeoutMs = sawTerminal ? terminalGraceMs : sawFirstChunk ? idleMs : preTtfbMs;
+      let readRes: { done: boolean; value?: Uint8Array };
+      try {
+        readRes = await readWithIdleTimeout(reader, activeTimeoutMs, options.signal);
+      } catch (err) {
+        // If a terminal SSE event was already delivered and the server simply
+        // kept the TCP socket open past the grace window, close cleanly.
+        if (sawTerminal && !options.signal?.aborted) {
+          break;
+        }
+        throw err;
+      }
+      const { done, value } = readRes;
       if (done) break;
+      sawFirstChunk = true;
       let chunk = decoder.decode(value, { stream: true });
       if (trailingCr) {
         chunk = "\r" + chunk;
@@ -75,7 +118,10 @@ export async function* readSse(
         const block = buffer.slice(0, index);
         buffer = buffer.slice(index + 2);
         const message = parseBlock(block);
-        if (message) yield message;
+        if (message) {
+          if (isTerminalSseMessage(message)) sawTerminal = true;
+          yield message;
+        }
         index = buffer.indexOf("\n\n");
       }
     }

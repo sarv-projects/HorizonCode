@@ -435,6 +435,36 @@ fn resolve_bash_conpty() -> PathBuf {
     resolve_bash()
 }
 
+/// Returns true when `path` targets a Windows batch script (`.bat` / `.cmd`)
+/// whose arguments are re-parsed by `cmd.exe` (CVE-2024-24576).
+pub(crate) fn win32_is_batch_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+        .unwrap_or(false)
+}
+
+/// Hardened quoting for `.bat`/`.cmd` invocations (CVE-2024-24576).
+/// Rejects embedded CR/LF/NUL bytes (which `cmd.exe` cannot safely escape) and
+/// neutralizes `%` and `cmd.exe` metacharacters (`&|<>()^!`) with `^`.
+pub(crate) fn win32_quote_batch_arg(arg: &str) -> Result<String, String> {
+    if arg.contains('\r') || arg.contains('\n') || arg.contains('\0') {
+        return Err("refusing Windows batch argument containing CR, LF, or NUL".to_string());
+    }
+    let quoted = win32_quote_arg(arg);
+    let mut out = String::with_capacity(quoted.len() + 8);
+    for ch in quoted.chars() {
+        match ch {
+            '&' | '|' | '<' | '>' | '(' | ')' | '^' | '%' | '!' => {
+                out.push('^');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    Ok(out)
+}
+
 fn win32_quote_arg(arg: &str) -> String {
     let mut out = String::with_capacity(arg.len() + 2);
     out.push('"');
@@ -471,10 +501,15 @@ fn spawn_conpty(
     rows: u16,
 ) -> Result<(WinChild, WinStdin, String, u32, Arc<AtomicBool>), String> {
     let bash = resolve_bash_conpty();
+    let quoted_cmd = if win32_is_batch_path(&bash) {
+        win32_quote_batch_arg(command)?
+    } else {
+        win32_quote_arg(command)
+    };
     let cmdline = wide(&format!(
         "{} -lc {}",
         win32_quote_arg(&bash.to_string_lossy()),
-        win32_quote_arg(command)
+        quoted_cmd
     ));
     spawn_conpty_cmdline(cmdline, cwd, log_path, cols, rows)
 }
