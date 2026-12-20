@@ -1,6 +1,7 @@
 /** `glob` — find files by pattern. */
 
 import { statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
@@ -12,7 +13,35 @@ import { SOURCE_SKIP_DIRS } from "../core/source-skip";
 const MAX_RESULTS = 300;
 const MAX_COLLECT = 5000;
 const MAX_SCANNED = 50_000;
+export const SHALLOW_DEPTH = 2;
 const SKIP_DIRS = SOURCE_SKIP_DIRS;
+
+/**
+ * Pass 25/43 root_guard: returns true when `dirPath` is a filesystem root,
+ * user home directory, or top-level OS directory where unbounded recursive
+ * globbing would crawl millions of files.
+ */
+export function isBroadRoot(dirPath: string): boolean {
+  const resolved = path.resolve(dirPath);
+  const parsed = path.parse(resolved);
+  if (resolved === parsed.root) return true;
+  const norm = resolved.replace(/[\\/]+$/, "").toLowerCase();
+  const home = os.homedir().replace(/[\\/]+$/, "").toLowerCase();
+  if (home && norm === home) return true;
+  if (process.platform === "win32") {
+    const sysRoots = ["c:\\windows", "c:\\users", "c:\\program files", "c:\\program files (x86)"];
+    if (sysRoots.includes(norm)) return true;
+  } else {
+    const unixRoots = ["/usr", "/var", "/etc", "/opt", "/home", "/users", "/library", "/system"];
+    if (unixRoots.includes(norm)) return true;
+  }
+  return false;
+}
+
+function relDepth(rel: string): number {
+  const parts = rel.split(/[\\/]/).filter(Boolean);
+  return Math.max(0, parts.length - 1);
+}
 
 /** True when any path segment is a directory we never descend into. */
 function skipPath(rel: string): boolean {
@@ -86,13 +115,19 @@ export const globTool: Tool = {
         return fail(`invalid pattern: ${pattern}`);
       }
 
+      const broadRoot = isBroadRoot(root);
+      const rawExclude = typeof args.exclude === "string" ? args.exclude.trim() : "";
+      const excludePattern = rawExclude.startsWith("!") ? rawExclude.slice(1) : rawExclude;
+      const excludeGlob = excludePattern ? new Bun.Glob(excludePattern) : null;
+
       const found: string[] = [];
       let scanned = 0;
+      let depthCappedCount = 0;
       // Why the walk stopped, if it did: an incomplete scan reported as a complete
       // file list is worse than a slow one (audit finding 8).
       let stoppedBy: "scanned" | "collected" | undefined;
       let usedRustFastPath = false;
-      if (ctx.kernelFastGlob && !pattern.includes("{") && !pattern.includes("!")) {
+      if (ctx.kernelFastGlob && !broadRoot && !excludeGlob && !pattern.includes("{") && !pattern.includes("!")) {
         const fast = await ctx.kernelFastGlob({ root, pattern, maxResults: MAX_COLLECT });
         if (fast) {
           usedRustFastPath = true;
@@ -110,6 +145,11 @@ export const globTool: Tool = {
             break;
           }
           if (skipPath(rel)) continue;
+          if (broadRoot && relDepth(rel) > SHALLOW_DEPTH) {
+            depthCappedCount += 1;
+            continue;
+          }
+          if (excludeGlob && excludeGlob.match(rel.replace(/\\/g, "/"))) continue;
           found.push(rel);
           if (found.length >= MAX_COLLECT) {
             stoppedBy = "collected";
@@ -135,6 +175,11 @@ export const globTool: Tool = {
       const shown = paths.slice(0, MAX_RESULTS);
       const notices: string[] = [];
       if (paths.length > MAX_RESULTS) notices.push(`[truncated: first ${MAX_RESULTS} of ${paths.length} paths shown]`);
+      if (broadRoot && depthCappedCount > 0) {
+        notices.push(
+          `[shallow-root-guard: depth capped at ${SHALLOW_DEPTH} for broad root ${rootRel}; ${depthCappedCount} deeper match(es) skipped]`,
+        );
+      }
       if (stoppedBy === "scanned") {
         notices.push(
           `[incomplete: the walk stopped after ${MAX_SCANNED} entries; this list is NOT exhaustive — narrow the pattern or the path]`,
