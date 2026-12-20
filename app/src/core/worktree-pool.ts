@@ -7,7 +7,8 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import * as path from "node:path";
-import { safeGitConfigArgs, validateWorktreeName, worktreeAddCommand, worktreeSiblingPath } from "./worktree";
+import { safeGitEnv, safeGitExecArgs } from "./safe-git";
+import { validateWorktreeName, worktreeAddCommand, worktreeSiblingPath } from "./worktree";
 
 export const WORKTREE_POOL_DEFAULT_MAX = 8;
 export const WORKTREE_LOCK_FILENAME = ".hz-worktree.lock";
@@ -163,7 +164,8 @@ export function releaseWorktreeLease(dest: string): void {
  */
 export function isWorktreeClean(dest: string): { clean: boolean; reason?: string } {
   const resolved = path.resolve(dest);
-  const r = spawnSync("git", [...safeGitConfigArgs(), "-C", resolved, "status", "--porcelain"], {
+  const r = spawnSync("git", [...safeGitExecArgs(), "-C", resolved, "status", "--porcelain"], {
+    env: safeGitEnv(),
     encoding: "utf8",
   });
   if (r.error || r.status !== 0) {

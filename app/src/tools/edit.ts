@@ -29,6 +29,7 @@ import {
 } from "../core/git-dirty-checkpoint";
 import { recordChangeGuarded } from "./change-journal";
 import { isBinary, relPath, resolveRealTarget } from "./helpers";
+import { restoreBom, specialFileKind, stripBom } from "./file-safety";
 import { resolveAnchor } from "./hashline";
 import { detectLineEnding } from "./line-endings";
 import { noteRead, wasRead } from "./read-ledger";
@@ -940,6 +941,8 @@ async function executeAnchored(args: Record<string, unknown>, ctx: ToolContext):
   let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] };
   try {
     const leaf = await lstat(real);
+    const special = specialFileKind(leaf);
+    if (special !== undefined) return fail(`refusing to edit ${special}: ${rel}`);
     expectedLeaf = { dev: leaf.dev, ino: leaf.ino };
     const parent = await lstat(path.dirname(real));
     expectedParent = { dev: parent.dev, ino: parent.ino };
@@ -1077,6 +1080,8 @@ async function executeVerifiedSelection(args: Record<string, unknown>, ctx: Tool
   let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] };
   try {
     const leaf = await lstat(real);
+    const special = specialFileKind(leaf);
+    if (special !== undefined) return fail(`refusing to edit ${special}: ${rel}`);
     expectedLeaf = { dev: leaf.dev, ino: leaf.ino };
     const parent = await lstat(path.dirname(real));
     expectedParent = { dev: parent.dev, ino: parent.ino };
@@ -1230,6 +1235,8 @@ export const editTool: Tool = {
       let expectedParent: { dev: Stats["dev"]; ino: Stats["ino"] };
       try {
         const leaf = await lstat(real);
+        const special = specialFileKind(leaf);
+        if (special !== undefined) return fail(`refusing to edit ${special}: ${rel}`);
         expectedLeaf = { dev: leaf.dev, ino: leaf.ino };
         const parent = await lstat(path.dirname(real));
         expectedParent = { dev: parent.dev, ino: parent.ino };
@@ -1241,10 +1248,14 @@ export const editTool: Tool = {
         return fail(`file not found: ${rel}`);
       }
 
+      // UTF-8 BOM round-trip: strip leading BOM for matching and restore before write.
+      const bom = stripBom(before);
+      const beforeBody = bom.text;
+
       // CRLF safety: match against the LF VIEW the model sees. The old/new
       // strings are normalised to LF too (models emit LF; this is defensive
       // against a stray "\r"), and every rung below works on the view.
-      const lf = toLfView(before);
+      const lf = toLfView(beforeBody);
       const oldLf = oldStr.replaceAll(CRLF, "\n");
       const newLf = newStr.replaceAll(CRLF, "\n");
 
@@ -1259,7 +1270,7 @@ export const editTool: Tool = {
         }
         // Splice into the ORIGINAL bytes, giving the replacement the matched
         // region's native ending; untouched regions keep their exact endings.
-        after = replaceExactPreserving(before, lf, oldLf, newLf, all);
+        after = replaceExactPreserving(beforeBody, lf, oldLf, newLf, all);
       } else {
         // Read-before-write (audit finding 2), applied where the guesswork is: an
         // exact-string edit carries its own preimage text, but a fuzzy rung
@@ -1280,7 +1291,7 @@ export const editTool: Tool = {
 
         // The fuzzy rungs match on the LF view's lines, carried by a model that
         // also tracks each original line's native ending for the splice.
-        const model = fuzzyModel(before, lf.view);
+        const model = fuzzyModel(beforeBody, lf.view);
         const fileLines = model.fileLines;
         const oldLines = oldLf.split("\n");
         const newLines = newLf.split("\n");
@@ -1347,6 +1358,7 @@ export const editTool: Tool = {
         // bytes, the replacement block takes the matched region's native ending.
         after = spliceWithEndings(model, found.start, found.end, replacement);
       }
+      after = restoreBom(after, bom.hasBom);
 
       const replacements = matches > 0 ? (all ? matches : 1) : 1;
 
