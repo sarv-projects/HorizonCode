@@ -82,10 +82,10 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
           </p>
         </div>
         <div class="card">
-          <div class="chip chip-cyan" style="margin-bottom:14px;">Session Durability</div>
-          <h3 style="margin-bottom:8px;">Inbox &amp; Instruction Deltas</h3>
+          <div class="chip chip-cyan" style="margin-bottom:14px;">Session Durability &amp; Quarantine</div>
+          <h3 style="margin-bottom:8px;">Inbox, Quarantine &amp; Secret Hygiene</h3>
           <p style="color:var(--text-muted);font-size:0.9rem;">
-            <code class="inline">SessionInboxStore</code> adds durable steer-vs-queue delivery with crash-time orphan-failing of interrupted tool calls, while <code class="inline">InstructionBlobStore</code> emits SHA-256 <code class="inline">hz.session.instructions.updated</code> deltas for prompt-cache stability.
+            <code class="inline">SessionInboxStore</code>, <code class="inline">InstructionBlobStore</code>, and atomic <code class="inline">session-transfer</code> keep sessions durable, while <code class="inline">bash-hardening</code>, <code class="inline">mcp/schema-quarantine</code>, and <code class="inline">PIIVault</code> HMAC obfuscation isolate hostile shells, schemas, and secrets.
           </p>
         </div>
       </div>

@@ -33,6 +33,7 @@ HorizonCode exposes two workspace-scoped tools to the model (and respects the cu
 - **`session_search`** — Full-text searches past sessions in the current workspace, or searches earlier turns of the **current** session (`currentSessionOnly: true`) after context compaction.
 - **`session_read`** — Reads a bounded slice of messages (`offset` / `limit` / `maxChars`) from a specific session ID, keeping retrieved history safely within the active context window.
 - **`ctx_inspect`** — Inspects current context window usage, compaction state, and available lookback history.
+- **Session Durability & Hygiene** — Atomic session transfer (`session-transfer`) retries transient Windows AV/indexer file locks, `repeat-read-guard` prevents redundant file-read loops, `DateCwdReminderInjector` keeps temporal/CWD context accurate across long sessions, and `history-secret-filter` + `PIIVault` keep secrets out of persisted history.
 
 ## Session CLI utilities
 

@@ -16,3 +16,9 @@
 - **`shell_bg` `wake_on` & `ExecutionClaimStore`**: `shell_bg` supports declarative `wake_on` triggers (pattern/exit wakeups) instead of busy polling, coordinated with `ExecutionClaimStore` to track active background/tool claims cleanly across turns.
 - **`shell_session` & `hz-pty-daemon.exe`**: Interactive PTY sessions use native POSIX PTY on Unix and `hz-pty-daemon.exe` on Windows (probe-gated where ConPTY output is verified).
 - **`web_fetch` SSRF Pinning & HTML-to-Markdown**: `checkDnsNotPrivatePinned` and `pinnedHttpsFetch` (`app/src/tools/web-fetch.ts`) resolve DNS, reject private/loopback/link-local addresses, bind the validated public IP directly to `node:http` / `node:https` via custom `lookup` with TLS SNI `servername`, and convert HTML responses into clean Markdown by default.
+
+## Shell Safety, Windows Parity & MCP Quarantine (2026-12-20 Hardening)
+
+- **Critical-Bash Escalation & Safe Git**: `bash-hardening.ts` escalates destructive shell patterns before execution, and `safe-git.ts` enforces non-interactive, hook-safe Git env/argument defaults across all Git helpers.
+- **`glob` `root_guard`, Windows Separators & Async `ignore.ts`**: `tools/glob.ts` applies `SHALLOW_DEPTH` capping on broad OS/home roots (`isBroadRoot`), normalizes Windows `\` separators to POSIX `/`, and matches `broadRoot` / `excludeGlob` filtering across both the Rust fast path and JS fallback. `tools/ignore.ts` awaits and catches asynchronous Bun `FileSink` `EOF`/`EPIPE` rejections when `git check-ignore --stdin` exits before draining large path lists.
+- **Repeat-Read Guard, MCP Quarantine & File Safety**: `repeat-read-guard.ts` prevents redundant read loops, `mcp/schema-quarantine.ts` isolates invalid/hostile MCP tool schemas without crashing tool discovery, `win-fs-retry.ts` retries transient Windows AV/indexer `EACCES`/`EBUSY`/`EPERM` file locks, and `.ipynb` notebook reading/editing uses a dedicated codec with streaming output elision.

@@ -70,12 +70,12 @@ const providers = [
           <div class="eyebrow">Resilience &amp; Shims</div>
           <h3 style="margin-bottom:10px;">Automatic provider compatibility</h3>
           <p style="color:var(--text-muted);font-size:0.92rem;margin-bottom:14px;">
-            Built-in shims (<code class="inline">ensure_system_first</code>, <code class="inline">trim_tool_call_ids</code>, <code class="inline">disable_strict_tools</code>) plus model-family reasoning timeouts and structured retry/quota taxonomy keep tool calls reliable across every backend.
+            Built-in shims (<code class="inline">ensure_system_first</code>, <code class="inline">trim_tool_call_ids</code>, <code class="inline">disable_strict_tools</code>) plus Vertex <code class="inline">global</code> 404 fallback, Anthropic beta retry, OpenAI in-band SSE error recovery, UTF-16 <code class="inline">wire-sanitize</code>, and SSE watchdogs keep tool calls reliable across every backend.
           </p>
           <div style="display:flex;flex-wrap:wrap;gap:8px;">
             <span class="chip chip-green">tool-input-repair</span>
-            <span class="chip">402 quota fail-fast</span>
-            <span class="chip">--mock deterministic</span>
+            <span class="chip">wire-sanitize</span>
+            <span class="chip">Vertex global fallback</span>
           </div>
         </div>
       </div>

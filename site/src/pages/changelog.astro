@@ -22,6 +22,20 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
     <div class="container" style="max-width:860px;display:flex;flex-direction:column;gap:22px;">
       <article class="card">
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+          <span class="chip chip-green">2026-12-20</span>
+          <span class="chip chip-cyan">15-Batch Hardening &amp; Full-Codebase Audit</span>
+        </div>
+        <h2 style="font-size:1.35rem;margin-bottom:10px;">Provider Resilience, Critical-Bash Escalation, MCP Quarantine &amp; Windows Parity Fixes</h2>
+        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
+          <li><strong>Provider &amp; Wire Resilience:</strong> Added Google Vertex <code class="inline">global</code> 404 fallback, Google RPC <code class="inline">RetryInfo</code> backoff parsing, Anthropic rejected-beta strip-and-retry, OpenAI in-band SSE error recovery, SSE idle watchdogs, UTF-16 lone-surrogate <code class="inline">wire-sanitize</code>, and <code class="inline">api-normalize</code> tool-call ID repair.</li>
+          <li><strong>Shell, Tool &amp; MCP Hardening:</strong> Wired <code class="inline">bash-hardening</code> destructive-command escalation, <code class="inline">safe-git</code> env/flag defaults, <code class="inline">glob</code> <code class="inline">root_guard</code> depth capping, <code class="inline">repeat-read-guard</code>, <code class="inline">mcp/schema-quarantine</code>, <code class="inline">.ipynb</code> notebook codec, and streaming output elision.</li>
+          <li><strong>Session &amp; Windows Reliability:</strong> Added <code class="inline">win-fs-retry</code> for Windows AV/indexer file locks, atomic <code class="inline">session-transfer</code>, <code class="inline">YieldQueue</code>, <code class="inline">ApprovalJournal</code>, <code class="inline">AbortableSemaphore</code>, and <code class="inline">PIIVault</code> HMAC secret obfuscation + history secret filtering.</li>
+          <li><strong>Codebase Audit Cleanup:</strong> Refreshed <code class="inline">kernel.sha256.win32</code>, normalized Windows <code class="inline">glob</code> separators + Rust fast-path parity, caught async Bun <code class="inline">FileSink</code> <code class="inline">EOF</code>/<code class="inline">EPIPE</code> rejections in <code class="inline">tools/ignore.ts</code>, deduplicated shared helpers, and cleared all Clippy warnings across <code class="inline">hz-pty-daemon</code> and <code class="inline">hz-sandbox-exec</code>.</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
           <span class="chip chip-green">2026-12-19</span>
           <span class="chip chip-cyan">Rust Guardrails, Session Durability &amp; Audit Cleanup</span>
         </div>
