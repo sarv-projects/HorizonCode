@@ -63,7 +63,7 @@ function sanitizePresentation(
 }
 
 function relPath(target: string, workspace?: string): string {
-  if (workspace === undefined || workspace === "") return target;
+  if (workspace === undefined || workspace === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(target)) return target;
   const root = path.resolve(workspace);
   const resolved = path.resolve(root, target);
   if (resolved === root) return target;

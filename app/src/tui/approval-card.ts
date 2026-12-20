@@ -102,7 +102,8 @@ export function riskOf(kind: string, detail = ""): Risk {
     if (analysis.ok) return maxSegmentRisk(analysis.segments) as Risk;
     return "high";
   }
-  if (kind === "net.fetch" || kind === "mcp.invoke" || kind === "spawn") return "high";
+  if (kind === "net.fetch" || kind === "mcp.invoke") return "medium";
+  if (kind === "spawn") return "high";
   return "medium";
 }
 

@@ -81,6 +81,7 @@ export interface RetryPolicy {
 }
 
 import { BreakerRegistry, SERVER_BREAKER_CONFIG } from "./circuit-breaker";
+import { routeKeyForUrl, sharedRpmPacer, type AdaptiveRpmPacer } from "./rpm-pacer";
 import {
   isTlsCertError,
   isUnreachableNetworkError,
@@ -90,9 +91,10 @@ import {
 } from "./typed-retry-policy";
 
 const sharedBreakers = new BreakerRegistry(SERVER_BREAKER_CONFIG);
-/** Reset the shared breaker registry (tests / explicit operator action). */
+/** Reset the shared breaker registry and adaptive RPM pacer (tests / explicit operator action). */
 export function resetProviderBreakers(): void {
   sharedBreakers.clear();
+  sharedRpmPacer.clear();
 }
 function sharedBreakersEnabled(): boolean {
   const raw = process.env.HZ_PROVIDER_CIRCUIT_BREAKER?.trim().toLowerCase();
@@ -355,6 +357,11 @@ export async function fetchWithRetry(
           ? sharedBreakers.forRoute(policy.breakerRoute)
           : undefined);
       activeBreaker?.check();
+      const activePacer: AdaptiveRpmPacer | undefined = policy.fetch === undefined ? sharedRpmPacer : undefined;
+      const pacerRoute = routeKeyForUrl(url, policy.breakerRoute);
+      if (activePacer) {
+        await activePacer.acquire(pacerRoute, overall.signal);
+      }
       // Each attempt gets its own headers budget; merging with the overall
       // signal keeps both the total cap and the caller's abort wired in.
       const attemptDeadline = createProviderDeadline(overall.signal, {
@@ -366,6 +373,7 @@ export async function fetchWithRetry(
         const response = await transport(url, { ...init, signal: attemptDeadline.signal });
         attemptDeadline.headersReceived();
         attemptDeadline.dispose();
+        activePacer?.observeResponse(pacerRoute, response.status, response.headers);
         const lateTimeout = attemptDeadline.timedOut();
         if (lateTimeout) {
           try {

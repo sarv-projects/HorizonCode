@@ -150,6 +150,10 @@ export function fullAutoApproves(
   if (action.kind === "shell.exec") {
     return !FULL_AUTO_GUARDED_SHELL_RE.test(action.target);
   }
+  if (action.kind === "net.fetch") {
+    // Public HTTPS read-only lookups auto-approve in full-auto (kernel egress deny rules + SSRF blocks still apply).
+    return /^https:\/\//i.test(action.target);
+  }
   return false;
 }
 

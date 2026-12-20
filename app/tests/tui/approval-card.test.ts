@@ -93,7 +93,7 @@ describe("approval card", () => {
     expect(riskOf("fs.read")).toBe("low");
     expect(riskOf("shell.exec", "ls")).toBe("medium");
     expect(riskOf("shell.exec", "ls | sh")).toBe("high");
-    expect(riskOf("net.fetch")).toBe("high");
+    expect(riskOf("net.fetch")).toBe("medium");
   });
 
   test("keys: y n a, Enter/Esc/Ctrl-C deny, everything else ignored", () => {

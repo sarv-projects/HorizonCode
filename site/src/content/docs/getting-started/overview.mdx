@@ -1,46 +1,72 @@
 ---
 title: Overview
-description: What HorizonCode (hzcode) is, fast install, task routing, and its four runtime surfaces.
+description: What HorizonCode (hzcode) is, how to install it across macOS, Linux, WSL, and Windows, and where to go next.
 ---
 
-**HorizonCode (`hzcode`)** is a local, terminal-first AI coding agent that reads, edits, tests, and verifies code directly inside your repository while enforcing every file write, shell command, and approval lease through a compiled Rust security kernel (`hz-kernel`).
+import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-## § 01 Start in one step
+**HorizonCode (`hzcode`)** is a local coding agent that reads your repository, edits files, runs commands, and verifies results—while enforcing every file write, command approval, and session receipt through a compiled Rust security kernel (`hz-kernel`).
 
-Grab the one-command platform installer on the [Install page](/HorizonCode/install/) (`install.sh` for macOS/Linux/WSL or `install.ps1` for Windows PowerShell), then verify your binary and Rust kernel pin:
+## Get started
 
-```bash
-hzcode --version
-hzcode doctor
-```
+Pick your platform on the [Install page](/HorizonCode/install/) or build from source in the [Quickstart](/HorizonCode/getting-started/quickstart/). Once installed, verify your setup and start chatting in any project:
 
-## § 02 Find what you need
+<Tabs>
+  <TabItem label="Studio TUI (Default)">
+    ```bash
+    cd /path/to/your/project
+    hzcode
+    ```
+    Full-canvas terminal workspace with live `/diff`, `/timeline` rewind, `/model` switching, and 38+ built-in themes.
+  </TabItem>
+  <TabItem label="Scrollback TUI">
+    ```bash
+    cd /path/to/your/project
+    hzcode --minimal
+    ```
+    Lightweight native terminal scrollback (`--scrollback` works too) you can select and copy directly in your shell.
+  </TabItem>
+  <TabItem label="Headless & CI">
+    ```bash
+    git diff origin/main | hzcode -p "Review for security risks and missing tests" --output-format json
+    ```
+    Composable single-turn runs with structured JSON or NDJSON streaming for Unix pipes and CI jobs.
+  </TabItem>
+  <TabItem label="Editors (ACP v2)">
+    ```bash
+    hzcode acp
+    ```
+    Runs the Agent Client Protocol v2 server on stdio for Zed, JetBrains, VS Code, and Neovim.
+  </TabItem>
+</Tabs>
 
-| You want to | Start with |
-| --- | --- |
-| Install `hzcode`, connect a provider, and run your first session | [Quickstart](/HorizonCode/getting-started/quickstart/) |
-| Follow copy-paste workflows for debugging, refactors, and PR audits | [Common Workflows](/HorizonCode/everyday-use/common-workflows/) |
-| Understand how `hz-kernel` confines writes and signs approvals | [Kernel Guard & Receipts](/HorizonCode/security/kernel-and-receipts/) |
-| Control auto-approval vs. plan-only or bypass behavior | [Permission Modes](/HorizonCode/core-concepts/permission-modes/) |
-| Run `hzcode` in CI pipelines or Unix pipes with JSON output | [Headless & CI Scripting](/HorizonCode/automation/headless-and-ci/) |
-| Configure `.hz/`, MCP servers, hooks, skills, or managed policies | [Configuration & `.hz/` Layout](/HorizonCode/customize/configuration/) |
-| Look up keyboard shortcuts, slash commands, or all 46 built-in tools | [Keybinds & Slash Commands](/HorizonCode/reference/keybinds-and-commands/) |
+## What you can do
 
-## § 03 What sets HorizonCode apart
+- **Fix bugs and ship features** — describe a bug or paste a stack trace; `hzcode` maps the repository with native Rust AST indexing, edits files cleanly, and runs your tests.
+- **Keep writes inside a kernel boundary** — unlike prompt-only agents, every write and approval passes through a SHA-256-pinned `hz-kernel` binary with canonical workspace confinement.
+- **Work with any model or zero cloud spend** — bring API keys or OAuth logins for Anthropic, OpenAI, Gemini, Bedrock, Vertex, OpenRouter, NVIDIA NIM, or GitHub Copilot—or point `OLLAMA_HOST` at local Ollama.
+- **Review and verify every session** — inspect diffs live with `/diff`, isolate risky refactors with `--worktree`, verify tamper-evident receipt chains with `hzcode session verify <id>`, and export offline HTML replays with `hzcode share`.
 
-- **Compiled Rust kernel guard** — every file write, path traversal, and command approval passes through a SHA-256-pinned `hz-kernel` binary, not prompt-level rules.
-- **OS-native sandboxing** — shell execution runs inside Landlock/seccomp (Linux), Seatbelt (macOS), or Job Objects (Windows) via `hz-sandbox-exec`.
-- **Verifiable hash-chained receipts** — every tool call and Ed25519 human approval is logged into an offline-verifiable receipt chain (`hzcode session verify <id>`).
-- **Zero cloud lock-in** — connect Anthropic, OpenAI, Gemini, Bedrock, Vertex, OpenRouter, NVIDIA NIM, GitHub Copilot, or local Ollama with credentials stored in your OS keyring.
-- **Native AST & PageRank repo maps** — `hz-natives` indexes symbols and dependencies natively so context stays tight and prompt cache hit rates stay high.
+## System requirements & platform honesty
 
-## § 04 Four surfaces, one runtime
-
-| Surface | Command | Best for |
+| Platform | Runtime & Install | OS Sandbox Notes |
 | --- | --- | --- |
-| **Scrollback TUI** *(default)* | `hzcode` | Everyday coding — native copyable scrollback, streaming Markdown, folded read runs, and one-key approval cards |
-| **Fullscreen Studio TUI** | `hzcode --fullscreen` | Alt-screen workspace with persistent status bar, split-pane `/diff`, `/timeline`, `/find`, and 38+ themes |
-| **Headless & CI** | `hzcode -p "prompt"` | Single-turn automation, Unix pipelines, and machine-readable JSON/NDJSON streams (`--output-format json\|stream-json`) |
-| **Editors & Protocols** | `hzcode acp` / `hzcode serve` | Driving HorizonCode from Zed, JetBrains, VS Code, Neovim (ACP v2), or custom NDJSON JSON-RPC clients |
+| **Linux (x64 / ARM64)** | Standalone `hzcode` + `hz-kernel` + `hz-sandbox-exec` + `hz-natives` | Full Landlock + seccomp child confinement when supported by kernel |
+| **macOS (Apple Silicon / Intel)** | Standalone `hzcode` + `hz-kernel` + `hz-sandbox-exec` + `hz-natives` | Seatbelt profiles confine subprocess writes to workspace & temp |
+| **Windows (PowerShell / x64)** | Standalone `hzcode.exe` + `hz-kernel.exe` + `hz-natives` | Process-tree teardown via Job Objects; Landlock/Seatbelt not claimed enforced (use WSL2 for Linux sandboxing) |
 
-*AI-native docs: fetch [`/llms.txt`](/HorizonCode/llms.txt) for the structured index or [`/llms-full.txt`](/HorizonCode/llms-full.txt) for the complete single-file corpus.*
+Run `hzcode doctor` at any time to see the exact status of every check on your machine (nothing is hidden or silently skipped).
+
+## Find what you need
+
+| What you want to do | Go to |
+| --- | --- |
+| Install, connect a provider, and run your first task | [Quickstart](/HorizonCode/getting-started/quickstart/) |
+| Copy-paste playbooks for bug fixes, PR reviews, and `/import` | [Common Workflows](/HorizonCode/everyday-use/common-workflows/) |
+| Control auto-approval vs. plan-only or bypass behavior | [Permission Modes](/HorizonCode/core-concepts/permission-modes/) |
+| Understand SHA-256 kernel pinning, Ed25519 leases, and receipts | [Kernel Guard & Receipts](/HorizonCode/security/kernel-and-receipts/) |
+| Configure `.hz/`, MCP servers, hooks, skills, or policies | [Configuration & `.hz/` Layout](/HorizonCode/customize/configuration/) |
+| Run automated checks in GitHub Actions or local pipes | [Headless & CI Scripting](/HorizonCode/automation/headless-and-ci/) |
+| Look up shortcuts, slash commands, CLI flags, or all 46 tools | [Keybinds & Slash Commands](/HorizonCode/reference/keybinds-and-commands/) |
+
+*For LLM agents: fetch [`/llms.txt`](/HorizonCode/llms.txt) for the structured index or [`/llms-full.txt`](/HorizonCode/llms-full.txt) for the complete single-file corpus.*

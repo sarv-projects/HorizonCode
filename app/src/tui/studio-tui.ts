@@ -290,6 +290,7 @@ export interface StudioState {
   kernelMode: string;
   readonly mcpCount: number;
   planMode: boolean;
+  permissionMode?: string;
   model: string;
   provider: string;
   effort: ReasoningEffort;
@@ -462,6 +463,7 @@ export const STUDIO_SUPPORTED_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   "import",
   "status",
   "mcp",
+  "session",
   "sessions",
   "fork",
   "rename",
@@ -478,6 +480,29 @@ export const STUDIO_SUPPORTED_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   "palette",
   "commands",
   "help",
+  "autonomy",
+  "files",
+  "tasks",
+  "think",
+  "rewind",
+  "export",
+  "memory",
+  "instructions",
+  "focus",
+  "btw",
+  "skill",
+  "commit",
+  "notify",
+  "image",
+  "trust",
+  "goal",
+  "init",
+  "worktree",
+  "snapshot",
+  "retry",
+  "learn",
+  "graph",
+  "transcript",
 ]);
 
 export function getSlashPopupMatches(input: string): Array<{ cmd: string; description: string }> {
@@ -729,7 +754,19 @@ export function renderStudioFrame(
       ? `${FG_AMBER}${BOLD}[VIM NORMAL]${RESET}${BG_CANVAS}  `
       : `${FG_GREEN}${BOLD}[VIM INSERT]${RESET}${BG_CANVAS}  `
     : "";
-  const modePill = `${vimPill}${state.planMode ? `${FG_AMBER}${BOLD}Plan Mode (Staged)` : `${FG_TEAL}${BOLD}Build · Guarded`}`;
+  const activePerm = state.permissionMode ?? (state.planMode ? "plan" : "default");
+  const modeLabel = state.planMode || activePerm === "plan"
+    ? `${FG_AMBER}${BOLD}Plan Mode (Staged)`
+    : activePerm === "full-auto"
+      ? `${FG_GREEN}${BOLD}Build · Full-Auto`
+      : activePerm === "accept-edits"
+        ? `${FG_TEAL}${BOLD}Build · Accept-Edits`
+        : activePerm === "read-only"
+          ? `${FG_AMBER}${BOLD}Build · Read-Only`
+          : activePerm === "bypass-permissions"
+            ? `${FG_AMBER}${BOLD}Build · Bypass`
+            : `${FG_TEAL}${BOLD}Build · Guarded`;
+  const modePill = `${vimPill}${modeLabel}`;
   const modelLineLeft = `${FG_MUTED}${fitPlain(state.model, Math.max(14, contentW - 44))} ${FG_DIM}· ${state.provider} · ${state.effort}`;
   const f1Gap = Math.max(1, contentW - visibleWidth(strip(modelLineLeft)) - visibleWidth(strip(modePill)));
   putAt(H - 2, padX, `${BG_CANVAS}${modelLineLeft}${" ".repeat(f1Gap)}${modePill}`);
@@ -755,6 +792,11 @@ export function renderStudioFrame(
   visibleSlice.forEach((line, i) => {
     putAt(viewTop + i, padX, line);
   });
+  if (offset > 0) {
+    const badge = ` ↑ ${offset} line${offset === 1 ? "" : "s"} above · wheel / PgDn / End `;
+    const bx = Math.max(padX, W - padX - visibleWidth(badge));
+    putAt(Math.max(viewTop, composerTop - 1), bx, `${BG_SEL}${FG_SEL}${badge}`);
+  }
 
   // --- Floating `/` Command Popup Anchored Directly Above Composer ---
   if (state.modal.kind === "none") {
@@ -1453,6 +1495,7 @@ export async function runStudioTui(
     setPermissionMode?: (mode: string) => void;
     permissionMode?: (() => string) | string;
     contextUsage?: () => { model: string; window: number; estimatedInput: number; maxOutput: number; messages: number; historyLimit: number } | undefined;
+    history?: () => readonly { role: string; content?: unknown; text?: string }[];
     sessions?: () => readonly { id: string; title?: string; updatedAt?: string }[];
     searchSessions?: (q: string, limit?: number) => readonly { id: string; title?: string; updatedAt?: string }[];
     switchSession?: (id: string) => unknown;
@@ -1527,6 +1570,8 @@ export async function runStudioTui(
 
   const paint = (): void => {
     state.kernelMode = readLiveKernelMode(state.kernelMode);
+    const liveMode = typeof rt.permissionMode === "function" ? rt.permissionMode() : rt.permissionMode;
+    if (typeof liveMode === "string" && liveMode !== "") state.permissionMode = liveMode;
     const cols = stdout.columns || 120;
     const rows = stdout.rows || 36;
     const frame = renderStudioFrame(state, cols, rows);
@@ -1612,7 +1657,21 @@ export async function runStudioTui(
     const rawLines: readonly string[] = Array.isArray(prompt)
       ? prompt
       : (prompt as { lines: readonly string[] }).lines;
-    const clean = rawLines.map((l) => sanitizeText(strip(l))).filter((l) => l.trim() !== "");
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const raw of rawLines) {
+      const stripped = sanitizeText(strip(raw))
+        .replace(/^[╭╮╰╯┌┐└┘│─┌├┤┬┴┼]+\s*/u, "")
+        .replace(/\s*[╭╮╰╯┌┐└┘│─]+$/u, "")
+        .replace(/^\s*│\s*/u, "")
+        .replace(/\s*│\s*$/u, "")
+        .trim();
+      if (stripped === "" || /^[─╭╮╰╯┌┐└┘\s]+$/u.test(stripped)) continue;
+      if (/\by\s+yes\b.*\bn\s+no\b/i.test(stripped)) continue;
+      if (seen.has(stripped)) continue;
+      seen.add(stripped);
+      clean.push(stripped);
+    }
     return openApprovalModal(clean, true);
   };
   approvalUi.ask = async (question: string, askOpts?: { signal?: AbortSignal }): Promise<string> => {
@@ -1872,7 +1931,9 @@ export async function runStudioTui(
       process.removeListener("exit", onProcessExit);
       stdout.removeListener?.("error", onStdoutError);
       stdin.removeListener("keypress", onKey);
+      stdin.removeListener("data", onMouseData);
       stdout.removeListener("resize", paint);
+      stdout.write("\x1b[?1006l\x1b[?1000l");
       restoreTerminal();
       resolve(code);
     };
@@ -2221,20 +2282,38 @@ export async function runStudioTui(
         paint();
         return;
       }
-      if (verb === "/sessions") {
+      const hydrateMessagesFromRuntime = (banner?: string): void => {
+        const next: StudioMessage[] = [];
+        const hist = typeof rt.history === "function" ? rt.history() : [];
+        for (const row of hist) {
+          const r = row.role;
+          if (r !== "user" && r !== "assistant") continue;
+          const rawContent = row.content ?? row.text ?? "";
+          const text = typeof rawContent === "string"
+            ? rawContent
+            : Array.isArray(rawContent)
+              ? rawContent.map((c) => (typeof c === "object" && c && "text" in c ? String((c as { text?: unknown }).text ?? "") : "")).join("")
+              : String(rawContent);
+          if (text.trim() !== "") next.push({ role: r, text });
+        }
+        if (banner) next.push({ role: "notice", text: banner });
+        state.messages = next;
+        state.scrollOffset = 0;
+      };
+      if (verb === "/sessions" || verb === "/session") {
         if (/^delete\s+\S+/i.test(arg.trim())) {
           const target = arg.trim().replace(/^delete\s+/i, "").trim();
           if (typeof rt.deleteSession === "function") {
             try {
               const out = rt.deleteSession(target);
-              state.messages.push({
-                role: "notice",
-                text: out.deleted
-                  ? out.switchedTo
-                    ? `deleted session ${target} (switched → ${out.switchedTo.slice(0, 8)})`
-                    : `deleted session ${target}`
-                  : `no session matched ${target}`,
-              });
+              if (out.deleted && out.switchedTo) {
+                hydrateMessagesFromRuntime(`deleted session ${target} (switched → ${out.switchedTo.slice(0, 8)})`);
+              } else {
+                state.messages.push({
+                  role: "notice",
+                  text: out.deleted ? `deleted session ${target}` : `no session matched ${target}`,
+                });
+              }
             } catch (err) {
               state.messages.push({ role: "notice", text: err instanceof Error ? err.message : String(err) });
             }
@@ -2250,7 +2329,7 @@ export async function runStudioTui(
           const hit = sorted.find((s) => s.id === arg || s.id.startsWith(arg))!;
           if (rt.switchSession) {
             rt.switchSession(hit.id);
-            state.messages.push({ role: "notice", text: `switched session → ${hit.id.slice(0, 8)} (${hit.title ?? "untitled"})` });
+            hydrateMessagesFromRuntime(`switched session → ${hit.id.slice(0, 8)} (${hit.title ?? "untitled"})`);
           }
         } else if (sorted.length === 0) {
           state.messages.push({ role: "notice", text: "no saved sessions" });
@@ -2265,10 +2344,7 @@ export async function runStudioTui(
             })),
             (picked) => {
               rt.switchSession?.(picked.id);
-              state.messages.push({
-                role: "notice",
-                text: `switched session → ${picked.id.slice(0, 8)} (${picked.label})`,
-              });
+              hydrateMessagesFromRuntime(`switched session → ${picked.id.slice(0, 8)} (${picked.label})`);
             },
             `${sorted.length} saved session${sorted.length === 1 ? "" : "s"} · /sessions delete <id> to remove`,
           );
@@ -2433,10 +2509,88 @@ export async function runStudioTui(
         paint();
         return;
       }
+      if (verb === "/autonomy") {
+        executeSlash(arg ? `/mode ${arg}` : "/mode");
+        return;
+      }
+      if (verb === "/files") {
+        const names = (runtime as { toolNames?: () => readonly string[] }).toolNames?.() ?? [];
+        state.messages.push({
+          role: "notice",
+          text: names.length > 0 ? `active tools (${names.length}): ${names.join(", ")}` : "use /status or hzcode doctor to inspect registered tools",
+        });
+        paint();
+        return;
+      }
+      if (verb === "/retry") {
+        const lastUser = [...state.messages].reverse().find((m) => m.role === "user" && m.text.trim() !== "");
+        if (!lastUser) {
+          state.messages.push({ role: "notice", text: "nothing to retry yet" });
+          paint();
+        } else if (!state.busy) {
+          void runPromptTurn(lastUser.text);
+        }
+        return;
+      }
+      if (verb === "/btw") {
+        if (!arg) {
+          state.messages.push({ role: "notice", text: "usage: /btw <side-question>" });
+          paint();
+        } else if (!state.busy) {
+          void runPromptTurn(`[Side question — answer concisely without derailing prior task]: ${arg}`);
+        }
+        return;
+      }
+      if (verb === "/commit") {
+        if (!state.busy) {
+          void runPromptTurn(arg ? `Review staged changes and create a git commit with message: ${arg}` : "Review staged changes and propose a concise git commit message.");
+        }
+        return;
+      }
+      if (verb === "/init") {
+        if (!state.busy) {
+          void runPromptTurn("Inspect this repository and draft a concise AGENTS.md covering architecture, build/test commands, and conventions.");
+        }
+        return;
+      }
+      if (
+        verb === "/tasks" ||
+        verb === "/think" ||
+        verb === "/rewind" ||
+        verb === "/export" ||
+        verb === "/memory" ||
+        verb === "/instructions" ||
+        verb === "/focus" ||
+        verb === "/skill" ||
+        verb === "/notify" ||
+        verb === "/image" ||
+        verb === "/trust" ||
+        verb === "/goal" ||
+        verb === "/worktree" ||
+        verb === "/snapshot" ||
+        verb === "/learn" ||
+        verb === "/graph" ||
+        verb === "/transcript"
+      ) {
+        if (verb === "/rewind") {
+          executeSlash("/timeline");
+          return;
+        }
+        if (verb === "/transcript") {
+          executeSlash("/find");
+          return;
+        }
+        state.messages.push({
+          role: "notice",
+          text: `${verb}: available via scrollback TUI (hzcode --minimal) or CLI subcommand; run /help for Studio TUI commands`,
+        });
+        paint();
+        return;
+      }
       if (verb === "/help" || verb === "/?") {
         state.messages.push({
           role: "notice",
-          text: "commands: /connect, /model, /effort, /plan, /mode, /agent, /theme, /sessions, /fork, /rename, /status, /config, /mcp, /context, /changes, /apply, /discard, /reconcile, /copy, /stash, /clear, /exit · shortcuts: Ctrl+P palette, Ctrl+T effort, Shift+Tab plan, Ctrl+X m/p/t/l/n/s/v/q",
+          text: "commands: /connect, /model, /effort, /plan, /mode, /autonomy, /agent, /theme, /sessions, /fork, /rename, /status, /config, /mcp, /files, /context, /changes, /apply, /discard, /reconcile, /copy, /stash, /diff, /timeline, /find, /import, /retry, /btw, /commit, /init, /clear, /exit · shortcuts: Ctrl+P palette, Ctrl+T effort, Shift+Tab plan, Wheel/PgUp/Ctrl+U scroll",
         });
         paint();
         return;
@@ -3074,16 +3228,21 @@ export async function runStudioTui(
       if (state.leaderHint) {
         state.leaderHint = undefined;
       }
-      if (key.name === "pageup") {
+      if (key.name === "pageup" || (key.ctrl && key.name === "u") || (key.shift && key.name === "up")) {
         const cols = stdout.columns || 120;
         const rows = stdout.rows || 36;
         const maxScroll = computeMaxScrollOffset(state, cols, rows);
-        state.scrollOffset = Math.min(maxScroll, state.scrollOffset + 6);
+        state.scrollOffset = Math.min(maxScroll, state.scrollOffset + (key.shift ? 3 : 6));
         paint();
         return;
       }
-      if (key.name === "pagedown") {
-        state.scrollOffset = Math.max(0, state.scrollOffset - 6);
+      if (key.name === "pagedown" || (key.ctrl && key.name === "d") || (key.shift && key.name === "down")) {
+        state.scrollOffset = Math.max(0, state.scrollOffset - (key.shift ? 3 : 6));
+        paint();
+        return;
+      }
+      if (key.name === "end" && state.scrollOffset > 0 && state.input === "") {
+        state.scrollOffset = 0;
         paint();
         return;
       }
@@ -3244,13 +3403,33 @@ export async function runStudioTui(
       }
     };
 
+    const onMouseData = (chunk: Buffer | string): void => {
+      const str = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (!str.includes("\x1b[<")) return;
+      const sgr = /\x1b\[<(\d+);\d+;\d+[mM]/g;
+      let m: RegExpExecArray | null;
+      let changed = false;
+      const maxScroll = computeMaxScrollOffset(state, stdout.columns || 120, stdout.rows || 36);
+      while ((m = sgr.exec(str)) !== null) {
+        const btn = Number(m[1]);
+        if (btn === 64) {
+          const next = Math.min(maxScroll, state.scrollOffset + 3);
+          if (next !== state.scrollOffset) { state.scrollOffset = next; changed = true; }
+        } else if (btn === 65) {
+          const next = Math.max(0, state.scrollOffset - 3);
+          if (next !== state.scrollOffset) { state.scrollOffset = next; changed = true; }
+        }
+      }
+      if (changed) paint();
+    };
+
     try {
       stdin.setRawMode?.(true);
       stdin.resume?.();
       readline.emitKeypressEvents(stdin);
       esc.enterFullscreen();
       esc.markCursorHidden();
-      stdout.write("\x1b[?25l");
+      stdout.write("\x1b[?25l\x1b[?1000h\x1b[?1006h");
       stdout.on?.("error", onStdoutError);
       process.on("SIGINT", onSigInt);
       process.on("SIGTERM", onSigTerm);
@@ -3258,6 +3437,7 @@ export async function runStudioTui(
       process.on("uncaughtException", onUncaughtException);
       process.on("exit", onProcessExit);
       stdin.on("keypress", onKey);
+      stdin.on("data", onMouseData);
       stdout.on("resize", paint);
       paint();
       if (opts.initialMessage && opts.initialMessage.trim() !== "") {

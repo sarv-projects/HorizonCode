@@ -5,17 +5,17 @@ const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 
 const providers = [
-  { name: "Anthropic", cat: "cloud", auth: "API Key / OAuth", env: "ANTHROPIC_API_KEY", notes: "Claude Opus, Sonnet, and Haiku with native prompt caching and extended thinking." },
+  { name: "Anthropic", cat: "cloud", auth: "API Key / OAuth", env: "ANTHROPIC_API_KEY", notes: "Claude Opus, Sonnet, and Haiku with prompt caching and extended thinking." },
   { name: "OpenAI", cat: "cloud", auth: "API Key / OAuth", env: "OPENAI_API_KEY", notes: "GPT-5 and o-series models via Responses and Chat Completions APIs." },
   { name: "Google Gemini", cat: "cloud", auth: "API Key / ADC", env: "GEMINI_API_KEY", notes: "Gemini Pro and Flash models with long-context caching." },
-  { name: "Local Ollama", cat: "local", auth: "No key needed", env: "OLLAMA_HOST", notes: "Run Qwen, DeepSeek, Llama, or Gemma 100% locally with zero cloud egress." },
-  { name: "AWS Bedrock", cat: "enterprise", auth: "AWS IAM / Profile", env: "AWS_REGION", notes: "Enterprise-governed Claude and open-weight models inside your AWS account." },
-  { name: "Google Vertex AI", cat: "enterprise", auth: "GCP ADC", env: "GOOGLE_CLOUD_PROJECT", notes: "Enterprise Gemini and Claude deployments with VPC Service Controls." },
+  { name: "Local Ollama", cat: "local", auth: "No key needed", env: "OLLAMA_HOST", notes: "Run Qwen, DeepSeek, Llama, or Gemma locally with zero cloud egress." },
+  { name: "AWS Bedrock", cat: "enterprise", auth: "AWS IAM", env: "AWS_REGION", notes: "Enterprise Claude and open-weight models inside your AWS account." },
+  { name: "Google Vertex AI", cat: "enterprise", auth: "GCP ADC", env: "GOOGLE_CLOUD_PROJECT", notes: "Enterprise Gemini and Claude deployments with VPC controls." },
   { name: "Azure OpenAI", cat: "enterprise", auth: "API Key / Entra", env: "AZURE_OPENAI_API_KEY", notes: "Private Azure endpoints with custom deployment routing." },
-  { name: "OpenRouter", cat: "gateway", auth: "API Key", env: "OPENROUTER_API_KEY", notes: "Single key access to 200+ frontier and open-weight models with fallback routing." },
-  { name: "NVIDIA NIM", cat: "gateway", auth: "API Key", env: "NVIDIA_API_KEY", notes: "High-throughput hosted open-weight coding models via NVIDIA API." },
-  { name: "GitHub Copilot", cat: "cloud", auth: "Device OAuth", env: "hzcode login", notes: "Authenticate with your existing GitHub Copilot subscription via device flow." },
-  { name: "OpenAI-Compatible", cat: "local", auth: "Optional Key", env: "providers.json", notes: "Connect vLLM, LiteLLM, LM Studio, or any custom internal inference gateway." },
+  { name: "OpenRouter", cat: "gateway", auth: "API Key", env: "OPENROUTER_API_KEY", notes: "Single key access to 200+ frontier and open-weight models." },
+  { name: "NVIDIA NIM", cat: "gateway", auth: "API Key", env: "NVIDIA_API_KEY", notes: "Hosted open-weight coding models via NVIDIA API." },
+  { name: "GitHub Copilot", cat: "cloud", auth: "Device OAuth", env: "hzcode login", notes: "Use your existing GitHub Copilot subscription via device flow." },
+  { name: "OpenAI-Compatible", cat: "local", auth: "Optional Key", env: "providers.json", notes: "Connect vLLM, LiteLLM, LM Studio, or custom inference servers." },
 ];
 ---
 
@@ -25,51 +25,37 @@ const providers = [
   active="models"
 >
   <style>
-    .filter-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 24px;
-    }
+    .filter-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 24px; }
     .p-tab {
-      background: #000000;
+      background: var(--bg-white);
       border: 1px solid var(--border);
-      color: var(--text-muted);
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      padding: 7px 13px;
+      border-radius: 999px;
+      color: var(--ink-2);
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 6px 14px;
       cursor: pointer;
     }
-    .p-tab:hover { border-color: var(--border-strong); color: var(--text); }
-    .p-tab.active {
-      border-color: var(--accent);
-      color: var(--accent);
-      background: var(--accent-soft);
-    }
+    .p-tab:hover { border-color: var(--border-strong); color: var(--ink); }
+    .p-tab.active { background: var(--ink); border-color: var(--ink); color: #ffffff; }
     .hidden { display: none !important; }
   </style>
 
-  <section class="sub-hero">
+  <section class="page-header">
     <div class="container">
-      <div class="eyebrow">§ 00 · Providers</div>
       <h1>Any frontier model. Any local server. Zero markup.</h1>
       <p class="lead">
-        HorizonCode talks directly to your provider endpoints or local Ollama instance—no proxy middleman, no token surcharge. Switch models mid-session with <code class="inline">/model</code> without losing conversation context.
+        HorizonCode connects straight to your provider endpoints or local Ollama instance. Switch models mid-session with <code class="inline">/model</code> without losing context.
       </p>
-      <div class="hero-actions">
+      <div class="actions">
         <a class="btn btn-primary" href={`${base}/everyday-use/models-and-providers/`}>Provider Docs</a>
-        <a class="btn btn-ghost" href={`${base}/core-concepts/prompt-caching-and-context/`}>Prompt Caching Guide</a>
+        <a class="btn btn-secondary" href={`${base}/core-concepts/prompt-caching-and-context/`}>Prompt Caching Guide</a>
       </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band band-white">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 01 · Supported Providers</div>
-        <h2>Direct connections, keyring-backed auth</h2>
-      </div>
-
       <div class="filter-row" id="provider-tabs">
         <button class="p-tab active" type="button" data-cat="all">All ({providers.length})</button>
         <button class="p-tab" type="button" data-cat="cloud">Cloud APIs</button>
@@ -78,7 +64,7 @@ const providers = [
         <button class="p-tab" type="button" data-cat="local">Local / Self-Hosted</button>
       </div>
 
-      <table class="data-table">
+      <table class="clean-table">
         <thead>
           <tr>
             <th>Provider</th>
@@ -90,8 +76,8 @@ const providers = [
         <tbody>
           {providers.map((p) => (
             <tr class="provider-row" data-cat={p.cat}>
-              <td style="color:var(--text);font-weight:500;">{p.name}</td>
-              <td><span class="tag">{p.auth}</span></td>
+              <td style="color:var(--ink);font-weight:600;">{p.name}</td>
+              <td><span class="badge">{p.auth}</span></td>
               <td><code class="inline">{p.env}</code></td>
               <td>{p.notes}</td>
             </tr>
@@ -101,27 +87,20 @@ const providers = [
     </div>
   </section>
 
-  <section class="section">
+  <section class="band">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 02 · Cost &amp; Latency</div>
-        <h2>Built for high cache hit rates</h2>
-      </div>
-      <div class="hairline-grid cols-3">
-        <div class="hairline-cell">
-          <span class="cell-num">01 / CACHING</span>
-          <h3>Stable Prompt Prefixes</h3>
-          <p>Repository instructions and tool schemas are content-hashed so repeated turns hit provider prompt caches instead of re-paying input tokens.</p>
+      <div class="grid-3">
+        <div class="surface-card">
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">High prompt cache hit rates</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Instructions and tool schemas stay content-hashed so repeated turns hit provider caches instead of re-paying input tokens.</p>
         </div>
-        <div class="hairline-cell">
-          <span class="cell-num">02 / BOUNDED OUTPUT</span>
-          <h3>Head/Tail Tool Spilling</h3>
-          <p>Massive test logs and build outputs spill to disk with clean head/tail previews—preventing a single noisy command from blowing your context window.</p>
+        <div class="surface-card">
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Bounded tool output</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Large test logs and diffs spill to disk with clean head/tail previews so one noisy run never blows your context window.</p>
         </div>
-        <div class="hairline-cell">
-          <span class="cell-num">03 / LOCAL ZERO-SPEND</span>
-          <h3>Air-Gapped Ollama Mode</h3>
-          <p>Point <code class="inline">OLLAMA_HOST</code> at your workstation or LAN server to keep source code and inference 100% on your own hardware.</p>
+        <div class="surface-card">
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Air-gapped local mode</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Point <code class="inline">OLLAMA_HOST</code> at your workstation or LAN server to keep source code and inference 100% local.</p>
         </div>
       </div>
     </div>

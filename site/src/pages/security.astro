@@ -6,63 +6,53 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 ---
 
 <MarketingLayout
-  title="Rust Kernel & Security — HorizonCode"
-  description="How HorizonCode enforces workspace boundaries, OS-native sandboxing, Ed25519 human approval leases, and verifiable hash-chained receipts."
+  title="Security — HorizonCode"
+  description="How HorizonCode enforces workspace boundaries, OS sandboxing, Ed25519 approval leases, and verifiable session receipts."
   active="security"
 >
-  <section class="sub-hero">
+  <section class="page-header">
     <div class="container">
-      <div class="eyebrow">§ 00 · Security Architecture</div>
-      <h1>Enforced in compiled Rust, not in system prompts.</h1>
+      <h1>Security enforced in Rust, not in prompts.</h1>
       <p class="lead">
-        Untrusted repositories, dependencies, and web pages can inject instructions into any model context. HorizonCode isolates the LLM runtime behind <code class="inline">hz-kernel</code>—a SHA-256-pinned Rust binary that mediates every file mutation, shell invocation, and approval lease.
+        Repositories, dependencies, and web pages can carry prompt injections. HorizonCode keeps the model runtime separate from <code class="inline">hz-kernel</code>—a SHA-256-pinned Rust binary that verifies every path, command, and approval lease before anything runs.
       </p>
-      <div class="hero-actions">
-        <a class="btn btn-primary" href={`${base}/security/kernel-and-receipts/`}>Kernel &amp; Receipts Docs</a>
-        <a class="btn btn-ghost" href={`${base}/security/policies-and-governance/`}>Policies &amp; Governance</a>
+      <div class="actions">
+        <a class="btn btn-primary" href={`${base}/security/kernel-and-receipts/`}>Read Security Docs</a>
+        <a class="btn btn-secondary" href={`${base}/security/policies-and-governance/`}>Policies &amp; Governance</a>
       </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band band-white">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 01 · Defense Layers</div>
-        <h2>Five independent security boundaries</h2>
-      </div>
-      <div class="hairline-grid cols-2">
-        <div class="hairline-cell">
-          <span class="cell-num">01 / BINARY INTEGRITY</span>
-          <h3>SHA-256 Kernel Pinning</h3>
-          <p>Before spawning the security kernel, <code class="inline">hzcode</code> verifies the compiled <code class="inline">hz-kernel</code> binary against its pinned SHA-256 digest. If the binary is tampered with or mismatched, execution halts immediately.</p>
+      <div class="grid-2">
+        <div class="surface-card">
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">SHA-256 kernel pinning</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);">Before starting a session, <code class="inline">hzcode</code> checks <code class="inline">hz-kernel</code> against its pinned SHA-256 digest. If the binary is altered or missing, write and execution tools fail closed.</p>
         </div>
-        <div class="hairline-cell">
-          <span class="cell-num">02 / PATH CONFINEMENT</span>
-          <h3>Canonical Workspace Root</h3>
-          <p>All file reads and writes are canonicalized in Rust to defeat <code class="inline">..</code> traversal and symlink escapes. Writes outside the workspace root and reads of sensitive secret files (such as <code class="inline">.env</code>) are blocked by default.</p>
+        <div class="surface-card">
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">Canonical workspace confinement</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);">Paths are canonicalized in Rust to stop traversal and symlink escapes. Sensitive dotfiles and writes outside your workspace root are blocked by default.</p>
         </div>
-        <div class="hairline-cell">
-          <span class="cell-num">03 / CREDENTIAL HYGIENE</span>
-          <h3>Zero Repo <code class="inline">.env</code> Loading</h3>
-          <p>HorizonCode never auto-loads untrusted <code class="inline">.env</code> files from cloned repositories. Provider keys and OAuth tokens live in your OS keyring (with <code class="inline">0600</code> local fallback) outside any project tree.</p>
+        <div class="surface-card">
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">Zero repo <code class="inline">.env</code> auto-loading</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);">HorizonCode never reads untrusted <code class="inline">.env</code> files from cloned repos. Provider keys live in your OS keyring (with <code class="inline">0600</code> local fallback).</p>
         </div>
-        <div class="hairline-cell">
-          <span class="cell-num">04 / CRYPTOGRAPHIC LEASES</span>
-          <h3>Ed25519 Human Approvals</h3>
-          <p>When you approve a sensitive command or write in the TUI, the kernel issues a scoped Ed25519 lease bound to the exact action and session—preventing the model from silently reusing permissions.</p>
+        <div class="surface-card">
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">Ed25519 leases &amp; receipt chains</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);">Human approvals are scoped and signed with a local Ed25519 key, and tool actions append to an offline-verifiable hash chain.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 02 · Permission Modes</div>
-        <h2>Explicit control over autonomy</h2>
-        <p>Switch modes at any time with <code class="inline">/mode</code> in the TUI or <code class="inline">--permission-mode</code> on the CLI. Kernel hard-denies remain active in every mode.</p>
+      <div class="band-head">
+        <h2>Permission modes</h2>
+        <p>Switch anytime with <code class="inline">/mode</code> in chat or <code class="inline">--permission-mode</code> on the CLI. Kernel hard-denies stay active in every mode.</p>
       </div>
-      <table class="data-table">
+      <table class="clean-table">
         <thead>
           <tr>
             <th>Mode</th>
@@ -76,68 +66,71 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
             <td><code class="inline">plan</code></td>
             <td>Blocked (read-only)</td>
             <td>Blocked</td>
-            <td>Codebase audits, architecture reviews, and CI diff analysis</td>
+            <td>Codebase audits, architecture reviews, and CI diff checks</td>
           </tr>
           <tr>
             <td><code class="inline">default</code></td>
             <td>Prompt per edit</td>
             <td>Prompt per command</td>
-            <td>Everyday interactive work with explicit review on every mutation</td>
+            <td>Everyday interactive coding with explicit review</td>
           </tr>
           <tr>
             <td><code class="inline">accept-edits</code></td>
             <td>Auto-approved in workspace</td>
             <td>Prompt per command</td>
-            <td>Fast iteration where you review diffs via <code class="inline">/diff</code> before running commands</td>
+            <td>Fast editing where you inspect diffs before running commands</td>
           </tr>
           <tr>
             <td><code class="inline">bypass-permissions</code></td>
             <td>Auto-approved in workspace</td>
             <td>Auto-approved (sandboxed)</td>
-            <td>Trusted autonomous runs inside isolated worktrees or containers (hard denies still enforced)</td>
+            <td>Isolated worktrees or containers (hard denies stay enforced)</td>
           </tr>
         </tbody>
       </table>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band band-white">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 03 · OS Sandboxing</div>
+      <div class="band-head">
         <h2>Honest platform isolation</h2>
-        <p>Shell commands run via <code class="inline">hz-sandbox-exec</code> using each operating system's native isolation primitives, with clear reporting in <code class="inline">hzcode doctor</code>.</p>
+        <p>HorizonCode reports exact sandbox capability per OS in <code class="inline">hzcode doctor</code> instead of making blanket claims.</p>
       </div>
-      <div class="hairline-grid cols-3">
-        <div class="hairline-cell">
-          <span class="cell-num">LINUX</span>
-          <h3>Landlock + seccomp</h3>
-          <p>Restricts filesystem write access to the workspace root and filters dangerous syscalls at the kernel level without requiring root privileges.</p>
+      <div class="grid-3">
+        <div class="surface-card">
+          <span class="badge badge-ok" style="margin-bottom:10px;">Linux</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Landlock + seccomp</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Restricts subprocess filesystem writes to the workspace root and filters risky syscalls without root access.</p>
         </div>
-        <div class="hairline-cell">
-          <span class="cell-num">MACOS</span>
-          <h3>Seatbelt Profiles</h3>
-          <p>Applies generated <code class="inline">sandbox-exec</code> profiles confining subprocess writes to the workspace and temp directories while blocking access to user keychains and SSH keys.</p>
+        <div class="surface-card">
+          <span class="badge" style="margin-bottom:10px;">macOS</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Seatbelt Profiles</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Generates sandbox profiles confining child writes to the workspace and temp directories while blocking keychains.</p>
         </div>
-        <div class="hairline-cell">
-          <span class="cell-num">WINDOWS</span>
-          <h3>Job Objects &amp; Process Trees</h3>
-          <p>Enforces kill-on-close Job Objects and cross-platform process-tree teardown so background child processes never leak or outlive a session.</p>
+        <div class="surface-card">
+          <span class="badge badge-amber" style="margin-bottom:10px;">Windows</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Job Objects &amp; Tree Kill</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Cleanly terminates process trees on exit. Landlock/Seatbelt-style kernel sandboxing is explicitly flagged as unavailable on native Windows.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 04 · Audit Trail</div>
-        <h2>Offline-verifiable session receipts</h2>
-        <p>Every tool call, file hash, and approval lease is appended to a hash-chained receipt log. Verify any session locally or attach an offline HTML replay to pull requests:</p>
+      <div class="band-head">
+        <h2>Real verification output</h2>
+        <p>Run <code class="inline">hzcode session verify &lt;id&gt;</code> or <code class="inline">hzcode share &lt;id&gt;</code> to inspect any session offline.</p>
       </div>
-      <div class="card" style="max-width:680px;">
-        <pre class="mono" style="font-size:0.82rem;line-height:1.8;color:var(--text);overflow-x:auto;"><code>hzcode session verify &lt;session-id&gt;
-hzcode share &lt;session-id&gt; --out review-replay.html</code></pre>
+      <div class="shot-frame" style="max-width:980px;">
+        <img
+          src={`${base}/media/hzcode-sessions.png`}
+          alt="Real hzcode session list output showing workspace session IDs and verify/share commands"
+          width="1200"
+          height="600"
+          loading="lazy"
+        />
       </div>
     </div>
   </section>

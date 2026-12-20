@@ -1,36 +1,39 @@
 ---
 title: Quickstart
-description: Install the standalone hzcode binary, verify the Rust security kernel, connect a provider or local Ollama, and start your first session.
+description: Install hzcode, verify the Rust security kernel, connect a provider or local Ollama, and run your first real coding task.
 ---
 
 import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
 
-Get `hzcode` installed, kernel-verified, and running inside a real repository in under two minutes.
+Go from zero to a kernel-verified `hzcode` session in under two minutes.
 
 <Steps>
 
-1. ### Install the standalone `hzcode` binary
+1. ### Install `hzcode`
 
-   Use the one-command installer on the [Install page](/HorizonCode/install/) (`install.sh` for macOS/Linux/WSL or `install.ps1` for Windows PowerShell) to install the standalone `hzcode` binary, pin `hz-kernel`, and configure your `PATH` automatically.
+   Grab the one-command installer on the [Install page](/HorizonCode/install/) (`install.sh` for macOS/Linux/WSL or `install.ps1` for Windows PowerShell). It installs the standalone binary, pins `hz-kernel`, verifies checksums, and adds `hzcode` to your `PATH`.
 
-2. ### Verify the installation and kernel pin
+   - **Windows note:** If PowerShell says `irm` isn't recognized, you're in CMD—switch to PowerShell or use WSL2.
+   - Open a **fresh terminal** after installing so your updated `PATH` loads cleanly.
 
-   Open a fresh terminal and confirm `hzcode`, the compiled `hz-kernel` binary, its SHA-256 pin, and your terminal environment:
+2. ### Verify your install and kernel pin
 
    ```bash
    hzcode --version
    hzcode doctor
    ```
 
+   Confirm `kernel binary`, `kernel pin`, and `kernel selftest` all show `[OK]`. Seeing `[WARN]` on optional platform features (like Landlock on native Windows) is normal—`hzcode doctor` always reports exact host capabilities honestly.
+
 3. ### Connect a model provider (or local Ollama)
 
-   HorizonCode never auto-loads untrusted `.env` files from repositories. Store credentials safely in your OS keyring (with `0600` local fallback) using `hzcode login` or `/connect`:
+   HorizonCode never auto-loads untrusted `.env` files from cloned repositories. Store credentials safely in your OS keyring (with `0600` local fallback) using `hzcode login`:
 
    ```bash
    hzcode login
    ```
 
-   Or export a provider key in your current shell before launching `hzcode`:
+   Or export a provider key in your current shell before launching:
 
    <Tabs>
      <TabItem label="Anthropic">
@@ -72,7 +75,9 @@ Get `hzcode` installed, kernel-verified, and running inside a real repository in
    hzcode
    ```
 
-   Starter prompts to try first:
+   This opens the full-canvas **Studio TUI** by default. Pass `hzcode --minimal` if you prefer lightweight native scrollback.
+
+   Try a starter prompt:
 
    - `Map this repository and explain where the entry point lives.`
    - `Find all TODO comments in src/ and rank the highest-risk ones.`
@@ -82,7 +87,7 @@ Get `hzcode` installed, kernel-verified, and running inside a real repository in
 
 ## Building from source (optional)
 
-If you prefer to compile all native Rust binaries (`hz-kernel`, `hz-sandbox-exec`, `hz-pty-daemon`, and `hz-natives`) and package `hzcode` from a local checkout, you need **Bun 1.3+** and **Rust 1.92+**:
+To compile all native Rust binaries (`hz-kernel`, `hz-sandbox-exec`, `hz-pty-daemon`, and `hz-natives`) from a local checkout, install **Bun 1.3+** and **Rust 1.92+**:
 
 <Tabs>
   <TabItem label="macOS / Linux / WSL">
@@ -114,6 +119,6 @@ If you prefer to compile all native Rust binaries (`hz-kernel`, `hz-sandbox-exec
 
 ## Next steps
 
-- Follow real-world playbooks in [Common Workflows](/HorizonCode/everyday-use/common-workflows/).
+- Follow copy-paste recipes in [Common Workflows](/HorizonCode/everyday-use/common-workflows/).
 - Learn all shortcuts and slash commands in [Keybinds & Slash Commands](/HorizonCode/reference/keybinds-and-commands/).
-- Configure `.hz/` policies and hooks in [Configuration & `.hz/` Layout](/HorizonCode/customize/configuration/).
+- Customize `.hz/` files and hooks in [Configuration & `.hz/` Layout](/HorizonCode/customize/configuration/).

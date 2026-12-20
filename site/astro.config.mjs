@@ -28,7 +28,7 @@ export default defineConfig({
         {
           tag: "script",
           content:
-            "localStorage.setItem('starlight-theme', 'dark'); document.documentElement.dataset.theme = 'dark';",
+            "if (!localStorage.getItem('starlight-theme')) { localStorage.setItem('starlight-theme', 'light'); document.documentElement.dataset.theme = 'light'; }",
         },
         {
           tag: "meta",

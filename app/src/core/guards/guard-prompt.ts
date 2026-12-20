@@ -1,14 +1,10 @@
 /**
- * guard-prompt.ts — one prompt file per failure class (internal design spec C-10 reduced).
+ * guard-prompt.ts — one prompt template per failure class (internal design spec C-10 reduced).
  *
- * Each soft nudge is loaded from `prompts/guards/` and wrapped in
- * `<system-interrupt reason="…">`.
+ * Templates are inlined (and kept in sync with `app/src/core/prompts/guards/*.md`)
+ * so compiled `bun build --compile` binaries never hit ENOENT on `/$bunfs/...`.
+ * Each soft nudge is wrapped in `<system-interrupt reason="…">`.
  */
-
-import { readFileSync } from "node:fs";
-import * as path from "node:path";
-
-const PROMPT_DIR = path.join(import.meta.dir, "..", "prompts", "guards");
 
 export type GuardPromptId =
   | "tool-call-loop"
@@ -21,16 +17,25 @@ export type GuardPromptId =
   | "budget-exhaustion"
   | "empty-response";
 
-const PROMPT_FILES: Record<GuardPromptId, string> = {
-  "tool-call-loop": "tool-call-loop.md",
-  "action-stationarity": "action-stationarity.md",
-  "consecutive-mistakes": "consecutive-mistakes.md",
-  "format-errors": "format-errors.md",
-  "context-overflow": "context-overflow.md",
-  "thinking-loop": "thinking-loop.md",
-  "repeated-tool-error": "repeated-tool-error.md",
-  "budget-exhaustion": "budget-exhaustion.md",
-  "empty-response": "empty-response.md",
+const PROMPT_BODIES: Record<GuardPromptId, string> = {
+  "tool-call-loop":
+    "You repeated the same tool step {count} times (`{tool}`). Try a different approach: broaden search, change arguments, or explain what you are stuck on before calling the same tool again.",
+  "action-stationarity":
+    "The last {count} tool steps repeated the same calls and returned the same results for `{tool}` (a true-noop loop). Change your approach: different paths, broader search, or explain what you are stuck on before repeating the same action.",
+  "consecutive-mistakes":
+    "The run has recorded {count} consecutive mistake(s) (limit {max}). The next failure will stop the run with state preserved. Change approach: fix the underlying error, use a different tool, or ask for clarification — do not repeat the same failing call.",
+  "format-errors":
+    "Your previous tool call(s) had invalid JSON arguments ({count}/{max} consecutive format errors). Reissue them with valid JSON only — do not invent new tool names or drop required fields.",
+  "context-overflow":
+    "Provider context window exceeded; one emergency compaction already ran for this turn. Continue from the retained recent tail and pinned task — do not re-request elided history verbatim. Prefer the smallest next tool call or a final answer; if details are missing, ask narrowly instead of dumping large reads.",
+  "thinking-loop":
+    "Loop guard interrupted prior turn: near-identical reasoning or response repeated without progress. Re-sampling the same context repeated the loop; corrective notice, not prompt injection.\n\nRepeating the same plan, summary, or intention loops again. Break pattern now:\n- STOP narrating intended actions. Issue one concrete normal-format tool call: smallest real next step.\n- Stuck deciding between options → pick the most boring viable one; act; do not deliberate further.\n- Task genuinely complete → emit final answer, not more reasoning.\n\nDo something different from looped content. Act, don't re-plan.",
+  "repeated-tool-error":
+    "The last {count} tool step(s) returned errors (failure-handling limit {max}). Repeating the same failing call will not recover state. Stop and change approach: read the error, fix the underlying cause (path, arguments, permissions), switch to a different tool, or ask the user a narrow clarifying question. Do not retry the identical failing call unchanged.",
+  "budget-exhaustion":
+    "The run's budget is nearly exhausted ({remaining}). The loop will stop at a clean boundary when it is gone; state is preserved. Wrap up now: prefer the smallest next tool call, report what is done and what remains, and emit a final answer instead of starting new exploratory work.",
+  "empty-response":
+    "Loop guard interrupted prior turn: the model returned an empty response — no text, no thinking and no tool call — so the run made no progress ({count}/{max} empty responses).\n\nAn empty turn cannot advance the task. Break the stall now:\n- Do something concrete: issue ONE normal-format tool call that is the smallest real next step (read a file, list a directory, run a check).\n- Or, if the task is genuinely complete, emit a short final answer instead of an empty message.\n- Do not answer with nothing and do not repeat the empty response.\n\nAct or answer — an empty response is not progress.",
 };
 
 export function wrapSystemInterrupt(reason: string, body: string): string {
@@ -39,10 +44,9 @@ export function wrapSystemInterrupt(reason: string, body: string): string {
   return `<system-interrupt reason="${reason}">\n${trimmed}\n</system-interrupt>`;
 }
 
-/** Load a guard prompt template from disk (tests may rely on the bundled file). */
+/** Load an embedded guard prompt template (safe in both source and compiled binaries). */
 export function loadGuardPrompt(id: GuardPromptId): string {
-  const file = path.join(PROMPT_DIR, PROMPT_FILES[id]);
-  return readFileSync(file, "utf8");
+  return PROMPT_BODIES[id];
 }
 
 /**

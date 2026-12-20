@@ -8,58 +8,54 @@ const toolGroups = [
   {
     cat: "files",
     label: "Files & Editing",
-    count: 10,
     tools: [
       { name: "read", mode: "Read-only", desc: "Read files with line ranges, head/tail bounds, and binary detection." },
       { name: "edit", mode: "Kernel-gated", desc: "Surgical search-and-replace edits with conflict checks and unified diffs." },
-      { name: "multi_edit", mode: "Kernel-gated", desc: "Atomic multi-hunk edits across a file in a single kernel transaction." },
+      { name: "multi_edit", mode: "Kernel-gated", desc: "Atomic multi-hunk edits across a file in one transaction." },
       { name: "write", mode: "Kernel-gated", desc: "Create or overwrite files inside the confined workspace root." },
       { name: "patch", mode: "Kernel-gated", desc: "Apply unified diffs with line-context verification." },
-      { name: "delete", mode: "Kernel-gated", desc: "Remove workspace files with policy and protection checks." },
+      { name: "delete", mode: "Kernel-gated", desc: "Remove workspace files with policy checks." },
       { name: "move", mode: "Kernel-gated", desc: "Rename or relocate files safely inside workspace boundaries." },
       { name: "glob", mode: "Read-only", desc: "Fast gitignore-aware file discovery across large trees." },
-      { name: "grep", mode: "Read-only", desc: "Ripgrep-grade regex and literal search with context lines." },
-      { name: "list_dir", mode: "Read-only", desc: "Inspect directory structure, file types, and byte sizes." },
+      { name: "grep", mode: "Read-only", desc: "Regex and literal search with context lines." },
+      { name: "list_dir", mode: "Read-only", desc: "Inspect directory structure, file types, and sizes." },
     ],
   },
   {
     cat: "code",
     label: "AST, Symbols & LSP",
-    count: 8,
     tools: [
-      { name: "repo_map", mode: "Read-only", desc: "Native Rust AST + PageRank map ranking the most central files and symbols." },
-      { name: "ast_grep", mode: "Read-only", desc: "Structural AST pattern matching across TypeScript, Rust, Python, Go, and more." },
-      { name: "symbol_outline", mode: "Read-only", desc: "List functions, classes, structs, and exports in a file without reading full bodies." },
+      { name: "repo_map", mode: "Read-only", desc: "Native Rust AST + PageRank map ranking central files and symbols." },
+      { name: "ast_grep", mode: "Read-only", desc: "Structural AST pattern matching across TypeScript, Rust, Python, and Go." },
+      { name: "symbol_outline", mode: "Read-only", desc: "List functions, structs, classes, and exports without full file reads." },
       { name: "lsp_definition", mode: "Read-only", desc: "Jump to exact symbol definitions via attached language servers." },
       { name: "lsp_references", mode: "Read-only", desc: "Find all call sites and references before refactoring." },
-      { name: "lsp_diagnostics", mode: "Read-only", desc: "Pull live typechecker and compiler errors directly into the agent loop." },
-      { name: "lsp_hover", mode: "Read-only", desc: "Inspect inferred types and doc comments at any cursor position." },
+      { name: "lsp_diagnostics", mode: "Read-only", desc: "Pull live typechecker and compiler errors into the agent loop." },
+      { name: "lsp_hover", mode: "Read-only", desc: "Inspect inferred types and doc comments." },
       { name: "lsp_rename", mode: "Kernel-gated", desc: "Workspace-wide semantic symbol rename through LSP." },
     ],
   },
   {
     cat: "exec",
     label: "Shell, PTY & Sandbox",
-    count: 7,
     tools: [
-      { name: "bash", mode: "Sandboxed", desc: "Execute shell commands inside OS sandboxing with bounded output spilling." },
-      { name: "pty_spawn", mode: "Sandboxed", desc: "Start interactive terminal sessions (REPLs, dev servers, test watchers)." },
-      { name: "pty_write", mode: "Sandboxed", desc: "Send keystrokes or input to a running background PTY." },
+      { name: "bash", mode: "Sandboxed", desc: "Run shell commands with bounded output spilling." },
+      { name: "pty_spawn", mode: "Sandboxed", desc: "Start interactive terminal sessions (REPLs, watchers, dev servers)." },
+      { name: "pty_write", mode: "Sandboxed", desc: "Send input to a running background PTY." },
       { name: "pty_read", mode: "Read-only", desc: "Tail live output buffers from active PTY sessions." },
       { name: "pty_kill", mode: "Sandboxed", desc: "Terminate a PTY process tree cleanly across Linux, macOS, and Windows." },
-      { name: "code_mode", mode: "Sandboxed", desc: "Run batched TypeScript tool scripts inside an isolated execution turn." },
-      { name: "notebook_edit", mode: "Kernel-gated", desc: "Edit Jupyter notebook cells cleanly without breaking JSON structure." },
+      { name: "code_mode", mode: "Sandboxed", desc: "Run batched TypeScript tool scripts in an isolated turn." },
+      { name: "notebook_edit", mode: "Kernel-gated", desc: "Edit Jupyter notebook cells safely without breaking JSON." },
     ],
   },
   {
     cat: "git",
     label: "Git & Worktrees",
-    count: 6,
     tools: [
-      { name: "git_status", mode: "Read-only", desc: "Structured branch, staged, unstaged, and untracked file status." },
+      { name: "git_status", mode: "Read-only", desc: "Structured branch, staged, unstaged, and untracked status." },
       { name: "git_diff", mode: "Read-only", desc: "Inspect staged, unstaged, or branch-range diffs." },
       { name: "git_log", mode: "Read-only", desc: "Search commit history by author, path, or message." },
-      { name: "git_commit", mode: "Kernel-gated", desc: "Create clean commits with explicit file staging and approval gates." },
+      { name: "git_commit", mode: "Kernel-gated", desc: "Create clean commits with explicit staging and approval gates." },
       { name: "worktree_create", mode: "Kernel-gated", desc: "Spin up an isolated git worktree branch for risky refactors." },
       { name: "worktree_cleanup", mode: "Kernel-gated", desc: "Merge or remove temporary worktrees safely." },
     ],
@@ -67,13 +63,12 @@ const toolGroups = [
   {
     cat: "agents",
     label: "Subagents, Tasks & Memory",
-    count: 8,
     tools: [
-      { name: "spawn_subagent", mode: "Scoped", desc: "Delegate parallel read-only or scoped tasks to specialized subagents." },
-      { name: "subagent_status", mode: "Read-only", desc: "Check progress and results from active background subagents." },
+      { name: "spawn_subagent", mode: "Scoped", desc: "Delegate parallel read-only or scoped tasks to subagents." },
+      { name: "subagent_status", mode: "Read-only", desc: "Check progress and outputs from active background subagents." },
       { name: "task_create", mode: "Workspace", desc: "Track multi-step engineering checklists inside the session." },
       { name: "task_update", mode: "Workspace", desc: "Mark checklist milestones in progress or complete." },
-      { name: "memory_read", mode: "Read-only", desc: "Read project instructions, `.hz/` rules, and saved context." },
+      { name: "memory_read", mode: "Read-only", desc: "Read project instructions, .hz/ rules, and saved context." },
       { name: "memory_write", mode: "Kernel-gated", desc: "Persist verified project conventions outside source files." },
       { name: "session_search", mode: "Read-only", desc: "Search prior workspace sessions and decisions." },
       { name: "ask_user", mode: "Interactive", desc: "Pause cleanly for bounded user decisions before ambiguous mutations." },
@@ -82,15 +77,14 @@ const toolGroups = [
   {
     cat: "web",
     label: "Web, MCP & Skills",
-    count: 7,
     tools: [
-      { name: "web_search", mode: "Policy-gated", desc: "Query live web documentation and release notes when network is enabled." },
-      { name: "web_fetch", mode: "Policy-gated", desc: "Fetch and convert web pages to clean Markdown with egress checks." },
+      { name: "web_search", mode: "Policy-gated", desc: "Query web docs and release notes when enabled." },
+      { name: "web_fetch", mode: "Policy-gated", desc: "Fetch and convert web pages to Markdown with egress checks." },
       { name: "mcp_list", mode: "Read-only", desc: "Inspect connected Model Context Protocol servers and schemas." },
-      { name: "mcp_call", mode: "Kernel-gated", desc: "Invoke external MCP tools subject to workspace permission rules." },
-      { name: "skill_list", mode: "Read-only", desc: "List installed project and user skills from `.hz/skills/`." },
+      { name: "mcp_call", mode: "Kernel-gated", desc: "Invoke external MCP tools subject to workspace permissions." },
+      { name: "skill_list", mode: "Read-only", desc: "List installed project and user skills from .hz/skills/." },
       { name: "skill_load", mode: "Read-only", desc: "Load specialized workflow instructions on demand." },
-      { name: "receipt_verify", mode: "Read-only", desc: "Verify hash-chained session receipts and Ed25519 approval signatures." },
+      { name: "receipt_verify", mode: "Read-only", desc: "Verify hash-chained session receipts and Ed25519 signatures." },
     ],
   },
 ];
@@ -99,8 +93,8 @@ const totalTools = toolGroups.reduce((acc, g) => acc + g.tools.length, 0);
 ---
 
 <MarketingLayout
-  title="Features & 46 Built-in Tools — HorizonCode"
-  description="Explore HorizonCode's 46 statically registered tools across file editing, AST/LSP navigation, sandboxed execution, git worktrees, subagents, and MCP."
+  title="Features & Tools — HorizonCode"
+  description="Browse all 46 built-in HorizonCode tools across file editing, AST/LSP navigation, sandboxed execution, git worktrees, subagents, and MCP."
   active="features"
 >
   <style>
@@ -110,133 +104,101 @@ const totalTools = toolGroups.reduce((acc, g) => acc + g.tools.length, 0);
       align-items: center;
       justify-content: space-between;
       gap: 14px;
-      margin-bottom: 24px;
+      margin-bottom: 28px;
     }
-    .filter-tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
+    .filter-tabs { display: flex; flex-wrap: wrap; gap: 6px; }
     .f-tab {
-      background: #000000;
+      background: var(--bg-white);
       border: 1px solid var(--border);
-      color: var(--text-muted);
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      padding: 7px 12px;
+      border-radius: 999px;
+      color: var(--ink-2);
+      font-size: 0.78rem;
+      font-weight: 500;
+      padding: 6px 13px;
       cursor: pointer;
-      transition: border-color 0.12s, color 0.12s, background 0.12s;
     }
-    .f-tab:hover { border-color: var(--border-strong); color: var(--text); }
+    .f-tab:hover { border-color: var(--border-strong); color: var(--ink); }
     .f-tab.active {
-      border-color: var(--accent);
-      color: var(--accent);
-      background: var(--accent-soft);
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #ffffff;
     }
     .search-input {
-      background: var(--bg-surface);
+      background: var(--bg-white);
       border: 1px solid var(--border-strong);
-      color: var(--text);
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      padding: 8px 12px;
+      border-radius: 999px;
+      color: var(--ink);
+      font-size: 0.84rem;
+      padding: 8px 16px;
       min-width: 240px;
       outline: none;
     }
-    .search-input:focus { border-color: var(--accent); }
+    .search-input:focus { border-color: var(--ink); }
     .tool-group { margin-bottom: 36px; }
-    .tool-group-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 12px;
+    .tool-group h3 {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 14px;
+      color: var(--ink);
       padding-bottom: 8px;
       border-bottom: 1px solid var(--border);
     }
-    .tool-group-head h3 {
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--accent);
-    }
-    .tool-group-head span {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      color: var(--text-dim);
-    }
-    .tool-card-top {
+    .tool-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 8px;
+      margin-bottom: 6px;
     }
     .tool-name {
       font-family: var(--mono);
       font-size: 0.86rem;
       font-weight: 600;
-      color: var(--text);
-    }
-    .tool-desc {
-      font-size: 0.84rem;
-      color: var(--text-muted);
-      line-height: 1.55;
+      color: var(--ink);
     }
     .hidden { display: none !important; }
   </style>
 
-  <section class="sub-hero">
+  <section class="page-header">
     <div class="container">
-      <div class="eyebrow">§ 00 · Capabilities</div>
-      <h1>{totalTools} statically registered tools. Zero runtime guesswork.</h1>
+      <h1>{totalTools} built-in tools, ready out of the box.</h1>
       <p class="lead">
-        Every capability in HorizonCode is registered statically with strict JSON schemas and routed through <code class="inline">hz-kernel</code>—so you know exactly what the agent can read, edit, or execute before a session begins.
+        From surgical multi-file edits and native AST repo maps to sandboxed shells, git worktrees, and MCP—every tool declares a strict schema and passes through <code class="inline">hz-kernel</code>.
       </p>
-      <div class="hero-actions">
+      <div class="actions">
         <a class="btn btn-primary" href={`${base}/install/`}>Install hzcode</a>
-        <a class="btn btn-ghost" href={`${base}/reference/tools/`}>Full Tool Reference</a>
+        <a class="btn btn-secondary" href={`${base}/reference/tools/`}>Tool Reference Docs</a>
       </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band band-white">
     <div class="container">
       <div class="filter-bar">
         <div class="filter-tabs" id="cat-tabs">
           <button class="f-tab active" type="button" data-cat="all">All ({totalTools})</button>
           {toolGroups.map((g) => (
-            <button class="f-tab" type="button" data-cat={g.cat}>{g.label} ({g.count})</button>
+            <button class="f-tab" type="button" data-cat={g.cat}>{g.label} ({g.tools.length})</button>
           ))}
         </div>
-        <input
-          class="search-input"
-          id="tool-search"
-          type="search"
-          placeholder="Filter tools (e.g. lsp, git, pty)..."
-          aria-label="Filter built-in tools"
-        />
+        <input class="search-input" id="tool-search" type="search" placeholder="Filter tools..." aria-label="Filter tools" />
       </div>
 
       {toolGroups.map((group) => (
         <div class="tool-group" data-group-cat={group.cat}>
-          <div class="tool-group-head">
-            <h3>{group.label}</h3>
-            <span>{group.tools.length} tools</span>
-          </div>
-          <div class="hairline-grid cols-2">
+          <h3>{group.label}</h3>
+          <div class="grid-2">
             {group.tools.map((t) => (
               <div
-                class="hairline-cell tool-item"
+                class="surface-card tool-item"
                 data-name={t.name.toLowerCase()}
                 data-desc={t.desc.toLowerCase()}
-                data-cat={group.cat}
               >
-                <div class="tool-card-top">
+                <div class="tool-top">
                   <span class="tool-name">{t.name}</span>
-                  <span class={`tag ${t.mode === "Read-only" ? "tag-ok" : "tag-accent"}`}>{t.mode}</span>
+                  <span class={`badge ${t.mode === "Read-only" ? "badge-ok" : "badge-amber"}`}>{t.mode}</span>
                 </div>
-                <p class="tool-desc" style="margin-bottom:0;">{t.desc}</p>
+                <p style="font-size:0.86rem;color:var(--ink-2);margin:0;">{t.desc}</p>
               </div>
             ))}
           </div>
@@ -249,22 +211,21 @@ const totalTools = toolGroups.reduce((acc, g) => acc + g.tools.length, 0);
     const tabs = document.querySelectorAll<HTMLButtonElement>("#cat-tabs .f-tab");
     const search = document.getElementById("tool-search") as HTMLInputElement;
     const groups = document.querySelectorAll<HTMLElement>(".tool-group");
-    const items = document.querySelectorAll<HTMLElement>(".tool-item");
     let activeCat = "all";
 
     function applyFilter() {
       const q = (search?.value || "").trim().toLowerCase();
       groups.forEach((group) => {
         const gCat = group.dataset.groupCat!;
-        let visibleCount = 0;
+        let visible = 0;
         group.querySelectorAll<HTMLElement>(".tool-item").forEach((item) => {
-          const catMatch = activeCat === "all" || gCat === activeCat;
-          const textMatch = !q || item.dataset.name!.includes(q) || item.dataset.desc!.includes(q);
-          const show = catMatch && textMatch;
+          const show =
+            (activeCat === "all" || gCat === activeCat) &&
+            (!q || item.dataset.name!.includes(q) || item.dataset.desc!.includes(q));
           item.classList.toggle("hidden", !show);
-          if (show) visibleCount++;
+          if (show) visible++;
         });
-        group.classList.toggle("hidden", visibleCount === 0);
+        group.classList.toggle("hidden", visible === 0);
       });
     }
 

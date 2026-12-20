@@ -9,138 +9,145 @@ const installPs1Url = `${siteOrigin}${base}/install.ps1`;
 ---
 <MarketingLayout
   title="Install — HorizonCode"
-  description="Install the standalone hzcode binary and compiled Rust security kernel with a single command on macOS, Linux, WSL, or Windows."
+  description="Install the standalone hzcode binary and compiled Rust security kernel on macOS, Linux, WSL, or Windows."
   active="install"
 >
   <style>
     .cmd-shell {
+      background: var(--bg-white);
       border: 1px solid var(--border-strong);
-      background: var(--bg-surface);
-      max-width: 880px;
+      border-radius: 14px;
+      overflow: hidden;
+      max-width: 860px;
+      box-shadow: 0 10px 28px rgba(20, 20, 19, 0.05);
     }
     .cmd-tabs {
       display: flex;
       flex-wrap: wrap;
+      background: var(--bg-tint);
       border-bottom: 1px solid var(--border);
-      background: #050507;
+      padding: 0 10px;
     }
     .c-tab {
       background: transparent;
       border: none;
-      border-right: 1px solid var(--border);
       border-bottom: 2px solid transparent;
-      color: var(--text-dim);
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      padding: 11px 16px;
+      color: var(--ink-3);
+      font-size: 0.82rem;
+      font-weight: 500;
+      padding: 11px 14px;
       cursor: pointer;
-      transition: color 0.12s, background 0.12s;
     }
-    .c-tab:hover { color: var(--text); }
+    .c-tab:hover { color: var(--ink); }
     .c-tab.active {
-      color: var(--text);
-      background: var(--bg-surface);
-      border-bottom-color: var(--accent);
+      color: var(--ink);
+      border-bottom-color: var(--ink);
     }
     .cmd-body {
       position: relative;
       padding: 20px 22px;
+      background: #0d0e11;
+      color: #f8fafc;
       font-family: var(--mono);
-      font-size: 0.82rem;
+      font-size: 0.84rem;
       line-height: 1.75;
-      color: var(--text);
       overflow-x: auto;
     }
-    .cmd-body pre { margin: 0; padding-right: 76px; }
+    .cmd-body pre { margin: 0; padding-right: 78px; }
     .copy-btn {
       position: absolute;
       top: 14px;
       right: 14px;
-      background: #000000;
-      border: 1px solid var(--border-strong);
-      color: var(--text-muted);
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      padding: 6px 12px;
+      background: #ffffff;
+      color: #141413;
+      border: none;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 500;
+      padding: 6px 14px;
       cursor: pointer;
-      transition: border-color 0.12s, color 0.12s;
     }
-    .copy-btn:hover { border-color: var(--text); color: var(--text); }
-    .copy-btn.copied { border-color: var(--ok); color: var(--ok); }
+    .copy-btn:hover { background: #e6e3dc; }
+    .copy-btn.copied { background: #34d399; color: #052e16; }
     .step-code {
       display: block;
       margin-top: 12px;
       padding: 9px 11px;
+      border-radius: 7px;
       font-family: var(--mono);
-      font-size: 0.76rem;
-      background: #000000;
+      font-size: 0.78rem;
+      background: var(--bg-tint);
       border: 1px solid var(--border);
-      color: var(--text);
+      color: var(--ink);
       overflow-x: auto;
     }
   </style>
 
-  <section class="sub-hero">
+  <section class="page-header">
     <div class="container">
-      <div class="eyebrow">§ 00 · Installation</div>
-      <h1>Install <span class="mono">hzcode</span> in one command.</h1>
+      <h1>Install hzcode in one command.</h1>
       <p class="lead">
-        Installs the standalone <code class="inline">hzcode</code> binary, pins the compiled Rust security kernel (<code class="inline">hz-kernel</code>), verifies checksums, and configures your <code class="inline">PATH</code> across macOS, Linux, WSL, and Windows.
+        Downloads the standalone binary, pins the compiled Rust security kernel (<code class="inline">hz-kernel</code>), verifies checksums, and adds <code class="inline">hzcode</code> to your <code class="inline">PATH</code>.
       </p>
-      <div class="hero-actions">
-        <a class="btn btn-primary" href={`${base}/getting-started/quickstart/`}>Quickstart Docs</a>
-        <a class="btn btn-ghost" href={`${base}/models/`}>Connect a Provider</a>
+      <div class="actions">
+        <a class="btn btn-primary" href={`${base}/getting-started/quickstart/`}>Quickstart Guide</a>
+        <a class="btn btn-secondary" href={`${base}/models/`}>Connect a Provider</a>
       </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band band-white">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 01 · Installer</div>
-        <h2>Choose your platform</h2>
-      </div>
-
       <div class="cmd-shell" data-sh={installShUrl} data-ps1={installPs1Url}>
         <div class="cmd-tabs" id="inst-tabs" role="tablist">
           <button class="c-tab active" type="button" data-os="unix" role="tab" aria-selected="true">macOS / Linux / WSL</button>
           <button class="c-tab" type="button" data-os="win" role="tab" aria-selected="false">Windows PowerShell</button>
-          <button class="c-tab" type="button" data-os="source-unix" role="tab" aria-selected="false">Source (Unix)</button>
-          <button class="c-tab" type="button" data-os="source-win" role="tab" aria-selected="false">Source (Windows)</button>
+          <button class="c-tab" type="button" data-os="source-unix" role="tab" aria-selected="false">Build from Source (Unix)</button>
+          <button class="c-tab" type="button" data-os="source-win" role="tab" aria-selected="false">Build from Source (Windows)</button>
         </div>
         <div class="cmd-body">
           <pre id="inst-code"><code>{`curl -fsSL ${installShUrl} | bash`}</code></pre>
           <button class="copy-btn" id="inst-copy" type="button">Copy</button>
         </div>
       </div>
+
+      <div class="grid-3" style="margin-top:32px;">
+        <div class="surface-card">
+          <span class="badge badge-amber" style="margin-bottom:10px;">Step 1</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Verify with doctor</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Check binary version, SHA-256 kernel pin, sandbox helper, git, and terminal setup.</p>
+          <code class="step-code">hzcode --version &amp;&amp; hzcode doctor</code>
+        </div>
+        <div class="surface-card">
+          <span class="badge" style="margin-bottom:10px;">Step 2</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Connect a provider</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Save API keys or OAuth logins securely in your OS keyring—never inside repo <code class="inline">.env</code> files.</p>
+          <code class="step-code">hzcode login</code>
+        </div>
+        <div class="surface-card">
+          <span class="badge" style="margin-bottom:10px;">Step 3</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Launch in your repo</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Opens the full-canvas Studio TUI by default. Use <code class="inline">--minimal</code> for native scrollback.</p>
+          <code class="step-code">cd ~/your-repo &amp;&amp; hzcode</code>
+        </div>
+      </div>
     </div>
   </section>
 
-  <section class="section">
+  <section class="band">
     <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 02 · First 60 Seconds</div>
-        <h2>Verify, connect, launch</h2>
+      <div class="band-head">
+        <h2>What a healthy install looks like.</h2>
+        <p>Captured directly from <code class="inline">hzcode doctor</code> on Windows before configuring a provider API key.</p>
       </div>
-      <div class="hairline-grid cols-3">
-        <div class="hairline-cell">
-          <span class="cell-num">01 / VERIFY</span>
-          <h3>Run doctor</h3>
-          <p>Confirm the <code class="inline">hzcode</code> binary, SHA-256 kernel pin, OS sandbox helper, git, and terminal capabilities.</p>
-          <code class="step-code">hzcode --version &amp;&amp; hzcode doctor</code>
-        </div>
-        <div class="hairline-cell">
-          <span class="cell-num">02 / AUTH</span>
-          <h3>Store credentials safely</h3>
-          <p>Save API keys or OAuth tokens in your OS keyring (with <code class="inline">0600</code> local fallback)—never inside repo <code class="inline">.env</code> files.</p>
-          <code class="step-code">hzcode login</code>
-        </div>
-        <div class="hairline-cell">
-          <span class="cell-num">03 / LAUNCH</span>
-          <h3>Start inside a repository</h3>
-          <p>Run <code class="inline">hzcode</code> in any project directory, or use <code class="inline">/import</code> to migrate existing rules and MCP servers.</p>
-          <code class="step-code">cd ~/your-repo &amp;&amp; hzcode</code>
-        </div>
+      <div class="shot-frame" style="max-width:980px;">
+        <img
+          src={`${base}/media/hzcode-doctor.png`}
+          alt="Real hzcode doctor output confirming bun, code mode vm, kernel pin, selftest, and reconcile probe"
+          width="1200"
+          height="760"
+          loading="lazy"
+        />
       </div>
     </div>
   </section>
