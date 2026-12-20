@@ -325,3 +325,5 @@ export function clearSessionPiiVault(sessionId: string): void {
     sessionVaults.delete(key);
   }
 }
+
+export { HmacSecretObfuscator } from "./hmac-secret-obfuscator";

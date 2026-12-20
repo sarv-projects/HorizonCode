@@ -636,3 +636,5 @@ export function installApprovalHandler(ui: ApprovalUi): boolean {
     return false;
   }
 }
+
+export { ApprovalBroker, type ApprovalJournalEntry } from "../core/approval-journal";

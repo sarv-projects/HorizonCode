@@ -9,6 +9,9 @@
  */
 
 import type { ChatMsg, Provider, ToolSpec } from "../../contracts";
+import { CacheWarmerCap } from "../orphan-hangup";
+
+export { CacheWarmerCap };
 
 /** One live warming attempt; `undefined` = skipped silently (guard refused). */
 export type CacheKeepalivePing = () => Promise<string | undefined>;
@@ -149,16 +152,15 @@ export function startAnthropicCacheKeepalive(opts: {
   const scheduler = opts.scheduler ?? defaultScheduler;
   let stopped = false;
   let inFlight = false;
-  let pingsAttempted = 0;
+  const pingCap = opts.maxPings !== undefined ? new CacheWarmerCap(opts.maxPings) : undefined;
   const runTick = async (): Promise<void> => {
     if (stopped || inFlight) return;
     if (opts.ping === undefined) {
       opts.onNotice?.(formatAnthropicCacheKeepaliveNotice(opts.onMeasure?.()));
       return;
     }
-    if (opts.maxPings !== undefined && pingsAttempted >= opts.maxPings) return;
+    if (pingCap !== undefined && !pingCap.tryConsume()) return;
     inFlight = true;
-    pingsAttempted += 1;
     try {
       const detail = await opts.ping();
       if (stopped || detail === undefined) return;

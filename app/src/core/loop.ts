@@ -630,6 +630,7 @@ export function systemPrompt(
 
 export { DateCwdReminderInjector } from "./date-cwd-reminder";
 export { COUPLED_AT, planParallelBatches, type ParallelPlan, type PlannableTask } from "./auto-parallel-planner";
+export { YieldQueue, PromptFollowUpQueue, type QueuedFollowUp } from "./yield-queue";
 
 /**
  * Parse a tool call's argument blob (NF-069 tolerant decoding). Valid JSON is
