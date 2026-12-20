@@ -1,6 +1,5 @@
 /**
- * subagent-inbox.ts — bounded typed subagent mailbox
- * (claude-code/opencode task-board + mailbox ADAPT).
+ * subagent-inbox.ts — bounded typed subagent mailbox.
  *
  * Per-agent FIFO with a per-agent cap (oldest dropped + counted) and a global
  * cap (throws). Uses the AgentId string identity from ruling 808. No IO, no

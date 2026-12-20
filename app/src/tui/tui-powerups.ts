@@ -34,7 +34,6 @@ const SKIP_DIRS = new Set([
   ".next",
   ".turbo",
   ".scratch",
-  "repo_take",
   "__pycache__",
   ".venv",
 ]);

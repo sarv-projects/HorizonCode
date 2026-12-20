@@ -1,9 +1,6 @@
 /**
  * prompt-combine.ts — Multi-Prompt Queue Combiner
  *
- * HorizonCode implementation:
- *   - repo_take/grok-build/crates/codegen/xai-prompt-queue/src/combine.rs
- *
  * When a user types follow-up prompts into the chat bar while the assistant
  * is streaming or busy executing tools, instead of running separate turns
  * (which burns round-trips, triggers multiple system prompt re-evaluations,

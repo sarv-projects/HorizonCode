@@ -16,7 +16,6 @@ const SKIP_DIRS: &[&str] = &[
     ".hz",
     "dist",
     "build",
-    "repo_take",
     ".next",
     "__pycache__",
 ];

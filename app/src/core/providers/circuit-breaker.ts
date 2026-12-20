@@ -1,8 +1,7 @@
 /**
  * circuit-breaker.ts — tri-state provider circuit breaker.
  *
- * Full port of HorizonCode xai-circuit-breaker (breaker.rs, state.rs, config.rs,
- * window.rs) at pinned repo_take/grok-build @ 2bdd1d6. Adapted to TS/Bun:
+ * Implemented for TS/Bun with:
  *
  *   - three states Closed/Open/HalfOpen with a LOCK-FREE `isOpenFast` mirror
  *     (the hot shed path never takes the window lock);
