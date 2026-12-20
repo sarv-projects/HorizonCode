@@ -28,202 +28,234 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <style is:global>
       :root {
-        --bg: #07080c;
-        --bg-elev: #0d1017;
-        --bg-card: #111520;
-        --bg-card-hover: #151a28;
+        --bg: #000000;
+        --bg-elev: #07080a;
+        --bg-card: #0b0c10;
+        --bg-card-hover: #101218;
         --border: rgba(255, 255, 255, 0.08);
         --border-strong: rgba(255, 255, 255, 0.16);
-        --text: #f4f6fb;
-        --text-muted: #94a3b8;
-        --text-dim: #64748b;
+        --text: #f7f8fa;
+        --text-muted: #98a0ad;
+        --text-dim: #5e6573;
         --cyan: #22d3ee;
-        --cyan-soft: rgba(34, 211, 238, 0.12);
+        --cyan-soft: rgba(34, 211, 238, 0.1);
         --emerald: #34d399;
-        --emerald-soft: rgba(52, 211, 153, 0.12);
+        --emerald-soft: rgba(52, 211, 153, 0.1);
         --amber: #fbbf24;
         --rose: #fb7185;
         --violet: #a78bfa;
         --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-        --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       }
 
-      * { box-sizing: border-box; margin: 0; padding: 0; }
-      html { scroll-behavior: smooth; background: var(--bg); color: var(--text); font-family: var(--sans); }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+      }
+      ::-webkit-scrollbar { width: 6px; height: 6px; }
+      ::-webkit-scrollbar-track { background: transparent; }
+      ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); border-radius: 999px; }
+      ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+
+      html {
+        scroll-behavior: smooth;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+      }
       body {
         min-height: 100vh;
         overflow-x: hidden;
-        background-color: var(--bg);
-        background-image:
-          radial-gradient(ellipse 85% 52% at 50% -12%, rgba(34, 211, 238, 0.16), transparent 62%),
-          radial-gradient(ellipse 50% 38% at 85% 8%, rgba(167, 139, 250, 0.1), transparent 60%),
-          radial-gradient(ellipse 45% 35% at 12% 18%, rgba(52, 211, 153, 0.08), transparent 60%),
-          radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.04) 1px, transparent 0);
-        background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
-        line-height: 1.6;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.62;
         -webkit-font-smoothing: antialiased;
         display: flex;
         flex-direction: column;
       }
       main { flex: 1; }
       a { color: inherit; text-decoration: none; }
-      .container { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+      .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
 
+      /* Minimal sticky hairline navbar */
       .site-nav {
         position: sticky; top: 0; z-index: 60;
-        backdrop-filter: blur(16px);
-        background: rgba(7, 8, 12, 0.82);
+        backdrop-filter: blur(14px);
+        background: rgba(0, 0, 0, 0.84);
         border-bottom: 1px solid var(--border);
       }
       .site-nav-inner {
         display: flex; align-items: center; justify-content: space-between;
-        height: 64px; gap: 16px;
+        height: 58px; gap: 16px;
       }
       .site-brand {
-        display: inline-flex; align-items: center; gap: 10px;
-        font-family: var(--mono); font-weight: 700; font-size: 1rem; letter-spacing: -0.02em;
-        white-space: nowrap;
+        display: inline-flex; align-items: center; gap: 9px;
+        font-family: var(--mono); font-weight: 600; font-size: 0.94rem; letter-spacing: -0.02em;
+        white-space: nowrap; color: var(--text);
       }
       .site-brand-mark {
-        color: var(--cyan); font-size: 1.15rem;
-        text-shadow: 0 0 18px rgba(34, 211, 238, 0.65);
+        color: var(--cyan); font-size: 1rem; line-height: 1;
       }
       .site-nav-links {
-        display: flex; align-items: center; gap: 22px;
-        font-size: 0.88rem; color: var(--text-muted);
+        display: flex; align-items: center; gap: 24px;
+        font-family: var(--mono); font-size: 0.78rem; letter-spacing: 0.02em;
+        color: var(--text-muted);
       }
-      .site-nav-links a { transition: color 0.15s ease; padding: 6px 2px; }
-      .site-nav-links a:hover, .site-nav-links a.active { color: var(--text); }
-      .site-nav-links a.active { color: var(--cyan); font-weight: 600; }
+      .site-nav-links a {
+        transition: color 0.14s ease;
+        padding: 4px 0;
+        border-bottom: 1px solid transparent;
+      }
+      .site-nav-links a:hover { color: var(--text); }
+      .site-nav-links a.active {
+        color: var(--text);
+        border-bottom-color: var(--cyan);
+      }
       .site-nav-actions { display: flex; align-items: center; gap: 10px; }
 
       .btn {
-        display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-        padding: 10px 18px; border-radius: 9px; font-weight: 600; font-size: 0.9rem;
-        transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+        display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+        padding: 9px 16px; border-radius: 7px; font-weight: 500; font-size: 0.86rem;
+        transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
         cursor: pointer; border: 1px solid transparent; white-space: nowrap;
       }
       .btn-primary {
-        background: linear-gradient(135deg, #22d3ee, #06b6d4);
-        color: #041318;
-        box-shadow: 0 0 28px rgba(34, 211, 238, 0.24);
+        background: #f7f8fa;
+        color: #000000;
+        border-color: #f7f8fa;
       }
-      .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 0 36px rgba(34, 211, 238, 0.42); }
+      .btn-primary:hover { background: #e2e6ed; border-color: #e2e6ed; }
       .btn-ghost {
-        background: rgba(255, 255, 255, 0.03);
+        background: transparent;
         border-color: var(--border-strong);
         color: var(--text);
       }
-      .btn-ghost:hover { border-color: rgba(34, 211, 238, 0.5); background: rgba(34, 211, 238, 0.07); }
-      .btn-sm { padding: 7px 14px; font-size: 0.83rem; }
+      .btn-ghost:hover { border-color: rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.04); }
+      .btn-sm { padding: 6px 12px; font-size: 0.8rem; }
 
-      .page-hero { padding: 72px 0 42px; text-align: center; }
+      .page-hero { padding: 76px 0 44px; text-align: center; }
       .pill {
         display: inline-flex; align-items: center; gap: 8px;
-        padding: 6px 14px; border-radius: 999px;
-        border: 1px solid rgba(34, 211, 238, 0.28);
-        background: rgba(34, 211, 238, 0.08);
-        font-family: var(--mono); font-size: 0.77rem; color: #67e8f9;
-        margin-bottom: 20px;
+        padding: 4px 12px; border-radius: 999px;
+        border: 1px solid var(--border);
+        background: var(--bg-elev);
+        font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.04em;
+        color: var(--text-muted);
+        margin-bottom: 22px;
       }
       .pulse-dot {
-        width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
-        box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
-        animation: pulse 2s infinite;
-      }
-      @keyframes pulse {
-        0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
-        70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+        width: 6px; height: 6px; border-radius: 50%; background: var(--emerald);
       }
       .page-hero h1 {
-        font-size: clamp(2.1rem, 4.8vw, 3.6rem);
-        font-weight: 800; line-height: 1.09; letter-spacing: -0.04em;
-        max-width: 860px; margin: 0 auto 16px;
+        font-size: clamp(2.2rem, 4.8vw, 3.6rem);
+        font-weight: 500; line-height: 1.05; letter-spacing: -0.035em;
+        max-width: 820px; margin: 0 auto 18px;
+        text-wrap: balance;
       }
       .grad {
-        background: linear-gradient(95deg, #f8fafc 0%, #67e8f9 55%, #34d399 100%);
-        -webkit-background-clip: text; background-clip: text; color: transparent;
+        color: var(--cyan);
+      }
+      .muted-accent {
+        color: var(--text-muted);
       }
       .page-hero p.sub {
-        font-size: clamp(1rem, 1.6vw, 1.15rem);
-        color: var(--text-muted); max-width: 680px; margin: 0 auto 28px;
+        font-size: clamp(0.98rem, 1.5vw, 1.08rem);
+        color: var(--text-muted); max-width: 640px; margin: 0 auto 28px;
+        line-height: 1.65;
       }
       .section { padding: 56px 0; }
-      .section-head { text-align: center; max-width: 720px; margin: 0 auto 36px; }
+      .section-head { text-align: left; max-width: 700px; margin: 0 0 32px; }
+      .section-head.center { text-align: center; margin: 0 auto 36px; }
       .eyebrow {
-        font-family: var(--mono); font-size: 0.75rem; letter-spacing: 0.12em;
-        text-transform: uppercase; color: var(--cyan); margin-bottom: 8px;
+        font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.1em;
+        text-transform: uppercase; color: var(--cyan); margin-bottom: 10px;
       }
       .section-head h2 {
-        font-size: clamp(1.65rem, 3.2vw, 2.35rem); font-weight: 800; letter-spacing: -0.03em; margin-bottom: 10px;
+        font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight: 500;
+        letter-spacing: -0.03em; line-height: 1.12; margin-bottom: 10px;
+        text-wrap: balance;
       }
-      .section-head p { color: var(--text-muted); font-size: 0.98rem; }
+      .section-head p { color: var(--text-muted); font-size: 0.96rem; }
 
       .card {
         position: relative;
-        background: linear-gradient(180deg, rgba(17, 21, 32, 0.85), rgba(11, 14, 22, 0.92));
+        background: var(--bg-card);
         border: 1px solid var(--border);
-        border-radius: 16px;
-        padding: 24px;
-        backdrop-filter: blur(8px);
-        transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+        border-radius: 10px;
+        padding: 22px;
+        transition: border-color 0.16s ease, background 0.16s ease;
       }
       .card:hover {
-        border-color: rgba(34, 211, 238, 0.38);
-        background: linear-gradient(180deg, rgba(21, 27, 42, 0.94), rgba(13, 16, 25, 0.96));
-        transform: translateY(-2px);
-        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(34, 211, 238, 0.12);
+        border-color: var(--border-strong);
+        background: var(--bg-card-hover);
       }
-      .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
-      .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
-      .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+      .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+      .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+      .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+
       .chip {
-        display: inline-flex; align-items: center; gap: 6px;
-        padding: 3px 10px; border-radius: 999px;
-        font-family: var(--mono); font-size: 0.73rem;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid var(--border-strong);
-        color: #cbd5e1;
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 2px 9px; border-radius: 999px;
+        font-family: var(--mono); font-size: 0.7rem;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--border);
+        color: var(--text-muted);
+        white-space: nowrap;
+        flex-shrink: 0;
       }
-      .chip-cyan { background: var(--cyan-soft); border-color: rgba(34, 211, 238, 0.32); color: #67e8f9; }
-      .chip-green { background: var(--emerald-soft); border-color: rgba(52, 211, 153, 0.32); color: #6ee7b7; }
+      .chip-cyan { background: var(--cyan-soft); border-color: rgba(34, 211, 238, 0.28); color: #67e8f9; }
+      .chip-green { background: var(--emerald-soft); border-color: rgba(52, 211, 153, 0.28); color: #6ee7b7; }
       .mono { font-family: var(--mono); }
+      .nowrap { white-space: nowrap; }
+
+      /* Calm, borderless inline code — eliminates ransom-note prose */
       code.inline {
-        font-family: var(--mono); font-size: 0.84em;
-        background: rgba(34, 211, 238, 0.09); border: 1px solid rgba(34, 211, 238, 0.2);
-        border-radius: 5px; padding: 1px 6px; color: #a5f3fc;
+        font-family: var(--mono);
+        font-size: 0.85em;
+        background: rgba(255, 255, 255, 0.065);
+        border: none;
+        border-radius: 4px;
+        padding: 0.1em 0.34em;
+        color: #e4e8f0;
+      }
+      h1 code.inline, h2 code.inline, h3 code.inline {
+        background: transparent;
+        padding: 0;
+        color: inherit;
       }
 
       .site-footer {
-        margin-top: 64px;
+        margin-top: 72px;
         border-top: 1px solid var(--border);
-        background: rgba(7, 8, 12, 0.92);
-        padding: 56px 0 36px;
+        background: var(--bg);
+        padding: 52px 0 32px;
       }
       .footer-grid {
         display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 36px;
-        margin-bottom: 40px;
+        margin-bottom: 36px;
       }
       .footer-brand p {
-        margin-top: 12px; color: var(--text-muted); font-size: 0.88rem; max-width: 300px;
+        margin-top: 12px; color: var(--text-muted); font-size: 0.86rem; max-width: 300px;
       }
       .footer-col h4 {
-        font-family: var(--mono); font-size: 0.76rem; text-transform: uppercase;
-        letter-spacing: 0.1em; color: var(--text); margin-bottom: 14px;
+        font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase;
+        letter-spacing: 0.1em; color: var(--text-dim); margin-bottom: 12px;
       }
-      .footer-col ul { list-style: none; display: flex; flex-direction: column; gap: 9px; }
-      .footer-col a { font-size: 0.87rem; color: var(--text-muted); transition: color 0.15s; }
-      .footer-col a:hover { color: var(--cyan); }
+      .footer-col ul { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+      .footer-col a { font-size: 0.86rem; color: var(--text-muted); transition: color 0.14s; }
+      .footer-col a:hover { color: var(--text); }
       .footer-bottom {
-        padding-top: 24px; border-top: 1px solid var(--border);
+        padding-top: 22px; border-top: 1px solid var(--border);
         display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
-        font-family: var(--mono); font-size: 0.78rem; color: var(--text-dim);
+        font-family: var(--mono); font-size: 0.75rem; color: var(--text-dim);
       }
 
       @media (max-width: 960px) {
@@ -257,10 +289,11 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
             href="https://github.com/sarv-projects/HorizonCode"
             target="_blank"
             rel="noopener noreferrer"
+            aria-label="HorizonCode on GitHub"
           >
-            GitHub
+            GitHub ↗
           </a>
-          <a class="btn btn-primary btn-sm" href={`${base}/install/`}>Get Started</a>
+          <a class="btn btn-primary btn-sm" href={`${base}/install/`}>Install</a>
         </div>
       </div>
     </header>
@@ -278,7 +311,7 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
               <span>HorizonCode</span>
             </a>
             <p>
-              The terminal coding agent built for speed and control — powered by a compiled Rust security kernel, 46 native tools, and verifiable receipts.
+              Local, terminal-first AI coding agent backed by a compiled Rust security kernel, 46 native tools, and verifiable hash-chained receipts.
             </p>
           </div>
           <div class="footer-col">
@@ -313,8 +346,8 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
           </div>
         </div>
         <div class="footer-bottom">
-          <span>◆ HorizonCode (hzcode) — Terminal Coding Agent</span>
-          <span>Zero runtime npm deps · Compiled Rust security kernel · Verifiable receipts</span>
+          <span>◆ HorizonCode (hzcode) · Apache-2.0</span>
+          <span>Zero runtime npm deps · Compiled Rust kernel (25 RPCs) · Verifiable receipts</span>
         </div>
       </div>
     </footer>

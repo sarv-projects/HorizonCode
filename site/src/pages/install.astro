@@ -14,7 +14,7 @@ const installPs1Url = `${siteOrigin}${base}/install.ps1`;
   <section class="page-hero">
     <div class="container">
       <div class="pill"><span class="pulse-dot"></span> Standalone Binary · Auto-PATH · macOS / Linux / WSL / Windows</div>
-      <h1>Install <code class="inline">hzcode</code> in <span class="grad">one command</span></h1>
+      <h1>Install <span class="mono">hzcode</span> in <span class="grad nowrap">one command</span></h1>
       <p class="sub">
         Downloads prebuilt standalone binaries (or compiles from source automatically), pins the compiled Rust security kernel, adds <code class="inline">hzcode</code> to your PATH, and verifies checksums.
       </p>
@@ -94,6 +94,16 @@ const installPs1Url = `${siteOrigin}${base}/install.ps1`;
       padding: 6px 12px; border-radius: 7px; cursor: pointer;
     }
     .copy-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+    .step-cmd {
+      font-size: 0.76rem;
+      padding: 9px 11px;
+      border-radius: 7px;
+      background: #060709;
+      border: 1px solid var(--border);
+      color: #e4e8f0;
+      overflow-x: auto;
+      white-space: nowrap;
+    }
   </style>
 
   <script>

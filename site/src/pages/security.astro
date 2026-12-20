@@ -124,13 +124,13 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
       border-radius: 14px; overflow: hidden;
     }
     .sim-scenarios {
-      display: flex; flex-wrap: wrap; gap: 8px; padding: 16px;
+      display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 16px;
       background: rgba(255, 255, 255, 0.02); border-bottom: 1px solid var(--border);
     }
     .sim-tab {
       background: var(--bg); border: 1px solid var(--border); color: var(--text-muted);
-      font-family: var(--mono); font-size: 0.77rem; padding: 8px 12px; border-radius: 8px;
-      cursor: pointer; transition: all 0.15s;
+      font-family: var(--mono); font-size: 0.72rem; padding: 7px 10px; border-radius: 7px;
+      cursor: pointer; transition: all 0.14s; white-space: nowrap;
     }
     .sim-tab:hover { color: var(--text); border-color: var(--border-strong); }
     .sim-tab.active { background: var(--cyan-soft); border-color: rgba(34, 211, 238, 0.5); color: #67e8f9; }

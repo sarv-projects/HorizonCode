@@ -24,6 +24,11 @@ export default defineConfig({
       customCss: ["./src/styles/custom.css"],
       head: [
         {
+          tag: "script",
+          content:
+            "if (!localStorage.getItem('starlight-theme')) { localStorage.setItem('starlight-theme', 'dark'); document.documentElement.dataset.theme = 'dark'; }",
+        },
+        {
           tag: "meta",
           attrs: {
             name: "description",
@@ -33,6 +38,17 @@ export default defineConfig({
         },
       ],
       sidebar: [
+        {
+          label: "HorizonCode",
+          items: [
+            { label: "← Home", link: "/" },
+            { label: "Features & 46 Tools", link: "/features/" },
+            { label: "Rust Kernel & Security", link: "/security/" },
+            { label: "Models & Providers", link: "/models/" },
+            { label: "Install", link: "/install/" },
+            { label: "Changelog", link: "/changelog/" },
+          ],
+        },
         {
           label: "Getting Started",
           items: [
