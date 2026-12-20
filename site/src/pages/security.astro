@@ -7,14 +7,14 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 
 <MarketingLayout
   title="Security — HorizonCode"
-  description="How HorizonCode enforces workspace boundaries, OS sandboxing, Ed25519 approval leases, and verifiable session receipts."
+  description="Reasoning in TypeScript, enforcement in a SHA-256-pinned Rust kernel: Ed25519 leases, 6 permission modes, verifiable receipts, and explicit reporting of current advisory boundaries."
   active="security"
 >
   <section class="page-header">
     <div class="container">
-      <h1>Security enforced in Rust, not in prompts.</h1>
+      <h1>Enforced by a Rust kernel, not in prompts.</h1>
       <p class="lead">
-        Repositories, dependencies, and web pages can carry prompt injections. HorizonCode keeps the model runtime separate from <code class="inline">hz-kernel</code>—a SHA-256-pinned Rust binary that verifies every path, command, and approval lease before anything runs.
+        Repositories, dependencies, and web pages can carry prompt injections. HorizonCode keeps the TypeScript/Bun agent runtime separate from <code class="inline">hz-kernel</code>—a SHA-256-pinned Rust binary (25 RPCs) that verifies every path, command, and Ed25519 approval lease before anything runs.
       </p>
       <div class="actions">
         <a class="btn btn-primary" href={`${base}/security/kernel-and-receipts/`}>Read Security Docs</a>
@@ -23,24 +23,27 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
     </div>
   </section>
 
+  <!-- Radical honesty upfront -->
   <section class="band band-white">
     <div class="container">
+      <div class="band-head">
+        <h2>What is enforced vs. what is advisory today</h2>
+        <p>Pre-release <code class="inline">v0.1.0</code> honesty: we document current gaps prominently instead of hiding them in footnotes.</p>
+      </div>
       <div class="grid-2">
         <div class="surface-card">
-          <h3 style="font-size:1.08rem;margin-bottom:8px;">SHA-256 kernel pinning</h3>
-          <p style="font-size:0.9rem;color:var(--ink-2);">Before starting a session, <code class="inline">hzcode</code> checks <code class="inline">hz-kernel</code> against its pinned SHA-256 digest. If the binary is altered or missing, write and execution tools fail closed.</p>
+          <span class="badge badge-ok" style="margin-bottom:10px;">Enforced by hz-kernel (Rust)</span>
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">Hard boundaries active today</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.68;">
+            SHA-256 kernel binary pinning (<code class="inline">HZ_KERNEL_PIN=auto</code>), canonical workspace path confinement (including Windows DOS-device and alternate data stream guards), zero repo <code class="inline">.env</code> auto-loading, Ed25519 human-signed capability leases, tamper-evident hash-chained receipts, and fail-closed narrowing to <code class="inline">read-only</code> whenever <code class="inline">hz-kernel</code> is missing or untrusted.
+          </p>
         </div>
         <div class="surface-card">
-          <h3 style="font-size:1.08rem;margin-bottom:8px;">Canonical workspace confinement</h3>
-          <p style="font-size:0.9rem;color:var(--ink-2);">Paths are canonicalized in Rust to stop traversal and symlink escapes. Sensitive dotfiles and writes outside your workspace root are blocked by default.</p>
-        </div>
-        <div class="surface-card">
-          <h3 style="font-size:1.08rem;margin-bottom:8px;">Zero repo <code class="inline">.env</code> auto-loading</h3>
-          <p style="font-size:0.9rem;color:var(--ink-2);">HorizonCode never reads untrusted <code class="inline">.env</code> files from cloned repos. Provider keys live in your OS keyring (with <code class="inline">0600</code> local fallback).</p>
-        </div>
-        <div class="surface-card">
-          <h3 style="font-size:1.08rem;margin-bottom:8px;">Ed25519 leases &amp; receipt chains</h3>
-          <p style="font-size:0.9rem;color:var(--ink-2);">Human approvals are scoped and signed with a local Ed25519 key, and tool actions append to an offline-verifiable hash chain.</p>
+          <span class="badge badge-amber" style="margin-bottom:10px;">Explicitly Advisory Today</span>
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">Current known gaps (on the roadmap)</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.68;">
+            <strong>Shell network egress is <code class="inline">egress:advisory</code></strong>—it is observed and surfaced in the status bar and <code class="inline">hzcode doctor</code>, not yet kernel-enforced via Linux <code class="inline">netns</code>. On native Windows, child processes use Job Objects for clean tree teardown rather than Landlock/Seatbelt filesystem sandboxing.
+          </p>
         </div>
       </div>
     </div>
@@ -49,42 +52,54 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
   <section class="band">
     <div class="container">
       <div class="band-head">
-        <h2>Permission modes</h2>
-        <p>Switch anytime with <code class="inline">/mode</code> in chat or <code class="inline">--permission-mode</code> on the CLI. Kernel hard-denies stay active in every mode.</p>
+        <h2>All 6 permission modes</h2>
+        <p>Switch anytime with <code class="inline">/mode</code> in chat or <code class="inline">--permission-mode</code> on the CLI. Kernel hard-denies remain active in every mode.</p>
       </div>
       <table class="clean-table">
         <thead>
           <tr>
             <th>Mode</th>
             <th>File Edits</th>
-            <th>Shell Commands</th>
+            <th>Shell &amp; Network</th>
             <th>Best For</th>
           </tr>
         </thead>
         <tbody>
           <tr>
+            <td><code class="inline">read-only</code></td>
+            <td>Refused</td>
+            <td>Refused</td>
+            <td>Strict audits and automatic fail-closed posture when <code class="inline">hz-kernel</code> is untrusted</td>
+          </tr>
+          <tr>
             <td><code class="inline">plan</code></td>
-            <td>Blocked (read-only)</td>
-            <td>Blocked</td>
-            <td>Codebase audits, architecture reviews, and CI diff checks</td>
+            <td>Staged for review</td>
+            <td>Read-only commands only</td>
+            <td>Architecture reviews, <code class="inline">git diff | hzcode -p</code> audits, and pre-edit planning</td>
           </tr>
           <tr>
             <td><code class="inline">default</code></td>
             <td>Prompt per edit</td>
             <td>Prompt per command</td>
-            <td>Everyday interactive coding with explicit review</td>
+            <td>Everyday interactive coding with explicit Ed25519-signed approvals</td>
           </tr>
           <tr>
             <td><code class="inline">accept-edits</code></td>
             <td>Auto-approved in workspace</td>
             <td>Prompt per command</td>
-            <td>Fast editing where you inspect diffs before running commands</td>
+            <td>Fast editing where you review commands before execution</td>
+          </tr>
+          <tr>
+            <td><code class="inline">full-auto</code></td>
+            <td>Auto-approved in workspace (non-sensitive)</td>
+            <td>Non-destructive local shell + public HTTPS GETs</td>
+            <td>Bounded long-horizon tasks; destructive shell, git push, and sensitive files stay guarded</td>
           </tr>
           <tr>
             <td><code class="inline">bypass-permissions</code></td>
-            <td>Auto-approved in workspace</td>
-            <td>Auto-approved (sandboxed)</td>
-            <td>Isolated worktrees or containers (hard denies stay enforced)</td>
+            <td>Auto-approved</td>
+            <td>Auto-approved</td>
+            <td>Throwaway containers and CI sandboxes (kernel hard-denies still enforced)</td>
           </tr>
         </tbody>
       </table>
@@ -95,7 +110,7 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
     <div class="container">
       <div class="band-head">
         <h2>Honest platform isolation</h2>
-        <p>HorizonCode reports exact sandbox capability per OS in <code class="inline">hzcode doctor</code> instead of making blanket claims.</p>
+        <p>HorizonCode reports exact sandbox capability per OS in <code class="inline">hzcode doctor</code> (76 checks) instead of making blanket claims.</p>
       </div>
       <div class="grid-3">
         <div class="surface-card">
@@ -111,7 +126,7 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
         <div class="surface-card">
           <span class="badge badge-amber" style="margin-bottom:10px;">Windows</span>
           <h3 style="font-size:1.05rem;margin-bottom:8px;">Job Objects &amp; Tree Kill</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Cleanly terminates process trees on exit. Landlock/Seatbelt-style kernel sandboxing is explicitly flagged as unavailable on native Windows.</p>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Cleanly terminates process trees on exit. Landlock/Seatbelt-style kernel sandboxing is explicitly flagged as unavailable on native Windows (use WSL2 for Linux sandboxing).</p>
         </div>
       </div>
     </div>
@@ -126,7 +141,7 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
       <div class="shot-frame" style="max-width:980px;">
         <img
           src={`${base}/media/hzcode-sessions.png`}
-          alt="Real hzcode session list output showing workspace session IDs and verify/share commands"
+          alt="Actual hzcode session list output showing workspace session IDs and verify/share commands"
           width="1200"
           height="600"
           loading="lazy"

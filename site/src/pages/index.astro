@@ -9,33 +9,51 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
 ---
 
 <MarketingLayout
-  title="HorizonCode — Code in your terminal, verified by Rust"
-  description="Hand HorizonCode a bug fix, refactor, or PR review. A local coding agent backed by a pinned Rust security kernel, 46 built-in tools, and verifiable session receipts."
+  title="HorizonCode — The coding agent that can't act without a signed receipt"
+  description="Reasoning in TypeScript. Enforcement in a SHA-256-pinned Rust kernel. Hand HorizonCode real multi-step work—it delegates, verifies, and proves every tool call with an Ed25519-signed receipt."
   active="home"
 >
   <style>
-    /* Codex/Claude-inspired light editorial hero */
     .hero {
-      padding: 68px 0 64px;
+      padding: 64px 0 56px;
       text-align: center;
+    }
+    .prerelease-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: var(--bg-white);
+      border: 1px solid var(--border-strong);
+      font-size: 0.78rem;
+      font-weight: 500;
+      color: var(--ink-2);
+      margin-bottom: 22px;
+    }
+    .prerelease-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent-bright);
     }
     .hero h1 {
       font-family: var(--serif);
       font-weight: 400;
-      font-size: clamp(2.9rem, 6vw, 4.75rem);
-      line-height: 1.02;
+      font-size: clamp(2.7rem, 5.6vw, 4.5rem);
+      line-height: 1.03;
       letter-spacing: -0.02em;
       color: var(--ink);
-      max-width: 820px;
+      max-width: 860px;
       margin: 0 auto 20px;
       text-wrap: balance;
     }
     .hero p.lead {
-      font-size: clamp(1.02rem, 1.55vw, 1.18rem);
+      font-size: clamp(1rem, 1.5vw, 1.16rem);
       color: var(--ink-2);
-      max-width: 580px;
-      margin: 0 auto 30px;
-      line-height: 1.62;
+      max-width: 660px;
+      margin: 0 auto 28px;
+      line-height: 1.65;
     }
     .hero-ctas {
       display: flex;
@@ -43,17 +61,190 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
       justify-content: center;
       flex-wrap: wrap;
       gap: 12px;
-      margin-bottom: 28px;
+      margin-bottom: 40px;
     }
 
-    /* Compact install pill under hero CTAs */
+    /* Live Animated Session Replay */
+    .replay-shell {
+      max-width: 960px;
+      margin: 0 auto;
+      background: #161614;
+      color: #efece6;
+      border: 1px solid rgba(20, 20, 19, 0.2);
+      border-radius: 14px;
+      overflow: hidden;
+      text-align: left;
+      box-shadow: 0 22px 54px rgba(20, 20, 19, 0.14);
+    }
+    .replay-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 16px;
+      background: #1e1e1b;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: #a8a299;
+    }
+    .replay-dots {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .replay-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #3a3935;
+    }
+    .replay-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .replay-btn {
+      background: rgba(255, 255, 255, 0.08);
+      color: #efece6;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 6px;
+      padding: 3px 10px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      cursor: pointer;
+    }
+    .replay-btn:hover { background: rgba(255, 255, 255, 0.16); }
+    .replay-body {
+      padding: 18px 20px 20px;
+      font-family: var(--mono);
+      font-size: 0.81rem;
+      line-height: 1.62;
+      min-height: 330px;
+    }
+    .r-line {
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      margin-bottom: 6px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .r-line.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .r-prompt { color: #f6c478; font-weight: 600; }
+    .r-muted { color: #9c968d; }
+    .r-ok { color: #6ee7b7; }
+    .r-warn { color: #fbbf24; }
+    .r-err { color: #f87171; }
+    .r-receipt { color: #93c5fd; }
+    .replay-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 16px;
+      background: #1b1b18;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      font-size: 0.76rem;
+      color: #b7b1a8;
+    }
+
+    /* Comparison table highlight */
+    .compare-wrap {
+      overflow-x: auto;
+      background: var(--bg-white);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      box-shadow: 0 8px 28px rgba(20, 20, 19, 0.04);
+    }
+    .compare-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+    .compare-table th, .compare-table td {
+      text-align: left;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .compare-table thead th {
+      background: var(--bg-tint);
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--ink-2);
+    }
+    .compare-table tbody tr:last-child td { border-bottom: none; }
+    .compare-table td:last-child {
+      background: rgba(217, 119, 87, 0.04);
+      font-weight: 500;
+      color: var(--ink);
+    }
+
+    /* Feature stories */
+    .story {
+      display: grid;
+      grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
+      gap: 48px;
+      align-items: center;
+    }
+    .story.reverse {
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+    }
+    .story.reverse .story-copy { order: 2; }
+    .story.reverse .story-media { order: 1; }
+    .story-copy h3 {
+      font-size: clamp(1.5rem, 2.5vw, 2rem);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.16;
+      margin-bottom: 14px;
+      color: var(--ink);
+    }
+    .story-copy p {
+      font-size: 0.96rem;
+      color: var(--ink-2);
+      line-height: 1.66;
+      margin-bottom: 16px;
+    }
+    .story-link {
+      font-size: 0.9rem;
+      font-weight: 500;
+      color: var(--ink);
+      text-decoration: underline;
+      text-decoration-color: var(--border-strong);
+      text-underline-offset: 4px;
+    }
+    .story-link:hover { text-decoration-color: var(--accent-bright); }
+
+    /* Workflow cards */
+    .cmd-chip {
+      display: block;
+      margin-top: 12px;
+      font-family: var(--mono);
+      font-size: 0.77rem;
+      background: var(--bg-tint);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      color: var(--ink);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+
+    /* Install box moved lower */
     .install-pill {
       display: inline-flex;
       flex-direction: column;
       align-items: stretch;
-      max-width: 600px;
+      max-width: 640px;
       width: 100%;
-      margin: 0 auto 48px;
+      margin: 0 auto 18px;
       background: var(--bg-white);
       border: 1px solid var(--border-strong);
       border-radius: 12px;
@@ -111,98 +302,22 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
     .copy-btn:hover { background: #2d2d2a; }
     .copy-btn.copied { background: var(--ok); }
 
-    /* Hero product screenshot floating on warm wash */
-    .hero-shot {
-      max-width: 1020px;
-      margin: 0 auto;
-      text-align: left;
-    }
-
-    /* Alternating 2-column feature stories (Codex rhythm) */
-    .story {
-      display: grid;
-      grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
-      gap: 52px;
-      align-items: center;
-    }
-    .story.reverse {
-      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-    }
-    .story.reverse .story-copy { order: 2; }
-    .story.reverse .story-media { order: 1; }
-    .story-copy h3 {
-      font-size: clamp(1.55rem, 2.7vw, 2.1rem);
-      font-weight: 600;
-      letter-spacing: -0.03em;
-      line-height: 1.15;
-      margin-bottom: 14px;
-      color: var(--ink);
-    }
-    .story-copy p {
-      font-size: 0.98rem;
-      color: var(--ink-2);
-      line-height: 1.68;
-      margin-bottom: 18px;
-    }
-    .story-link {
-      font-size: 0.9rem;
-      font-weight: 500;
-      color: var(--ink);
-      text-decoration: underline;
-      text-decoration-color: var(--border-strong);
-      text-underline-offset: 4px;
-    }
-    .story-link:hover {
-      text-decoration-color: var(--accent-bright);
-    }
-
-    /* Surface strip (OpenCode simplicity) */
-    .surface-cmd {
-      display: inline-block;
-      margin-top: 14px;
-      font-family: var(--mono);
-      font-size: 0.78rem;
-      background: var(--bg-tint);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 5px 9px;
-      color: var(--ink);
-    }
-
-    /* Clean provider list */
-    .provider-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-bottom: 24px;
-    }
-    .provider-chip {
-      padding: 8px 16px;
-      border-radius: 999px;
-      background: var(--bg-white);
-      border: 1px solid var(--border);
-      font-size: 0.88rem;
-      font-weight: 500;
-      color: var(--ink);
-    }
-
-    /* Closing editorial CTA */
     .closing {
       text-align: center;
-      padding: 84px 0;
+      padding: 80px 0;
     }
     .closing h2 {
       font-family: var(--serif);
       font-weight: 400;
-      font-size: clamp(2.2rem, 4.5vw, 3.4rem);
-      line-height: 1.06;
-      margin-bottom: 16px;
+      font-size: clamp(2.1rem, 4.2vw, 3.2rem);
+      line-height: 1.08;
+      margin-bottom: 14px;
     }
     .closing p {
       color: var(--ink-2);
-      max-width: 520px;
-      margin: 0 auto 28px;
-      font-size: 1rem;
+      max-width: 560px;
+      margin: 0 auto 26px;
+      font-size: 0.98rem;
     }
 
     @media (max-width: 900px) {
@@ -218,14 +333,213 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
   <!-- Hero -->
   <section class="hero">
     <div class="container">
-      <h1>Your terminal coding agent, verified by Rust.</h1>
+      <div class="prerelease-pill">
+        <span class="prerelease-dot" aria-hidden="true"></span>
+        <span>Pre-release v0.1.0 · Apache-2.0 · Open Source</span>
+      </div>
+      <h1>The coding agent that can't act without a signed receipt.</h1>
       <p class="lead">
-        Hand HorizonCode a bug fix, refactor, or PR review. Every file write, command approval, and session receipt runs through a compiled Rust security kernel on your machine.
+        Most agents keep policy checks inside the same process as the LLM loop. HorizonCode separates <strong>reasoning in TypeScript</strong> from <strong>enforcement in a SHA-256-pinned Rust kernel</strong>—so every edit, subagent delegation, and shell command produces a verifiable hash-chained receipt.
       </p>
       <div class="hero-ctas">
-        <a class="btn btn-primary" href={`${base}/install/`}>Install hzcode</a>
+        <a class="btn btn-primary" href="#install">Get v0.1.0 Pre-release</a>
+        <a class="btn btn-secondary" href={`${base}/security/`}>Inspect security model</a>
         <a class="btn btn-secondary" href={`${base}/getting-started/overview/`}>Read docs</a>
       </div>
+
+      <!-- Real recorded session replay -->
+      <div class="replay-shell" aria-label="Recorded HorizonCode v0.1.0 live session replay">
+        <div class="replay-bar">
+          <div class="replay-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+          <span>hzcode 0.1.0 · --permission-mode full-auto · kernel trusted</span>
+          <div class="replay-controls">
+            <button class="replay-btn" id="replay-toggle" type="button">Pause</button>
+            <button class="replay-btn" id="replay-restart" type="button">Replay</button>
+          </div>
+        </div>
+        <div class="replay-body" id="replay-body">
+          <div class="r-line visible"><span class="r-prompt">$</span> hzcode --permission-mode full-auto -p "Create math.ts, math.test.ts, run bun test"</div>
+          <div class="r-line"><span class="r-ok">[kernel]</span> hz-kernel SHA-256 pin verified · Ed25519 local principal active · mode: full-auto</div>
+          <div class="r-line"><span class="r-muted">[agent]</span>  write math.ts (export add, multiply) → <span class="r-receipt">receipt #1 · sha256:05c8f155 · signed</span></div>
+          <div class="r-line"><span class="r-muted">[agent]</span>  write math.test.ts (bun:test suite) → <span class="r-receipt">receipt #2 · sha256:99797bf9 · signed</span></div>
+          <div class="r-line"><span class="r-muted">[shell]</span>  bun test math.test.ts</div>
+          <div class="r-line"><span class="r-err">[error]</span>  SyntaxError: Export named 'assert' not found in 'bun:test' (Bun v1.3.14)</div>
+          <div class="r-line"><span class="r-warn">[heal]</span>   Switching test assertions to expect()/toBe() in math.test.ts → <span class="r-receipt">receipt #3 · signed</span></div>
+          <div class="r-line"><span class="r-muted">[shell]</span>  bun test math.test.ts → <span class="r-ok">8 pass, 0 fail (12 expect() calls)</span></div>
+          <div class="r-line"><span class="r-prompt">$</span> hzcode session verify latest</div>
+          <div class="r-line"><span class="r-ok">[verify]</span> 4/4 hash-chained receipts intact · 0 unreceipted writes · exit 0</div>
+        </div>
+        <div class="replay-footer">
+          <span>Transcript distilled from actual live <code class="inline" style="background:rgba(255,255,255,0.08);color:#efece6;border-color:transparent;">hzcode 0.1.0</code> end-to-end runs on Linux &amp; Windows.</span>
+          <span>Reasoning: TypeScript/Bun · Enforcement: Rust <code class="inline" style="background:rgba(255,255,255,0.08);color:#efece6;border-color:transparent;">hz-kernel</code></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- First Section After Hero: Why not Claude Code / Codex / OpenCode -->
+  <section class="band band-white">
+    <div class="container">
+      <div class="band-head">
+        <h2>Why not Claude Code, Codex, or OpenCode?</h2>
+        <p>Those tools run policy checks in the same process as the model loop. HorizonCode moves enforcement out of process into a compiled Rust binary.</p>
+      </div>
+      <div class="compare-wrap">
+        <table class="compare-table">
+          <thead>
+            <tr>
+              <th>Layer</th>
+              <th>Claude Code / Codex / OpenCode</th>
+              <th>HorizonCode (hzcode v0.1.0)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Security Boundary</strong></td>
+              <td>In-process JavaScript/Python prompt &amp; regex checks</td>
+              <td>Out-of-process Rust kernel (<code class="inline">hz-kernel</code>, 25 RPCs) pinned by SHA-256</td>
+            </tr>
+            <tr>
+              <td><strong>Approval Authority</strong></td>
+              <td>Ephemeral session booleans</td>
+              <td>Ed25519 human-signed capability leases + 6 explicit permission modes</td>
+            </tr>
+            <tr>
+              <td><strong>Proof &amp; Auditability</strong></td>
+              <td>Plain-text chat logs</td>
+              <td>Tamper-evident hash-chained receipts (<code class="inline">session verify</code>) &amp; offline HTML replay</td>
+            </tr>
+            <tr>
+              <td><strong>Long-Horizon Work</strong></td>
+              <td>Single loop or cloud-locked orchestration</td>
+              <td>Local orchestrator + scoped subagents, isolated git worktrees, ACP v2 editor server</td>
+            </tr>
+            <tr>
+              <td><strong>Migration &amp; Models</strong></td>
+              <td>Manual re-setup or single-vendor pricing</td>
+              <td><code class="inline">/import</code> from Claude Code, Codex &amp; OpenCode + bring your own key (zero markup)</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Story 1: Orchestration, Subagents & Everyday Workflows -->
+  <section class="band">
+    <div class="container">
+      <div class="band-head">
+        <h2>Built for real engineering workflows, not toy demos.</h2>
+        <p>Switch from Claude Code, Codex, or OpenCode in one command—or pipe diffs straight from git.</p>
+      </div>
+      <div class="grid-3">
+        <div class="surface-card">
+          <span class="badge badge-ok" style="margin-bottom:10px;">Zero-friction switch</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Import existing setups</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Idempotently migrate project rules, MCP servers, and skills from Claude Code, Codex, and OpenCode into <code class="inline">.hz/</code>.</p>
+          <code class="cmd-chip">/import</code>
+        </div>
+        <div class="surface-card">
+          <span class="badge" style="margin-bottom:10px;">Composable Unix</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Pipe diffs into read-only audits</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Review branches in CI or locally without granting write permissions—get plain text or structured JSON output.</p>
+          <code class="cmd-chip">git diff origin/main | hzcode --permission-mode plan -p "Audit"</code>
+        </div>
+        <div class="surface-card">
+          <span class="badge" style="margin-bottom:10px;">Delegation &amp; Isolation</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Subagents, worktrees &amp; ACP v2</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Delegate parallel reads to scoped subagents, isolate risky refactors with <code class="inline">--worktree</code>, or connect Zed, JetBrains, VS Code, and Neovim over ACP v2.</p>
+          <code class="cmd-chip">hzcode --worktree refactor-auth</code>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Story 2: Proof via hzcode doctor (supporting evidence, matching 76 checks) -->
+  <section class="band band-white">
+    <div class="container story">
+      <div class="story-copy">
+        <h3>Every security claim is checkable on your own machine.</h3>
+        <p>
+          Run <code class="inline">hzcode doctor</code> at any time to verify the SHA-256 kernel pin, Ed25519 local signing key, platform sandbox status, and provider catalog. Nothing is hidden: when a capability is advisory—like shell network egress today—<code class="inline">hzcode doctor</code> says so plainly.
+        </p>
+        <a class="story-link" href={`${base}/security/`}>Read the honest security posture &amp; known gaps →</a>
+      </div>
+      <div class="story-media shot-frame">
+        <img
+          src={`${base}/media/hzcode-doctor.png`}
+          alt="Actual hzcode doctor output on Windows showing verified Rust kernel SHA-256 pin, 76 checks executed, local Ed25519 approval key, and 333-provider catalog"
+          width="1200"
+          height="760"
+          loading="lazy"
+        />
+        <div class="shot-caption">
+          <span>Actual <code class="inline">hzcode doctor</code> capture from <code class="inline">hzcode 0.1.0</code>.</span>
+          <span>Kernel pin verified · 76 checks executed</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Story 3: Studio TUI (Default) + Scrollback + Sessions -->
+  <section class="band">
+    <div class="container story reverse">
+      <div class="story-copy">
+        <h3>Studio TUI by default. Native scrollback when you want it.</h3>
+        <p>
+          Launch <code class="inline">hzcode</code> for the full-canvas Studio TUI with split-pane <code class="inline">/diff</code>, <code class="inline">/timeline</code> rewind, SGR mouse scrolling, and 6 switchable permission modes via <code class="inline">/mode</code>. Prefer plain terminal scrollback? Pass <code class="inline">hzcode --minimal</code>.
+        </p>
+        <a class="story-link" href={`${base}/features/`}>Explore all 46 built-in tools &amp; roadmap →</a>
+      </div>
+      <div class="story-media shot-frame">
+        <img
+          src={`${base}/media/hzcode-sessions.png`}
+          alt="Actual hzcode session list output showing workspace sessions ready for cryptographic receipt verification and offline HTML replay"
+          width="1200"
+          height="600"
+          loading="lazy"
+        />
+        <div class="shot-caption">
+          <span><code class="inline">hzcode session list</code> &amp; <code class="inline">verify</code></span>
+          <span>Offline-verifiable receipt chains</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Honest Roadmap -->
+  <section class="band band-white">
+    <div class="container">
+      <div class="band-head">
+        <h2>What's shipped vs. what's on the roadmap</h2>
+        <p>HorizonCode is an active <code class="inline">v0.1.0</code> pre-release. We separate shipped capabilities from planned work.</p>
+      </div>
+      <div class="grid-2">
+        <div class="surface-card">
+          <span class="badge badge-ok" style="margin-bottom:10px;">Shipped in v0.1.0</span>
+          <h3 style="font-size:1.06rem;margin-bottom:10px;">Working today</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.7;">
+            SHA-256-pinned Rust <code class="inline">hz-kernel</code> (25 RPCs), Ed25519 leases, hash-chained receipts, 6 permission modes, 46 tools, PageRank <code class="inline">repo_map</code>, scoped subagents, git worktrees, ACP v2 editor server, <code class="inline">/import</code> migration, and Studio / <code class="inline">--minimal</code> TUIs.
+          </p>
+        </div>
+        <div class="surface-card">
+          <span class="badge badge-amber" style="margin-bottom:10px;">Roadmap (Not yet shipped)</span>
+          <h3 style="font-size:1.06rem;margin-bottom:10px;">Building next</h3>
+          <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.7;">
+            Side-panel repository explorer &amp; inline editor in Studio TUI, kernel-enforced Linux <code class="inline">netns</code> shell egress (upgrading <code class="inline">egress:advisory</code>), Authenticode-signed Windows releases, and published side-by-side coding benchmarks.
+          </p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Install moved lower -->
+  <section class="closing" id="install">
+    <div class="container">
+      <h2>Try the v0.1.0 pre-release locally.</h2>
+      <p>
+        Bring your own API key (Anthropic, OpenAI, Gemini, NVIDIA NIM, Copilot, OpenRouter) or run free with local Ollama. Zero markup, zero telemetry.
+      </p>
 
       <div class="install-pill">
         <div class="install-tabs" role="tablist" aria-label="Operating system">
@@ -238,165 +552,88 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
         </div>
       </div>
 
-      <div class="hero-shot shot-frame">
-        <img
-          src={`${base}/media/hzcode-doctor.png`}
-          alt="Real hzcode doctor output showing verified Rust kernel SHA-256 pin, 40-check selftest, local Ed25519 approval key, 333-provider catalog, and EffectHost reconcile probe"
-          width="1200"
-          height="760"
-        />
-        <div class="shot-caption">
-          <span>Actual <code class="inline">hzcode doctor</code> output captured from <code class="inline">hzcode 0.1.0</code> on Windows.</span>
-          <span>Kernel pin verified · 76 checks executed · Nothing hidden</span>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Feature Story 1 -->
-  <section class="band band-white">
-    <div class="container story">
-      <div class="story-copy">
-        <h3>Every command and edit runs in the open.</h3>
-        <p>
-          Launch <code class="inline">hzcode</code> for the full-canvas Studio TUI with live diffs, rewind, and themes—or pass <code class="inline">--minimal</code> for native terminal scrollback. Automate PR reviews in CI with <code class="inline">-p</code> and structured JSON output, or connect Zed, JetBrains, VS Code, and Neovim over ACP v2.
-        </p>
-        <a class="story-link" href={`${base}/features/`}>Explore all 46 built-in tools →</a>
-      </div>
-      <div class="story-media shot-frame">
-        <img
-          src={`${base}/media/hzcode-cli.png`}
-          alt="Real hzcode --help output listing Studio TUI, scrollback mode, ACP, serve, doctor, session verify, share, and worktree flags"
-          width="1200"
-          height="720"
-          loading="lazy"
-        />
-      </div>
-    </div>
-  </section>
-
-  <!-- Feature Story 2 -->
-  <section class="band">
-    <div class="container story reverse">
-      <div class="story-copy">
-        <h3>Built for honest verification, not blind trust.</h3>
-        <p>
-          Prompts can be tricked by untrusted repos. HorizonCode separates the agent runtime from a pinned Rust kernel (<code class="inline">hz-kernel</code>), logs every tool call into a tamper-evident receipt chain, and lets you resume, inspect, or export any session offline.
-        </p>
-        <a class="story-link" href={`${base}/security/`}>How the security kernel works →</a>
-      </div>
-      <div class="story-media shot-frame">
-        <img
-          src={`${base}/media/hzcode-sessions.png`}
-          alt="Real hzcode session list output showing workspace sessions, resume command, verify command, and offline HTML replay export"
-          width="1200"
-          height="600"
-          loading="lazy"
-        />
-      </div>
-    </div>
-  </section>
-
-  <!-- Surfaces -->
-  <section class="band band-white">
-    <div class="container">
-      <div class="band-head">
-        <h2>One binary across every way you code.</h2>
-        <p>Use the full-canvas terminal workspace interactively, drop to lightweight scrollback, or script it cleanly inside CI.</p>
-      </div>
-      <div class="grid-4">
-        <div class="surface-card">
-          <span class="badge badge-amber" style="margin-bottom:12px;">Default</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Studio TUI</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Full-canvas terminal UI with live <code class="inline">/diff</code>, <code class="inline">/timeline</code> rewind, and 38+ built-in themes.</p>
-          <span class="surface-cmd">hzcode</span>
-        </div>
-        <div class="surface-card">
-          <span class="badge" style="margin-bottom:12px;">Lightweight</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Scrollback TUI</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Native terminal scrollback you can select and copy, with folded reads and quick approval cards.</p>
-          <span class="surface-cmd">hzcode --minimal</span>
-        </div>
-        <div class="surface-card">
-          <span class="badge" style="margin-bottom:12px;">Automation</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Headless &amp; CI</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Single-turn prompts, Unix pipes, and JSON/NDJSON streams for automated audits.</p>
-          <span class="surface-cmd">hzcode -p "..."</span>
-        </div>
-        <div class="surface-card">
-          <span class="badge" style="margin-bottom:12px;">Editors</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">ACP &amp; RPC</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Connect Zed, JetBrains, VS Code, or Neovim over ACP v2, or drive custom tools over JSON-RPC.</p>
-          <span class="surface-cmd">hzcode acp</span>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Models -->
-  <section class="band">
-    <div class="container">
-      <div class="band-head">
-        <h2>Bring your own model. Pay zero markup.</h2>
-        <p>HorizonCode connects directly to your provider accounts or local Ollama instance. API keys live in your OS keyring—never inside your repo.</p>
-      </div>
-      <div class="provider-row">
-        <span class="provider-chip">Anthropic Claude</span>
-        <span class="provider-chip">OpenAI</span>
-        <span class="provider-chip">Google Gemini</span>
-        <span class="provider-chip">Local Ollama</span>
-        <span class="provider-chip">AWS Bedrock</span>
-        <span class="provider-chip">Google Vertex AI</span>
-        <span class="provider-chip">Azure OpenAI</span>
-        <span class="provider-chip">OpenRouter</span>
-        <span class="provider-chip">NVIDIA NIM</span>
-        <span class="provider-chip">GitHub Copilot</span>
-      </div>
-      <a class="story-link" href={`${base}/models/`}>See all supported providers and setup →</a>
-    </div>
-  </section>
-
-  <!-- Closing -->
-  <section class="band band-white closing">
-    <div class="container">
-      <h2>Start coding with HorizonCode.</h2>
-      <p>Install in one command, run <code class="inline">hzcode doctor</code> to check your kernel pin, and connect any provider or local model.</p>
       <div class="hero-ctas" style="margin-bottom:0;">
-        <a class="btn btn-primary" href={`${base}/install/`}>Install hzcode</a>
-        <a class="btn btn-secondary" href={`${base}/getting-started/quickstart/`}>Follow Quickstart</a>
+        <a class="btn btn-secondary" href={`${base}/install/`}>Build from source (Bun + Rust)</a>
+        <a class="btn btn-secondary" href={`${base}/getting-started/quickstart/`}>2-minute Quickstart</a>
       </div>
     </div>
   </section>
 
   <script define:vars={{ unixCmd, winCmd }}>
+    // Install switcher
     const tabs = document.querySelectorAll(".install-tab");
-    const cmd = document.getElementById("hero-cmd");
-    const copy = document.getElementById("hero-copy");
-    let current = unixCmd;
+    const cmdEl = document.getElementById("hero-cmd");
+    const copyBtn = document.getElementById("hero-copy");
+    let currentCmd = unixCmd;
 
-    tabs.forEach((t) => {
-      t.addEventListener("click", () => {
-        const os = t.getAttribute("data-os");
-        current = os === "win" ? winCmd : unixCmd;
-        tabs.forEach((b) => {
-          const active = b === t;
-          b.classList.toggle("active", active);
-          b.setAttribute("aria-selected", String(active));
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        tabs.forEach((t) => {
+          t.classList.remove("active");
+          t.setAttribute("aria-selected", "false");
         });
-        if (cmd) cmd.textContent = current;
+        tab.classList.add("active");
+        tab.setAttribute("aria-selected", "true");
+        currentCmd = tab.getAttribute("data-os") === "win" ? winCmd : unixCmd;
+        if (cmdEl) cmdEl.textContent = currentCmd;
       });
     });
 
-    copy?.addEventListener("click", async () => {
+    copyBtn?.addEventListener("click", async () => {
       try {
-        await navigator.clipboard.writeText(current);
-        copy.textContent = "Copied";
-        copy.classList.add("copied");
+        await navigator.clipboard.writeText(currentCmd);
+        copyBtn.textContent = "Copied";
+        copyBtn.classList.add("copied");
         setTimeout(() => {
-          copy.textContent = "Copy";
-          copy.classList.remove("copied");
+          copyBtn.textContent = "Copy";
+          copyBtn.classList.remove("copied");
         }, 1600);
-      } catch {}
+      } catch {
+        copyBtn.textContent = "Select & Copy";
+      }
     });
+
+    // Live session replay animation
+    const lines = Array.from(document.querySelectorAll("#replay-body .r-line"));
+    const toggleBtn = document.getElementById("replay-toggle");
+    const restartBtn = document.getElementById("replay-restart");
+    let idx = 1;
+    let paused = false;
+    let timer = null;
+
+    function tick() {
+      if (paused) return;
+      if (idx < lines.length) {
+        lines[idx].classList.add("visible");
+        idx += 1;
+        timer = setTimeout(tick, idx === 6 ? 1300 : 850);
+      } else {
+        timer = setTimeout(() => {
+          if (!paused) resetReplay();
+        }, 4200);
+      }
+    }
+
+    function resetReplay() {
+      if (timer) clearTimeout(timer);
+      lines.forEach((el, i) => {
+        if (i === 0) el.classList.add("visible");
+        else el.classList.remove("visible");
+      });
+      idx = 1;
+      paused = false;
+      if (toggleBtn) toggleBtn.textContent = "Pause";
+      timer = setTimeout(tick, 700);
+    }
+
+    toggleBtn?.addEventListener("click", () => {
+      paused = !paused;
+      toggleBtn.textContent = paused ? "Play" : "Pause";
+      if (!paused) tick();
+      else if (timer) clearTimeout(timer);
+    });
+
+    restartBtn?.addEventListener("click", resetReplay);
+    timer = setTimeout(tick, 700);
   </script>
 </MarketingLayout>

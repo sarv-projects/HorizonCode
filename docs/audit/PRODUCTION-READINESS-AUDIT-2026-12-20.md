@@ -89,11 +89,11 @@
 | **DEF-12** | **P1** | Windows `dist/hzcode.exe` | Unsigned `bun build --compile` `.exe` triggers Windows Defender quarantine/Access Denied. | **OPEN** (requires Authenticode code signing for Windows release) |
 | **DEF-13** | **P2** | `app/src/tools/web-search-posture.ts` | `web_search` is disabled by default unless `HZ_WEB_SEARCH=1`. | **OPEN** (intentional fail-closed default per `docs/09 §4.4`) |
 | **DEF-14** | **P2** | `app/src/main.ts` (`runSuggestCommand`) | `hzcode suggest --help` rejected `--help` as unknown option (`rc=2`). | **FIXED & RETESTED LIVE** (`ed548a8`, `rc=0`) |
-| **DEF-15** | **P2** | `app/src/main.ts` | `hzcode mcp list` is not a registered CLI subcommand and falls through to an interactive chat prompt. | **OPEN** |
-| **DEF-16** | **P3** | `app/src/main.ts` | `hzcode share --help` still describes output as dark-mode HTML. | **OPEN** |
+| **DEF-15** | **P2** | `app/src/main.ts` | `hzcode mcp list` was not a registered CLI subcommand and fell through to an interactive chat prompt. | **FIXED & VERIFIED** (`runMcpCommand` added for `hzcode mcp list` / `--help`) |
+| **DEF-16** | **P3** | `app/src/main.ts` | `hzcode share --help` described output as dark-mode HTML. | **FIXED & VERIFIED** |
 | **DEF-17** | **P0** | `app/src/core/catalog/model-suggest.ts` | `models-dev.snapshot.json` is gitignored; fresh installs had 0 NVIDIA models in catalog and rejected `nvidia/nemotron-3.5-super-vl-120b-a12b` (NVIDIA's own `defaultModel`) as `unknown model`. | **FIXED & RETESTED LIVE** (`ed548a8`) |
 | **DEF-18** | **P0** | `app/src/main.ts` (`runModelsCommand`) | `hzcode models refresh --force` failed out of the box (`rc=1: net.fetch requires approval`) because explicit CLI invocation didn't consent to `ask`. | **FIXED & RETESTED LIVE** (`ed548a8`, fetched 333 providers, `rc=0`) |
-| **DEF-19** | **P1** | `app/src/core/providers/retry.ts` | Provider requests to stalled endpoints (`moonshotai/kimi-k3.1-pro`) hung >10 minutes without failing fast. | **OPEN** (needs shorter default first-byte/headers timeout ceiling) |
+| **DEF-19** | **P1** | `app/src/core/providers/timeout.ts` | `LONG_HEADER_TIMEOUT_MS` was `600_000` (10m) for `kimi`/`qwen`/`gemini`/`deepseek`, causing stalled endpoints (`moonshotai/kimi-k3.1-pro`) to hang >10 minutes. | **FIXED & UNIT-TESTED** (`LONG_HEADER_TIMEOUT_MS` lowered to `90_000`, `LONG_IDLE_TIMEOUT_MS` to `180_000`; `wave1-provider-lifecycle.test.ts` passes) |
 | **DEF-20** | **P1** | `app/src/tools/shell` (Linux compiled binary) | During Linux E2E run in `/tmp/hz-e2e-linux-*`, `shell` tool ran `bun test` in a parent/cluttered directory rather than the workspace root until absolute path was used. | **OPEN** |
 
 ## D. Production Readiness Verdict

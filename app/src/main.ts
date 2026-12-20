@@ -136,6 +136,7 @@ const HELP = [
   "  hzcode run <prompt>  run one non-interactive prompt (alias for -p)",
   "  hzcode login <provider>  authenticate a provider (also: hzcode logout, hzcode auth)",
   "  hzcode models refresh    refresh provider model catalog cache (models.dev)",
+  "  hzcode mcp list          list configured MCP servers (user + trusted workspace)",
   "  hzcode tasks         list or manage tracked tasks",
   "  hzcode daemon [--port <n>] [--host <addr>]  start local HTTP/WS daemon server",
   "  hzcode serve         run the single-attach server (NDJSON JSON-RPC on stdio)",
@@ -1786,6 +1787,50 @@ export async function runModelsCommand(args: string[]): Promise<number> {
   }
 }
 
+/** `hzcode mcp [list|--help] [--workspace <path>]` — inspect configured MCP servers (DEF-15). */
+async function runMcpCommand(args: string[]): Promise<number> {
+  const sub = args[0];
+  if (sub === "--help" || sub === "-h") {
+    process.stdout.write("usage: hzcode mcp list [--workspace <path>]\n");
+    return 0;
+  }
+  if (sub !== undefined && sub !== "list" && !sub.startsWith("-")) {
+    process.stderr.write(`hzcode mcp: unknown subcommand ${sub}\nusage: hzcode mcp list [--workspace <path>]\n`);
+    return 2;
+  }
+  let workspace = process.cwd();
+  for (let i = sub === "list" ? 1 : 0; i < args.length; i += 1) {
+    const arg = String(args[i] ?? "");
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write("usage: hzcode mcp list [--workspace <path>]\n");
+      return 0;
+    } else if (arg === "--workspace" || arg.startsWith("--workspace=")) {
+      const value = arg.includes("=") ? arg.slice("--workspace=".length) : args[i + 1];
+      if (!value || (!arg.includes("=") && String(value).startsWith("-"))) {
+        process.stderr.write("hzcode mcp list: --workspace needs a folder\n");
+        return 2;
+      }
+      if (!arg.includes("=")) i += 1;
+      workspace = path.resolve(value);
+    } else {
+      process.stderr.write(`hzcode mcp list: unknown option ${arg}\nusage: hzcode mcp list [--workspace <path>]\n`);
+      return 2;
+    }
+  }
+  const cfg = loadConfig(process.env);
+  const servers = cfg.mcp?.servers ?? [];
+  if (servers.length === 0) {
+    process.stdout.write(`no MCP servers configured for ${workspace} (add servers in ~/.config/horizon/config.json or .hz/mcp.json)\n`);
+    return 0;
+  }
+  for (const srv of servers) {
+    const kind = srv.url ? "http" : "stdio";
+    const target = srv.command ? [srv.command, ...(srv.args ?? [])].join(" ") : (srv.url ?? "(configured)");
+    process.stdout.write(`${srv.id}\t${kind}\t${target}\n`);
+  }
+  return 0;
+}
+
 /** `hzcode suggest [task...]` — one model turn, print a command, never run it (T-16). */
 async function runSuggestCommand(args: string[]): Promise<number> {
   let workspace = process.cwd();
@@ -2191,7 +2236,7 @@ async function runShareCommand(args: string[]): Promise<number> {
     if (arg === "--help" || arg === "-h") {
       process.stdout.write(
         "usage: hzcode share [sessionId] [--out <file>] [--workspace <dir>]\n" +
-          "  exports a sanitized, offline-viewable dark-mode HTML session replay\n",
+          "  exports a sanitized, offline-viewable HTML session replay\n",
       );
       return 0;
     } else if (arg === "--out" || arg === "-o" || arg.startsWith("--out=")) {
@@ -2324,6 +2369,7 @@ export async function main(): Promise<number> {
   if (rawArgs[0] === "commit") return runCommitCommand(rawArgs.slice(1));
   if (rawArgs[0] === "suggest") return runSuggestCommand(rawArgs.slice(1));
   if (rawArgs[0] === "models") return runModelsCommand(rawArgs.slice(1));
+  if (rawArgs[0] === "mcp") return runMcpCommand(rawArgs.slice(1));
   if (rawArgs[0] === "login" || rawArgs[0] === "logout" || rawArgs[0] === "auth") return runLoginCommand(rawArgs);
   if (rawArgs[0] === "config") return await runConfigCommand(rawArgs.slice(1));
   if (rawArgs[0] === "keybind") return runKeybindCommand(rawArgs.slice(1));

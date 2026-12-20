@@ -31,8 +31,8 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
  * `provider.ts`): Gemini while thinking before large tool calls and HorizonCode
  * / o-series / R1 models while queued or reasoning can stay silent for minutes.
  */
-export const LONG_HEADER_TIMEOUT_MS = 600_000;
-export const LONG_IDLE_TIMEOUT_MS = 900_000;
+export const LONG_HEADER_TIMEOUT_MS = 90_000;
+export const LONG_IDLE_TIMEOUT_MS = 180_000;
 export const LONG_TOTAL_TIMEOUT_MS = 1_200_000;
 
 const LONG_REASONING_FAMILIES = [
