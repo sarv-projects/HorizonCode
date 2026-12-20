@@ -35,6 +35,13 @@ import { sha256Hex } from "./canon";
 import type { ChatMsg } from "../contracts";
 import { textFromChatContent } from "./chat-content";
 import { admitPredsOutWrite } from "./preds-writer";
+export {
+  StreamingOutputBuffer,
+  capLineWidth,
+  formatBoundedOutput,
+  MAX_OUTPUT_COLUMNS,
+  type BoundedOutputResult,
+} from "../tools/streaming-output";
 
 export const BYTES_PER_TOKEN_ESTIMATE = 4;
 /** Per-message framing charge (NF-074(a): 16 tokens, a constant, not a guess). */

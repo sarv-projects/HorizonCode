@@ -19,6 +19,7 @@ import { parseJsonObject } from "../json-repair";
 import { systemPromptUpdateInHistory, wireSystemPromptInHistory } from "../system-prompt-wire";
 import { classifyProviderFailure } from "./failure-codes";
 import { RejectedBetaCache } from "./provider-hardening";
+import { toWellFormedDeep } from "./wire-sanitize";
 import { maybeDumpProviderRequest } from "./request-dump";
 import { DEFAULT_RETRY_ATTEMPTS, fetchWithRetry, retryNotice, type RetryPolicy } from "./retry";
 
@@ -243,7 +244,7 @@ async function* streamAnthropic(
       {
         method: "POST",
         headers: requestHeaders,
-        body: JSON.stringify(body),
+        body: JSON.stringify(toWellFormedDeep(body)),
         signal: deadline.signal,
       },
       {
@@ -284,7 +285,7 @@ async function* streamAnthropic(
           {
             method: "POST",
             headers: requestHeaders,
-            body: JSON.stringify(body),
+            body: JSON.stringify(toWellFormedDeep(body)),
             signal: deadline.signal,
           },
           {

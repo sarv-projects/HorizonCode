@@ -18,6 +18,7 @@ import { textFromOpenAiDeltaContent } from "./openai-delta-content";
 import { NO_TOOL_OUTPUT, toolResultContent, toolResultIsMultipart } from "./tool-result-content";
 import { classifyProviderFailure } from "./failure-codes";
 import { parseOpenAiInBandStreamError } from "./provider-hardening";
+import { toWellFormedDeep } from "./wire-sanitize";
 import { DEFAULT_RETRY_ATTEMPTS, fetchWithRetry, retryNotice, type RetryPolicy } from "./retry";
 import { maskSecrets } from "../compaction";
 import { errorText, isAbortError, readSse, truncate } from "./sse";
@@ -271,7 +272,7 @@ async function* streamOpenAiCompatibleInner(
       {
         method: "POST",
         headers,
-        body: JSON.stringify(body),
+        body: JSON.stringify(toWellFormedDeep(body)),
         signal: deadline.signal,
       },
       {
@@ -323,7 +324,7 @@ async function* streamOpenAiCompatibleInner(
           {
             method: "POST",
             headers,
-            body: JSON.stringify(body),
+            body: JSON.stringify(toWellFormedDeep(body)),
             signal: deadline.signal,
           },
           {

@@ -67,6 +67,8 @@ export interface NormalizeMessagesOptions {
   stripBlockTypes?: readonly string[];
   /** Merge consecutive `user` messages for Bedrock/Anthropic compatibility (default: true). */
   mergeConsecutiveUsers?: boolean;
+  /** Deduplicate tool call IDs and convert orphan tool results (default: true). */
+  repairToolIds?: boolean;
 }
 
 const IMAGE_BLOCK_TYPES = new Set(["image", "image_url"]);
@@ -308,7 +310,8 @@ export function normalizeMessagesForAPI<T extends ApiMessageLike>(
     }
   }
 
-  return out as T[];
+  if (opts?.repairToolIds === false) return out as T[];
+  return repairOrphanToolResults(deduplicateToolCallIds(out)) as T[];
 }
 
 /**

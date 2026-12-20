@@ -28,6 +28,7 @@
 import type { ChatMsg, Provider, ProviderEvent, ProviderRequest, ToolSpec } from "../../contracts";
 import { maskSecrets } from "../compaction";
 import { parseJsonObject } from "../json-repair";
+import { toWellFormedDeep } from "./wire-sanitize";
 import { classifyProviderFailure } from "./failure-codes";
 import { maybeDumpProviderRequest } from "./request-dump";
 import {
@@ -216,7 +217,7 @@ async function* streamGoogle(
           "x-goog-api-key": settings.apiKey,
           accept: "text/event-stream",
         },
-        body: JSON.stringify(body),
+        body: JSON.stringify(toWellFormedDeep(body)),
         signal: deadline.signal,
       },
       {

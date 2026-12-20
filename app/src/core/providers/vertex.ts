@@ -22,6 +22,7 @@ import { toAnthropicMessages, toAnthropicTools } from "./anthropic";
 import { classifyProviderFailure } from "./failure-codes";
 import { toGoogleContents, toGoogleTools, type FetchLike } from "./google";
 import { isVertexRegional404, resolveVertexGlobalFallbackUrl } from "./provider-hardening";
+import { toWellFormedDeep } from "./wire-sanitize";
 import { fetchWithRetry, type RetryPolicy } from "./retry";
 import { errorText, isAbortError, readSse, truncate } from "./sse";
 import {
@@ -310,7 +311,7 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
                   authorization: `Bearer ${token}`,
                   ...(opts.headers ?? {}),
                 },
-                body: JSON.stringify(body),
+                body: JSON.stringify(toWellFormedDeep(body)),
                 signal: deadline.signal,
               },
               {
@@ -355,7 +356,7 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
                       authorization: `Bearer ${token}`,
                       ...(opts.headers ?? {}),
                     },
-                    body: JSON.stringify(body),
+                    body: JSON.stringify(toWellFormedDeep(body)),
                     signal: deadline.signal,
                   },
                   {
