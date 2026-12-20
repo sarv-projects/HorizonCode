@@ -65,7 +65,7 @@
 | **DEF-08** | **P1 (UX/Policy)** | `app/src/tui/approval-card.ts` & `app/src/core/permission-mode.ts` | `net.fetch` showed `risk high` and forced exact-URL approvals even in `full-auto`, halting long-running agents on every web lookup. | **FIXED** (`net.fetch`/`mcp.invoke` lowered to `medium`; `full-auto` auto-approves public `https://` GETs while kernel deny/SSRF rules remain enforced) |
 | **DEF-09** | **P1 (Reliability)** | `app/src/core/providers/retry.ts` | No proactive RPM pacing; hitting 40 RPM limits triggered repeated 429 retry storms. | **FIXED** (new `app/src/core/providers/rpm-pacer.ts` with header learning + AIMD 429 backoff + `recommendedBatchCap`; wired into `fetchWithRetry`; regression test `app/tests/core/rpm-pacer.test.ts` added) |
 | **DEF-10** | **P0 (Agent)** | `full-auto` live file writes | Live `hzcode.exe --permission-mode full-auto` run in `%TEMP%\hzcode-live-audit` wrote 0 files despite creating `.hz/` and 2 receipts. | **OPEN** (blocked on DC reconnect to inspect session transcript) |
-| **DEF-11** | **P1 (Concurrency)** | `app/src/core/file-lock.ts` / `receipts.jsonl.lock` | Concurrent sessions in the same workspace hit `HZ_LOCK_TIMEOUT` (10s) on `receipts.jsonl.lock`. | **OPEN** |
+| **DEF-11** | **P1 (Concurrency)** | `kernel/src/os_file_lock.rs` & `app/src/core/file-lock.ts` | Rust `ExclusiveOsFileLock::acquire` wrote `{pid}\n` into never-unlinked `<path>.lock` files and `Drop` unlocked without clearing the PID; TS `file-lock.ts` saw `EEXIST` + live Rust kernel PID and spun 10s until `HZ_LOCK_TIMEOUT`. | **FIXED (retest pending)** (`Drop` writes `0\n` sentinel before OS unlock; `file-lock.ts` immediately reclaims `0\n`; regression test added to `wave3-criticals.test.ts`; requires Rust kernel rebuild + `bun test` verify) |
 | **DEF-12** | **P1 (Packaging)** | `dist/hzcode.exe` on Windows | Unsigned `bun build --compile` `.exe` triggers Windows Defender / Access Denied (`Copy-Item` / execution removal). | **OPEN** (requires Authenticode code signing for Windows distribution) |
 | **DEF-13** | **P2 (UX)** | `app/src/tools/web-search-posture.ts` | `web_search` is disabled by default unless `HZ_WEB_SEARCH=1`, causing first-run web search requests to fail back to raw `web_fetch`. | **OPEN** (intentional fail-closed spec in `docs/09 §4.4`; needs user/onboarding toggle or default decision) |
 
@@ -81,8 +81,8 @@
 
 ## E. Production Readiness Verdict
 
-**NOT YET PRODUCTION-READY** for public release until the 4 remaining **OPEN** items are closed and re-verified live:
+**NOT YET PRODUCTION-READY** for public release until the remaining items are verified live:
 1. **DEF-10 (P0):** Diagnose and fix why the live `full-auto` run wrote 0 files in `%TEMP%\hzcode-live-audit`.
-2. **DEF-11 (P1):** Eliminate `receipts.jsonl.lock` 10-second `HZ_LOCK_TIMEOUT` contention across concurrent sessions.
+2. **DEF-11 (P1 — fixed, retest pending):** Rebuild `hz-kernel` (`cargo build --release`) and re-run `wave3-criticals.test.ts` + concurrent `-p` sessions to verify `HZ_LOCK_TIMEOUT` is gone.
 3. **DEF-12 (P1):** Resolve Windows Defender quarantine of unsigned `hzcode.exe` (code signing or documented Bun-script launcher fallback on Windows).
-4. **Full live retest:** Re-run `bun test`, `bun run typecheck`, the 17-command CLI sweep, a live NVIDIA 40 RPM pacing soak test, and a real multi-step coding task once Desktop Commander reconnects.
+4. **Full live retest:** Push `main` to `origin/main` and run `bun test`, `bun run typecheck`, the 17-command CLI sweep, a live NVIDIA 40 RPM pacing soak test, and a real multi-step coding task once Desktop Commander (`DESKTOP-SARV`) or Linux VM execution is back online.

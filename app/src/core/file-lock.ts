@@ -210,11 +210,12 @@ function reclaimIfStale(lockPath: string, opts: { emptyGraceMs: number; isAlive:
     }
     return { kind: "busy", holderPid: undefined }; // vanished: retry the create
   }
+  const releasedRust = text.replace(/\r\n/g, "\n").trim() === "0";
   const holder = parseHolder(text);
   if (holder !== undefined) {
     // Both TS (`{pid}\n{token}\n`) and Rust (`{pid}\n`) holders are protected while alive.
     if (opts.isAlive(holder.pid)) return { kind: "busy", holderPid: holder.pid };
-  } else if (Date.now() - mtimeMs < opts.emptyGraceMs) {
+  } else if (!releasedRust && Date.now() - mtimeMs < opts.emptyGraceMs) {
     return { kind: "busy", holderPid: undefined };
   }
 

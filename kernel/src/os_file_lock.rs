@@ -125,6 +125,10 @@ impl ExclusiveOsFileLock {
 
 impl Drop for ExclusiveOsFileLock {
     fn drop(&mut self) {
+        // Mark the lockfile explicitly released (`0\n`) while still holding the OS lock
+        // so TypeScript `file-lock.ts` callers never mistake a long-lived Rust kernel PID
+        // left in the never-unlinked lockfile for an actively held lock (DEF-11).
+        let _ = self.write_pid(0);
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;

@@ -183,6 +183,26 @@ describe("C-2 / A-21: file-lock.ts Rust PID compatibility & fail-closed access e
     expect(existsSync(lockPath)).toBe(false);
   });
 
+  test("immediately reclaims a released Rust lockfile sentinel (0\\n) without waiting emptyGraceMs", () => {
+    const dir = makeTemp("hz-w3-rustreleased-");
+    const lockPath = path.join(dir, "receipts.jsonl.lock");
+    writeFileSync(lockPath, "0\n", "utf8");
+
+    const release = acquireLockSync(lockPath, {
+      timeoutMs: 250,
+      emptyGraceMs: 5_000,
+    });
+    try {
+      const content = readFileSync(lockPath, "utf8");
+      const holder = parseHolder(content);
+      expect(holder?.format).toBe("ts");
+      expect(holder?.pid).toBe(process.pid);
+    } finally {
+      release();
+    }
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
   test("fails closed with LockAccessError instead of running unlocked when lock cannot be created", () => {
     const dir = makeTemp("hz-w3-lockfail-");
     // Create a regular file where a parent directory would need to be -> mkdirSync fails (EEXIST/ENOTDIR).
