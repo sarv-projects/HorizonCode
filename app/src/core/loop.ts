@@ -628,6 +628,9 @@ export function systemPrompt(
   return buildSystemPrompt(workspace, today, env, memory, baseline);
 }
 
+export { DateCwdReminderInjector } from "./date-cwd-reminder";
+export { COUPLED_AT, planParallelBatches, type ParallelPlan, type PlannableTask } from "./auto-parallel-planner";
+
 /**
  * Parse a tool call's argument blob (NF-069 tolerant decoding). Valid JSON is
  * taken as is; a syntactic slip is repaired and counted, and scalars are

@@ -22,6 +22,7 @@ import { applyNonInteractiveEnv } from "../core/non-interactive-env";
 import { shellCompoundRefusal } from "../core/shell-split";
 import { invisibleUnicodeError, resolvePath, resolveRealTarget, scrubEnv, truncate } from "./helpers";
 import { formatExecOutputForModel } from "./exec-output-format";
+import { matchCriticalBashPattern } from "./bash-hardening";
 import { readTool } from "./read";
 import { minimiseOutput, type MinimizerFilter } from "../core/output-minimizer";
 
@@ -695,9 +696,13 @@ export const shellTool: Tool = {
       if (decision.decision === "deny") {
         return fail(`denied by policy${decision.reason ? `: ${decision.reason}` : ""}`);
       }
-      if (decision.decision === "ask") {
+      const criticalMatch = matchCriticalBashPattern(command);
+      if (decision.decision === "ask" || (criticalMatch && process.env.HZ_ALLOW_CRITICAL_BASH !== "1")) {
         const detail = customCwd ? `${command} (cwd: ${dir})` : command;
-        const approved = await ctx.approve({ title: "Run shell command", detail, kind: "shell.exec" }, action);
+        const title = criticalMatch
+          ? `[CRITICAL: ${criticalMatch.reason}] Run shell command`
+          : "Run shell command";
+        const approved = await ctx.approve({ title, detail, kind: "shell.exec" }, action);
         if (!approved) return fail("declined by user");
       }
       if (ctx.signal.aborted) return fail("aborted");

@@ -63,3 +63,12 @@ export function safeGitEnv(): Record<string, string> {
   env.LC_MESSAGES = "C";
   return env;
 }
+
+export {
+  detectGitOperationKind,
+  isLockFile,
+  LOCK_FILES,
+  topoSortKahn,
+  type GitOperationKind,
+  type TopoSortResult,
+} from "./git-safety-helpers";

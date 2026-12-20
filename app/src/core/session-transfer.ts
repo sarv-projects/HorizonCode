@@ -5,8 +5,9 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { renameWithRetry, rmWithRetry } from "./fs-rename-retry";
 
 /** Hard ceiling for session transfer bundles (2 GiB). */
 export const MAX_SESSION_TRANSFER_BYTES = 2 * 1024 * 1024 * 1024;
@@ -38,7 +39,7 @@ export async function setAside(targetPath: string): Promise<SetAsideHandle> {
   }
   const suffix = `${Date.now()}-${randomBytes(4).toString("hex")}`;
   const asidePath = `${targetPath}.aside.${suffix}`;
-  await rename(targetPath, asidePath);
+  await renameWithRetry(targetPath, asidePath);
   return { targetPath, asidePath };
 }
 
@@ -48,9 +49,9 @@ export async function setAside(targetPath: string): Promise<SetAsideHandle> {
 export async function restoreAside(handle: SetAsideHandle): Promise<void> {
   if (!handle.asidePath || !existsSync(handle.asidePath)) return;
   if (existsSync(handle.targetPath)) {
-    await rm(handle.targetPath, { force: true });
+    await rmWithRetry(handle.targetPath, { force: true });
   }
-  await rename(handle.asidePath, handle.targetPath);
+  await renameWithRetry(handle.asidePath, handle.targetPath);
 }
 
 /**
@@ -58,7 +59,7 @@ export async function restoreAside(handle: SetAsideHandle): Promise<void> {
  */
 export async function discardAside(handle: SetAsideHandle): Promise<void> {
   if (!handle.asidePath || !existsSync(handle.asidePath)) return;
-  await rm(handle.asidePath, { force: true });
+  await rmWithRetry(handle.asidePath, { force: true });
 }
 
 /**
@@ -89,7 +90,7 @@ export async function exportSessionBundle(
   await mkdir(path.dirname(destPath), { recursive: true });
   const tmpPath = `${destPath}.tmp.${randomBytes(4).toString("hex")}`;
   await writeFile(tmpPath, serialized, "utf8");
-  await rename(tmpPath, destPath);
+  await renameWithRetry(tmpPath, destPath);
   return bundle;
 }
 
@@ -141,14 +142,14 @@ export async function importSessionBundleAtomic(
   const tmpPath = `${targetPath}.tmp.${randomBytes(4).toString("hex")}`;
   try {
     await writeFile(tmpPath, bundle.payload, "utf8");
-    await rename(tmpPath, targetPath);
+    await renameWithRetry(tmpPath, targetPath);
     if (opts?.afterWrite) {
       await opts.afterWrite(targetPath);
     }
     await discardAside(aside);
     return bundle;
   } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
+    await rmWithRetry(tmpPath, { force: true }).catch(() => undefined);
     await restoreAside(aside).catch(() => undefined);
     throw err;
   }

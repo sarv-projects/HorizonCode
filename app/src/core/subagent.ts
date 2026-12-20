@@ -54,6 +54,18 @@ import {
   clampSteps,
 } from "./subagent-limits";
 export { DEFAULT_SUBAGENT_STEPS, MAX_SUBAGENT_STEPS, clampSteps } from "./subagent-limits";
+export {
+  AbortableSemaphore,
+  evaluateSoftRequestBudget,
+  MAX_YIELD_RETRIES,
+  type SoftBudgetState,
+} from "./subagent-concurrency";
+export {
+  attributeSubagentError,
+  buildAbortSalvageSnippet,
+  type AttributedError,
+  type ErrorAttributionCategory,
+} from "./error-attribution";
 export const SUBAGENT_OUTPUT_CAP = 24000;
 
 function subagentTitle(task: string): string {
