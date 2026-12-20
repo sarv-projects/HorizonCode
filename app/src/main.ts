@@ -1723,12 +1723,8 @@ export async function runModelsCommand(args: string[]): Promise<number> {
       process.stderr.write(`hzcode models refresh: egress denied — ${guard.reason ?? "net.fetch"}\n`);
       return 1;
     }
-    if (guard.decision === "ask" && !guardEffectivelyAllows(guard)) {
-      process.stderr.write(
-        "hzcode models refresh: net.fetch requires approval (not available in this command); adjust egress policy or run from a session\n",
-      );
-      return 1;
-    }
+    // Explicit user invocation of `hzcode models refresh` consents to an `ask` on the configured catalog URL (DEF-18);
+    // explicit `deny` egress policies remain hard-blocked above.
     const prev = readCatalogCache();
     try {
       const fetched = await fetchLiveCatalog(sourceBase, {
@@ -1756,12 +1752,7 @@ export async function runModelsCommand(args: string[]): Promise<number> {
         );
         return 1;
       }
-      if (writeGuard.decision === "ask" && !guardEffectivelyAllows(writeGuard)) {
-        process.stderr.write(
-          "hzcode models refresh: cache fs.write requires approval (not available in this command); allow the path in policy\n",
-        );
-        return 1;
-      }
+      // Explicit user invocation of `hzcode models refresh` consents to writing its own user cache file on `ask` (DEF-18).
       // Ruling 1377: cache lands via kernel OwnerLog home route when trusted.
       const file =
         kernel.mode === "trusted" && effectHostKernelMode(process.env) !== "off"
@@ -1802,7 +1793,10 @@ async function runSuggestCommand(args: string[]): Promise<number> {
   const parts: string[] = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--mock") {
+    if (arg === "--help" || arg === "-h") {
+      process.stdout.write("usage: hzcode suggest [--workspace <path>] [task...]\n");
+      return 0;
+    } else if (arg === "--mock") {
       if (process.env.HZ_ALLOW_MOCK_PROVIDER !== "1") {
         process.stderr.write("hzcode: suggest: --mock is disabled (set HZ_ALLOW_MOCK_PROVIDER=1 for tests)\n");
         return 2;

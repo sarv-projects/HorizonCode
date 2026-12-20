@@ -4,6 +4,7 @@
 
 import type { HzConfig } from "../config";
 import { DEFAULT_MODELS } from "../config";
+import { findProviderPreset } from "../provider-presets";
 import { catalogModel, type Catalog } from "./catalog";
 import { modelsForProvider } from "./list-models";
 
@@ -36,11 +37,15 @@ function similarity(a: string, b: string): number {
   return 1 - levenshtein(al, bl) / max;
 }
 
-/** Every model id visible for the active provider (registry ∪ catalog ∪ built-in default), sorted. */
+/** Every model id visible for the active provider (registry ∪ catalog ∪ built-in default ∪ preset default), sorted. */
 export function modelIdsForProvider(provider: string, config: Pick<HzConfig, "providers">, catalog: Catalog): string[] {
   const ids = new Set(modelsForProvider(provider, config, catalog));
   if (Object.prototype.hasOwnProperty.call(DEFAULT_MODELS, provider)) {
     ids.add(DEFAULT_MODELS[provider as keyof typeof DEFAULT_MODELS]);
+  }
+  const preset = findProviderPreset(provider);
+  if (preset?.defaultModel) {
+    ids.add(preset.defaultModel);
   }
   return [...ids].sort();
 }
@@ -71,6 +76,13 @@ export function isKnownModel(provider: string, model: string, config: Pick<HzCon
   if (catalogModel(catalog, provider, model) !== undefined) return true;
   if (Object.prototype.hasOwnProperty.call(DEFAULT_MODELS, provider) && model === DEFAULT_MODELS[provider as keyof typeof DEFAULT_MODELS]) {
     return true;
+  }
+  const preset = findProviderPreset(provider);
+  if (preset !== undefined) {
+    if (model === preset.defaultModel) return true;
+    // Fresh install without a populated models.dev snapshot for this preset: allow live provider model IDs
+    // instead of hard-blocking valid endpoints until `hzcode models refresh` runs (DEF-17).
+    if (modelsForProvider(provider, config, catalog).length === 0) return true;
   }
   return false;
 }
