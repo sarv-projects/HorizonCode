@@ -29,11 +29,10 @@ export interface MouseFeedResult {
 
 function parseSgrParams(cb: number, col: number, row: number, term: string): MouseEvent | undefined {
   if (!Number.isFinite(cb) || !Number.isFinite(col) || !Number.isFinite(row)) return undefined;
-  const wheel = cb >= 64 && cb <= 67;
-  const release = !wheel && (term === "m" || cb === 3);
-  const drag = !wheel && !release && cb >= 32 && cb <= 43;
-  let button = (cb & 0b11) as MouseButton;
-  if (wheel) button = (cb - 64) as MouseButton;
+  const wheel = (cb & 64) !== 0;
+  const release = !wheel && (term === "m" || ((cb & 32) === 0 && (cb & 0b11) === 3));
+  const drag = !wheel && !release && (cb & 32) !== 0;
+  const button = (cb & 0b11) as MouseButton;
   return {
     encoding: "sgr",
     action: wheel ? "wheel" : release ? "release" : drag ? "move" : "press",
@@ -52,11 +51,13 @@ function parseX10(seq: string): MouseEvent | undefined {
   const col = seq.charCodeAt(4) - 32;
   const row = seq.charCodeAt(5) - 32;
   if (b < 0 || col < 1 || row < 1) return undefined;
-  const release = (b & 0b11) === 0b11;
+  const wheel = (b & 64) !== 0;
+  const drag = !wheel && (b & 32) !== 0;
+  const release = !wheel && !drag && (b & 0b11) === 0b11;
   const button = (b & 0b11) as MouseButton;
   return {
     encoding: "x10",
-    action: release ? "release" : "press",
+    action: wheel ? "wheel" : release ? "release" : drag ? "move" : "press",
     button,
     row,
     col,

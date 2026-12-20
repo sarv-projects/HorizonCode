@@ -26,6 +26,7 @@ import { mmrLiteSelect } from "./mmr-lite";
 import { assertSqliteReconcileBarrierClear } from "../session";
 import { metricContract } from "../metrics";
 import { sha256Hex } from "../canon";
+import { maskSecrets } from "../compaction";
 import { reciprocalRankFusion } from "./rrf";
 import {
   activeStoreDayDecay,
@@ -162,6 +163,12 @@ function countActiveStoreDaysAfter(db: Database, storeDayUtc: string): number {
 function openDbAt(dbPath: string): Database {
   ensurePrivateDir(path.dirname(dbPath));
   const db = new Database(dbPath, { create: true });
+  try {
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec("PRAGMA busy_timeout = 5000;");
+  } catch {
+    /* ignore on read-only or unsupported environments */
+  }
   chmodSqliteFiles(dbPath);
   const exists = db
     .query(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`)
@@ -695,7 +702,7 @@ export function rememberMemoryFact(
   opts?: RememberMemoryOptions,
 ): RememberMemoryResult {
   assertSqliteReconcileBarrierClear("memory.store.rememberMemoryFact");
-  const text = content.trim();
+  const text = maskSecrets(content.trim());
   if (text === "") return { ok: false, reason: "empty" };
   if ([...text].length > MEMORY_FACT_MAX_CHARS) return { ok: false, reason: "too_long" };
   const db = dbForBank(workspace, bank, home);
@@ -1206,7 +1213,7 @@ export function applyMemoryDeltas(
 
     const tx = db.transaction((items: readonly MemoryDelta[]) => {
       for (const delta of items) {
-        const text = delta.text.trim();
+        const text = delta.op === "DELETE" ? delta.text.trim() : maskSecrets(delta.text.trim());
         const ts = delta.storedAt ?? nowIso;
         const source = delta.source ?? "user";
 
