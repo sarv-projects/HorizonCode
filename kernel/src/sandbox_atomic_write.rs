@@ -242,9 +242,8 @@ pub fn write_bytes_atomic_in_sandbox_with_pins(
     }
 
     sandbox_path_verify::recheck_path_in_sandbox(sandbox_root, &target, Some(&target))?;
-    sandbox_path_verify::assert_dir_identity_unchanged(parent, parent_identity).map_err(|e| {
+    sandbox_path_verify::assert_dir_identity_unchanged(parent, parent_identity).inspect_err(|_e| {
         let _ = fs::remove_file(&tmp);
-        e
     })?;
     #[cfg(test)]
     {

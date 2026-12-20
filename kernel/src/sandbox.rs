@@ -235,22 +235,20 @@ pub fn validate_escalation_args(
     raw_permissions: Option<SandboxMode>,
     raw_justification: Option<&str>,
 ) -> Result<EscalationArgs, EscalationError> {
-    let justification_present = raw_justification
-        .map(|s| !s.trim().is_empty())
-        .unwrap_or(false);
-    match (raw_permissions, justification_present) {
-        (Some(mode), true) => Ok(EscalationArgs {
+    let valid_justification = raw_justification.filter(|s| !s.trim().is_empty());
+    match (raw_permissions, valid_justification) {
+        (Some(mode), Some(justification)) => Ok(EscalationArgs {
             sandbox_permissions: mode,
             // keep the raw (untrimmed) justification; non-emptiness is proven
-            justification: raw_justification.unwrap().to_string(),
+            justification: justification.to_string(),
         }),
-        (Some(_), false) => Err(EscalationError::Args(
+        (Some(_), None) => Err(EscalationError::Args(
             "sandbox_permissions was given without a non-empty justification".to_string(),
         )),
-        (None, true) => Err(EscalationError::Args(
+        (None, Some(_)) => Err(EscalationError::Args(
             "justification was given without sandbox_permissions".to_string(),
         )),
-        (None, false) => Err(EscalationError::Args(
+        (None, None) => Err(EscalationError::Args(
             "sandbox_permissions and justification must travel together".to_string(),
         )),
     }
@@ -482,9 +480,9 @@ impl EnforcementReport {
             "hostCapabilities": self.host_capabilities.to_json(),
         });
         if let Some(reason) = &self.unavailable_reason {
-            obj.as_object_mut()
-                .unwrap()
-                .insert("unavailableReason".to_string(), json!(reason));
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("unavailableReason".to_string(), json!(reason));
+            }
         }
         append_platform_notes(&mut obj);
         obj
@@ -499,7 +497,7 @@ impl EnforcementReport {
     }
 }
 
-/// Additive honesty: never imply Seatbelt/macOS child_net on Linux builds (ruling 246).
+/// Additive honesty: never imply Seatbelt/macOS child_net on Linux or Windows builds (ruling 246).
 fn platform_honesty_notes() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
@@ -508,10 +506,22 @@ fn platform_honesty_notes() -> Vec<String> {
             "Seatbelt / macOS child_net backends are not implemented; never reported as enforced.".to_string(),
         ]
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         vec![
             "macOS Seatbelt and macOS child_net confinement are unavailable on Linux builds; never reported as enforced.".to_string(),
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![
+            "Linux Landlock/netns and macOS Seatbelt confinement are unavailable on Windows builds; Windows confinement uses Job Object + AppContainer / Restricted Token where active.".to_string(),
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        vec![
+            "Platform-specific OS sandboxes (Seatbelt on macOS, hz-sandbox-exec Landlock/netns on Linux) are not claimed enforced on this host OS.".to_string(),
         ]
     }
 }
@@ -521,9 +531,9 @@ fn append_platform_notes(obj: &mut Value) {
     if notes.is_empty() {
         return;
     }
-    obj.as_object_mut()
-        .unwrap()
-        .insert("platformNotes".to_string(), json!(notes));
+    if let Some(map) = obj.as_object_mut() {
+        map.insert("platformNotes".to_string(), json!(notes));
+    }
 }
 
 /* -------------------------- capability detection --------------------------- */

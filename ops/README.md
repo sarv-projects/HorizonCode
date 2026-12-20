@@ -24,4 +24,3 @@ Scripts in this directory are organized into two groups:
 | `netns-*-probe.sh` / `usernetns-direct-tcp-denial-smoke.sh` | Linux network-namespace and veth egress diagnostic probes referenced by `hzcode doctor`. |
 | `nvidia-smoke.sh` / `nvidia-chat-probe.sh` | Optional keyed smoke checks for NVIDIA NIM endpoints. |
 | `wsl-user-toolchain.sh` | WSL2 user-local toolchain helper. |
-| `generate-backlog-traceability.py` | Internal backlog traceability generator. |

@@ -57,6 +57,7 @@ import {
 } from "./tui-powerups";
 import { allCatalogProviders, detectConfiguredPresets } from "../core/provider-presets";
 import { copyText, formatCopyNotice } from "./clipboard";
+import { EscapeWriter } from "./escape-writer";
 import {
   applyAgentProfile,
   currentAgentProfile,
@@ -1690,6 +1691,7 @@ export async function runStudioTui(
       state.spinnerTick += 1;
       paint();
     }, 120);
+    (spinTimer as { unref?: () => void }).unref?.();
 
     const run = async (): Promise<void> => {
       try {
@@ -1754,6 +1756,7 @@ export async function runStudioTui(
       state.spinnerTick += 1;
       paint();
     }, 90);
+    (spinTimer as { unref?: () => void }).unref?.();
 
     try {
       const res = await runtime.send(text, {
@@ -1803,9 +1806,22 @@ export async function runStudioTui(
   return new Promise<number>((resolve) => {
     const wasRaw = stdin.isRaw === true;
     let done = false;
+    const esc = new EscapeWriter({
+      hooks: {
+        write: (chunk) => {
+          stdout.write(chunk);
+        },
+      },
+    });
 
     const onSigInt = (): void => exit(130);
     const onSigTerm = (): void => exit(143);
+    const onSigHup = (): void => exit(129);
+    const onStdoutError = (err: NodeJS.ErrnoException): void => {
+      if (err?.code === "EPIPE" || err?.code === "EIO") {
+        exit(0);
+      }
+    };
     const restoreTerminal = (): void => {
       try {
         stdin.setRawMode?.(wasRaw);
@@ -1813,9 +1829,20 @@ export async function runStudioTui(
         /* ignore */
       }
       try {
-        stdout.write(`${syncEnabled() ? SYNC_END : ""}\x1b[?25h\x1b[?1049l`);
+        if (syncEnabled()) stdout.write(SYNC_END);
       } catch {
         /* ignore */
+      }
+      try {
+        esc.restore();
+      } catch {
+        /* ignore */
+      }
+    };
+    const onUncaughtException = (err: Error): void => {
+      restoreTerminal();
+      if (process.listenerCount("uncaughtException") <= 1) {
+        throw err;
       }
     };
     const onProcessExit = (): void => {
@@ -1840,7 +1867,10 @@ export async function runStudioTui(
       }
       process.removeListener("SIGINT", onSigInt);
       process.removeListener("SIGTERM", onSigTerm);
+      process.removeListener("SIGHUP", onSigHup);
+      process.removeListener("uncaughtException", onUncaughtException);
       process.removeListener("exit", onProcessExit);
+      stdout.removeListener?.("error", onStdoutError);
       stdin.removeListener("keypress", onKey);
       stdout.removeListener("resize", paint);
       restoreTerminal();
@@ -3218,9 +3248,14 @@ export async function runStudioTui(
       stdin.setRawMode?.(true);
       stdin.resume?.();
       readline.emitKeypressEvents(stdin);
-      stdout.write("\x1b[?1049h\x1b[?25l");
+      esc.enterFullscreen();
+      esc.markCursorHidden();
+      stdout.write("\x1b[?25l");
+      stdout.on?.("error", onStdoutError);
       process.on("SIGINT", onSigInt);
       process.on("SIGTERM", onSigTerm);
+      process.on("SIGHUP", onSigHup);
+      process.on("uncaughtException", onUncaughtException);
       process.on("exit", onProcessExit);
       stdin.on("keypress", onKey);
       stdout.on("resize", paint);

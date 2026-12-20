@@ -119,7 +119,7 @@ fn clamp_dim(raw: Option<u64>, default: u16) -> u16 {
 const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn b64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
         let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
@@ -435,6 +435,36 @@ fn resolve_bash_conpty() -> PathBuf {
     resolve_bash()
 }
 
+/// Returns true when `path` targets a Windows batch script (`.bat` / `.cmd`)
+/// whose arguments are re-parsed by `cmd.exe` (CVE-2024-24576).
+pub(crate) fn win32_is_batch_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("bat") || ext.eq_ignore_ascii_case("cmd"))
+        .unwrap_or(false)
+}
+
+/// Hardened quoting for `.bat`/`.cmd` invocations (CVE-2024-24576).
+/// Rejects embedded CR/LF/NUL bytes (which `cmd.exe` cannot safely escape) and
+/// neutralizes `%` and `cmd.exe` metacharacters (`&|<>()^!`) with `^`.
+pub(crate) fn win32_quote_batch_arg(arg: &str) -> Result<String, String> {
+    if arg.contains('\r') || arg.contains('\n') || arg.contains('\0') {
+        return Err("refusing Windows batch argument containing CR, LF, or NUL".to_string());
+    }
+    let quoted = win32_quote_arg(arg);
+    let mut out = String::with_capacity(quoted.len() + 8);
+    for ch in quoted.chars() {
+        match ch {
+            '&' | '|' | '<' | '>' | '(' | ')' | '^' | '%' | '!' => {
+                out.push('^');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    Ok(out)
+}
+
 fn win32_quote_arg(arg: &str) -> String {
     let mut out = String::with_capacity(arg.len() + 2);
     out.push('"');
@@ -471,10 +501,15 @@ fn spawn_conpty(
     rows: u16,
 ) -> Result<(WinChild, WinStdin, String, u32, Arc<AtomicBool>), String> {
     let bash = resolve_bash_conpty();
+    let quoted_cmd = if win32_is_batch_path(&bash) {
+        win32_quote_batch_arg(command)?
+    } else {
+        win32_quote_arg(command)
+    };
     let cmdline = wide(&format!(
         "{} -lc {}",
         win32_quote_arg(&bash.to_string_lossy()),
-        win32_quote_arg(command)
+        quoted_cmd
     ));
     spawn_conpty_cmdline(cmdline, cwd, log_path, cols, rows)
 }
@@ -856,7 +891,7 @@ fn handle_read(state: &DaemonState, params: &Value) -> Result<Value, String> {
         }
     }
     let after = params.get("afterOffset").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let bytes = std::fs::read(&state.log_path(id)).unwrap_or_default();
+    let bytes = std::fs::read(state.log_path(id)).unwrap_or_default();
     let start = after.min(bytes.len());
     Ok(json!({
         "sessionId": id,
@@ -1295,6 +1330,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)]
     fn child_env_does_not_inherit_daemon_secret_win32() {
         let prev = std::env::var_os("HZ_PTY_DAEMON_SECRET");
         std::env::set_var("HZ_PTY_DAEMON_SECRET", "top-secret-daemon-token-win32");

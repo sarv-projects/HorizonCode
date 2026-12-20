@@ -42,9 +42,8 @@ function nonEmptyString(value: unknown): string | undefined {
 }
 
 /**
- * Normalize an HorizonCode/AI SDK package specifier (mirrors HorizonCode's
- * `aisdk-native.ts` `packageName()`): strips `aisdk:` prefix and normalizes
- * `@HorizonCode-ai/ai/` -> `@HorizonCode/ai/`.
+ * Normalize a catalog SDK package specifier: strips `aisdk:` prefix and
+ * normalizes legacy `@opencode-ai/ai/` specifiers used in upstream models.dev.
  */
 export function normalizeSdkPackageName(raw: unknown): string | undefined {
   const s = nonEmptyString(raw);
@@ -58,9 +57,8 @@ export function normalizeSdkPackageName(raw: unknown): string | undefined {
 }
 
 /**
- * Map a models.dev v1 `npm` package id, v2 `api.<protocol>` key, or HorizonCode
- * `@HorizonCode/ai/providers/*` entrypoint to one of HorizonCode's 5 zero-dep wire
- * protocols. Mirrors HorizonCode's `provider.ts` + `aisdk-native.ts` package table.
+ * Map a models.dev v1 `npm` package id, v2 `api.<protocol>` key, or upstream
+ * SDK provider entrypoint to one of HorizonCode's 5 zero-dep wire protocols.
  * Returns `undefined` when unrecognized (fail closed — never silently coerce).
  */
 export function mapProtocolIdentifier(raw: unknown): CatalogProviderProtocol | undefined {

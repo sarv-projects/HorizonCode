@@ -1,5 +1,5 @@
 /**
- * quirks.ts — forgecode T-8 reduced form (docs/33 §5.10).
+ * quirks.ts — provider-specific request normalization quirks.
  *
  * Request-body transforms are code; host/model → quirk selection is data
  * (`provider-quirks.compat.json`, H-6 partial — not a full KDL cascade).

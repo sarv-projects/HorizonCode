@@ -407,7 +407,7 @@ pub fn reconstruct_deleted_from_cas(state_dir: &Path, owner_events: &[Value]) ->
                     for (digest, expected_bytes) in versions {
                         checked += 1;
                         match check_archive(&archive_path(state_dir, &digest), &digest) {
-                            Ok(bytes) if expected_bytes.map_or(true, |n| n as usize == bytes) => {
+                            Ok(bytes) if expected_bytes.is_none_or(|n| n as usize == bytes) => {
                                 reconstructed.push(json!({
                                     "effectId": effect_id,
                                     "path": path,
@@ -518,14 +518,13 @@ pub fn verify_history(state_dir: &Path, owner_events: &[Value], unresolved: usiz
                         legacy_unverifiable += 1;
                         continue;
                     }
-                    if row.get("entryKind").and_then(|v| v.as_str()) == Some("directory") {
-                        if digest == crate::effect_evidence::DIRECTORY_POSTIMAGE_DIGEST && archive.is_empty()
+                    if row.get("entryKind").and_then(|v| v.as_str()) == Some("directory")
+                        && digest == crate::effect_evidence::DIRECTORY_POSTIMAGE_DIGEST && archive.is_empty()
                         {
                             // Shell mkdir metadata-only observe (**669**); not a byte CAS row.
                             checked += 1;
                             continue;
                         }
-                    }
                     if archive.is_empty() {
                         legacy_unverifiable += 1;
                         continue;

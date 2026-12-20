@@ -870,7 +870,7 @@ fn decode_chunked_without_trailers(body: &[u8]) -> Result<Vec<u8>, String> {
             );
         }
 
-        if cursor.checked_add(chunk_size).and_then(|n| n.checked_add(2)).map_or(true, |end| end > body.len()) {
+        if cursor.checked_add(chunk_size).and_then(|n| n.checked_add(2)).is_none_or(|end| end > body.len()) {
             return Err("fail-closed: truncated chunked body".to_string());
         }
         if &body[cursor + chunk_size..cursor + chunk_size + 2] != b"\r\n" {

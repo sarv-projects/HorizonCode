@@ -26,6 +26,17 @@ import {
 } from "./timeout";
 import { toolResultContent } from "./tool-result-content";
 
+export const BEDROCK_STREAM_EXCEPTION_STATUS: Readonly<Record<string, number>> = {
+  throttlingException: 429,
+  serviceUnavailableException: 503,
+  internalServerException: 500,
+  modelStreamErrorException: 500,
+  modelTimeoutException: 408,
+  validationException: 400,
+  accessDeniedException: 403,
+  resourceNotFoundException: 404,
+};
+
 export interface BedrockCredentials {
   accessKeyId: string;
   secretAccessKey: string;
@@ -124,9 +135,12 @@ export function signBedrockRequest(args: {
   headers.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const canonicalHeaders = headers.map(([k, v]) => `${k}:${v.trim()}\n`).join("");
   const signedHeaders = headers.map(([k]) => k).join(";");
+  const rfc3986 = (s: string): string =>
+    encodeURIComponent(s).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   const canonicalQuery = [...url.searchParams.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : 1))
-    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .map(([k, v]): [string, string] => [rfc3986(k), rfc3986(v)])
+    .sort(([ak, av], [bk, bv]) => (ak < bk ? -1 : ak > bk ? 1 : av < bv ? -1 : av > bv ? 1 : 0))
+    .map(([k, v]) => `${k}=${v}`)
     .join("&");
   const canonicalRequest = ["POST", url.pathname, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
   const scope = `${dateStamp}/${args.region}/bedrock/aws4_request`;
@@ -446,10 +460,12 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
                       ? (decoded.payload["message"] as string)
                       : `Bedrock exception ${decoded.exceptionType}`;
                   const combined = `${decoded.exceptionType}: ${message}`;
+                  const streamStatus =
+                    BEDROCK_STREAM_EXCEPTION_STATUS[decoded.exceptionType] ?? 0;
                   yield {
                     type: "error",
                     message: `${name}: ${maskSecrets(message)}`,
-                    code: classifyProviderFailure(0, combined),
+                    code: classifyProviderFailure(streamStatus, combined),
                   };
                   return;
                 }

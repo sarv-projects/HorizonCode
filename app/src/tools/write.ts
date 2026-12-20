@@ -46,6 +46,7 @@ import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { isRefused, writeAtomic } from "./atomic-write";
 import { recordChangeGuarded } from "./change-journal";
 import { isBinary, relPath, resolveRealTarget } from "./helpers";
+import { restoreBom, specialFileKind, stripBom } from "./file-safety";
 import { detectLineEnding, normalizeLineEndings } from "./line-endings";
 import { noteRead, wasRead } from "./read-ledger";
 import { noteToolContext } from "./repo-map-context";
@@ -239,7 +240,15 @@ export const writeTool: Tool = {
         // pre-existing content matters; the create path has nothing to lose.
         let preimageText: string | null = null;
         let preimageUnreadable = false;
+        let preimageHasBom = false;
         if (beforeGuard.exists) {
+          const existingSt = await stat(real).catch(() => undefined);
+          if (existingSt !== undefined) {
+            const special = specialFileKind(existingSt);
+            if (special !== undefined) {
+              return fail(`refusing to write ${special}: ${rel}`);
+            }
+          }
           let preimage: Buffer | undefined;
           try {
             preimage = await readFile(real);
@@ -259,6 +268,7 @@ export const writeTool: Tool = {
               preimageUnreadable = true;
             } else {
               preimageText = preimage.toString("utf8");
+              preimageHasBom = stripBom(preimageText).hasBom;
             }
           } else {
             // Unreadable (a directory, a device, permissions): the checks never ran
@@ -276,7 +286,7 @@ export const writeTool: Tool = {
         // default) -- HorizonCode does not gate on os.EOL.
         const contentEnding = detectLineEnding(content);
         const eol = contentEnding === "\n" && preimageText !== null && detectLineEnding(preimageText) === "\r\n" ? "\r\n" : contentEnding;
-        const toWrite = normalizeLineEndings(content, eol);
+        const toWrite = restoreBom(normalizeLineEndings(content, eol), preimageHasBom);
         outLines = countLines(toWrite);
         outBytes = Buffer.byteLength(toWrite, "utf8");
 

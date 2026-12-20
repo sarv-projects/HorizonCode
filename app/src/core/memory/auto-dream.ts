@@ -39,6 +39,7 @@ import {
 import * as path from "node:path";
 import { withEffectR170BunMutationFenceSync } from "../effect-r170-bun-mutation-fence";
 import { sha256Hex } from "../canon";
+import { maskSecrets } from "../compaction";
 import type { KernelClient } from "../kernel-client";
 import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 import { pidAlive } from "../file-lock";
@@ -563,12 +564,13 @@ function readRecentSessionTurns(
           ts: string;
         }>;
         for (const row of rows.reverse()) {
-          const text = extractTextFromStoredMessage(row.content);
-          if (text === "") continue;
+          const rawText = extractTextFromStoredMessage(row.content);
+          const sanitized = maskSecrets(stripMemoryTags(rawText));
+          if (!hasSubstantiveContent(sanitized)) continue;
           turns.push({
             sessionId: s.id,
             role: row.role === "assistant" ? "assistant" : "user",
-            content: text.slice(0, MAX_TURN_SCAN_CHARS),
+            content: sanitized.slice(0, MAX_TURN_SCAN_CHARS),
             timestampIso: row.ts || s.updated || new Date().toISOString(),
           });
         }
@@ -586,6 +588,19 @@ function readRecentSessionTurns(
       /* ignore */
     }
   }
+}
+
+const MEMORY_TAG_BLOCK_RE =
+  /<(workspace-memory|memory-topic-excerpts|memory-recall|memory-context)\b[^>]*>[\s\S]*?<\/\1>/gi;
+
+/** Strip injected memory recall blocks so auto-dream cannot re-retain its own recall output. */
+export function stripMemoryTags(text: string): string {
+  return text.replace(MEMORY_TAG_BLOCK_RE, "").trim();
+}
+
+/** Return true when sanitized text contains at least one alphanumeric token. */
+export function hasSubstantiveContent(text: string): boolean {
+  return /[A-Za-z0-9]/.test(text);
 }
 
 export function gatherSessionSignal(
@@ -610,7 +625,9 @@ export function gatherSessionSignal(
   const seen = new Set<string>();
 
   for (const turn of turns) {
-    const lines = turn.content
+    const sanitized = maskSecrets(stripMemoryTags(turn.content));
+    if (!hasSubstantiveContent(sanitized)) continue;
+    const lines = sanitized
       .slice(0, MAX_TURN_SCAN_CHARS)
       .split(/\r?\n/)
       .map((l) => l.trim())

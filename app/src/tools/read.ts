@@ -11,7 +11,9 @@ import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { blobsDir, spillDir } from "../core/paths";
 import { isBinary, relPath, resolvePath } from "./helpers";
 import { anchorAt } from "./hashline";
-import { noteRead } from "./read-ledger";
+import { specialFileKind } from "./file-safety";
+import { parseNotebook, renderNotebookForRead } from "./notebook-codec";
+import { noteRead, noteReadContent } from "./read-ledger";
 import { noteToolContext } from "./repo-map-context";
 import { renderStructuralSummary, structuralSummary } from "./read-summary";
 
@@ -158,7 +160,10 @@ async function readOnePath(
         return fail(`HZ_PRECONDITION_FAILED: read refused: ${rel} became a symlink after authorization`);
       }
       if (preOpenStat.isDirectory()) return fail(`is a directory: ${rel}`);
-      if (!preOpenStat.isFile()) return fail(`not a regular file: ${rel}`);
+      if (!preOpenStat.isFile()) {
+        const kind = specialFileKind(preOpenStat);
+        return fail(kind ? `not a regular file (${kind}): ${rel}` : `not a regular file: ${rel}`);
+      }
 
       const openFlags =
         process.platform !== "win32" && typeof fsConstants.O_NOFOLLOW === "number"
@@ -181,7 +186,10 @@ async function readOnePath(
         if (st.isDirectory()) return fail(`is a directory: ${rel}`);
         // FIFOs block forever, devices are unbounded (e.g. /dev/zero) and sockets
         // are not files: only regular files are read.
-        if (!st.isFile()) return fail(`not a regular file: ${rel}`);
+        if (!st.isFile()) {
+          const kind = specialFileKind(st);
+          return fail(kind ? `not a regular file (${kind}): ${rel}` : `not a regular file: ${rel}`);
+        }
         // A-06: compare (dev, ino) against pre-open lstat when both ino are non-zero;
         // when ino === 0 (Windows NTFS/Bun), re-verify realpath + lstat post-open.
         if (preOpenStat.ino !== 0 && st.ino !== 0) {
@@ -227,7 +235,16 @@ async function readOnePath(
       }
       if (isBinary(buf)) return fail(`binary file (contains a NUL byte): ${rel}`);
 
-      const text = buf.toString("utf8");
+      const rawText = buf.toString("utf8");
+      let text = rawText;
+      if (path.extname(resolved).toLowerCase() === ".ipynb") {
+        try {
+          const nb = parseNotebook(rawText);
+          if (nb) text = renderNotebookForRead(nb);
+        } catch {
+          // Malformed JSON notebook: fall back to raw text view.
+        }
+      }
       // B-7: compute the structural summary from the FULL text, before any
       // line/byte truncation below (and before the loop's output cap/spill).
       // Unknown file types return undefined and leave the output unchanged.
@@ -306,7 +323,9 @@ async function readOnePath(
       // Only the read tool writes the ledger: whatever the model does next with
       // this file (`write` over it, `edit` with a fuzzy rung), it has now seen it.
       noteRead(ctx, resolved);
-      return { ok: true, output: body };
+      const repeatNotice = noteReadContent(ctx, resolved, `${start + 1}-${shown}`, body);
+      return { ok: true, output: repeatNotice ? `${body}
+${repeatNotice}` : body };
     } catch (e) {
       tunnelPermissionError(e);
       return fail(msg(e));

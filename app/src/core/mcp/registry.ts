@@ -54,6 +54,12 @@ import {
   MCP_PII_DETOKENIZE_ALLOW_ENV,
   parsePiiDetokenizeAllowlist,
 } from "../pii-vault";
+import {
+  quarantineBadToolSchemas,
+  sanitizeToolSchemaForProvider,
+  type QuarantineResult,
+  type SchemaProviderTarget,
+} from "../json-schema-validator";
 import { McpError, McpServerDownError, McpTransportError, type McpToolCaller, type McpToolInfo } from "./client";
 
 export type { McpToolInfo } from "./client";
@@ -134,9 +140,20 @@ interface McpRegistryEntry {
 const entries = new Map<string, McpRegistryEntry>();
 let nextEntryGeneration = 1;
 
-/** The full tool name for one server tool. Pure; exported for callers/tests. */
+export const MAX_MCP_TOOL_NAME_LENGTH = 64;
+
+/**
+ * The full tool name for one server tool. Pure; exported for callers/tests.
+ * Enforces the 64-character cross-provider tool name ceiling with a deterministic
+ * base-36 hash suffix when the raw `mcp__<serverId>__<toolName>` exceeds 64 chars.
+ */
 export function mcpToolName(serverId: string, toolName: string): string {
-  return `${MCP_TOOL_PREFIX}${serverId}__${toolName}`;
+  const raw = `${MCP_TOOL_PREFIX}${serverId}__${toolName}`;
+  if (raw.length <= MAX_MCP_TOOL_NAME_LENGTH) return raw;
+  const hash = BigInt(`0x${sha256Hex(raw).slice(0, 12)}`).toString(36).padStart(8, "0").slice(0, 8);
+  const suffix = `_${hash}`;
+  const prefix = raw.slice(0, MAX_MCP_TOOL_NAME_LENGTH - suffix.length).replace(/_+$/, "");
+  return `${prefix}${suffix}`;
 }
 
 function fail(error: string): ToolResult {
@@ -211,7 +228,20 @@ function sanitizeMcpSchemaNode(node: unknown, active = new Set<object>()): unkno
 }
 
 function sanitizeMcpInputSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  return sanitizeMcpSchemaNode(schema) as Record<string, unknown>;
+  const fenced = sanitizeMcpSchemaNode(schema) as Record<string, unknown>;
+  return sanitizeToolSchemaForProvider(fenced, "generic");
+}
+
+/**
+ * Return registered MCP tool specs sanitized for a specific provider target,
+ * quarantining any individual malformed tool schema instead of failing the batch.
+ */
+export function mcpToolSpecsForProvider(
+  provider: SchemaProviderTarget = "generic",
+): QuarantineResult<ToolSpec> {
+  const specs: ToolSpec[] = [];
+  for (const entry of entries.values()) specs.push(entry.spec);
+  return quarantineBadToolSchemas(specs, provider);
 }
 
 export function registerMcpTools(

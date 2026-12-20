@@ -1,5 +1,5 @@
 /**
- * commit.ts - `hzcode commit` helpers (forgecode take T-16).
+ * commit.ts - `hzcode commit` helpers (commit message & staging helpers).
  *
  * The staged diff is captured with git (argv, no shell), turned into a commit
  * message by one ordinary model turn (diff plus an optional capped recent

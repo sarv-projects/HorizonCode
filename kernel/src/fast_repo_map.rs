@@ -16,7 +16,6 @@ const SKIP_DIRS: &[&str] = &[
     ".hz",
     "dist",
     "build",
-    "repo_take",
     ".next",
     "__pycache__",
 ];
@@ -237,7 +236,7 @@ pub fn run_repo_map(
         }
         total_symbols += syms.len();
         for imp in &imps {
-            if let Some(key) = normalize_import_key(&rel, imp) {
+            if let Some(key) = normalize_import_key(rel, imp) {
                 *in_degree.entry(key).or_insert(0) += 1;
             }
         }

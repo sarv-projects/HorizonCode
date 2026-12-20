@@ -1,6 +1,5 @@
 /**
- * hunk-tracker.ts — HorizonCode xai-hunk-tracker HorizonCode implementation (VCS surface).
- * Source: repo_take/grok-build/crates/codegen/xai-hunk-tracker/src/{types.rs:68-89,550-598}.
+ * hunk-tracker.ts — Per-hunk agent-vs-external attribution (VCS surface).
  *
  * Pure per-hunk agent-vs-external attribution with per-prompt indexing and a
  * cwd-change path rewrite that tries both raw and canonical prefixes (macOS

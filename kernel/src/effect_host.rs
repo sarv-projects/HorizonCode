@@ -2555,6 +2555,9 @@ fn rel_to_workspace(workspace: &Path, cwd: &Path, raw_path: &str) -> Result<Path
 /// P0-2: Execute reduced shell FS argv directly in-kernel via `fs_delta_observe`
 /// O_NOFOLLOW primitives (touch/rm/mv/install/mkdir/rmdir/truncate/ln/cp/chmod).
 /// Returns `Ok(Some((receipt, reason)))` when handled; never returns `Ok(None)`
+/// Outcome of an in-kernel reduced FS op: receipt, shape tag, and optional captured stdout.
+pub type InKernelFsOpOutcome = (crate::fs_delta_observe::FsOpReceipt, &'static str, Vec<u8>);
+
 /// for a successfully parsed reduced shape (Cp is no longer deferred).
 /// Third tuple field is captured stdout for shapes that echo (tee); empty otherwise.
 pub fn try_execute_in_kernel_fs_op(
@@ -2563,7 +2566,7 @@ pub fn try_execute_in_kernel_fs_op(
     argv: &[String],
     parsed: &crate::effect_evidence::ParsedShellFsMutate,
     stdin: &[u8],
-) -> Result<Option<(crate::fs_delta_observe::FsOpReceipt, &'static str, Vec<u8>)>, String> {
+) -> Result<Option<InKernelFsOpOutcome>, String> {
     use crate::effect_evidence::ShellFsMutateShape;
     use crate::fs_delta_observe::{
         in_kernel_install, in_kernel_mv, in_kernel_rm, in_kernel_touch,
@@ -4597,8 +4600,7 @@ fn execute_fs_batch(
         delete_rollbacks.push((resolved.clone(), prior));
     }
 
-    let mut deletes_committed: usize = 0;
-    for (_raw, resolved) in &planned_deletes {
+    for (deletes_committed, (_raw, resolved)) in planned_deletes.iter().enumerate() {
         // P0-3/1020/1030: pin leaf + parent before each batch delete commit (**1028** parity).
         if let Err(e) = (|| -> Result<(), String> {
             let parent = resolved.parent().ok_or_else(|| {
@@ -4627,7 +4629,6 @@ fn execute_fs_batch(
                 "HZ_PRECONDITION_FAILED: effect.execute fs.batch aborted after {deletes_committed} delete(s); rolled back: {e}"
             ));
         }
-        deletes_committed += 1;
     }
 
     let phases = ledger.record_hermetic(effect_id);
@@ -4822,7 +4823,7 @@ fn intended_kernel_fs_edit_post_bytes(
             }
         })?;
     let replacement =
-        crate::effect_host_edit_repair::render_fs_edit_replacement(&new, &edit_span, content);
+        crate::effect_host_edit_repair::render_fs_edit_replacement(new, &edit_span, content);
     Ok(format!(
         "{}{}{}",
         &content[..edit_span.start],
@@ -5356,7 +5357,7 @@ pub fn observe_intended_fs_batch_settlement(params: &Value) -> Result<Value, Str
         );
     }
     let root = Path::new(&sandbox_root);
-    for (_lower, edit_params) in &last_sequential_edit {
+    for edit_params in last_sequential_edit.values() {
         let observed = observe_intended_fs_edit_settlement(edit_params)?;
         if observed.get("verdict").and_then(Value::as_str) != Some("settled")
             || observed.get("resultDigestStable").and_then(Value::as_bool) != Some(true)
@@ -6467,6 +6468,7 @@ fn mcp_cwd_from_spec(
 /// Reduced live MCP stdio session: initialize → initialized → tools/call
 /// (**986**/**988**) or tools/list when `list_only` (**989**). When `persist`
 /// is true (**996**), keep the child for reuse instead of killing it.
+#[allow(clippy::too_many_arguments)]
 fn mcp_stdio_tools_call(
     argv: &[String],
     original_argv: &[String],
@@ -9217,7 +9219,7 @@ fn execute_shell_session_resize(
             None,
             None,
         );
-        return Ok(json!({
+        Ok(json!({
             "verdict": verdict.as_str(),
             "effectId": effect_id,
             "phases": ["allow", "execute", "observe"],
@@ -9229,7 +9231,7 @@ fn execute_shell_session_resize(
             "winsizeApplied": true,
             "sigwinchSent": sigwinch_sent,
             "resultDigestStable": true,
-        }));
+        }))
     }
 }
 
@@ -9698,9 +9700,9 @@ pub fn reconcile(
     postimage_missing: Option<bool>,
     postimage_observation_stable: Option<bool>,
 ) -> EffectVerdict {
-    let has_allow = phases.iter().any(|p| *p == EffectPhase::Allow);
-    let has_execute = phases.iter().any(|p| *p == EffectPhase::Execute);
-    let has_observe = phases.iter().any(|p| *p == EffectPhase::Observe);
+    let has_allow = phases.contains(&EffectPhase::Allow);
+    let has_execute = phases.contains(&EffectPhase::Execute);
+    let has_observe = phases.contains(&EffectPhase::Observe);
     if !(has_allow && has_execute && has_observe) {
         return EffectVerdict::Unknown;
     }
@@ -12340,17 +12342,20 @@ mod wave_c_track_c1_tests {
         })));
     }
 
+    #[cfg(unix)]
     fn which_bun_for_tests() -> String {
         if let Ok(p) = std::env::var("BUN_BIN") {
             if !p.is_empty() && Path::new(&p).is_file() {
                 return p;
             }
         }
-        for candidate in [
-            "/home/sarvesh/.bun/bin/bun",
-            "/usr/local/bin/bun",
-            "/usr/bin/bun",
-        ] {
+        if let Ok(home) = std::env::var("HOME") {
+            let candidate = Path::new(&home).join(".bun").join("bin").join("bun");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+        for candidate in ["/usr/local/bin/bun", "/usr/bin/bun"] {
             if Path::new(candidate).is_file() {
                 return candidate.to_string();
             }

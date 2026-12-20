@@ -38,7 +38,7 @@ describe("dap client", () => {
     expect(locals).toEqual([{ name: "x", value: "42" }]);
   });
 
-  test("initialize waits for initialized event (oh-my-pi sequencing)", async () => {
+  test("initialize waits for initialized event (DAP sequencing)", async () => {
     const client = connect();
     const caps = await client.initialize();
     expect(caps.supportsConfigurationDoneRequest).toBe(true);
@@ -52,7 +52,7 @@ describe("dap client", () => {
   });
 });
 
-describe("dap session launch (oh-my-pi ordering)", () => {
+describe("dap session launch (DAP sequencing)", () => {
   let proc: ReturnType<typeof spawn> | undefined;
 
   afterEach(() => {
@@ -78,7 +78,7 @@ describe("dap session launch (oh-my-pi ordering)", () => {
     expect(result.frames[0]?.name).toBe("main");
   });
 
-  test("stepOver after launch waits for next stopped (oh-my-pi #step)", async () => {
+  test("stepOver after launch waits for next stopped (DAP sequencing)", async () => {
     proc = spawn("bun", [fixture], { stdio: ["pipe", "pipe", "pipe"] });
     if (!proc.stdin || !proc.stdout) throw new Error("no stdio");
     const client = new DapClient({
@@ -113,7 +113,7 @@ describe("dap session launch (oh-my-pi ordering)", () => {
     expect(cont.stopReason).toBe("breakpoint");
   });
 
-  test("attach waits for configurationDone then stopped (oh-my-pi attach)", async () => {
+  test("attach waits for configurationDone then stopped (DAP sequencing)", async () => {
     proc = spawn("bun", [fixture], { stdio: ["pipe", "pipe", "pipe"] });
     if (!proc.stdin || !proc.stdout) throw new Error("no stdio");
     const client = new DapClient({

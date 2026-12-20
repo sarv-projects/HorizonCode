@@ -57,10 +57,18 @@ import {
   type ProgressiveTranscriptView,
   type TranscriptRung,
 } from "./compaction-transcript-ladder";
+import {
+  closedPrefixIndex,
+  hasKeepMark,
+  IDLE_COMPACTION_CACHE_LEAD_MS,
+} from "./compaction-closed-prefix";
 
 export {
+  closedPrefixIndex,
   GenerationWaitAborted,
   GenerationWaiters,
+  hasKeepMark,
+  IDLE_COMPACTION_CACHE_LEAD_MS,
   nextGeneration,
   progressiveTranscriptView,
   TRANSCRIPT_LADDER,
@@ -600,12 +608,15 @@ function computeCompactionWindow(list: ChatMsg[], limit: number, chunkSize?: num
   if (cs > 1) {
     const overflow = list.length - limit;
     const rawCut = Math.ceil(overflow / cs) * cs;
-    const startIdx = Math.min(rawCut, Math.max(0, list.length - 1));
+    const rawStart = Math.min(rawCut, Math.max(0, list.length - 1));
+    const startIdx = closedPrefixIndex(list, rawStart);
     const chunked = list.slice(startIdx);
     while (chunked.length > 0 && chunked[0]?.role !== "user") chunked.shift();
     if (chunked.length > 0) return chunked;
   }
-  const window = list.slice(-limit);
+  const rawStart = Math.max(0, list.length - limit);
+  const startIdx = closedPrefixIndex(list, rawStart);
+  const window = list.slice(startIdx);
   while (window.length > 0 && window[0]?.role !== "user") window.shift();
   return window;
 }

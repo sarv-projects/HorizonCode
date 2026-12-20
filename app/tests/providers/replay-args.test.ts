@@ -1,5 +1,5 @@
 /**
- * replay-args.test.ts — port of oh-my-pi replayableToolCallArguments (must-steal #12).
+ * replay-args.test.ts — replayableToolCallArguments tests.
  * Replay carries what ACTUALLY EXECUTED, with a bounded parse-error diagnostic.
  */
 import { describe, expect, test } from "bun:test";
@@ -10,7 +10,7 @@ import {
   replayableToolCallArguments,
 } from "../../src/core/providers/replay-args";
 
-describe("replayable tool-call arguments (oh-my-pi port)", () => {
+describe("replayable tool-call arguments", () => {
   test("valid raw JSON is replayed byte-for-byte", () => {
     expect(replayableToolCallArguments('{"a":1}', { a: 1 })).toBe('{"a":1}');
   });

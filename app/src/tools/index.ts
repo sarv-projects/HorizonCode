@@ -323,3 +323,5 @@ export function toolSpecs(sessionId?: string): ToolSpec[] {
     : [];
   return [...direct, ...eagerMcp, ...discoveredBuiltin, ...discoveredMcp];
 }
+
+export { VirtualFiles, type VirtualFileEntry } from "./virtual-files";

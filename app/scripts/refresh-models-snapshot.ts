@@ -2,8 +2,7 @@
 /**
  * Human-run script: fetch models.dev v2 JSON, strip UNUSED_MODEL_FIELDS, enforce
  * MINIMUM_PROVIDERS = 100, and write a minified trimmed snapshot to
- * `app/src/core/catalog/models-dev.snapshot.json` (mirrors OpenCode's
- * `packages/core/script/models-snapshot.ts`).
+ * `app/src/core/catalog/models-dev.snapshot.json`.
  *
  * Not invoked by tests or gates.
  */
@@ -24,7 +23,7 @@ import {
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const outFile = path.join(root, "src/core/catalog/models-dev.snapshot.json");
 
-/** Model fields HorizonCode / OpenCode never read (matches OpenCode `models-snapshot.ts`). */
+/** Model fields HorizonCode does not read and strips from snapshots. */
 export const UNUSED_MODEL_FIELDS = new Set([
   "description",
   "canonical_id",

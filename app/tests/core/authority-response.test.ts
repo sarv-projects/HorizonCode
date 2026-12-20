@@ -314,7 +314,7 @@ describe("every tool passes an admission", () => {
     expect(SESSION_STATE_TOOLS).toContain("todo");
     expect(admissionFor("present", { files: ["a.ts"] }, "/ws")).toEqual({ kind: "session-state" });
     expect(admissionFor("lint", { path: "a.ts" }, "/ws")).toEqual({
-      kind: "guard", action: { kind: "fs.read", target: "/ws/a.ts" },
+      kind: "guard", action: { kind: "fs.read", target: path.resolve("/ws", "a.ts") },
     });
     expect(admissionFor("not-a-tool", {}, "/ws")).toBeUndefined();
   });

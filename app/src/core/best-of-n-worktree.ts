@@ -3,6 +3,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 import * as path from "node:path";
 import type { ToolContext } from "../contracts";
 import { shellTool } from "../tools/shell";
@@ -49,8 +50,9 @@ export function isWithinWorktreePool(repoRoot: string, targetPath: string): bool
 }
 
 export function gitWorktreePorcelain(cwd: string): string | undefined {
-  const r = spawnSync("git", [...safeGitConfigArgs(), "worktree", "list", "--porcelain"], {
+  const r = spawnSync("git", [...safeGitExecArgs(), "worktree", "list", "--porcelain"], {
     cwd,
+    env: safeGitEnv(),
     encoding: "utf8",
   });
   if (r.status !== 0) return undefined;

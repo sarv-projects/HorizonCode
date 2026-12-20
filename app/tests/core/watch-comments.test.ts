@@ -1,7 +1,7 @@
 /**
  * watch-comments.test.ts — E-5 (ruling **1275**): pure `AI!`/`AI?` comment
  * scan stolen from aider `FileWatcher.get_ai_comments`
- * (`repo_take/aider/aider/watch.py:257`). One-liner comments (`#`, `//`,
+ *. One-liner comments (`#`, `//`,
  * `--`, `;+`) whose payload starts with the word `ai` or ends with
  * `ai`/`ai!`/`ai?`; `!` requests changes, `?` asks a question, bare `ai`
  * draws attention with no action.

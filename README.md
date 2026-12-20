@@ -26,7 +26,8 @@ Most coding agents keep policy enforcement inside the same JavaScript or Python 
 | **Audit & Replay** | Plain text chat logs | Hash-chained receipts (`session verify`), offline HTML replay, Markdown mirrors |
 | **Prompt Cache Stability** | Mutates system prompt mid-session | `InstructionBlobStore` SHA-256 delta updates + bounded head/tail tool spilling |
 | **Code Intelligence** | Basic grep + file read | PageRank `repo_map`, `code_navigate`, AST search/edit, LSP diagnostics, PTY shell |
-| **Model Flexibility** | Single vendor lock-in | 8 native adapters + 33 curated presets, OAuth/Device Flow, OS keyring, local Ollama |
+| **Model Flexibility** | Single vendor lock-in | 8 native adapters + 33 curated presets, Vertex `global` fallback, Anthropic beta retry, UTF-16 wire sanitization, OAuth/Device Flow, OS keyring, local Ollama |
+| **Runtime Resilience** | Fragile shell & file I/O | Critical-bash escalation, MCP schema quarantine, repeat-read loop guard, DNS-pinned SSRF guard, Windows AV retry, and atomic session transfer |
 
 ---
 

@@ -8,6 +8,7 @@
  */
 
 import { detectColorLevel, detectTheme, type ColorLevel } from "./style";
+import { registerTerminalRestore } from "./terminal-guard";
 
 export type TermReplyKind = "da1" | "xtversion" | "truecolor" | "decrpm" | "osc11" | "keystroke" | "partial";
 
@@ -161,15 +162,7 @@ export function startTerminalCapabilityProbe(opts: StartupProbeOptions = {}): ()
   let gotSync = false;
   let gotTheme = false;
 
-  const finish = (probed: boolean): void => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    try {
-      stdin.off("data", onData);
-    } catch {
-      /* ignore */
-    }
+  const restoreRaw = (): void => {
     if (enabledRaw) {
       enabledRaw = false;
       try {
@@ -178,6 +171,20 @@ export function startTerminalCapabilityProbe(opts: StartupProbeOptions = {}): ()
         /* ignore */
       }
     }
+  };
+  const disposeGuard = registerTerminalRestore(restoreRaw);
+
+  const finish = (probed: boolean): void => {
+    if (settled) return;
+    settled = true;
+    disposeGuard();
+    clearTimeout(timer);
+    try {
+      stdin.off("data", onData);
+    } catch {
+      /* ignore */
+    }
+    restoreRaw();
     opts.onResult?.({
       syncOutput,
       theme,

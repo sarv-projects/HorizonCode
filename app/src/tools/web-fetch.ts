@@ -15,6 +15,7 @@ import { isIP } from "node:net";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { truncate } from "./helpers";
+import { detectChallengeWall, sniffContentKind } from "./web-fetch-hardening";
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const MAX_OUTPUT_CHARS = 100_000;
@@ -502,7 +503,19 @@ export const webFetchTool: Tool = {
       }
 
       const contentType = res.headers.get("content-type") ?? "";
+      if (/^(audio|video)\//i.test(contentType)) {
+        await res.body?.cancel().catch(() => undefined);
+        return fail(`refusing binary media response (${contentType})`);
+      }
       const { text: body, truncated: bodyTruncated, bytes } = await readBodyCapped(res, maxBytes);
+      const wall = detectChallengeWall(res.status, res.headers, body);
+      if (wall.blocked) {
+        return fail(`blocked by ${wall.vendor ?? "bot"} challenge wall (${wall.reason ?? "interstitial"})`);
+      }
+      const sniffed = sniffContentKind(new TextEncoder().encode(body.slice(0, 4096)), contentType);
+      if (sniffed === "audio" || sniffed === "video") {
+        return fail(`refusing binary ${sniffed} payload`);
+      }
 
       let content = body;
       const isHtml = /text\/html/i.test(contentType) || /^\s*</.test(body.slice(0, 200));

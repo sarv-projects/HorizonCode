@@ -19,7 +19,7 @@ const SEAL_FILE: &str = "hzk.binary";
 fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
-            .all(|b| (b'0'..=b'9').contains(&b) || (b'a'..=b'f').contains(&b))
+            .all(|b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Stream-hash directly from an already-open reader so callers avoid a second

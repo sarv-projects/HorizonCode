@@ -28,44 +28,54 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
     <style is:global>
       :root {
-        --bg: #07080c;
-        --bg-elev: #0d1017;
-        --bg-card: #111520;
-        --bg-card-hover: #151a28;
-        --border: rgba(255, 255, 255, 0.08);
-        --border-strong: rgba(255, 255, 255, 0.16);
-        --text: #f4f6fb;
-        --text-muted: #94a3b8;
-        --text-dim: #64748b;
-        --cyan: #22d3ee;
-        --cyan-soft: rgba(34, 211, 238, 0.12);
-        --emerald: #34d399;
-        --emerald-soft: rgba(52, 211, 153, 0.12);
-        --amber: #fbbf24;
-        --rose: #fb7185;
-        --violet: #a78bfa;
+        --bg: #000000;
+        --bg-surface: #0a0a0c;
+        --bg-hover: #111115;
+        --border: rgba(255, 255, 255, 0.09);
+        --border-strong: rgba(255, 255, 255, 0.22);
+        --text: #f5f5f7;
+        --text-muted: #9a9aa6;
+        --text-dim: #5e5e6b;
+        --accent: #f59e0b;
+        --accent-soft: rgba(245, 158, 11, 0.10);
+        --accent-border: rgba(245, 158, 11, 0.32);
+        --ok: #22c55e;
+        --ok-soft: rgba(34, 197, 94, 0.10);
+        --err: #ef4444;
+        --err-soft: rgba(239, 68, 68, 0.10);
         --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-        --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        --sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       }
 
-      * { box-sizing: border-box; margin: 0; padding: 0; }
-      html { scroll-behavior: smooth; background: var(--bg); color: var(--text); font-family: var(--sans); }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+      }
+      ::-webkit-scrollbar { width: 6px; height: 6px; }
+      ::-webkit-scrollbar-track { background: transparent; }
+      ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.16); }
+      ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+
+      html {
+        scroll-behavior: smooth;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--sans);
+      }
       body {
         min-height: 100vh;
         overflow-x: hidden;
-        background-color: var(--bg);
-        background-image:
-          radial-gradient(ellipse 85% 52% at 50% -12%, rgba(34, 211, 238, 0.16), transparent 62%),
-          radial-gradient(ellipse 50% 38% at 85% 8%, rgba(167, 139, 250, 0.1), transparent 60%),
-          radial-gradient(ellipse 45% 35% at 12% 18%, rgba(52, 211, 153, 0.08), transparent 60%),
-          radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.04) 1px, transparent 0);
-        background-size: 100% 100%, 100% 100%, 100% 100%, 28px 28px;
-        line-height: 1.6;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.62;
         -webkit-font-smoothing: antialiased;
         display: flex;
         flex-direction: column;
@@ -74,165 +84,285 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
       a { color: inherit; text-decoration: none; }
       .container { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
 
+      /* Sticky hairline top bar */
       .site-nav {
         position: sticky; top: 0; z-index: 60;
-        backdrop-filter: blur(16px);
-        background: rgba(7, 8, 12, 0.82);
+        backdrop-filter: blur(12px);
+        background: rgba(0, 0, 0, 0.90);
         border-bottom: 1px solid var(--border);
       }
       .site-nav-inner {
         display: flex; align-items: center; justify-content: space-between;
-        height: 64px; gap: 16px;
+        height: 56px; gap: 16px;
       }
       .site-brand {
-        display: inline-flex; align-items: center; gap: 10px;
-        font-family: var(--mono); font-weight: 700; font-size: 1rem; letter-spacing: -0.02em;
-        white-space: nowrap;
+        display: inline-flex; align-items: center; gap: 9px;
+        font-family: var(--mono); font-weight: 600; font-size: 0.92rem; letter-spacing: -0.02em;
+        white-space: nowrap; color: var(--text);
       }
       .site-brand-mark {
-        color: var(--cyan); font-size: 1.15rem;
-        text-shadow: 0 0 18px rgba(34, 211, 238, 0.65);
+        color: var(--accent); font-size: 0.95rem; line-height: 1;
       }
       .site-nav-links {
-        display: flex; align-items: center; gap: 22px;
-        font-size: 0.88rem; color: var(--text-muted);
+        display: flex; align-items: center; gap: 26px;
+        font-family: var(--mono); font-size: 0.76rem; letter-spacing: 0.03em;
+        color: var(--text-muted);
       }
-      .site-nav-links a { transition: color 0.15s ease; padding: 6px 2px; }
-      .site-nav-links a:hover, .site-nav-links a.active { color: var(--text); }
-      .site-nav-links a.active { color: var(--cyan); font-weight: 600; }
+      .site-nav-links a {
+        transition: color 0.14s ease, border-color 0.14s ease;
+        padding: 18px 0;
+        border-bottom: 2px solid transparent;
+      }
+      .site-nav-links a:hover { color: var(--text); }
+      .site-nav-links a.active {
+        color: var(--text);
+        border-bottom-color: var(--accent);
+      }
       .site-nav-actions { display: flex; align-items: center; gap: 10px; }
 
+      .nav-toggle {
+        display: none;
+        background: transparent;
+        border: 1px solid var(--border-strong);
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        padding: 6px 10px;
+        cursor: pointer;
+      }
+      .mobile-drawer {
+        display: none;
+        border-top: 1px solid var(--border);
+        background: #000000;
+        padding: 14px 24px 18px;
+      }
+      .mobile-drawer.open { display: flex; flex-direction: column; gap: 12px; }
+      .mobile-drawer a {
+        font-family: var(--mono);
+        font-size: 0.82rem;
+        color: var(--text-muted);
+        padding: 4px 0;
+      }
+      .mobile-drawer a.active,
+      .mobile-drawer a:hover { color: var(--text); }
+
+      /* Sharp 0px buttons */
       .btn {
-        display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-        padding: 10px 18px; border-radius: 9px; font-weight: 600; font-size: 0.9rem;
-        transition: transform 0.16s ease, border-color 0.16s ease, background 0.16s ease, box-shadow 0.16s ease;
+        display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+        padding: 10px 18px; border-radius: 0; font-weight: 500; font-size: 0.84rem;
+        font-family: var(--mono); letter-spacing: 0.01em;
+        transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
         cursor: pointer; border: 1px solid transparent; white-space: nowrap;
       }
       .btn-primary {
-        background: linear-gradient(135deg, #22d3ee, #06b6d4);
-        color: #041318;
-        box-shadow: 0 0 28px rgba(34, 211, 238, 0.24);
+        background: #ffffff;
+        color: #000000;
+        border-color: #ffffff;
       }
-      .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 0 36px rgba(34, 211, 238, 0.42); }
+      .btn-primary:hover { background: #e4e4e7; border-color: #e4e4e7; }
       .btn-ghost {
-        background: rgba(255, 255, 255, 0.03);
+        background: transparent;
         border-color: var(--border-strong);
         color: var(--text);
       }
-      .btn-ghost:hover { border-color: rgba(34, 211, 238, 0.5); background: rgba(34, 211, 238, 0.07); }
-      .btn-sm { padding: 7px 14px; font-size: 0.83rem; }
+      .btn-ghost:hover { border-color: #ffffff; background: rgba(255, 255, 255, 0.04); }
+      .btn-accent {
+        background: var(--accent);
+        color: #000000;
+        border-color: var(--accent);
+      }
+      .btn-accent:hover { background: #fbbf24; border-color: #fbbf24; }
+      .btn-sm { padding: 7px 13px; font-size: 0.78rem; }
 
-      .page-hero { padding: 72px 0 42px; text-align: center; }
-      .pill {
-        display: inline-flex; align-items: center; gap: 8px;
-        padding: 6px 14px; border-radius: 999px;
-        border: 1px solid rgba(34, 211, 238, 0.28);
-        background: rgba(34, 211, 238, 0.08);
-        font-family: var(--mono); font-size: 0.77rem; color: #67e8f9;
-        margin-bottom: 20px;
+      /* Left-aligned editorial subpage hero (no centered pulsing-dot cliché) */
+      .sub-hero {
+        padding: 68px 0 44px;
+        border-bottom: 1px solid var(--border);
       }
-      .pulse-dot {
-        width: 7px; height: 7px; border-radius: 50%; background: var(--emerald);
-        box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
-        animation: pulse 2s infinite;
-      }
-      @keyframes pulse {
-        0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7); }
-        70% { box-shadow: 0 0 0 8px rgba(52, 211, 153, 0); }
-        100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
-      }
-      .page-hero h1 {
-        font-size: clamp(2.1rem, 4.8vw, 3.6rem);
-        font-weight: 800; line-height: 1.09; letter-spacing: -0.04em;
-        max-width: 860px; margin: 0 auto 16px;
-      }
-      .grad {
-        background: linear-gradient(95deg, #f8fafc 0%, #67e8f9 55%, #34d399 100%);
-        -webkit-background-clip: text; background-clip: text; color: transparent;
-      }
-      .page-hero p.sub {
-        font-size: clamp(1rem, 1.6vw, 1.15rem);
-        color: var(--text-muted); max-width: 680px; margin: 0 auto 28px;
-      }
-      .section { padding: 56px 0; }
-      .section-head { text-align: center; max-width: 720px; margin: 0 auto 36px; }
       .eyebrow {
-        font-family: var(--mono); font-size: 0.75rem; letter-spacing: 0.12em;
-        text-transform: uppercase; color: var(--cyan); margin-bottom: 8px;
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        font-weight: 600;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        color: var(--accent);
+        margin-bottom: 14px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .sub-hero h1 {
+        font-size: clamp(2rem, 4.4vw, 3.35rem);
+        font-weight: 600;
+        line-height: 1.06;
+        letter-spacing: -0.035em;
+        max-width: 780px;
+        margin-bottom: 18px;
+        text-wrap: balance;
+      }
+      .sub-hero p.lead {
+        font-size: clamp(0.98rem, 1.4vw, 1.08rem);
+        color: var(--text-muted);
+        max-width: 640px;
+        margin-bottom: 28px;
+        line-height: 1.65;
+      }
+      .hero-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      /* Section rhythm */
+      .section {
+        padding: 64px 0;
+        border-bottom: 1px solid var(--border);
+      }
+      .section:last-of-type { border-bottom: none; }
+      .section-head {
+        max-width: 680px;
+        margin-bottom: 32px;
       }
       .section-head h2 {
-        font-size: clamp(1.65rem, 3.2vw, 2.35rem); font-weight: 800; letter-spacing: -0.03em; margin-bottom: 10px;
+        font-size: clamp(1.5rem, 2.8vw, 2.1rem);
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1.14;
+        margin-bottom: 10px;
+        text-wrap: balance;
       }
-      .section-head p { color: var(--text-muted); font-size: 0.98rem; }
+      .section-head p {
+        color: var(--text-muted);
+        font-size: 0.95rem;
+        line-height: 1.65;
+      }
 
+      /* Sharp hairline cards & seamless 1px grids */
       .card {
-        position: relative;
-        background: linear-gradient(180deg, rgba(17, 21, 32, 0.85), rgba(11, 14, 22, 0.92));
+        background: var(--bg-surface);
         border: 1px solid var(--border);
-        border-radius: 16px;
-        padding: 24px;
-        backdrop-filter: blur(8px);
-        transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+        border-radius: 0;
+        padding: 22px;
+        transition: border-color 0.14s ease, background 0.14s ease;
       }
       .card:hover {
-        border-color: rgba(34, 211, 238, 0.38);
-        background: linear-gradient(180deg, rgba(21, 27, 42, 0.94), rgba(13, 16, 25, 0.96));
-        transform: translateY(-2px);
-        box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(34, 211, 238, 0.12);
+        border-color: var(--border-strong);
+        background: var(--bg-hover);
       }
-      .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px; }
-      .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+      .hairline-grid {
+        display: grid;
+        gap: 1px;
+        background: var(--border);
+        border: 1px solid var(--border);
+      }
+      .hairline-cell {
+        background: #000000;
+        padding: 24px;
+        transition: background 0.14s ease;
+      }
+      .hairline-cell:hover { background: var(--bg-surface); }
+
+      .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+      .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
       .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
-      .chip {
-        display: inline-flex; align-items: center; gap: 6px;
-        padding: 3px 10px; border-radius: 999px;
-        font-family: var(--mono); font-size: 0.73rem;
-        background: rgba(255, 255, 255, 0.05);
-        border: 1px solid var(--border-strong);
-        color: #cbd5e1;
+      .cols-2 { grid-template-columns: repeat(2, 1fr); }
+      .cols-3 { grid-template-columns: repeat(3, 1fr); }
+      .cols-4 { grid-template-columns: repeat(4, 1fr); }
+
+      /* Sharp tags & inline code */
+      .tag {
+        display: inline-flex; align-items: center; gap: 5px;
+        padding: 2px 8px; border-radius: 0;
+        font-family: var(--mono); font-size: 0.68rem; letter-spacing: 0.04em;
+        text-transform: uppercase;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--border);
+        color: var(--text-muted);
+        white-space: nowrap;
       }
-      .chip-cyan { background: var(--cyan-soft); border-color: rgba(34, 211, 238, 0.32); color: #67e8f9; }
-      .chip-green { background: var(--emerald-soft); border-color: rgba(52, 211, 153, 0.32); color: #6ee7b7; }
+      .tag-accent {
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        color: var(--accent);
+      }
+      .tag-ok {
+        background: var(--ok-soft);
+        border-color: rgba(34, 197, 94, 0.32);
+        color: var(--ok);
+      }
       .mono { font-family: var(--mono); }
+      .accent { color: var(--accent); }
+
       code.inline {
-        font-family: var(--mono); font-size: 0.84em;
-        background: rgba(34, 211, 238, 0.09); border: 1px solid rgba(34, 211, 238, 0.2);
-        border-radius: 5px; padding: 1px 6px; color: #a5f3fc;
+        font-family: var(--mono);
+        font-size: 0.84em;
+        background: var(--bg-surface);
+        border: 1px solid var(--border);
+        padding: 0.1em 0.36em;
+        color: var(--text);
       }
 
+      /* Tables */
+      .data-table {
+        width: 100%;
+        border-collapse: collapse;
+        border: 1px solid var(--border);
+        font-size: 0.88rem;
+      }
+      .data-table th {
+        font-family: var(--mono);
+        font-size: 0.7rem;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--text-dim);
+        background: var(--bg-surface);
+        text-align: left;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--border);
+      }
+      .data-table td {
+        padding: 13px 16px;
+        border-bottom: 1px solid var(--border);
+        color: var(--text-muted);
+        vertical-align: top;
+      }
+      .data-table tr:last-child td { border-bottom: none; }
+      .data-table tbody tr:hover { background: var(--bg-surface); }
+
+      /* Footer */
       .site-footer {
-        margin-top: 64px;
         border-top: 1px solid var(--border);
-        background: rgba(7, 8, 12, 0.92);
-        padding: 56px 0 36px;
+        background: #000000;
+        padding: 56px 0 32px;
       }
       .footer-grid {
         display: grid; grid-template-columns: 1.6fr 1fr 1fr 1fr; gap: 36px;
         margin-bottom: 40px;
       }
       .footer-brand p {
-        margin-top: 12px; color: var(--text-muted); font-size: 0.88rem; max-width: 300px;
+        margin-top: 12px; color: var(--text-muted); font-size: 0.86rem; max-width: 310px; line-height: 1.6;
       }
       .footer-col h4 {
-        font-family: var(--mono); font-size: 0.76rem; text-transform: uppercase;
-        letter-spacing: 0.1em; color: var(--text); margin-bottom: 14px;
+        font-family: var(--mono); font-size: 0.7rem; text-transform: uppercase;
+        letter-spacing: 0.1em; color: var(--accent); margin-bottom: 14px;
       }
       .footer-col ul { list-style: none; display: flex; flex-direction: column; gap: 9px; }
-      .footer-col a { font-size: 0.87rem; color: var(--text-muted); transition: color 0.15s; }
-      .footer-col a:hover { color: var(--cyan); }
+      .footer-col a { font-size: 0.85rem; color: var(--text-muted); transition: color 0.14s; }
+      .footer-col a:hover { color: var(--text); }
       .footer-bottom {
-        padding-top: 24px; border-top: 1px solid var(--border);
+        padding-top: 22px; border-top: 1px solid var(--border);
         display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
-        font-family: var(--mono); font-size: 0.78rem; color: var(--text-dim);
+        font-family: var(--mono); font-size: 0.74rem; color: var(--text-dim);
       }
 
       @media (max-width: 960px) {
         .site-nav-links { display: none; }
-        .grid-3, .grid-4 { grid-template-columns: repeat(2, 1fr); }
+        .nav-toggle { display: inline-flex; }
+        .grid-3, .grid-4, .cols-3, .cols-4 { grid-template-columns: repeat(2, 1fr); }
         .footer-grid { grid-template-columns: repeat(2, 1fr); }
       }
       @media (max-width: 640px) {
-        .grid-2, .grid-3, .grid-4, .footer-grid { grid-template-columns: 1fr; }
+        .grid-2, .grid-3, .grid-4, .cols-2, .cols-3, .cols-4, .footer-grid { grid-template-columns: 1fr; }
       }
     </style>
   </head>
@@ -258,11 +388,28 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
             target="_blank"
             rel="noopener noreferrer"
           >
-            GitHub
+            GitHub ↗
           </a>
-          <a class="btn btn-primary btn-sm" href={`${base}/install/`}>Get Started</a>
+          <a class="btn btn-primary btn-sm" href={`${base}/install/`}>Install</a>
+          <button
+            class="nav-toggle"
+            id="mobile-nav-toggle"
+            type="button"
+            aria-expanded="false"
+            aria-controls="mobile-nav-drawer"
+          >
+            Menu
+          </button>
         </div>
       </div>
+      <nav class="mobile-drawer" id="mobile-nav-drawer" aria-label="Mobile navigation">
+        <a href={`${base}/features/`} class={active === "features" ? "active" : ""}>Features</a>
+        <a href={`${base}/security/`} class={active === "security" ? "active" : ""}>Security</a>
+        <a href={`${base}/models/`} class={active === "models" ? "active" : ""}>Models</a>
+        <a href={`${base}/install/`} class={active === "install" ? "active" : ""}>Install</a>
+        <a href={`${base}/changelog/`} class={active === "changelog" ? "active" : ""}>Changelog</a>
+        <a href={`${base}/getting-started/overview/`}>Docs</a>
+      </nav>
     </header>
 
     <main>
@@ -278,16 +425,16 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
               <span>HorizonCode</span>
             </a>
             <p>
-              The terminal coding agent built for speed and control — powered by a compiled Rust security kernel, 46 native tools, and verifiable receipts.
+              Terminal-first AI coding agent backed by a compiled Rust security kernel, 46 built-in tools, and verifiable hash-chained receipts.
             </p>
           </div>
           <div class="footer-col">
             <h4>Product</h4>
             <ul>
-              <li><a href={`${base}/features/`}>Features &amp; 46 Tools</a></li>
-              <li><a href={`${base}/security/`}>Rust Kernel &amp; Security</a></li>
+              <li><a href={`${base}/features/`}>Features &amp; Tools</a></li>
+              <li><a href={`${base}/security/`}>Kernel &amp; Security</a></li>
               <li><a href={`${base}/models/`}>Models &amp; Providers</a></li>
-              <li><a href={`${base}/install/`}>Install &amp; Quickstart</a></li>
+              <li><a href={`${base}/install/`}>Install</a></li>
               <li><a href={`${base}/changelog/`}>Changelog</a></li>
             </ul>
           </div>
@@ -295,28 +442,40 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
             <h4>Documentation</h4>
             <ul>
               <li><a href={`${base}/getting-started/overview/`}>Overview</a></li>
-              <li><a href={`${base}/core-concepts/architecture/`}>Architecture</a></li>
+              <li><a href={`${base}/getting-started/quickstart/`}>Quickstart</a></li>
               <li><a href={`${base}/core-concepts/permission-modes/`}>Permission Modes</a></li>
               <li><a href={`${base}/automation/headless-and-ci/`}>Headless &amp; CI</a></li>
-              <li><a href={`${base}/reference/cli/`}>CLI &amp; Env Reference</a></li>
+              <li><a href={`${base}/reference/cli/`}>CLI Reference</a></li>
             </ul>
           </div>
           <div class="footer-col">
-            <h4>Ecosystem</h4>
+            <h4>Resources</h4>
             <ul>
-              <li><a href="https://github.com/sarv-projects/HorizonCode" target="_blank" rel="noopener noreferrer">GitHub Repository</a></li>
+              <li><a href="https://github.com/sarv-projects/HorizonCode" target="_blank" rel="noopener noreferrer">GitHub ↗</a></li>
               <li><a href={`${base}/security/kernel-and-receipts/`}>Security Architecture</a></li>
-              <li><a href={`${base}/llms.txt`}>llms.txt (AI Index)</a></li>
+              <li><a href={`${base}/llms.txt`}>llms.txt</a></li>
               <li><a href={`${base}/llms-full.txt`}>llms-full.txt</a></li>
               <li><a href={`${base}/reference/troubleshooting/`}>Troubleshooting</a></li>
             </ul>
           </div>
         </div>
         <div class="footer-bottom">
-          <span>◆ HorizonCode (hzcode) — Terminal Coding Agent</span>
-          <span>Zero runtime npm deps · Compiled Rust security kernel · Verifiable receipts</span>
+          <span>◆ HorizonCode (hzcode)</span>
+          <span>Local-first · Rust kernel guard · Verifiable session receipts</span>
         </div>
       </div>
     </footer>
+
+    <script>
+      const toggle = document.getElementById("mobile-nav-toggle");
+      const drawer = document.getElementById("mobile-nav-drawer");
+      if (toggle && drawer) {
+        toggle.addEventListener("click", () => {
+          const open = drawer.classList.toggle("open");
+          toggle.setAttribute("aria-expanded", String(open));
+          toggle.textContent = open ? "Close" : "Menu";
+        });
+      }
+    </script>
   </body>
 </html>

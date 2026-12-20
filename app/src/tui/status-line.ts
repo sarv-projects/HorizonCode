@@ -1,5 +1,5 @@
 /**
- * status-line.ts — user-config status script (forgecode T-17, docs/33 §5.13).
+ * status-line.ts — user-config status script.
  *
  * User config only: a command receives session JSON on stdin and may print up to
  * five lines (200 chars each), control-stripped. When spawn context is provided,

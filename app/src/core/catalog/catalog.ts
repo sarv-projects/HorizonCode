@@ -93,17 +93,16 @@ export {
   type ResolvedApiRoute,
 };
 
-/** Build-time provider floor (adapted from opencode packages/core/script/models-snapshot.ts). */
+/** Build-time provider floor for refreshed model snapshots. */
 export const MINIMUM_PROVIDERS = 100;
 
 /**
- * The v2 experimental models.dev API (matches opencode `ModelsDev.catalogPath`),
- * fetched from `https://models.opencode.ai`, `HZ_MODELS_URL`, or models.dev directly.
+ * The v2 models.dev API path, fetched from `https://models.dev` or `HZ_MODELS_URL`.
  */
 export const CATALOG_PATH = "/experimental/v2.0/api.json?type=chat,decision,image";
 /** Legacy models.dev v1 endpoint used as a 404 fallback on custom v1 mirrors. */
 export const CATALOG_V1_PATH = "/api.json";
-export const DEFAULT_CATALOG_SOURCE = "https://models.opencode.ai";
+export const DEFAULT_CATALOG_SOURCE = "https://models.dev";
 
 /** True when `HZ_DISABLE_MODELS_FETCH` airgap kill-switch is active. */
 export function isModelsFetchDisabled(env: CatalogEnv = process.env): boolean {

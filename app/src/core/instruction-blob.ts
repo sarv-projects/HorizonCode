@@ -1,6 +1,5 @@
 /**
- * instruction-blob.ts — content-addressed instruction storage & delta computation
- * (adapted from OpenCode v2 `specs/v2/session.md` `instruction_blob` + value deltas).
+ * instruction-blob.ts — content-addressed instruction storage & delta computation.
  *
  * Zero runtime deps. Hashes system / AGENTS / skill / MCP instruction sections with
  * SHA-256 so session event logs record compact `hz.session.instructions.updated`

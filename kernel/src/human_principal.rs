@@ -286,12 +286,12 @@ pub fn human_principal_strict_enabled() -> bool {
 
 fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
     let trimmed = input.trim();
-    if trimmed.is_empty() || trimmed.len() % 2 != 0 {
+    if trimmed.is_empty() || !trimmed.len().is_multiple_of(2) {
         return Err("invalid hex string length".to_string());
     }
     let bytes = trimmed.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         out.push((hi << 4) | lo);

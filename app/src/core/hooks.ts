@@ -171,7 +171,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
-import { scrubEnv } from "../tools/helpers";
+import { killProcessTree, scrubEnv } from "../tools/helpers";
 import { kernelStateDir, spawnOwned, type OwnedProc } from "./owned-spawn";
 import { stateRoot, userConfigDir } from "./paths";
 import {
@@ -683,15 +683,7 @@ async function killGroup(proc: OwnedProc): Promise<void> {
     /* stdin already closed */
   }
   const signal = (sig: NodeJS.Signals): void => {
-    try {
-      process.kill(-proc.pid, sig); // the hook's process group (spawned detached)
-    } catch {
-      try {
-        proc.kill(sig);
-      } catch {
-        /* already gone */
-      }
-    }
+    killProcessTree(proc.pid, sig);
   };
   signal("SIGTERM");
   await sleep(KILL_GRACE_MS);

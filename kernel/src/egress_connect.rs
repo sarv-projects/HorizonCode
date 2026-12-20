@@ -276,7 +276,7 @@ fn decode_base64_simple(input: &str) -> Option<Vec<u8>> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         return None;
     }
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
@@ -290,7 +290,7 @@ fn decode_base64_simple(input: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     };
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
         out.push((a << 2) | (b >> 4));
@@ -969,8 +969,7 @@ fn handle_client(
     if egress_tls_terminate::terminate_enabled_from_env()
         && crate::egress_tls_intercept::intercept_ca_configured()
         && crate::egress_tls_intercept::intercept_enabled_from_env()
-    {
-        if !egress_tls_terminate::kernel_terminate_owns_connect() {
+        && !egress_tls_terminate::kernel_terminate_owns_connect() {
             write_http_response(
                 &mut client,
                 502,
@@ -978,7 +977,6 @@ fn handle_client(
             );
             return;
         }
-    }
 
     let Some((host, port)) = parse_connect_target(&authority) else {
         write_http_response(
@@ -1050,6 +1048,7 @@ impl ListenerSlot {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_internal(
         &mut self,
         state_dir: &Path,
@@ -1063,10 +1062,7 @@ impl ListenerSlot {
         if self.running.is_some() {
             return Err("egress.connect.listen: listener already running; stop first".to_string());
         }
-        let policy = match egress::load(state_dir).map_err(|e| e.to_string())? {
-            Some(p) => Some(Arc::new(p)),
-            None => None,
-        };
+        let policy = egress::load(state_dir).map_err(|e| e.to_string())?.map(Arc::new);
         let forward = forward.unwrap_or_else(forward_enabled_from_env);
         let tls_peek = tls_peek.unwrap_or_else(|| forward && tls_peek_enabled_from_env());
         let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| e.to_string())?;

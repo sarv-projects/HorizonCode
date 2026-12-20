@@ -18,7 +18,7 @@ afterEach(() => setThemeMode("auto"));
 function makeBaseState(): StudioState {
   return {
     version: "0.1.0",
-    workspace: "/mnt/c/Users/Sonali/Desktop/projectwork/business_Dev/HorizonCode",
+    workspace: "/workspace/projects/HorizonCode",
     branch: "main",
     kernelMode: "trusted",
     mcpCount: 3,
@@ -101,10 +101,10 @@ describe("Wave 33.2 — HorizonCode Cursor-Inspired Studio TUI + Markdown Render
 
   test("Studio TUI respects NO_COLOR, themeMode(), Windows shortWorkspace, and question modal", () => {
     // Windows path must not get a bogus leading `/`
-    expect(shortWorkspace("C:\\Users\\Sonali\\Desktop\\projectwork\\business_Dev\\HorizonCode", "main")).toBe(
-      "C:/Users/…/business_Dev/HorizonCode · main",
+    expect(shortWorkspace("C:\\Users\\dev\\Desktop\\projects\\workspace\\HorizonCode", "main")).toBe(
+      "C:/Users/…/workspace/HorizonCode · main",
     );
-    expect(shortWorkspace("/mnt/c/Users/Sonali/Desktop/HorizonCode")).toBe("/mnt/c/…/Desktop/HorizonCode");
+    expect(shortWorkspace("/mnt/c/Users/dev/Desktop/HorizonCode")).toBe("/mnt/c/…/Desktop/HorizonCode");
 
     // NO_COLOR disables all ANSI color codes
     const noColorPal = studioPalette({ NO_COLOR: "1" });

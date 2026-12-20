@@ -1329,6 +1329,7 @@ fn prepare_row_for(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_settled_owner_effect(
     events: &EventLog,
     receipts: &Receipts,

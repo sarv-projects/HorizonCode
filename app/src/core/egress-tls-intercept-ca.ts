@@ -188,15 +188,22 @@ export function writeHermeticInterceptCaMaterial(dir: string): HermeticIntercept
       { stdio: "pipe" },
     );
     return { caCertPath, caKeyPath };
-  } catch {
-    writeFileSync(
-      caCertPath,
-      ["-----BEGIN CERTIFICATE-----", "hz-hermetic-intercept-ca-stub-281", "-----END CERTIFICATE-----", ""].join("\n"),
-    );
-    writeFileSync(
-      caKeyPath,
-      ["-----BEGIN PRIVATE KEY-----", "hz-hermetic-intercept-ca-stub-281", "-----END PRIVATE KEY-----", ""].join("\n"),
-    );
-    return { caCertPath, caKeyPath };
+  } catch (err) {
+    const allowTestStub =
+      process.env.HZ_ALLOW_TEST_CA_STUB === "1" ||
+      (process.env.NODE_ENV === "test" && process.env.HZ_ALLOW_TEST_CA_STUB !== "0");
+    if (allowTestStub) {
+      writeFileSync(
+        caCertPath,
+        ["-----BEGIN CERTIFICATE-----", "hz-hermetic-intercept-ca-stub-281", "-----END CERTIFICATE-----", ""].join("\n"),
+      );
+      writeFileSync(
+        caKeyPath,
+        ["-----BEGIN PRIVATE KEY-----", "hz-hermetic-intercept-ca-stub-281", "-----END PRIVATE KEY-----", ""].join("\n"),
+      );
+      return { caCertPath, caKeyPath };
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`writeHermeticInterceptCaMaterial failed closed: openssl CA generation failed (${detail})`);
   }
 }

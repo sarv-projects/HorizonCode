@@ -238,9 +238,48 @@ export class PiiVault {
         return value.map((item) => this.transformValue(item, fn, active)) as T;
       }
       if (isPlainObject(value)) {
+        const isSignedThinkingBlock =
+          "thinkingSignature" in value ||
+          "thoughtSignature" in value ||
+          "encrypted_content" in value ||
+          (value["type"] === "thinking" && "signature" in value);
+
         const out: Record<string, unknown> = {};
+        let thinkingTextMutated = false;
+
         for (const [k, v] of Object.entries(value)) {
-          out[fn(k)] = this.transformValue(v, fn, active);
+          if (
+            isSignedThinkingBlock &&
+            (k === "thinkingSignature" ||
+              k === "thoughtSignature" ||
+              k === "encrypted_content" ||
+              (k === "signature" && value["type"] === "thinking"))
+          ) {
+            // Never mutate cryptographic thinking signatures or encrypted payloads.
+            out[k] = v;
+            continue;
+          }
+          const nextVal = this.transformValue(v, fn, active);
+          if (
+            isSignedThinkingBlock &&
+            (k === "thinking" || k === "text") &&
+            typeof v === "string" &&
+            nextVal !== v
+          ) {
+            thinkingTextMutated = true;
+          }
+          out[fn(k)] = nextVal;
+        }
+
+        if (isSignedThinkingBlock && thinkingTextMutated) {
+          // If redacted text diverged from the signed payload, strip the stale signature
+          // so providers never reject the replayed block with HTTP 400.
+          delete out["thinkingSignature"];
+          delete out["thoughtSignature"];
+          delete out["encrypted_content"];
+          if (value["type"] === "thinking") {
+            delete out["signature"];
+          }
         }
         return out as T;
       }
@@ -286,3 +325,5 @@ export function clearSessionPiiVault(sessionId: string): void {
     sessionVaults.delete(key);
   }
 }
+
+export { HmacSecretObfuscator } from "./hmac-secret-obfuscator";

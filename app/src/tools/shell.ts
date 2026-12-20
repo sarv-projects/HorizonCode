@@ -18,9 +18,11 @@ import {
   shellAutoBackgroundMs,
   shellAutoBackgroundNotice,
 } from "../core/shell-auto-background";
+import { applyNonInteractiveEnv } from "../core/non-interactive-env";
 import { shellCompoundRefusal } from "../core/shell-split";
-import { invisibleUnicodeError, resolvePath, resolveRealTarget, scrubEnv, truncate } from "./helpers";
+import { invisibleUnicodeError, killProcessTree, resolvePath, resolveRealTarget, scrubEnv, truncate } from "./helpers";
 import { formatExecOutputForModel } from "./exec-output-format";
+import { matchCriticalBashPattern } from "./bash-hardening";
 import { readTool } from "./read";
 import { minimiseOutput, type MinimizerFilter } from "../core/output-minimizer";
 
@@ -694,9 +696,13 @@ export const shellTool: Tool = {
       if (decision.decision === "deny") {
         return fail(`denied by policy${decision.reason ? `: ${decision.reason}` : ""}`);
       }
-      if (decision.decision === "ask") {
+      const criticalMatch = matchCriticalBashPattern(command);
+      if (decision.decision === "ask" || (criticalMatch && process.env.HZ_ALLOW_CRITICAL_BASH !== "1")) {
         const detail = customCwd ? `${command} (cwd: ${dir})` : command;
-        const approved = await ctx.approve({ title: "Run shell command", detail, kind: "shell.exec" }, action);
+        const title = criticalMatch
+          ? `[CRITICAL: ${criticalMatch.reason}] Run shell command`
+          : "Run shell command";
+        const approved = await ctx.approve({ title, detail, kind: "shell.exec" }, action);
         if (!approved) return fail("declined by user");
       }
       if (ctx.signal.aborted) return fail("aborted");
@@ -712,7 +718,7 @@ export const shellTool: Tool = {
             stateDir: kernelStateDir(ctx.workspace),
             label: "shell",
             cwd: dir,
-            env: scrubEnv(),
+            env: applyNonInteractiveEnv(scrubEnv()),
             stdio: { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
             // Own process group on POSIX so `kill` reaches the whole tree; on Windows,
             // `detached: true` drops piped stdout/stderr under Bun.spawn.
@@ -737,13 +743,9 @@ export const shellTool: Tool = {
       let aborted = false;
       const decoder = new TextDecoder();
 
-      /** SIGKILL to the child's process group and to the child itself. */
+      /** SIGKILL to the child's process tree (POSIX process group or Windows taskkill /T /F). */
       const hardKill = (): void => {
-        try {
-          process.kill(-proc.pid, "SIGKILL"); // the child's process group (see `detached`)
-        } catch {
-          /* not a group leader */
-        }
+        killProcessTree(proc.pid, "SIGKILL");
         try {
           proc.kill(9);
         } catch {
@@ -752,22 +754,14 @@ export const shellTool: Tool = {
       };
 
       /**
-       * Terminate the tree the way `preview` does: SIGTERM to the process group
+       * Terminate the tree the way `preview` does: SIGTERM to the process tree
        * first so a test runner, coverage writer or package manager can flush and
        * clean up, then SIGKILL if it is still alive after the grace period.
        * SIGKILL immediately (the previous behaviour) allowed no cleanup at all.
        */
       let graceTimer: ReturnType<typeof setTimeout> | undefined;
       const kill = (): void => {
-        try {
-          process.kill(-proc.pid, "SIGTERM");
-        } catch {
-          try {
-            proc.kill("SIGTERM");
-          } catch {
-            /* already gone */
-          }
-        }
+        killProcessTree(proc.pid, "SIGTERM");
         graceTimer = setTimeout(hardKill, KILL_GRACE_MS);
         // A pending grace timer must never hold the process open by itself.
         if (typeof (graceTimer as { unref?: () => void }).unref === "function") (graceTimer as { unref: () => void }).unref();

@@ -1,5 +1,6 @@
 ---
 import MarketingLayout from "../layouts/MarketingLayout.astro";
+
 const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 const siteOrigin = (Astro.site?.toString() || "https://sarv-projects.github.io").replace(/\/+$/, "");
@@ -7,126 +8,190 @@ const installShUrl = `${siteOrigin}${base}/install.sh`;
 const installPs1Url = `${siteOrigin}${base}/install.ps1`;
 ---
 <MarketingLayout
-  title="Install & Quickstart — HorizonCode"
+  title="Install — HorizonCode"
   description="Install the standalone hzcode binary and compiled Rust security kernel with a single command on macOS, Linux, WSL, or Windows."
   active="install"
 >
-  <section class="page-hero">
+  <style>
+    .cmd-shell {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      max-width: 880px;
+    }
+    .cmd-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      background: #050507;
+    }
+    .c-tab {
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--border);
+      border-bottom: 2px solid transparent;
+      color: var(--text-dim);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      padding: 11px 16px;
+      cursor: pointer;
+      transition: color 0.12s, background 0.12s;
+    }
+    .c-tab:hover { color: var(--text); }
+    .c-tab.active {
+      color: var(--text);
+      background: var(--bg-surface);
+      border-bottom-color: var(--accent);
+    }
+    .cmd-body {
+      position: relative;
+      padding: 20px 22px;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      line-height: 1.75;
+      color: var(--text);
+      overflow-x: auto;
+    }
+    .cmd-body pre { margin: 0; padding-right: 76px; }
+    .copy-btn {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      background: #000000;
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: border-color 0.12s, color 0.12s;
+    }
+    .copy-btn:hover { border-color: var(--text); color: var(--text); }
+    .copy-btn.copied { border-color: var(--ok); color: var(--ok); }
+    .step-code {
+      display: block;
+      margin-top: 12px;
+      padding: 9px 11px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      background: #000000;
+      border: 1px solid var(--border);
+      color: var(--text);
+      overflow-x: auto;
+    }
+  </style>
+
+  <section class="sub-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> Standalone Binary · Auto-PATH · macOS / Linux / WSL / Windows</div>
-      <h1>Install <code class="inline">hzcode</code> in <span class="grad">one command</span></h1>
-      <p class="sub">
-        Downloads prebuilt standalone binaries (or compiles from source automatically), pins the compiled Rust security kernel, adds <code class="inline">hzcode</code> to your PATH, and verifies checksums.
+      <div class="eyebrow">§ 00 · Installation</div>
+      <h1>Install <span class="mono">hzcode</span> in one command.</h1>
+      <p class="lead">
+        Installs the standalone <code class="inline">hzcode</code> binary, pins the compiled Rust security kernel (<code class="inline">hz-kernel</code>), verifies checksums, and configures your <code class="inline">PATH</code> across macOS, Linux, WSL, and Windows.
       </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href={`${base}/getting-started/quickstart/`}>Quickstart Docs</a>
+        <a class="btn btn-ghost" href={`${base}/models/`}>Connect a Provider</a>
+      </div>
     </div>
   </section>
 
-  <section class="section" style="padding-top:8px;">
-    <div class="container" style="max-width:860px;">
-      <div class="cmd-card" data-sh={installShUrl} data-ps1={installPs1Url}>
-        <div class="cmd-tabs" id="inst-tabs">
-          <button class="c-tab active" data-os="unix">macOS / Linux / WSL</button>
-          <button class="c-tab" data-os="win">Windows (PowerShell)</button>
-          <button class="c-tab" data-os="source">From Source</button>
-          <button class="c-tab" data-os="ci">Headless CI Audit</button>
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 01 · Installer</div>
+        <h2>Choose your platform</h2>
+      </div>
+
+      <div class="cmd-shell" data-sh={installShUrl} data-ps1={installPs1Url}>
+        <div class="cmd-tabs" id="inst-tabs" role="tablist">
+          <button class="c-tab active" type="button" data-os="unix" role="tab" aria-selected="true">macOS / Linux / WSL</button>
+          <button class="c-tab" type="button" data-os="win" role="tab" aria-selected="false">Windows PowerShell</button>
+          <button class="c-tab" type="button" data-os="source-unix" role="tab" aria-selected="false">Source (Unix)</button>
+          <button class="c-tab" type="button" data-os="source-win" role="tab" aria-selected="false">Source (Windows)</button>
         </div>
         <div class="cmd-body">
           <pre id="inst-code"><code>{`curl -fsSL ${installShUrl} | bash`}</code></pre>
           <button class="copy-btn" id="inst-copy" type="button">Copy</button>
         </div>
       </div>
+    </div>
+  </section>
 
-      <div class="grid-3" style="margin-top:28px;">
-        <div class="card">
-          <div class="eyebrow">Step 1</div>
-          <h3 style="margin-bottom:8px;">Verify &amp; Run Doctor</h3>
-          <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
-            Confirm the binary, SHA-256 kernel pin, sandbox helper, git, and terminal capabilities:
-          </p>
-          <code class="inline">hzcode --version &amp;&amp; hzcode doctor</code>
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 02 · First 60 Seconds</div>
+        <h2>Verify, connect, launch</h2>
+      </div>
+      <div class="hairline-grid cols-3">
+        <div class="hairline-cell">
+          <span class="cell-num">01 / VERIFY</span>
+          <h3>Run doctor</h3>
+          <p>Confirm the <code class="inline">hzcode</code> binary, SHA-256 kernel pin, OS sandbox helper, git, and terminal capabilities.</p>
+          <code class="step-code">hzcode --version &amp;&amp; hzcode doctor</code>
         </div>
-        <div class="card">
-          <div class="eyebrow">Step 2</div>
-          <h3 style="margin-bottom:8px;">Connect a Provider</h3>
-          <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
-            Store API keys or OAuth tokens safely in your OS keyring via <code class="inline">login</code> or <code class="inline">/connect</code>:
-          </p>
-          <code class="inline">hzcode login</code>
+        <div class="hairline-cell">
+          <span class="cell-num">02 / AUTH</span>
+          <h3>Store credentials safely</h3>
+          <p>Save API keys or OAuth tokens in your OS keyring (with <code class="inline">0600</code> local fallback)—never inside repo <code class="inline">.env</code> files.</p>
+          <code class="step-code">hzcode login</code>
         </div>
-        <div class="card">
-          <div class="eyebrow">Step 3</div>
-          <h3 style="margin-bottom:8px;">Launch &amp; Explore</h3>
-          <p style="color:var(--text-muted);font-size:0.88rem;margin-bottom:10px;">
-            Start the interactive TUI in any repository or inspect all CLI subcommands and flags:
-          </p>
-          <code class="inline">hzcode --help</code>
+        <div class="hairline-cell">
+          <span class="cell-num">03 / LAUNCH</span>
+          <h3>Start inside a repository</h3>
+          <p>Run <code class="inline">hzcode</code> in any project directory, or use <code class="inline">/import</code> to migrate existing rules and MCP servers.</p>
+          <code class="step-code">cd ~/your-repo &amp;&amp; hzcode</code>
         </div>
       </div>
     </div>
   </section>
 
-  <style>
-    .cmd-card {
-      background: #0a0d14; border: 1px solid var(--border-strong);
-      border-radius: 14px; overflow: hidden;
-      box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
-    }
-    .cmd-tabs {
-      display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 14px 0;
-      border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, 0.02);
-    }
-    .c-tab {
-      background: none; border: none; color: var(--text-muted);
-      font-family: var(--mono); font-size: 0.78rem; padding: 10px 14px;
-      cursor: pointer; border-bottom: 2px solid transparent; transition: all 0.15s;
-    }
-    .c-tab:hover { color: var(--text); }
-    .c-tab.active { color: var(--cyan); border-bottom-color: var(--cyan); }
-    .cmd-body {
-      position: relative; padding: 22px 24px;
-      font-family: var(--mono); font-size: 0.86rem; line-height: 1.75; color: #e2e8f0;
-      overflow-x: auto;
-    }
-    .copy-btn {
-      position: absolute; top: 16px; right: 16px;
-      background: rgba(255, 255, 255, 0.06); border: 1px solid var(--border-strong);
-      color: var(--text); font-family: var(--mono); font-size: 0.74rem;
-      padding: 6px 12px; border-radius: 7px; cursor: pointer;
-    }
-    .copy-btn:hover { border-color: var(--cyan); color: var(--cyan); }
-  </style>
-
   <script>
-    const card = document.querySelector<HTMLElement>(".cmd-card")!;
-    const shUrl = card.dataset.sh!;
-    const ps1Url = card.dataset.ps1!;
+    const shell = document.querySelector<HTMLElement>(".cmd-shell")!;
+    const shUrl = shell.dataset.sh!;
+    const ps1Url = shell.dataset.ps1!;
     const snippets: Record<string, string> = {
       unix: `curl -fsSL ${shUrl} | bash`,
       win: `irm ${ps1Url} | iex`,
-      source: `git clone https://github.com/sarv-projects/HorizonCode.git
+      "source-unix": `git clone https://github.com/sarv-projects/HorizonCode.git
 cd HorizonCode
 (cd kernel && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
+(cd natives && cargo build --release --locked)
 (cd app && bun install)
 bash ops/build-binary.sh && bash ops/install.sh`,
-      ci: `git diff origin/main...HEAD | hzcode --permission-mode plan -p "Review this diff for regressions, missing tests, and security issues"`,
+      "source-win": `git clone https://github.com/sarv-projects/HorizonCode.git
+cd HorizonCode
+cd kernel; cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon; cd ..
+cd natives; cargo build --release --locked; cd ..
+cd app; bun install; cd ..
+powershell -ExecutionPolicy Bypass -File ops\\build-binary.ps1
+powershell -ExecutionPolicy Bypass -File ops\\install.ps1`,
     };
     const tabs = document.querySelectorAll<HTMLButtonElement>("#inst-tabs .c-tab");
     const pre = document.querySelector<HTMLElement>("#inst-code code")!;
     const copy = document.getElementById("inst-copy") as HTMLButtonElement;
     let cur = "unix";
+
     tabs.forEach((t) => {
       t.addEventListener("click", () => {
-        tabs.forEach((x) => x.classList.remove("active"));
-        t.classList.add("active");
+        tabs.forEach((x) => {
+          const active = x === t;
+          x.classList.toggle("active", active);
+          x.setAttribute("aria-selected", String(active));
+        });
         cur = t.dataset.os!;
         pre.textContent = snippets[cur];
       });
     });
+
     copy.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(snippets[cur]);
-        copy.textContent = "Copied!";
-        setTimeout(() => (copy.textContent = "Copy"), 1500);
+        copy.textContent = "Copied";
+        copy.classList.add("copied");
+        setTimeout(() => {
+          copy.textContent = "Copy";
+          copy.classList.remove("copied");
+        }, 1600);
       } catch {}
     });
   </script>

@@ -41,4 +41,4 @@ HZ_MODEL=gpt-5-codex hzcode
 HorizonCode tracks per-provider capabilities and adapts requests automatically:
 
 - **Thinking / Reasoning Models**: Models tagged `[thinking]` in the picker support configurable reasoning effort (`minimal`, `low`, `medium`, `high`, or `auto`).
-- **Provider Quirks**: HorizonCode automatically applies compatibility shims per provider (such as `ensure_system_first`, `trim_tool_call_ids`, and `disable_strict_tools`) so tool calling stays reliable across OpenAI, Anthropic, Gemini, NVIDIA NIM, OpenRouter, Groq, and local OpenAI-compatible endpoints.
+- **Provider Quirks & Wire Resilience**: HorizonCode automatically applies compatibility shims per provider (`ensure_system_first`, `trim_tool_call_ids`, `disable_strict_tools`), UTF-16 lone-surrogate wire sanitization (`wire-sanitize`), SSE idle watchdogs, Google Vertex `global` 404 fallback with RPC `RetryInfo` backoff parsing, Anthropic rejected-beta strip-and-retry, and OpenAI in-band SSE error recovery so tool calling stays reliable across every backend.

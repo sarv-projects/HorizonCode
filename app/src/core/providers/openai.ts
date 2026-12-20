@@ -17,6 +17,8 @@ import { maybeDumpProviderRequest } from "./request-dump";
 import { textFromOpenAiDeltaContent } from "./openai-delta-content";
 import { NO_TOOL_OUTPUT, toolResultContent, toolResultIsMultipart } from "./tool-result-content";
 import { classifyProviderFailure } from "./failure-codes";
+import { parseOpenAiInBandStreamError } from "./provider-hardening";
+import { toWellFormedDeep } from "./wire-sanitize";
 import { DEFAULT_RETRY_ATTEMPTS, fetchWithRetry, retryNotice, type RetryPolicy } from "./retry";
 import { maskSecrets } from "../compaction";
 import { errorText, isAbortError, readSse, truncate } from "./sse";
@@ -270,7 +272,7 @@ async function* streamOpenAiCompatibleInner(
       {
         method: "POST",
         headers,
-        body: JSON.stringify(body),
+        body: JSON.stringify(toWellFormedDeep(body)),
         signal: deadline.signal,
       },
       {
@@ -322,7 +324,7 @@ async function* streamOpenAiCompatibleInner(
           {
             method: "POST",
             headers,
-            body: JSON.stringify(body),
+            body: JSON.stringify(toWellFormedDeep(body)),
             signal: deadline.signal,
           },
           {
@@ -390,8 +392,9 @@ async function* streamOpenAiCompatibleInner(
       // in the SSE loop (usage/reasoning parsing below is unchanged).
       const event = parseJsonObject(message.data);
       if (event === undefined) continue;
-      if (event.error) {
-        const text = maskSecrets(typeof event.error.message === "string" ? event.error.message : `${name} stream error`);
+      const inBandError = parseOpenAiInBandStreamError(event);
+      if (inBandError) {
+        const text = maskSecrets(inBandError.message || `${name} stream error`);
         yield { type: "error", message: text, code: classifyProviderFailure(0, text) };
         return;
       }

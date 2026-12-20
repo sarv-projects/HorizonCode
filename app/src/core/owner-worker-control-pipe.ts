@@ -21,8 +21,6 @@
  * FIFO order. This is a pure gate — there is no real OS pipe, admission queue,
  * or loop.ts dispatch here.
  *
- * HorizonCode implementation (idea only) from hermes-agent managed_worker bootstrap/hello framing
- * (audit/pass3/audit-hermes-report.md U2/U3 items 13–14; repo not cloned).
  * Birth identity uses ruling-22 `{pid, startTicks}` vocabulary.
  *
  * Residuals (named, externally blocked): product owner↔worker spawn + stdio

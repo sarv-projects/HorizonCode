@@ -41,7 +41,7 @@
  * that timed out leaves no process behind.
  */
 
-import { scrubEnv } from "../../tools/helpers";
+import { killProcessTree, scrubEnv } from "../../tools/helpers";
 import { effectHostMcpAmbientSpawnRefusal } from "../effect-host-posture";
 import { spawnOwned, type OwnedProc } from "../owned-spawn";
 import { listAllMcpResources, listAllMcpTools, mcpListRequestParams } from "./list-pagination";
@@ -1230,15 +1230,7 @@ export class McpClient implements McpToolCaller {
     this.proc = undefined;
     if (proc === undefined) return;
     const signal = (sig: NodeJS.Signals): void => {
-      try {
-        process.kill(-proc.pid, sig); // the child's process group (detached)
-      } catch {
-        try {
-          proc.kill(sig);
-        } catch {
-          /* already gone */
-        }
-      }
+      killProcessTree(proc.pid, sig);
     };
     try {
       (proc.stdin as unknown as { end?: () => void })?.end?.();

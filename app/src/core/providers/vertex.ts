@@ -21,6 +21,8 @@ import { maskSecrets } from "../compaction";
 import { toAnthropicMessages, toAnthropicTools } from "./anthropic";
 import { classifyProviderFailure } from "./failure-codes";
 import { toGoogleContents, toGoogleTools, type FetchLike } from "./google";
+import { isVertexRegional404, resolveVertexGlobalFallbackUrl } from "./provider-hardening";
+import { toWellFormedDeep } from "./wire-sanitize";
 import { fetchWithRetry, type RetryPolicy } from "./retry";
 import { errorText, isAbortError, readSse, truncate } from "./sse";
 import {
@@ -309,7 +311,7 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
                   authorization: `Bearer ${token}`,
                   ...(opts.headers ?? {}),
                 },
-                body: JSON.stringify(body),
+                body: JSON.stringify(toWellFormedDeep(body)),
                 signal: deadline.signal,
               },
               {
@@ -339,13 +341,46 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
           }
 
           if (!response.ok) {
-            const detail = maskSecrets(await response.text().catch(() => ""));
-            yield {
-              type: "error",
-              message: `${name} HTTP ${response.status}: ${truncate(detail, 240)}`,
-              code: classifyProviderFailure(response.status, detail),
-            };
-            return;
+            let detail = maskSecrets(await response.text().catch(() => ""));
+            const globalUrl = isVertexRegional404(response.status, detail, url)
+              ? resolveVertexGlobalFallbackUrl(url)
+              : null;
+            if (globalUrl) {
+              try {
+                response = await fetchWithRetry(
+                  globalUrl,
+                  {
+                    method: "POST",
+                    headers: {
+                      "content-type": "application/json",
+                      authorization: `Bearer ${token}`,
+                      ...(opts.headers ?? {}),
+                    },
+                    body: JSON.stringify(toWellFormedDeep(body)),
+                    signal: deadline.signal,
+                  },
+                  {
+                    ...opts.retry,
+                    fetch: opts.fetch,
+                    timeouts: { requestMs: timeouts.requestMs, totalMs: timeouts.totalMs },
+                    breakerRoute: `${name}@global`,
+                  },
+                );
+                if (!response.ok) {
+                  detail = maskSecrets(await response.text().catch(() => ""));
+                }
+              } catch {
+                // Keep original regional 404 detail when global fallback also throws.
+              }
+            }
+            if (!response.ok) {
+              yield {
+                type: "error",
+                message: `${name} HTTP ${response.status}: ${truncate(detail, 240)}`,
+                code: classifyProviderFailure(response.status, detail),
+              };
+              return;
+            }
           }
           if (!response.body) {
             yield { type: "error", message: `${name}: empty response body`, code: "TRANSIENT" };

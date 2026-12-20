@@ -18,15 +18,15 @@ import {
 import { defaultBestOfNWorktreeHooks } from "../core/best-of-n-worktree";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { worktreePoolMaxFromEnv } from "../core/worktree-pool";
+import {
+  DEFAULT_SUBAGENT_STEPS,
+  MAX_SUBAGENT_STEPS,
+  clampSteps as clampSubagentSteps,
+} from "../core/subagent-limits";
 
-const DEFAULT_STEPS = 12;
-const MAX_STEPS = 20;
-
-/** Model turns for the subagent: default 12, clamped to 1..20. */
+/** Model turns for the subagent: default 12, clamped to 1..MAX_SUBAGENT_STEPS. */
 function clampSteps(value: unknown): number {
-  const n = typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : DEFAULT_STEPS;
-  if (n < 1) return 1;
-  return Math.min(n, MAX_STEPS);
+  return clampSubagentSteps(typeof value === "number" ? value : undefined);
 }
 
 export const agentTool: Tool = {
@@ -50,7 +50,7 @@ export const agentTool: Tool = {
       },
       max_steps: {
         type: "number",
-        description: `Model turns the subagent may use (default ${DEFAULT_STEPS}, max ${MAX_STEPS}).`,
+        description: `Model turns the subagent may use (default ${DEFAULT_SUBAGENT_STEPS}, max ${MAX_SUBAGENT_STEPS}).`,
       },
     },
     required: ["task"],

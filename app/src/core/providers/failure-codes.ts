@@ -74,6 +74,32 @@ export function isMediaLimitMessage(body: string): boolean {
   return MEDIA_LIMIT.test(body);
 }
 
+const MISMATCHED_ENTITLEMENT_RE =
+  /\b(?:model(?:_|\s+)not(?:_|\s+)(?:enabled|allowed|available|entitled|accessible)|does not have access to (?:this )?model|not (?:authorized|entitled) (?:to use|for) (?:this )?model|upgrade your (?:plan|subscription|tier) to access|plan does not include)\b/i;
+
+const COPILOT_POLICY_DENIAL_RE =
+  /\b(?:copilot.*(?:policy|disabled|blocked|excluded|not enabled)|content(?:_|\s+)exclusion|disabled by your organization|blocked by (?:organization|enterprise) policy)\b/i;
+
+/**
+ * True when a 400/403/404 response indicates the account lacks entitlement for
+ * a specific model/tier (distinct from an invalid/expired API credential).
+ */
+export function isMismatchedModelEntitlementDenial(status: number, body: string): boolean {
+  if (status !== 400 && status !== 403 && status !== 404) return false;
+  return MISMATCHED_ENTITLEMENT_RE.test(body);
+}
+
+/** True when GitHub Copilot rejected a request due to org/enterprise policy or content exclusion. */
+export function isGitHubCopilotPolicyDenial(status: number, body: string): boolean {
+  if (status !== 400 && status !== 403 && status !== 422) return false;
+  return COPILOT_POLICY_DENIAL_RE.test(body);
+}
+
+/** True when an HTTP 413 response reflects a raw payload byte cap rather than token overflow. */
+export function isStalePayloadTooLarge(status: number, body: string): boolean {
+  return status === 413 && isPayloadTooLargeMessage(body);
+}
+
 function scanMessage(body: string): ProviderFailureCode | undefined {
   const t = body.length > 4000 ? body.slice(0, 4000) : body;
   if (ACCOUNT_QUOTA.test(t)) return "ACCOUNT_QUOTA";

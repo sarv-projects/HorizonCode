@@ -2,7 +2,7 @@
  * session-search.ts — FTS5 sidecar over session titles + user prompts (docs/12 F8).
  *
  * Adapted from Grok `xai-grok-session-search` (sidecar SQLite, title+content BM25,
- * content_hash skip) and HorizonCode/omp resume-picker list+filter UX. Rebuildable
+ * content_hash skip) and HorizonCode resume-picker list+filter UX. Rebuildable
  * cache only — authority remains `session.ts`. Schema shape matches
  * `memory/store.ts` (single fts5 virtual table; no external-content triggers).
  */

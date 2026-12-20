@@ -18,7 +18,7 @@ import { mintHumanApprovalGrant } from "./human-approval-principal";
 import { Database } from "bun:sqlite";
 import type { KernelClient } from "./kernel";
 import { recordSessionGrantExpiry } from "./session-grant-clock";
-import { openCodeActionForGuardKind } from "./permission-vocabulary";
+import { permissionActionForGuardKind } from "./permission-vocabulary";
 import {
   enqueueSavedAllowsWrite,
   flushSavedAllowsWrites,
@@ -293,7 +293,7 @@ export async function appendSavedAllow(
   const refused = await admitSavedAllowsWrite(workspace);
   if (refused !== undefined) return refused;
   const now = new Date().toISOString();
-  const action = openCodeActionForGuardKind(kind);
+  const action = permissionActionForGuardKind(kind);
   const newRows: SavedAllowRow[] = targets.map((t) => ({ kind, target: t, action, savedAt: now }));
   upsertSavedAllowsSql(workspace, newRows, SAVED_ALLOWS_MAX);
   // Ruling 1393: routed SQL landing is async — drain before mirroring its rows.

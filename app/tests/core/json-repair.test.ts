@@ -1,7 +1,7 @@
 /**
  * json-repair.test.ts - NF-069 tolerant tool-argument decoding (T-1).
  *
- * The corpus is ported from forgecode's forge_json_repair fixtures
+ * Regression corpus covering malformed JSON tool-call payloads
  * (truncation.rs, special_quotes.rs, quotes.rs, punctuation.rs,
  * special_values.rs, error_cases.rs). Forge guesses aggressively (a cut value
  * becomes null, a bare word becomes a string). HorizonCode repairs only

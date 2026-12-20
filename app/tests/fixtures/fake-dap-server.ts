@@ -1,7 +1,7 @@
 /**
  * fake-dap-server.ts — DAP protocol fixture for client/session tests (docs/33 §5.1).
  *
- * Mimics oh-my-pi-compatible adapter behaviour: `launch` does not respond until
+ * Mimics standard DAP adapter behaviour: `launch` does not respond until
  * after `configurationDone` (many real adapters block that way).
  */
 

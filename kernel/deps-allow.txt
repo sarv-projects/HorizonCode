@@ -1,4 +1,4 @@
-# Explicit crate allowlist for kernel/Cargo.lock (ported from opencode cli-rs).
+# Explicit crate allowlist for kernel/Cargo.lock.
 # Verified by ops/check-rust-guardrails.mjs against kernel/Cargo.lock.
 # Adding a new direct or transitive crate requires intentionally adding it here.
 ahash

@@ -5,7 +5,7 @@
  * responses, and **events** (required for real adapters).
  *
  * Upstream reference: HorizonCode @ 21f1188 — `packages/coding-agent/src/dap/client.ts`.
- * Session launch/attach sequencing lives in `session.ts` (from OMP `session.ts`).
+ * Session launch/attach sequencing lives in `session.ts` (in `session.ts`).
  */
 
 import type { GuardAction } from "../../contracts";
@@ -175,7 +175,7 @@ export class DapClient {
 
   /**
    * Send `initialize` and wait for the `initialized` event.
-   * Does **not** send `configurationDone` — callers (or `ready()`) do that, matching OMP
+   * Does **not** send `configurationDone` — callers (or `ready()`) do that, matching standard DAP
    * so `launch` can be in flight before configurationDone.
    */
   async initialize(adapterID = "hzcode"): Promise<DapCapabilities> {

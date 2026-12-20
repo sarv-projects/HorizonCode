@@ -628,6 +628,10 @@ export function systemPrompt(
   return buildSystemPrompt(workspace, today, env, memory, baseline);
 }
 
+export { DateCwdReminderInjector } from "./date-cwd-reminder";
+export { COUPLED_AT, planParallelBatches, type ParallelPlan, type PlannableTask } from "./auto-parallel-planner";
+export { YieldQueue, PromptFollowUpQueue, type QueuedFollowUp } from "./yield-queue";
+
 /**
  * Parse a tool call's argument blob (NF-069 tolerant decoding). Valid JSON is
  * taken as is; a syntactic slip is repaired and counted, and scalars are
@@ -1080,12 +1084,9 @@ function withCallIntent(action: GuardAction, args: Record<string, unknown>, work
 }
 
 /** Keep the newest messages, starting at a user turn so the replay stays valid. */
+import { trimHistory as _trimHistory } from "./loop-compaction";
 export function trimHistory(messages: ChatMsg[], limit = HISTORY_LIMIT): ChatMsg[] {
-  const list = Array.isArray(messages) ? messages : [];
-  if (list.length <= limit) return list;
-  const out = list.slice(-limit);
-  while (out.length > 0 && out[0]?.role !== "user") out.shift();
-  return out;
+  return _trimHistory(messages, limit);
 }
 
 /**
@@ -3103,7 +3104,7 @@ async function collectAssistant(
         if (event.code !== undefined) turn.failureCode = event.code;
         break;
       }
-      // Live-steering providers claim via req.liveSteering (omp response.steer
+      // Live-steering providers claim via req.liveSteering (mid-stream response steering
       // reduced); do not hard-cut while they can still deliver mid-stream.
       if (
         deps.interjection !== undefined &&
@@ -5459,7 +5460,7 @@ export async function runTurn(
     let emergencyHistoryCap: number | undefined;
     let pendingCompactionTrigger: CompactionTrigger | undefined;
     const compactionHold = compactionHoldEnabled() ? new CompactionHoldBuffer() : undefined;
-    // B-5 / rulings 482, 489: provider-facing history sync cursor (omp
+    // B-5 / rulings 482, 489: provider-facing history sync cursor (append-only
     // syncMessages) with a frozen system+tools StablePrefix and a per-provider
     // gate resolved from LOCAL data only (no live calls). After compactHistory
     // (and after steer appends land in the store), keep the longest byte-stable

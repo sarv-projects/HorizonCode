@@ -18,6 +18,15 @@ for bin in hz-kernel hz-sandbox-exec hz-pty-daemon; do
   echo "Copied: dist/$bin"
 done
 
+NATIVES_SRC="$ROOT/natives/target/release/hz-natives"
+if [[ -f "$NATIVES_SRC" ]]; then
+  cp "$NATIVES_SRC" "$DIST/hz-natives"
+  chmod +x "$DIST/hz-natives"
+  echo "Copied: dist/hz-natives"
+else
+  echo "NOTE: Optional accelerator $NATIVES_SRC not built (build with: cargo build --release --locked --manifest-path natives/Cargo.toml)" >&2
+fi
+
 PLATFORM="linux"
 if [[ "$(uname -s)" == "Darwin" ]]; then
   PLATFORM="darwin"

@@ -17,6 +17,7 @@ import {
   togglePinnedSession,
 } from "./session-preferences";
 import { bold, cyan, dim, green, red, sanitizeDisplay, yellow } from "./style";
+import { registerTerminalRestore } from "./terminal-guard";
 
 export type SessionPickerRow = SessionInfo & {
   snippet?: string;
@@ -117,18 +118,24 @@ export function runInteractiveSessionPicker(opts: {
       write(`\x1b[H\x1b[J${lines.join("\n")}`);
     };
 
-    const finish = (outcome: InteractiveSessionPickerOutcome): void => {
-      if (done) return;
-      done = true;
-      stdin.removeListener("keypress", onKey);
-      stdin.removeListener("end", onEnd);
-      stdin.removeListener("close", onEnd);
-      process.removeListener("SIGINT", onSigint);
+    const restore = (): void => {
       try {
         stdin.setRawMode?.(wasRaw);
       } finally {
         write(altEntered ? "\x1b[?2026l\x1b[?25h\x1b[?1049l" : "\x1b[?2026l\x1b[?25h");
       }
+    };
+    const disposeGuard = registerTerminalRestore(restore);
+
+    const finish = (outcome: InteractiveSessionPickerOutcome): void => {
+      if (done) return;
+      done = true;
+      disposeGuard();
+      stdin.removeListener("keypress", onKey);
+      stdin.removeListener("end", onEnd);
+      stdin.removeListener("close", onEnd);
+      process.removeListener("SIGINT", onSigint);
+      restore();
       resolve(outcome);
     };
 

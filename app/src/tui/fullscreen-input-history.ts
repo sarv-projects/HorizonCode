@@ -18,12 +18,25 @@ export function createFullscreenInputHistory(entries: string[] = []): Fullscreen
   return { entries: entries.slice(), index: -1, stash: "" };
 }
 
+const SENSITIVE_HISTORY_COMMAND_RE =
+  /^\/(?:login|secrets?|auth|connect|token|apikey)\b|^\/mcp\s+add\b[^\n]*(?:--token|--key|--secret|--header|--auth)/i;
+
+const SENSITIVE_HISTORY_TOKEN_RE =
+  /\b(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-proj-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{16,}|(?:ANTHROPIC|OPENAI|GEMINI|AWS_SECRET_ACCESS)_API_KEY\s*=\s*\S+)/;
+
+/** True when a composer line carries credentials or secret-bearing slash commands and must be omitted from history. */
+export function shouldSkipHistory(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed === "") return true;
+  return SENSITIVE_HISTORY_COMMAND_RE.test(trimmed) || SENSITIVE_HISTORY_TOKEN_RE.test(trimmed);
+}
+
 export function readHistoryFileEntries(file: string, limit = DEFAULT_LIMIT): string[] {
   try {
     return readFileSync(file, "utf8")
       .split("\n")
       .map((line) => line.replace(/\s+/g, " ").trim())
-      .filter((line) => line !== "")
+      .filter((line) => line !== "" && !shouldSkipHistory(line))
       .slice(-limit);
   } catch {
     return [];
@@ -32,7 +45,7 @@ export function readHistoryFileEntries(file: string, limit = DEFAULT_LIMIT): str
 
 export function pushFullscreenHistoryEntry(state: FullscreenInputHistoryState, text: string): FullscreenInputHistoryState {
   const trimmed = text.replace(/\s+/g, " ").trim();
-  if (trimmed === "") return { ...state, index: -1, stash: "" };
+  if (trimmed === "" || shouldSkipHistory(trimmed)) return { ...state, index: -1, stash: "" };
   const entries = state.entries.slice();
   if (entries[entries.length - 1] !== trimmed) entries.push(trimmed);
   while (entries.length > DEFAULT_LIMIT) entries.shift();

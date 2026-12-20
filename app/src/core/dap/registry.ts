@@ -4,7 +4,7 @@
  * Launch/attach store the adapter here so step/stack/variables can reuse it
  * across tool calls (HorizonCode keeps a session manager; this is the reduced form).
  * `close` / replace-on-relaunch dispose the child. Idle sessions are swept on
- * access (OMP session idle cleanup, reduced).
+ * access (session idle cleanup).
  */
 
 import type { DapClient } from "./client";

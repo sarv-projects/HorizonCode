@@ -2,7 +2,7 @@
  * `debug` — DAP stack/locals against a user-supplied adapter (docs/33 §5.1 partial).
  *
  * hzcode spawns the adapter (`spawn` admission) and talks DAP on its stdio. `stack`/`variables`
- * are read-only. `launch` / `attach` / step ops admit via `shell.exec`, then run OMP-ordered
+ * are read-only. `launch` / `attach` / step ops admit via `shell.exec`, then run standard DAP-ordered
  * DAP sequencing (`session.ts`). A live adapter is kept in `dap/registry.ts` per chat session
  * so step/stack reuse it; `close` disposes. A real adapter still owns the debuggee process.
  */
@@ -262,7 +262,7 @@ export const debugTool: Tool = {
   description:
     "Debugger over DAP. stack/variables are read-only; launch/attach keep a live adapter for the chat session; " +
     "continue/next/stepIn/stepOut reuse it; close disposes. Pass command, or adapter name from defaults " +
-    "(debugpy/gdb/…), or let launch auto-pick from program extension. OMP sequencing in session.ts.",
+    "(debugpy/gdb/…), or let launch auto-pick from program extension. DAP sequencing in session.ts.",
   parameters: {
     type: "object",
     properties: {

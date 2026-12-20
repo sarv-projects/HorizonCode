@@ -10,7 +10,9 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "HorizonCode",
-      tagline: "Terminal-first coding agent backed by a Rust security kernel, permission modes, and verifiable receipts.",
+      tagline:
+        "Terminal-first coding agent backed by a Rust security kernel, permission modes, and verifiable receipts.",
+      tableOfContents: false,
       social: [
         {
           icon: "github",
@@ -23,6 +25,11 @@ export default defineConfig({
       },
       customCss: ["./src/styles/custom.css"],
       head: [
+        {
+          tag: "script",
+          content:
+            "localStorage.setItem('starlight-theme', 'dark'); document.documentElement.dataset.theme = 'dark';",
+        },
         {
           tag: "meta",
           attrs: {
@@ -59,23 +66,23 @@ export default defineConfig({
           ],
         },
         {
-          label: "Automation & Integrations",
+          label: "Automation",
           items: [
             { label: "Headless & CI Scripting", slug: "automation/headless-and-ci" },
             { label: "Subagents & Code Mode", slug: "automation/subagents-and-codemode" },
             { label: "Custom Agents & Subagents", slug: "automation/custom-agents" },
-            { label: "Editors & Protocols (ACP / Serve)", slug: "automation/editors-and-protocols" },
+            { label: "Editors & Protocols (ACP)", slug: "automation/editors-and-protocols" },
           ],
         },
         {
-          label: "Customize & Extend",
+          label: "Customize",
           items: [
             { label: "Configuration & .hz/ Layout", slug: "customize/configuration" },
             { label: "Instructions, MCP & Skills", slug: "customize/instructions-mcp-skills" },
           ],
         },
         {
-          label: "Security & Trust",
+          label: "Security",
           items: [
             { label: "Kernel Guard & Receipts", slug: "security/kernel-and-receipts" },
             { label: "Policies & Governance", slug: "security/policies-and-governance" },

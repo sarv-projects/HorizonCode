@@ -1,6 +1,5 @@
 /**
- * frame-reader.ts — cancel-safe length-prefixed frame decoder
- * (grok leader FrameReader ADAPT). Source: xai-grok-shell/src/leader/protocol.rs:9-99.
+ * frame-reader.ts — cancel-safe length-prefixed frame decoder.
  *
  * Format: 4-byte big-endian u32 length + body; MAX 64 MiB. Pure — feed arbitrary
  * chunks and receive complete frames; a partial frame is buffered, never emitted

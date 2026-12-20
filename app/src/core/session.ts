@@ -1550,3 +1550,17 @@ export function scanRecentSessionRolloutRecords<T = unknown>(
 ): T[] {
   return scanReverseJsonlRecords<T>(ndjsonBlob, { maxRecords });
 }
+
+export {
+  exportSessionBundle,
+  importSessionBundleAtomic,
+  readAndVerifySessionBundle,
+  MAX_SESSION_TRANSFER_BYTES,
+  type SessionTransferBundle,
+} from "./session-transfer";
+export { buildLocalHandoff, type LocalHandoffOptions } from "./local-handoff";
+export {
+  ORPHAN_HANGUP_GRACE_MS,
+  resolveRestoredSessionModel,
+  type ModelRestoreResolution,
+} from "./orphan-hangup";

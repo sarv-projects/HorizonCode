@@ -20,7 +20,7 @@
 //!      it is evaluated before policy rules and leases and cannot be lifted by
 //!      policy.json (the model must never be able to rewrite its own policy);
 //!   1. any matching `deny` rule wins;
-//!   1b. a structural `sensitive-write` rule asks for any `fs.write` to a git
+//!      1b. a structural `sensitive-write` rule asks for any `fs.write` to a git
 //!      hook/config, `.env*`, lockfile, CI workflow, Makefile/Dockerfile or
 //!      shell profile — even when a policy (or the workspace default) says
 //!      `allow` — and cannot be waived by a wildcard lease or grant; an
@@ -1147,6 +1147,7 @@ impl Guard {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn issue_lease_with_approval(
         &self,
         kind: &str,
@@ -1274,6 +1275,7 @@ impl Guard {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn issue_grant_with_approval(
         &self,
         kind: &str,
@@ -1572,8 +1574,7 @@ impl Guard {
         now_ms: i64,
     ) -> Option<Grant> {
         let held = self.grants.lock().ok()?;
-        held.iter()
-            .filter(|grant| {
+        held.iter().rfind(|grant| {
                 !grant.is_expired(now_ms)
                     && grant_visible_to(grant, session_id)
                     && grant.kind == action.kind
@@ -1584,7 +1585,6 @@ impl Guard {
                         .map(|stamp| stamp.still_valid())
                         .unwrap_or(true)
             })
-            .next_back()
             .cloned()
     }
 
@@ -2557,7 +2557,6 @@ fn resolve_lexical(path: &Path) -> Option<PathBuf> {
                 continue;
             }
             LexStep::Name(name) => {
-                let name = name;
                 let candidate = out.join(&name);
                 match fs::symlink_metadata(&candidate) {
                     Ok(meta) if meta.file_type().is_symlink() => {

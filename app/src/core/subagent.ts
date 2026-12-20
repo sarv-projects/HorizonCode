@@ -48,17 +48,25 @@ import type { SubagentInbox } from "./subagent-inbox";
 /** The child prompt is fixed: a subagent reports, it does not converse. */
 export const SUBAGENT_SYSTEM_PROMPT = staticChildPrompt();
 
-export const DEFAULT_SUBAGENT_STEPS = 12;
-export const MAX_SUBAGENT_STEPS = 30;
+import {
+  DEFAULT_SUBAGENT_STEPS,
+  MAX_SUBAGENT_STEPS,
+  clampSteps,
+} from "./subagent-limits";
+export { DEFAULT_SUBAGENT_STEPS, MAX_SUBAGENT_STEPS, clampSteps } from "./subagent-limits";
+export {
+  AbortableSemaphore,
+  evaluateSoftRequestBudget,
+  MAX_YIELD_RETRIES,
+  type SoftBudgetState,
+} from "./subagent-concurrency";
+export {
+  attributeSubagentError,
+  buildAbortSalvageSnippet,
+  type AttributedError,
+  type ErrorAttributionCategory,
+} from "./error-attribution";
 export const SUBAGENT_OUTPUT_CAP = 24000;
-
-/** Model turns a subagent may use: default 12, hard cap 30, never below 1. */
-export function clampSteps(maxSteps?: number): number {
-  const n =
-    typeof maxSteps === "number" && Number.isFinite(maxSteps) ? Math.floor(maxSteps) : DEFAULT_SUBAGENT_STEPS;
-  if (n < 1) return 1;
-  return Math.min(n, MAX_SUBAGENT_STEPS);
-}
 
 function subagentTitle(task: string): string {
   const words = task.split(/\s+/).filter((word) => word !== "").slice(0, 8).join(" ");

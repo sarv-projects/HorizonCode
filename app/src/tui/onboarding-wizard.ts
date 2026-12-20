@@ -11,6 +11,7 @@
  */
 
 import * as readline from "node:readline";
+import { registerTerminalRestore } from "./terminal-guard";
 import { Writable } from "node:stream";
 import { saveUserEnvVar, type ProviderName } from "../core/config";
 import {
@@ -117,18 +118,24 @@ function runInteractiveConnectProviderPicker(
       write(`\x1b[H\x1b[J${lines.join("\n")}`);
     };
 
-    const finish = (chosen: CatalogProviderEntry | undefined): void => {
-      if (done) return;
-      done = true;
-      input.removeListener("keypress", onKey);
-      input.removeListener("end", onEnd);
-      input.removeListener("close", onEnd);
-      process.removeListener("SIGINT", onSigint);
+    const restore = (): void => {
       try {
         input.setRawMode?.(wasRaw);
       } finally {
         write(altEntered ? "\x1b[?2026l\x1b[?25h\x1b[?1049l" : "\x1b[?2026l\x1b[?25h");
       }
+    };
+    const disposeGuard = registerTerminalRestore(restore);
+
+    const finish = (chosen: CatalogProviderEntry | undefined): void => {
+      if (done) return;
+      done = true;
+      disposeGuard();
+      input.removeListener("keypress", onKey);
+      input.removeListener("end", onEnd);
+      input.removeListener("close", onEnd);
+      process.removeListener("SIGINT", onSigint);
+      restore();
       resolve(chosen);
     };
 

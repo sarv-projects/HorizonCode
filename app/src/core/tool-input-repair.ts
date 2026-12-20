@@ -34,6 +34,68 @@ export interface ToolInputRepairResult {
 }
 
 const MAX_REPAIR_DEPTH = 6;
+export const MAX_HEAL_DISTANCE = 3;
+
+const XML_ARG_PAIR_RE = /<arg_key>\s*([^<]+?)\s*<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/gi;
+
+/** Extract spilled `<arg_key>k</arg_key><arg_value>v</arg_value>` pairs emitted by reasoning models. */
+export function extractXmlArgKeySpill(raw: string): Record<string, string> | undefined {
+  if (!raw.includes("<arg_key>")) return undefined;
+  const out: Record<string, string> = {};
+  let count = 0;
+  for (const match of raw.matchAll(XML_ARG_PAIR_RE)) {
+    const key = match[1]?.trim();
+    if (!key) continue;
+    out[key] = (match[2] ?? "").trim();
+    count += 1;
+  }
+  return count > 0 ? out : undefined;
+}
+
+/** Bounded Levenshtein edit distance for unique-match parameter key healing. */
+export function levenshteinDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (a.length === 0) return b.length;
+  if (b.length === 0) return a.length;
+  const prev = new Array<number>(b.length + 1);
+  const curr = new Array<number>(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    for (let j = 0; j <= b.length; j += 1) prev[j] = curr[j]!;
+  }
+  return prev[b.length]!;
+}
+
+function healMisspelledKey(
+  key: string,
+  props: Readonly<Record<string, RepairJsonSchema>>,
+  presentKeys: ReadonlySet<string>,
+): string | undefined {
+  if (key.length < 3) return undefined;
+  const lower = key.toLowerCase();
+  let bestKey: string | undefined;
+  let bestDist = MAX_HEAL_DISTANCE + 1;
+  let tie = false;
+  for (const candidate of Object.keys(props)) {
+    if (presentKeys.has(candidate)) continue;
+    const d = levenshteinDistance(lower, candidate.toLowerCase());
+    if (d <= MAX_HEAL_DISTANCE) {
+      if (d < bestDist) {
+        bestDist = d;
+        bestKey = candidate;
+        tie = false;
+      } else if (d === bestDist) {
+        tie = true;
+      }
+    }
+  }
+  return tie ? undefined : bestKey;
+}
 
 const DEFAULT_TOOL_ALIASES: Readonly<Record<string, string>> = {
   bash: "shell",
@@ -156,22 +218,31 @@ function repairValue(
         ? (schema.additionalProperties as RepairJsonSchema)
         : undefined;
       const out: Record<string, unknown> = {};
+      const presentKeys = new Set(Object.keys(obj));
       for (const [k, v] of Object.entries(obj)) {
-        const fieldSchema = props[k];
+        let targetKey = k;
+        let fieldSchema = props[k];
         if (fieldSchema === undefined) {
-          if (closed) {
+          const healed = healMisspelledKey(k, props, presentKeys);
+          if (healed !== undefined && !(healed in out)) {
+            targetKey = healed;
+            fieldSchema = props[healed];
+            presentKeys.add(healed);
+            changes.push(`${path}.${k}->${healed}: healed-key`);
+          } else if (closed) {
             changes.push(`${path}.${k}: stripped-extra`);
             continue;
+          } else {
+            out[k] = extraSchema ? repairValue(v, extraSchema, `${path}.${k}`, depth + 1, changes) : v;
+            continue;
           }
-          out[k] = extraSchema ? repairValue(v, extraSchema, `${path}.${k}`, depth + 1, changes) : v;
-          continue;
         }
         // Drop optional null placeholder when schema does not allow null
-        if (v === null && !required.has(k) && !schemaTypes(fieldSchema).has("null")) {
-          changes.push(`${path}.${k}: dropped-optional-null`);
+        if (v === null && !required.has(targetKey) && !schemaTypes(fieldSchema).has("null")) {
+          changes.push(`${path}.${targetKey}: dropped-optional-null`);
           continue;
         }
-        out[k] = repairValue(v, fieldSchema, `${path}.${k}`, depth + 1, changes);
+        out[targetKey] = repairValue(v, fieldSchema, `${path}.${targetKey}`, depth + 1, changes);
       }
       return out;
     }
@@ -217,7 +288,13 @@ export function repairToolInput(opts: {
       baseInput = parsed.value;
       changes.push("root: json-string->object");
     } else {
-      baseInput = {};
+      const xmlSpill = extractXmlArgKeySpill(opts.input);
+      if (xmlSpill !== undefined) {
+        baseInput = xmlSpill;
+        changes.push("root: xml-arg-spill->object");
+      } else {
+        baseInput = {};
+      }
     }
   } else {
     baseInput = {};

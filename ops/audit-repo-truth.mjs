@@ -3,7 +3,7 @@
  * ops/audit-repo-truth.mjs
  *
  * Exhaustive repo-wide code-vs-docs/website cross-analysis for HorizonCode.
- * Scans 100% of tracked repo files (excluding repo_take, .git, node_modules, target, .env*).
+ * Scans 100% of tracked repo files (excluding .git, node_modules, target, .env*).
  */
 
 import fs from "node:fs";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
 
-const SKIP_DIRS = new Set([".git", "node_modules", "target", "repo_take", ".astro", "dist", ".hz", ".hzcode"]);
+const SKIP_DIRS = new Set([".git", "node_modules", "target", ".astro", "dist", ".hz", ".hzcode"]);
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -36,7 +36,7 @@ for (const f of allFiles) {
   const top = r.includes("/") ? r.split("/")[0] : "(root)";
   byTop.set(top, (byTop.get(top) || 0) + 1);
 }
-console.log("=== 1. REPO INVENTORY (excl. repo_take/target/node_modules/.git) ===");
+console.log("=== 1. REPO INVENTORY (excl. target/node_modules/.git) ===");
 console.log(`TOTAL_FILES=${allFiles.length}`);
 for (const [k, v] of [...byTop.entries()].sort((a, b) => b[1] - a[1])) {
   console.log(`  ${k}: ${v}`);
@@ -138,8 +138,7 @@ for (const f of docFiles) {
       while ((m = mdLinkRe.exec(line))) {
         const href = m[2].split("#")[0].split("?")[0].trim();
         if (!href || href.startsWith("http") || href.startsWith("mailto:") || href.startsWith("/")) continue;
-        if (href.startsWith("repo_take/")) continue;
-        const resolved = path.resolve(path.dirname(f), href);
+                const resolved = path.resolve(path.dirname(f), href);
         if (!fs.existsSync(resolved)) {
           brokenLinks.push(`${r}:${i + 1}: [${m[1]}](${m[2]})`);
         }

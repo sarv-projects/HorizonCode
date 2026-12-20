@@ -1,7 +1,7 @@
 /**
  * live-steering.ts — agent-side channel for mid-stream provider steer (C-9).
  *
- * HorizonCode implementation from omp `packages/agent/src/live-steering.ts` (LiveSteeringChannel):
+ * HorizonCode live-steering channel (`LiveSteeringChannel`):
  * a provider that can inject user input into the response it is streaming
  * (OpenAI Responses `response.steer`) claims queued text through this channel.
  * Accepted steers are recorded as what the model saw; rejected / undeliverable
@@ -43,6 +43,7 @@ export function interjectionLiveSteeringQueue(buffer: InterjectionBuffer): LiveS
             resolve();
           }
         }, 5);
+        (timer as { unref?: () => void }).unref?.();
       });
     },
     async take(signal: AbortSignal): Promise<PendingInterjection[]> {

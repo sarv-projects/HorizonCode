@@ -1,6 +1,6 @@
 /**
  * session-inbox.ts — durable session_inbox + in-flight streaming tool call
- * orphan-failing (adapted from OpenCode v2 `specs/v2/session.md`).
+ * orphan-failing.
  *
  * Zero runtime deps (uses `bun:sqlite`). Unifies `prompt`, `steer`, `compact`,
  * and `move` entries into a single durable SQLite inbox with explicit

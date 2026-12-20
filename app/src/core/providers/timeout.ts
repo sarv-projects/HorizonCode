@@ -286,27 +286,71 @@ export interface IdleGuardReadResult<T> {
 export async function readWithIdleTimeout<T>(
   reader: IdleGuardReader<T>,
   idleMs: number,
+  signal?: AbortSignal,
 ): Promise<IdleGuardReadResult<T>> {
-  if (!(idleMs > 0)) return reader.read();
+  if (signal?.aborted) {
+    void reader.cancel().catch(() => undefined);
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Aborted", "AbortError");
+  }
+  if (!(idleMs > 0) && !signal) return reader.read();
   return new Promise<IdleGuardReadResult<T>>((resolve, reject) => {
     let settled = false;
-    const timer = setTimeout(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    const onAbort = (): void => {
       if (settled) return;
       settled = true;
+      cleanup();
       void reader.cancel().catch(() => undefined);
-      reject(new ProviderTimeoutError("idle", idleMs));
-    }, idleMs);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    if (idleMs > 0) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        // Caller abort always wins over idle timeout if both race.
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        settled = true;
+        cleanup();
+        void reader.cancel().catch(() => undefined);
+        reject(new ProviderTimeoutError("idle", idleMs));
+      }, idleMs);
+    }
+
     reader.read().then(
       (result) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        cleanup();
         resolve(result);
       },
       (err) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
+        cleanup();
         reject(err);
       },
     );

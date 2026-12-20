@@ -10,6 +10,7 @@
  */
 
 import * as readline from "node:readline";
+import { registerTerminalRestore } from "./terminal-guard";
 import type { Runtime } from "../contracts";
 import { isFreeModelsDisabled, loadCatalog, type CatalogModel } from "../core/catalog/catalog";
 import { hasStoredOAuthToken } from "../core/auth/builtin-oauth";
@@ -451,18 +452,24 @@ function runArrowModelPicker(
     const onEnd = (): void => finish({ kind: "cancel" });
     const onSigint = (): void => finish({ kind: "cancel" });
 
-    const finish = (outcome: ArrowPickerOutcome): void => {
-      if (done) return;
-      done = true;
-      input.removeListener("keypress", onKey);
-      input.removeListener("end", onEnd);
-      input.removeListener("close", onEnd);
-      process.removeListener("SIGINT", onSigint);
+    const restore = (): void => {
       try {
         input.setRawMode?.(wasRaw);
       } finally {
         write(altScreenEntered ? "\x1b[?2026l\x1b[?25h\x1b[?1049l" : "\x1b[?2026l\x1b[?25h");
       }
+    };
+    const disposeGuard = registerTerminalRestore(restore);
+
+    const finish = (outcome: ArrowPickerOutcome): void => {
+      if (done) return;
+      done = true;
+      disposeGuard();
+      input.removeListener("keypress", onKey);
+      input.removeListener("end", onEnd);
+      input.removeListener("close", onEnd);
+      process.removeListener("SIGINT", onSigint);
+      restore();
       resolve(outcome);
     };
 

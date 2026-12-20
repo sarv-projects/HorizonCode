@@ -15,3 +15,7 @@
 
 - Provider adapters apply per-provider compatibility shims (`ensure_system_first`, `trim_tool_call_ids`, `disable_strict_tools`).
 - Retry and timeout policies (`app/src/core/providers/retry.ts`, `timeout.ts`, `failure-codes.ts`) distinguish transient network/rate-limit errors from non-retryable quota/auth failures.
+- **2026-12-20 Hardening (Batches 1–15):**
+  - **Vertex `global` 404 Fallback & Google RPC Hints:** `google-vertex.ts` automatically falls back to the `global` endpoint on regional 404s and parses Google RPC `RetryInfo` backoff hints from error bodies.
+  - **Anthropic Rejected-Beta Retry & OpenAI In-Band SSE Errors:** `anthropic.ts` strips rejected beta headers and retries cleanly; `openai.ts` surfaces in-band SSE error frames instead of silently truncating streams.
+  - **Wire Sanitization, Watchdogs & Tool-Call Repair:** Outbound provider payloads pass through `wire-sanitize.ts` (replacing lone UTF-16 surrogates that break JSON decoders), `sse-watchdog.ts` bounds idle/stalled streams, `api-normalize.ts` repairs malformed/oversized tool-call IDs, and `tool-call-repair.ts` / XML `arg_key` healing recover degraded tool arguments.

@@ -1,7 +1,5 @@
 /**
- * subagent-delivery.ts — port of HorizonCode xai-message-delivery-core identity +
- * lifecycle (Tier 1 #7). Source: repo_take/grok-build/crates/common/
- * xai-message-delivery-core/src/{identity.rs,lifecycle.rs} @ 2bdd1d6.
+ * subagent-delivery.ts — Subagent message delivery identity and lifecycle.
  *
  * Restart-stable AgentId/AttemptId minted from HOST entropy (no process-global
  * counter), an opaque child address that is NEVER the session id, and a typed

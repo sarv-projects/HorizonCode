@@ -1,5 +1,4 @@
 # `cargo deny check` policy for HorizonCode's trust kernel (`kernel/`).
-# Ported from opencode cli-rs deny.toml and tailored to hz-kernel's minimal crate tree.
 # `deps-allow.txt` enforces WHICH crates may appear; this file enforces licenses, bans, sources, and advisories.
 
 [advisories]
@@ -16,7 +15,6 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "CDLA-Permissive-2.0",
-    "MPL-2.0",
 ]
 exceptions = []
 

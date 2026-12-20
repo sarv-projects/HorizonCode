@@ -1,9 +1,9 @@
 /**
- * prompt-working-directory.ts — port of HorizonCode `prompt_working_directory`
- * (Tier 3). Source: repo_take/grok-build/crates/codegen/xai-grok-agent/src/
- * builder.rs:1289-1296. A display cwd substitutes for the real worktree path
- * in model-facing prompt text and AGENTS.md file paths, so the model never
- * sees the host's private worktree location. Pure string transform; opt-in.
+ * prompt-working-directory.ts — Display working-directory substitution for prompts.
+ *
+ * A display cwd substitutes for the real worktree path in model-facing prompt
+ * text and AGENTS.md file paths, so the model never sees the host's private
+ * worktree location. Pure string transform; opt-in.
  */
 
 /** The cwd to show the model: display path when set, else the real path. */

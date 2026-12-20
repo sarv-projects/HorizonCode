@@ -1,5 +1,5 @@
 /**
- * worktree.ts — `hzcode --worktree` (forgecode T-15, docs/33 §5.12).
+ * worktree.ts — `hzcode --worktree` (isolated git worktree lifecycle).
  *
  * Creates a sibling git worktree and branch; the effect runs through the guard.
  * This is isolation of changes, not OS sandbox confinement.

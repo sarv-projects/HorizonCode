@@ -18,7 +18,7 @@ import { strip } from "../../src/tui/style";
 function makeBaseState(): StudioState {
   return {
     version: "0.1.0",
-    workspace: "C:\\Users\\Sonali\\Desktop\\projectwork\\business_Dev\\HorizonCode",
+    workspace: "C:\\Users\\dev\\projects\\HorizonCode",
     branch: "main",
     kernelMode: "trusted",
     mcpCount: 2,

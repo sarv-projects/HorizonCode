@@ -507,11 +507,7 @@ fn serve_stdin(kernel: Arc<Kernel>, handle_gate: Arc<std::sync::Mutex<()>>) -> i
             // Drain remainder of oversized line in bounded chunks so framing stays
             // synchronized without unbounded heap growth.
             if !buf.ends_with(b"\n") {
-                loop {
-                    let avail = match reader.fill_buf() {
-                        Ok(slice) => slice,
-                        Err(_) => break,
-                    };
+                while let Ok(avail) = reader.fill_buf() {
                     if avail.is_empty() {
                         break;
                     }

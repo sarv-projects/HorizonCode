@@ -66,7 +66,7 @@ pub fn parse_iso_millis(s: &str) -> Option<i64> {
         return None;
     }
     let second: i64 = s.get(17..19)?.parse().ok()?;
-    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 60 {
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
 

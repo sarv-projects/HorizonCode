@@ -9,6 +9,7 @@
 
 import * as readline from "node:readline";
 import { bold, cyan, dim, green, setThemeMode, themeMode, type ThemeMode } from "./style";
+import { registerTerminalRestore } from "./terminal-guard";
 
 export interface ThemeOption {
   readonly id: ThemeMode;
@@ -107,19 +108,25 @@ export function runInteractiveThemePicker(opts: {
       write(`\x1b[H\x1b[J${lines.join("\n")}`);
     };
 
-    const finish = (confirmed: boolean): void => {
-      if (done) return;
-      done = true;
-      stdin.removeListener("keypress", onKey);
-      stdin.removeListener("end", onEnd);
-      stdin.removeListener("close", onEnd);
-      process.removeListener("SIGINT", onSigint);
-      const finalTheme = confirmed ? ctrl.confirm() : ctrl.cancel();
+    const restore = (): void => {
       try {
         stdin.setRawMode?.(wasRaw);
       } finally {
         write(altEntered ? "\x1b[?2026l\x1b[?25h\x1b[?1049l" : "\x1b[?2026l\x1b[?25h");
       }
+    };
+    const disposeGuard = registerTerminalRestore(restore);
+
+    const finish = (confirmed: boolean): void => {
+      if (done) return;
+      done = true;
+      disposeGuard();
+      stdin.removeListener("keypress", onKey);
+      stdin.removeListener("end", onEnd);
+      stdin.removeListener("close", onEnd);
+      process.removeListener("SIGINT", onSigint);
+      const finalTheme = confirmed ? ctrl.confirm() : ctrl.cancel();
+      restore();
       resolve({ confirmed, theme: finalTheme });
     };
 

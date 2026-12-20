@@ -1,5 +1,5 @@
 /**
- * cancel-safe-line-reader.ts — HorizonCode line_reader HorizonCode implementation.
+ * cancel-safe-line-reader.ts — HorizonCode line reader implementation.
  * Cancel-safe line reader for ACP transport streams.
  *
  * Pure NDJSON framing: feed arbitrary chunks, emit ONLY complete
