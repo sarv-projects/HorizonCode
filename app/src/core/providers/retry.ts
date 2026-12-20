@@ -1,5 +1,6 @@
 import type { ProviderFailureCode } from "../../contracts";
 import { classifyProviderFailure, isRetryableFailureCode, retryAttemptsForFailureCode } from "./failure-codes";
+import { extractGoogleRpcRetryDelayMs } from "./provider-hardening";
 import {
   createProviderDeadline,
   resolveProviderTimeouts,
@@ -234,6 +235,8 @@ export function parseRetryAfter(header: string | null | undefined): number | nul
  */
 export function extractRetryHintMs(body: string | null | undefined): number | null {
   if (typeof body !== "string" || body.trim() === "") return null;
+  const structuredRpc = extractGoogleRpcRetryDelayMs(body);
+  if (structuredRpc !== null) return structuredRpc;
   const text = body.length > 4000 ? body.slice(0, 4000) : body;
 
   // Compound minute + second form: "1m30s" or "2m 15s"

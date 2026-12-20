@@ -18,8 +18,12 @@ import { finalizeAssembledToolCall, toolInputErrorEvent, validateFinalToolArgume
 import { parseJsonObject } from "../json-repair";
 import { systemPromptUpdateInHistory, wireSystemPromptInHistory } from "../system-prompt-wire";
 import { classifyProviderFailure } from "./failure-codes";
+import { RejectedBetaCache } from "./provider-hardening";
 import { maybeDumpProviderRequest } from "./request-dump";
 import { DEFAULT_RETRY_ATTEMPTS, fetchWithRetry, retryNotice, type RetryPolicy } from "./retry";
+
+/** Process-wide cache of `anthropic-beta` flags rejected by the account/endpoint. */
+export const rejectedAnthropicBetas = new RejectedBetaCache();
 import { maskSecrets } from "../compaction";
 import { errorText, isAbortError, readSse, truncate } from "./sse";
 import {
@@ -212,18 +216,33 @@ async function* streamAnthropic(
   let response: Response;
   const retries: string[] = [];
   const retryAttempts = Math.max(1, Math.floor(settings.retry?.attempts ?? DEFAULT_RETRY_ATTEMPTS));
+  const buildAnthropicHeaders = (rawHeaders: Record<string, string>): { headers: Record<string, string>; sentBetas: string[] } => {
+    const out: Record<string, string> = {
+      ...rawHeaders,
+      "content-type": "application/json",
+      "x-api-key": settings.apiKey,
+      "anthropic-version": API_VERSION,
+      accept: "text/event-stream",
+    };
+    const betaKey = Object.keys(out).find((k) => k.toLowerCase() === "anthropic-beta");
+    if (!betaKey) return { headers: out, sentBetas: [] };
+    const requested = out[betaKey]!.split(",").map((s) => s.trim()).filter(Boolean);
+    const filtered = rejectedAnthropicBetas.filter(requested);
+    if (filtered.length === 0) {
+      delete out[betaKey];
+    } else {
+      out[betaKey] = filtered.join(",");
+    }
+    return { headers: out, sentBetas: filtered };
+  };
+
+  let { headers: requestHeaders, sentBetas } = buildAnthropicHeaders(normalizedHeaders);
   try {
     response = await fetchWithRetry(
       baseUrl + "/v1/messages",
       {
         method: "POST",
-        headers: {
-          ...normalizedHeaders,
-          "content-type": "application/json",
-          "x-api-key": settings.apiKey,
-          "anthropic-version": API_VERSION,
-          accept: "text/event-stream",
-        },
+        headers: requestHeaders,
         body: JSON.stringify(body),
         signal: deadline.signal,
       },
@@ -253,19 +272,48 @@ async function* streamAnthropic(
   for (const message of retries) yield { type: "notice", message };
 
   if (!response.ok) {
-    const detail = maskSecrets(await response.text().catch(() => ""));
-    const expired = deadline.timedOut();
-    if (expired) {
-      yield providerTimeoutEvent("anthropic", expired, "request");
+    let detail = maskSecrets(await response.text().catch(() => ""));
+    const newlyRejected = rejectedAnthropicBetas.recordRejection(response.status, detail, sentBetas);
+    if (newlyRejected.length > 0) {
+      const next = buildAnthropicHeaders(normalizedHeaders);
+      requestHeaders = next.headers;
+      sentBetas = next.sentBetas;
+      try {
+        response = await fetchWithRetry(
+          baseUrl + "/v1/messages",
+          {
+            method: "POST",
+            headers: requestHeaders,
+            body: JSON.stringify(body),
+            signal: deadline.signal,
+          },
+          {
+            ...settings.retry,
+            timeouts: { requestMs: timeouts.requestMs, totalMs: timeouts.totalMs },
+            breakerRoute: `anthropic@${baseUrl}`,
+          },
+        );
+        if (!response.ok) {
+          detail = maskSecrets(await response.text().catch(() => ""));
+        }
+      } catch {
+        // Keep original 400 detail when fallback retry throws.
+      }
+    }
+    if (!response.ok) {
+      const expired = deadline.timedOut();
+      if (expired) {
+        yield providerTimeoutEvent("anthropic", expired, "request");
+        return;
+      }
+      const code = classifyProviderFailure(response.status, detail);
+      yield {
+        type: "error",
+        message: `anthropic HTTP ${response.status}: ${truncate(detail.replace(/\s+/g, " ").trim(), 400)}`,
+        code,
+      };
       return;
     }
-    const code = classifyProviderFailure(response.status, detail);
-    yield {
-      type: "error",
-      message: `anthropic HTTP ${response.status}: ${truncate(detail.replace(/\s+/g, " ").trim(), 400)}`,
-      code,
-    };
-    return;
   }
   if (!response.body) {
     yield { type: "error", message: "anthropic returned an empty response body", code: "EMPTY_RESPONSE" };

@@ -54,6 +54,12 @@ import {
   MCP_PII_DETOKENIZE_ALLOW_ENV,
   parsePiiDetokenizeAllowlist,
 } from "../pii-vault";
+import {
+  quarantineBadToolSchemas,
+  sanitizeToolSchemaForProvider,
+  type QuarantineResult,
+  type SchemaProviderTarget,
+} from "../json-schema-validator";
 import { McpError, McpServerDownError, McpTransportError, type McpToolCaller, type McpToolInfo } from "./client";
 
 export type { McpToolInfo } from "./client";
@@ -222,7 +228,20 @@ function sanitizeMcpSchemaNode(node: unknown, active = new Set<object>()): unkno
 }
 
 function sanitizeMcpInputSchema(schema: Record<string, unknown>): Record<string, unknown> {
-  return sanitizeMcpSchemaNode(schema) as Record<string, unknown>;
+  const fenced = sanitizeMcpSchemaNode(schema) as Record<string, unknown>;
+  return sanitizeToolSchemaForProvider(fenced, "generic");
+}
+
+/**
+ * Return registered MCP tool specs sanitized for a specific provider target,
+ * quarantining any individual malformed tool schema instead of failing the batch.
+ */
+export function mcpToolSpecsForProvider(
+  provider: SchemaProviderTarget = "generic",
+): QuarantineResult<ToolSpec> {
+  const specs: ToolSpec[] = [];
+  for (const entry of entries.values()) specs.push(entry.spec);
+  return quarantineBadToolSchemas(specs, provider);
 }
 
 export function registerMcpTools(
