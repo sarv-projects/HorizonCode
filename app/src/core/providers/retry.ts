@@ -206,6 +206,9 @@ export function effectiveRetryAttempts(policy: RetryPolicy, code?: ProviderFailu
   return retryAttemptsForFailureCode(code, base);
 }
 
+export const EMPTY_COMPLETION_MAX_RETRIES = 2;
+export const AUTH_RETRY_MAX_ATTEMPTS = 64;
+
 /**
  * `Retry-After` in milliseconds: the delta-seconds form, or an HTTP date. A
  * value the server did not state, or one that is unparseable, yields `null` and
@@ -222,6 +225,47 @@ export function parseRetryAfter(header: string | null | undefined): number | nul
   const at = Date.parse(value);
   if (Number.isNaN(at)) return null;
   return Math.max(0, at - Date.now());
+}
+
+/**
+ * Extract a server-stated retry delay hint from a provider error body when
+ * `Retry-After` headers are missing (e.g. Google RPC `"retryDelay": "4.5s"`,
+ * OpenAI/Anthropic `"Please retry after 12s"`, `"try again in 500ms"`, `"reset after 1m30s"`).
+ */
+export function extractRetryHintMs(body: string | null | undefined): number | null {
+  if (typeof body !== "string" || body.trim() === "") return null;
+  const text = body.length > 4000 ? body.slice(0, 4000) : body;
+
+  // Compound minute + second form: "1m30s" or "2m 15s"
+  const compound = /\b(?:retry|reset|wait|try again)[^.\n]{0,40}?(\d+)\s*m(?:in(?:ute)?s?)?\s*(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?\b/i.exec(text);
+  if (compound) {
+    const mins = Number(compound[1]);
+    const secs = Number(compound[2]);
+    if (Number.isFinite(mins) && Number.isFinite(secs)) return Math.round((mins * 60 + secs) * 1000);
+  }
+
+  // JSON Google RPC retryDelay: "4.5s"
+  const rpc = /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(text);
+  if (rpc) {
+    const secs = Number(rpc[1]);
+    if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
+  }
+
+  // Prose milliseconds / seconds / minutes
+  const prose =
+    /\b(?:retry(?:\s+again)?\s+(?:after|in)|try\s+again\s+in|reset(?:s)?\s+(?:after|in)|wait(?:\s+for)?)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|sec(?:ond)?s?|m|min(?:ute)?s?)\b/i.exec(
+      text,
+    );
+  if (prose) {
+    const amount = Number(prose[1]);
+    const unit = (prose[2] ?? "").toLowerCase();
+    if (!Number.isFinite(amount) || amount < 0) return null;
+    if (unit.startsWith("ms") || unit.startsWith("milli")) return Math.round(amount);
+    if (unit.startsWith("m")) return Math.round(amount * 60_000);
+    return Math.round(amount * 1000);
+  }
+
+  return null;
 }
 
 /**
