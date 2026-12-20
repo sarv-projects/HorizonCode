@@ -24,6 +24,13 @@ if [[ -x "$ROOT/dist/hzcode" ]]; then
       echo "WARNING: companion binary '$bin' not found; skipping (runtime trust/sandbox features may be degraded)." >&2
     fi
   done
+  for src in "$ROOT/dist/hz-natives" "$ROOT/natives/target/release/hz-natives"; do
+    if [[ -x "$src" ]]; then
+      cp "$src" "$PREFIX/hz-natives"
+      chmod +x "$PREFIX/hz-natives"
+      break
+    fi
+  done
   PIN_COPIED=0
   for src in "$ROOT/dist/kernel.sha256.$PLATFORM" "$ROOT/kernel/kernel.sha256.$PLATFORM" "$ROOT/kernel.sha256.$PLATFORM"; do
     if [[ -f "$src" ]]; then

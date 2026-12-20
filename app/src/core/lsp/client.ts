@@ -34,7 +34,7 @@
  */
 
 import type { ApprovalRequest, GuardAction, GuardDecision } from "../../contracts";
-import { scrubEnv } from "../../tools/helpers";
+import { killProcessTree, scrubEnv } from "../../tools/helpers";
 import { canonicalJson, sha256Hex } from "../canon";
 import type { LspServerConfig } from "../config";
 import { guardEffectivelyAllows } from "../guard-g1-wire";
@@ -505,15 +505,7 @@ export class LspClient {
     this.proc = undefined;
     if (proc === undefined) return;
     const signal = (sig: NodeJS.Signals): void => {
-      try {
-        process.kill(-proc.pid, sig);
-      } catch {
-        try {
-          proc.kill(sig);
-        } catch {
-          /* already gone */
-        }
-      }
+      killProcessTree(proc.pid, sig);
     };
     try {
       (proc.stdin as unknown as { end?: () => void })?.end?.();

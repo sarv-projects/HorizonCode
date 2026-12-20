@@ -164,6 +164,7 @@ import { isTuiMouseEnabled } from "./screen-mode";
 import { errorMessage, sanitizeText, setThemeMode, strip, themeMode } from "./style";
 import { unknownCountAfterEvent } from "./unknown-chip";
 import { fullscreenReconcileBlockExtra } from "./reconcile-block-chip";
+import { registerTerminalRestore } from "./terminal-guard";
 
 export type FullscreenChatOptions = InteractiveOptions;
 
@@ -1578,6 +1579,7 @@ export async function runFullscreenExperimentalChat(
   };
   const onSigInt = (): void => finish(130);
 
+  const disposeGuard = registerTerminalRestore(() => writer.restore());
   try {
     writer.enterFullscreen();
     writer.markCursorHidden();
@@ -1613,6 +1615,7 @@ export async function runFullscreenExperimentalChat(
     writer.restore();
     return 1;
   } finally {
+    disposeGuard();
     if (process.stdin.isTTY) {
       process.stdin.off("keypress", onKeypress);
       process.stdin.off("data", onStdinData);

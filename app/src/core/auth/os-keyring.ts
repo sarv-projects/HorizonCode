@@ -131,9 +131,14 @@ public static class HzCredMan {
 }
 `;
 
+const WIN_POLICY_BLOCK_RE =
+  /ConstrainedLanguage|ExecutionPolicy|AppLocker|Application Control|Add-Type.*not allowed|Access is denied/i;
+
 function createWindowsBackend(): OsKeyringBackend {
   let availableCache: boolean | undefined;
+  const secretCache = new Map<string, KeyringSecretPayload | null>();
   const runPs = (script: string, stdin?: string): { ok: boolean; stdout: string } => {
+    if (availableCache === false) return { ok: false, stdout: "" };
     const res = spawnSync(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -144,6 +149,13 @@ function createWindowsBackend(): OsKeyringBackend {
         windowsHide: true,
       },
     );
+    if (res.error || (res.status !== 0 && WIN_POLICY_BLOCK_RE.test(String(res.stderr ?? "")))) {
+      // EDR / Constrained Language Mode / AppLocker blocked PowerShell Add-Type;
+      // degrade cleanly to SQLite fallback instead of repeatedly paying timeouts.
+      availableCache = false;
+      secretCache.clear();
+      return { ok: false, stdout: "" };
+    }
     return { ok: res.status === 0, stdout: String(res.stdout ?? "") };
   };
   const preamble = `Add-Type -TypeDefinition @'\n${WIN_CRED_CSHARP}\n'@ -ErrorAction Stop`;
@@ -155,12 +167,20 @@ function createWindowsBackend(): OsKeyringBackend {
       return availableCache;
     },
     get(account) {
+      if (!this.isAvailable()) return undefined;
+      if (secretCache.has(account)) {
+        const cached = secretCache.get(account);
+        return cached ? { ...cached } : undefined;
+      }
       const target = targetName(account).replace(/'/g, "''");
       const r = runPs(`${preamble}\n$v = [HzCredMan]::Read('${target}'); if ($null -ne $v) { [Console]::Out.Write($v) }`);
       if (!r.ok) return undefined;
-      return parsePayload(r.stdout);
+      const parsed = parsePayload(r.stdout);
+      secretCache.set(account, parsed ? { ...parsed } : null);
+      return parsed;
     },
     set(account, payload) {
+      if (!this.isAvailable()) return false;
       const target = targetName(account).replace(/'/g, "''");
       const user = account.replace(/'/g, "''");
       const json = JSON.stringify(payload);
@@ -168,11 +188,15 @@ function createWindowsBackend(): OsKeyringBackend {
         `${preamble}\n$s = [Console]::In.ReadToEnd(); if (-not [HzCredMan]::Write('${target}', '${user}', $s)) { exit 1 }`,
         json,
       );
+      if (r.ok) secretCache.set(account, { ...payload });
+      else secretCache.delete(account);
       return r.ok;
     },
     delete(account) {
+      if (!this.isAvailable()) return false;
       const target = targetName(account).replace(/'/g, "''");
       const r = runPs(`${preamble}\n[void][HzCredMan]::Delete('${target}')`);
+      secretCache.delete(account);
       return r.ok;
     },
   };

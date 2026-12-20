@@ -22,6 +22,12 @@ if (Test-Path $ExePath) {
       Write-Warning "Companion artifact '$artifact' not found; skipping (runtime trust/sandbox features may be degraded)."
     }
   }
+  foreach ($nativesSrc in @((Join-Path $DistDir "hz-natives.exe"), (Join-Path $RepoRoot "natives\target\release\hz-natives.exe"))) {
+    if (Test-Path $nativesSrc) {
+      Copy-Item -Force $nativesSrc (Join-Path $BinDir "hz-natives.exe")
+      break
+    }
+  }
   $installedKernel = Join-Path $BinDir "hz-kernel.exe"
   $installedPin = Join-Path $BinDir "kernel.sha256.win32"
   if ((Test-Path $installedKernel) -and (Test-Path $installedPin)) {

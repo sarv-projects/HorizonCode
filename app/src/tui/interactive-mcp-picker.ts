@@ -9,6 +9,7 @@
 
 import * as readline from "node:readline";
 import { bold, cyan, dim, green, sanitizeDisplay, yellow } from "./style";
+import { registerTerminalRestore } from "./terminal-guard";
 
 export interface McpServerRow {
   readonly name: string;
@@ -89,18 +90,24 @@ export function runInteractiveMcpPicker(
       write(`\x1b[H\x1b[J${lines.join("\n")}`);
     };
 
-    const finish = (applied: boolean): void => {
-      if (done) return;
-      done = true;
-      stdin.removeListener("keypress", onKey);
-      stdin.removeListener("end", onEnd);
-      stdin.removeListener("close", onEnd);
-      process.removeListener("SIGINT", onSigint);
+    const restore = (): void => {
       try {
         stdin.setRawMode?.(wasRaw);
       } finally {
         write(altEntered ? "\x1b[?2026l\x1b[?25h\x1b[?1049l" : "\x1b[?2026l\x1b[?25h");
       }
+    };
+    const disposeGuard = registerTerminalRestore(restore);
+
+    const finish = (applied: boolean): void => {
+      if (done) return;
+      done = true;
+      disposeGuard();
+      stdin.removeListener("keypress", onKey);
+      stdin.removeListener("end", onEnd);
+      stdin.removeListener("close", onEnd);
+      process.removeListener("SIGINT", onSigint);
+      restore();
       resolve({
         applied,
         servers: [...ctrl.rows()],

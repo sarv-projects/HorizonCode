@@ -9,6 +9,7 @@ import * as readline from "node:readline";
 import { BUILTIN_SLASH_REGISTRY, type SlashCommandRow } from "../core/slash-registry";
 import { bold, cyan, dim, terminalWidth, truncate } from "./style";
 import { renderPaletteExtras, type PaletteExtras } from "./palette-extras";
+import { registerTerminalRestore } from "./terminal-guard";
 
 function filterCommands(allRows: readonly SlashCommandRow[], rawQuery: string): SlashCommandRow[] {
   const q = rawQuery.trim().replace(/^\/+/, "").toLowerCase();
@@ -73,18 +74,24 @@ function runArrowCommandPalette(
       write(`\x1b[H\x1b[J${lines.join("\n")}`);
     };
 
-    const finish = (outcome: string | null): void => {
-      if (done) return;
-      done = true;
-      input.removeListener("keypress", onKey);
-      input.removeListener("end", onEnd);
-      input.removeListener("close", onEnd);
-      process.removeListener("SIGINT", onSigint);
+    const restore = (): void => {
       try {
         input.setRawMode?.(wasRaw);
       } finally {
         write(altScreenEntered ? "\x1b[?2026l\x1b[?25h\x1b[?1049l" : "\x1b[?2026l\x1b[?25h");
       }
+    };
+    const disposeGuard = registerTerminalRestore(restore);
+
+    const finish = (outcome: string | null): void => {
+      if (done) return;
+      done = true;
+      disposeGuard();
+      input.removeListener("keypress", onKey);
+      input.removeListener("end", onEnd);
+      input.removeListener("close", onEnd);
+      process.removeListener("SIGINT", onSigint);
+      restore();
       resolve(outcome);
     };
 

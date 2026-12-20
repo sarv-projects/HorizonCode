@@ -54,6 +54,7 @@ import { workspaceHooksFile } from "./trust";
 import { spawnBirthLedgerNotice } from "./boot-birth-honesty";
 import { birthIdentityOf, readProcessFacts, recordIdentity, type ProcessIdentity } from "./worker-identity";
 import { startOwnerDeathSupervisor } from "./supervisor";
+import { killProcessTree } from "../tools/helpers";
 import type { SandboxSpawnKernel } from "../contracts";
 import { resolveSandboxExecBinary } from "./kernel";
 import {
@@ -624,11 +625,7 @@ async function killOwnedTree(pid: number, proc: OwnedProc, detached: boolean): P
 }
 
 function killTree(pid: number, proc: OwnedProc): void {
-  try {
-    process.kill(-pid, "SIGKILL"); // the child's whole process group (detached)
-  } catch {
-    /* not a group leader */
-  }
+  killProcessTree(pid, "SIGKILL");
   try {
     proc.kill("SIGKILL");
   } catch {

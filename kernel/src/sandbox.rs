@@ -499,7 +499,7 @@ impl EnforcementReport {
     }
 }
 
-/// Additive honesty: never imply Seatbelt/macOS child_net on Linux builds (ruling 246).
+/// Additive honesty: never imply Seatbelt/macOS child_net on Linux or Windows builds (ruling 246).
 fn platform_honesty_notes() -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
@@ -508,10 +508,22 @@ fn platform_honesty_notes() -> Vec<String> {
             "Seatbelt / macOS child_net backends are not implemented; never reported as enforced.".to_string(),
         ]
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     {
         vec![
             "macOS Seatbelt and macOS child_net confinement are unavailable on Linux builds; never reported as enforced.".to_string(),
+        ]
+    }
+    #[cfg(target_os = "windows")]
+    {
+        vec![
+            "Linux Landlock/netns and macOS Seatbelt confinement are unavailable on Windows builds; Windows confinement uses Job Object + AppContainer / Restricted Token where active.".to_string(),
+        ]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        vec![
+            "Platform-specific OS sandboxes (Seatbelt on macOS, hz-sandbox-exec Landlock/netns on Linux) are not claimed enforced on this host OS.".to_string(),
         ]
     }
 }

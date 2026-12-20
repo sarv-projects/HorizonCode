@@ -39,6 +39,14 @@ foreach ($bin in @("hz-kernel.exe", "hz-sandbox-exec.exe", "hz-pty-daemon.exe"))
   Write-Host "Copied: dist\$bin"
 }
 
+$NativesSrc = Join-Path $RepoRoot "natives\target\release\hz-natives.exe"
+if (Test-Path $NativesSrc) {
+  Copy-Item -Force $NativesSrc (Join-Path $DistDir "hz-natives.exe")
+  Write-Host "Copied: dist\hz-natives.exe"
+} else {
+  Write-Host "NOTE: Optional accelerator $NativesSrc not built (build with: cargo build --release --locked --manifest-path natives/Cargo.toml)" -ForegroundColor DarkGray
+}
+
 $PinSrc = Join-Path $RepoRoot "kernel\kernel.sha256.win32"
 $PinDst = Join-Path $DistDir "kernel.sha256.win32"
 $DistKernel = Join-Path $DistDir "hz-kernel.exe"

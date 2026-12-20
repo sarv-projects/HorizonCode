@@ -142,6 +142,13 @@ jobs:
           CARGO_INCREMENTAL: "0"
         run: RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked
 
+      - name: Build Rust native accelerator (hz-natives, release)
+        working-directory: natives
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: RUSTFLAGS="--remap-path-prefix=$PWD=." cargo build --release --locked --bin hz-natives
+
       - name: Export freshly built kernel SHA-256 pin
         working-directory: kernel
         shell: bash
