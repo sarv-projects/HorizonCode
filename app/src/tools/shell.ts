@@ -18,6 +18,7 @@ import {
   shellAutoBackgroundMs,
   shellAutoBackgroundNotice,
 } from "../core/shell-auto-background";
+import { applyNonInteractiveEnv } from "../core/non-interactive-env";
 import { shellCompoundRefusal } from "../core/shell-split";
 import { invisibleUnicodeError, resolvePath, resolveRealTarget, scrubEnv, truncate } from "./helpers";
 import { formatExecOutputForModel } from "./exec-output-format";
@@ -712,7 +713,7 @@ export const shellTool: Tool = {
             stateDir: kernelStateDir(ctx.workspace),
             label: "shell",
             cwd: dir,
-            env: scrubEnv(),
+            env: applyNonInteractiveEnv(scrubEnv()),
             stdio: { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
             // Own process group on POSIX so `kill` reaches the whole tree; on Windows,
             // `detached: true` drops piped stdout/stderr under Bun.spawn.

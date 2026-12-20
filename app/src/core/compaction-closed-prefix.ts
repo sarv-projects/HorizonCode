@@ -3,8 +3,6 @@
  * cache-friendly idle compaction / `@smol` keep-mark helpers.
  */
 
-import type { ApiMessageLike } from "./api-normalize";
-
 /** Lead time before prompt-cache TTL expiry to trigger idle compaction cleanly. */
 export const IDLE_COMPACTION_CACHE_LEAD_MS = 5_000;
 
@@ -24,19 +22,26 @@ export function hasKeepMark(text: string): boolean {
  * Returns a safe index `<= cutIndex` (at minimum 0) where the kept suffix has
  * zero dangling tool results.
  */
+export interface ClosedPrefixMessageLike {
+  role: string;
+  content?: unknown;
+}
+
 export function closedPrefixIndex(
-  messages: readonly ApiMessageLike[],
+  messages: readonly ClosedPrefixMessageLike[],
   cutIndex: number,
 ): number {
   const n = messages.length;
   if (n === 0 || cutIndex <= 0) return 0;
   let idx = Math.min(Math.floor(cutIndex), n);
 
-  const isToolResultMessage = (m: ApiMessageLike | undefined): boolean => {
+  const isToolResultMessage = (m: ClosedPrefixMessageLike | undefined): boolean => {
     if (!m) return false;
     if (m.role === "tool") return true;
     if (m.role === "user" && Array.isArray(m.content)) {
-      return m.content.some((b) => b && b.type === "tool_result");
+      return m.content.some(
+        (b) => b !== null && typeof b === "object" && (b as { type?: unknown }).type === "tool_result",
+      );
     }
     return false;
   };
@@ -47,9 +52,5 @@ export function closedPrefixIndex(
     idx -= 1;
   }
 
-  // If we landed directly on an assistant message that requested tool calls,
-  // also verify whether its own preceding user prompt should be preserved if
-  // the caller wants user-first alternation; here we guarantee no split
-  // between assistant toolCalls and their tool results.
   return idx;
 }
