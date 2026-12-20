@@ -22,9 +22,11 @@
 
 import type { ToolContext } from "../contracts";
 import { realpathish } from "../core/paths";
+import { ReadRepeatTracker } from "../core/read-repeat-guard";
 
 /** Insertion-ordered so the oldest entry can be evicted at the cap. */
 const seen = new Map<string, number>();
+const repeatTrackers = new Map<string, ReadRepeatTracker>();
 /**
  * A long session can read a very large tree; the cap keeps the ledger bounded
  * without a timer. Eviction is oldest-first and only ever loses a "read"
@@ -47,6 +49,25 @@ export function noteRead(ctx: ToolContext, resolved: string): void {
   }
 }
 
+/**
+ * Record the rendered slice of a read for repeat-read detection (Pass 43).
+ * Returns a concise notice once the exact same unchanged range is read 3+ times
+ * in the same session.
+ */
+export function noteReadContent(
+  ctx: ToolContext,
+  resolved: string,
+  rangeKey: string,
+  content: string,
+): string | null {
+  let tracker = repeatTrackers.get(ctx.sessionId);
+  if (!tracker) {
+    tracker = new ReadRepeatTracker();
+    repeatTrackers.set(ctx.sessionId, tracker);
+  }
+  return tracker.recordRead(realpathish(resolved), rangeKey, content);
+}
+
 /** True when this session has read `resolved` (the realpath). */
 export function wasRead(ctx: ToolContext, resolved: string): boolean {
   return seen.has(ledgerKey(ctx, resolved));
@@ -63,8 +84,10 @@ export function readLedgerSize(sessionId: string): number {
 export function forgetReads(sessionId?: string): void {
   if (sessionId === undefined) {
     seen.clear();
+    repeatTrackers.clear();
     return;
   }
+  repeatTrackers.delete(sessionId);
   const prefix = `${sessionId}\u0000`;
   for (const key of [...seen.keys()]) if (key.startsWith(prefix)) seen.delete(key);
 }

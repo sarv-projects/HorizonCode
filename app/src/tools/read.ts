@@ -13,7 +13,7 @@ import { isBinary, relPath, resolvePath } from "./helpers";
 import { anchorAt } from "./hashline";
 import { specialFileKind } from "./file-safety";
 import { parseNotebook, renderNotebookForRead } from "./notebook-codec";
-import { noteRead } from "./read-ledger";
+import { noteRead, noteReadContent } from "./read-ledger";
 import { noteToolContext } from "./repo-map-context";
 import { renderStructuralSummary, structuralSummary } from "./read-summary";
 
@@ -323,7 +323,9 @@ async function readOnePath(
       // Only the read tool writes the ledger: whatever the model does next with
       // this file (`write` over it, `edit` with a fuzzy rung), it has now seen it.
       noteRead(ctx, resolved);
-      return { ok: true, output: body };
+      const repeatNotice = noteReadContent(ctx, resolved, `${start + 1}-${shown}`, body);
+      return { ok: true, output: repeatNotice ? `${body}
+${repeatNotice}` : body };
     } catch (e) {
       tunnelPermissionError(e);
       return fail(msg(e));
