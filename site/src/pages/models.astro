@@ -1,84 +1,144 @@
 ---
 import MarketingLayout from "../layouts/MarketingLayout.astro";
+
 const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 
 const providers = [
-  { name: "Anthropic", env: "ANTHROPIC_API_KEY", badge: "Built-in", desc: "Prompt caching, extended thinking effort, and strict tool schemas." },
-  { name: "OpenAI", env: "OPENAI_API_KEY", badge: "Built-in", desc: "Responses & Chat Completions adapters with reasoning effort and apply_patch routing." },
-  { name: "Azure OpenAI", env: "AZURE_OPENAI_API_KEY / AZURE_OPENAI_ENDPOINT", badge: "Built-in", desc: "Native Azure OpenAI endpoint adapter with deployment-scoped routing." },
-  { name: "Google Gemini", env: "GEMINI_API_KEY", badge: "Built-in", desc: "Long-context Gemini models with thinking controls and structured tool calls." },
-  { name: "Google Vertex AI", env: "GOOGLE_VERTEX_PROJECT / GOOGLE_VERTEX_LOCATION", badge: "Built-in", desc: "Native Google Vertex AI adapter with ADC / OAuth2 credentials and regional routing." },
-  { name: "AWS Bedrock & Mantle", env: "AWS_ACCESS_KEY_ID / AWS_REGION / BEDROCK_MANTLE_API_KEY", badge: "Built-in", desc: "Native Bedrock Converse API and Bedrock Mantle adapters for enterprise cloud deployments." },
-  { name: "OpenRouter", env: "OPENROUTER_API_KEY", badge: "Built-in", desc: "Unified routing across hundreds of frontier and open-weight coding models." },
-  { name: "Ollama & Local", env: "OLLAMA_HOST / OPENAI_BASE_URL", badge: "Built-in", desc: "Run local open-weight models or any OpenAI-compatible server with zero cloud lock-in." },
-  { name: "33 Curated Presets", env: "NVIDIA_API_KEY · GROQ_API_KEY · BYTEPLUS_API_KEY · VOLCENGINE_API_KEY …", badge: "33 Presets", desc: "Pre-configured OpenAI-compatible presets including NVIDIA NIM, Groq, DeepSeek, Fireworks, Together, xAI, BytePlus, and Volcengine." },
+  { name: "Anthropic", cat: "cloud", auth: "API Key / OAuth", env: "ANTHROPIC_API_KEY", notes: "Claude Opus, Sonnet, and Haiku with native prompt caching and extended thinking." },
+  { name: "OpenAI", cat: "cloud", auth: "API Key / OAuth", env: "OPENAI_API_KEY", notes: "GPT-5 and o-series models via Responses and Chat Completions APIs." },
+  { name: "Google Gemini", cat: "cloud", auth: "API Key / ADC", env: "GEMINI_API_KEY", notes: "Gemini Pro and Flash models with long-context caching." },
+  { name: "Local Ollama", cat: "local", auth: "No key needed", env: "OLLAMA_HOST", notes: "Run Qwen, DeepSeek, Llama, or Gemma 100% locally with zero cloud egress." },
+  { name: "AWS Bedrock", cat: "enterprise", auth: "AWS IAM / Profile", env: "AWS_REGION", notes: "Enterprise-governed Claude and open-weight models inside your AWS account." },
+  { name: "Google Vertex AI", cat: "enterprise", auth: "GCP ADC", env: "GOOGLE_CLOUD_PROJECT", notes: "Enterprise Gemini and Claude deployments with VPC Service Controls." },
+  { name: "Azure OpenAI", cat: "enterprise", auth: "API Key / Entra", env: "AZURE_OPENAI_API_KEY", notes: "Private Azure endpoints with custom deployment routing." },
+  { name: "OpenRouter", cat: "gateway", auth: "API Key", env: "OPENROUTER_API_KEY", notes: "Single key access to 200+ frontier and open-weight models with fallback routing." },
+  { name: "NVIDIA NIM", cat: "gateway", auth: "API Key", env: "NVIDIA_API_KEY", notes: "High-throughput hosted open-weight coding models via NVIDIA API." },
+  { name: "GitHub Copilot", cat: "cloud", auth: "Device OAuth", env: "hzcode login", notes: "Authenticate with your existing GitHub Copilot subscription via device flow." },
+  { name: "OpenAI-Compatible", cat: "local", auth: "Optional Key", env: "providers.json", notes: "Connect vLLM, LiteLLM, LM Studio, or any custom internal inference gateway." },
 ];
 ---
+
 <MarketingLayout
   title="Models & Providers — HorizonCode"
-  description="Bring your own API key, OAuth login, or local Ollama across 8 built-in adapters (Anthropic, OpenAI, Azure OpenAI, Google Gemini, Google Vertex AI, AWS Bedrock & Mantle, OpenRouter, Ollama) plus 33 curated presets."
+  description="Bring your own API keys, enterprise cloud accounts, OAuth logins, or local Ollama models with HorizonCode."
   active="models"
 >
-  <section class="page-hero">
-    <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> 8 Built-In Adapters · 33 Curated Presets · OAuth &amp; Local Ollama</div>
-      <h1>Every frontier model, <span class="grad nowrap">zero lock-in</span></h1>
-      <p class="sub">
-        Connect any cloud or local provider via <code class="inline">hzcode login</code>, <code class="inline">/connect</code>, or standard environment variables. HorizonCode automatically applies per-provider quirk shims, reasoning timeouts, and cross-model fallback chains.
-      </p>
-      <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-        <a class="btn btn-primary" href={`${base}/everyday-use/models-and-providers/`}>Provider Docs</a>
-        <a class="btn btn-ghost" href={`${base}/install/`}>Install hzcode</a>
-      </div>
-    </div>
-  </section>
+  <style>
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 24px;
+    }
+    .p-tab {
+      background: #000000;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 7px 13px;
+      cursor: pointer;
+    }
+    .p-tab:hover { border-color: var(--border-strong); color: var(--text); }
+    .p-tab.active {
+      border-color: var(--accent);
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .hidden { display: none !important; }
+  </style>
 
-  <section class="section" style="padding-top:16px;">
+  <section class="sub-hero">
     <div class="container">
-      <div class="grid-3">
-        {providers.map((p) => (
-          <div class="card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
-              <h3 style="font-size:1.05rem;">{p.name}</h3>
-              <span class={`chip ${p.badge === "Built-in" ? "chip-cyan" : "chip-green"}`}>{p.badge}</span>
-            </div>
-            <p style="color:var(--text-muted);font-size:0.89rem;margin-bottom:14px;">{p.desc}</p>
-            <div class="mono" style="font-size:0.75rem;color:var(--text-dim);">{p.env}</div>
-          </div>
-        ))}
+      <div class="eyebrow">§ 00 · Providers</div>
+      <h1>Any frontier model. Any local server. Zero markup.</h1>
+      <p class="lead">
+        HorizonCode talks directly to your provider endpoints or local Ollama instance—no proxy middleman, no token surcharge. Switch models mid-session with <code class="inline">/model</code> without losing conversation context.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href={`${base}/everyday-use/models-and-providers/`}>Provider Docs</a>
+        <a class="btn btn-ghost" href={`${base}/core-concepts/prompt-caching-and-context/`}>Prompt Caching Guide</a>
       </div>
     </div>
   </section>
 
   <section class="section">
     <div class="container">
-      <div class="grid-2">
-        <div class="card">
-          <div class="eyebrow">Interactive Picker</div>
-          <h3 style="margin-bottom:10px;">Connected-first <code class="inline">/model</code> picker</h3>
-          <p style="color:var(--text-muted);font-size:0.92rem;margin-bottom:14px;">
-            <code class="inline">/model</code> defaults to <strong>[connected only]</strong> so you immediately see models ready to call. Press <code class="inline">Tab</code> to browse the full catalog, <code class="inline">Ctrl+F</code> to pin favorites, or <code class="inline">Ctrl+A</code> to connect a new key.
-          </p>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <span class="chip chip-cyan">[thinking] effort</span>
-            <span class="chip">Tab: all providers</span>
-            <span class="chip">Ctrl+F: favorites</span>
-          </div>
+      <div class="section-head">
+        <div class="eyebrow">§ 01 · Supported Providers</div>
+        <h2>Direct connections, keyring-backed auth</h2>
+      </div>
+
+      <div class="filter-row" id="provider-tabs">
+        <button class="p-tab active" type="button" data-cat="all">All ({providers.length})</button>
+        <button class="p-tab" type="button" data-cat="cloud">Cloud APIs</button>
+        <button class="p-tab" type="button" data-cat="enterprise">Enterprise</button>
+        <button class="p-tab" type="button" data-cat="gateway">Gateways</button>
+        <button class="p-tab" type="button" data-cat="local">Local / Self-Hosted</button>
+      </div>
+
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Provider</th>
+            <th>Auth</th>
+            <th>Config / Env</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          {providers.map((p) => (
+            <tr class="provider-row" data-cat={p.cat}>
+              <td style="color:var(--text);font-weight:500;">{p.name}</td>
+              <td><span class="tag">{p.auth}</span></td>
+              <td><code class="inline">{p.env}</code></td>
+              <td>{p.notes}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 02 · Cost &amp; Latency</div>
+        <h2>Built for high cache hit rates</h2>
+      </div>
+      <div class="hairline-grid cols-3">
+        <div class="hairline-cell">
+          <span class="cell-num">01 / CACHING</span>
+          <h3>Stable Prompt Prefixes</h3>
+          <p>Repository instructions and tool schemas are content-hashed so repeated turns hit provider prompt caches instead of re-paying input tokens.</p>
         </div>
-        <div class="card">
-          <div class="eyebrow">Resilience &amp; Shims</div>
-          <h3 style="margin-bottom:10px;">Automatic provider compatibility</h3>
-          <p style="color:var(--text-muted);font-size:0.92rem;margin-bottom:14px;">
-            Built-in shims (<code class="inline">ensure_system_first</code>, <code class="inline">trim_tool_call_ids</code>, <code class="inline">disable_strict_tools</code>) plus Vertex <code class="inline">global</code> 404 fallback, Anthropic beta retry, OpenAI in-band SSE error recovery, UTF-16 <code class="inline">wire-sanitize</code>, and SSE watchdogs keep tool calls reliable across every backend.
-          </p>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <span class="chip chip-green">tool-input-repair</span>
-            <span class="chip">wire-sanitize</span>
-            <span class="chip">Vertex global fallback</span>
-          </div>
+        <div class="hairline-cell">
+          <span class="cell-num">02 / BOUNDED OUTPUT</span>
+          <h3>Head/Tail Tool Spilling</h3>
+          <p>Massive test logs and build outputs spill to disk with clean head/tail previews—preventing a single noisy command from blowing your context window.</p>
+        </div>
+        <div class="hairline-cell">
+          <span class="cell-num">03 / LOCAL ZERO-SPEND</span>
+          <h3>Air-Gapped Ollama Mode</h3>
+          <p>Point <code class="inline">OLLAMA_HOST</code> at your workstation or LAN server to keep source code and inference 100% on your own hardware.</p>
         </div>
       </div>
     </div>
   </section>
+
+  <script>
+    const tabs = document.querySelectorAll<HTMLButtonElement>("#provider-tabs .p-tab");
+    const rows = document.querySelectorAll<HTMLElement>(".provider-row");
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => {
+        const cat = tab.dataset.cat!;
+        tabs.forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        rows.forEach((r) => {
+          r.classList.toggle("hidden", cat !== "all" && r.dataset.cat !== cat);
+        });
+      });
+    });
+  </script>
 </MarketingLayout>

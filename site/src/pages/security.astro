@@ -1,92 +1,55 @@
 ---
 import MarketingLayout from "../layouts/MarketingLayout.astro";
+
 const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 ---
+
 <MarketingLayout
-  title="Security & Rust Kernel — HorizonCode"
-  description="How HorizonCode separates agent reasoning from host authority with a compiled Rust security kernel, SHA-256 binary pinning, kernel-managed session storage, sandbox verification, and tamper-evident receipts."
+  title="Rust Kernel & Security — HorizonCode"
+  description="How HorizonCode enforces workspace boundaries, OS-native sandboxing, Ed25519 human approval leases, and verifiable hash-chained receipts."
   active="security"
 >
-  <section class="page-hero">
+  <section class="sub-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> Compiled Rust Security Kernel · Scoped Approvals · Audited Receipts</div>
-      <h1>Every file edit and shell command, <span class="grad">verified by Rust</span></h1>
-      <p class="sub">
-        HorizonCode separates LLM reasoning (TypeScript/Bun) from host execution (<code class="inline">hz-kernel</code>). Every file write, shell command, MCP call, and session database update is checked, pinned, and recorded.
+      <div class="eyebrow">§ 00 · Security Architecture</div>
+      <h1>Enforced in compiled Rust, not in system prompts.</h1>
+      <p class="lead">
+        Untrusted repositories, dependencies, and web pages can inject instructions into any model context. HorizonCode isolates the LLM runtime behind <code class="inline">hz-kernel</code>—a SHA-256-pinned Rust binary that mediates every file mutation, shell invocation, and approval lease.
       </p>
-      <div style="display:flex;justify-content:center;gap:12px;flex-wrap:wrap;">
-        <a class="btn btn-primary" href={`${base}/security/kernel-and-receipts/`}>Read Full Security Spec</a>
-        <a class="btn btn-ghost" href="https://github.com/sarv-projects/HorizonCode/blob/main/AUDIT.md" target="_blank" rel="noopener noreferrer">View AUDIT.md →</a>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href={`${base}/security/kernel-and-receipts/`}>Kernel &amp; Receipts Docs</a>
+        <a class="btn btn-ghost" href={`${base}/security/policies-and-governance/`}>Policies &amp; Governance</a>
       </div>
     </div>
   </section>
 
-  <section class="section" style="padding-top:16px;">
+  <section class="section">
     <div class="container">
-      <div class="grid-3">
-        <div class="card">
-          <div class="chip chip-cyan" style="margin-bottom:14px;">HZ_KERNEL_PIN=auto</div>
-          <h3 style="margin-bottom:8px;">Strict Binary Digest Pinning</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            Under default <code class="inline">auto</code> mode, <code class="inline">KernelClient</code> refuses to enter <code class="inline">trusted</code> mode if the kernel binary has no verified SHA-256 pin (<code class="inline">HZ_KERNEL_SHA256</code> or <code class="inline">kernel/kernel.sha256</code>). Unpinned local dev requires explicit <code class="inline">HZ_KERNEL_PIN=off</code>.
-          </p>
+      <div class="section-head">
+        <div class="eyebrow">§ 01 · Defense Layers</div>
+        <h2>Five independent security boundaries</h2>
+      </div>
+      <div class="hairline-grid cols-2">
+        <div class="hairline-cell">
+          <span class="cell-num">01 / BINARY INTEGRITY</span>
+          <h3>SHA-256 Kernel Pinning</h3>
+          <p>Before spawning the security kernel, <code class="inline">hzcode</code> verifies the compiled <code class="inline">hz-kernel</code> binary against its pinned SHA-256 digest. If the binary is tampered with or mismatched, execution halts immediately.</p>
         </div>
-        <div class="card">
-          <div class="chip chip-green" style="margin-bottom:14px;">sqlite.exec OwnerLog</div>
-          <h3 style="margin-bottom:8px;">Kernel-Owned Session SQLite</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            When a trusted kernel is active under EffectHost, <code class="inline">SessionStore</code> mutations route through the kernel <code class="inline">sqlite.exec</code> primitive with preimage-digest pinning and file-locked chunked batches — zero ambient Bun SQLite writes.
-          </p>
+        <div class="hairline-cell">
+          <span class="cell-num">02 / PATH CONFINEMENT</span>
+          <h3>Canonical Workspace Root</h3>
+          <p>All file reads and writes are canonicalized in Rust to defeat <code class="inline">..</code> traversal and symlink escapes. Writes outside the workspace root and reads of sensitive secret files (such as <code class="inline">.env</code>) are blocked by default.</p>
         </div>
-        <div class="card">
-          <div class="chip chip-cyan" style="margin-bottom:14px;">Linux + Windows Canary</div>
-          <h3 style="margin-bottom:8px;">Post-Canary SHA-256 Re-Verify</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            <code class="inline">hz-sandbox-exec</code> (Linux) and <code class="inline">hz-sandbox-exec.exe</code> (Windows) run a live startup canary capturing their SHA-256 digest, which is re-verified immediately before every sandboxed launch to block binary swap attacks.
-          </p>
+        <div class="hairline-cell">
+          <span class="cell-num">03 / CREDENTIAL HYGIENE</span>
+          <h3>Zero Repo <code class="inline">.env</code> Loading</h3>
+          <p>HorizonCode never auto-loads untrusted <code class="inline">.env</code> files from cloned repositories. Provider keys and OAuth tokens live in your OS keyring (with <code class="inline">0600</code> local fallback) outside any project tree.</p>
         </div>
-        <div class="card">
-          <div class="chip chip-green" style="margin-bottom:14px;">Injective Event Streams</div>
-          <h3 style="margin-bottom:8px;">Collision-Free Audit Files</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            Event-stream names are encoded with injective percent-encoding (<code class="inline">%</code>, <code class="inline">:</code>, <code class="inline">/</code>, <code class="inline">\</code>, rejecting <code class="inline">..</code>) so distinct streams can never collide on disk. Chain verification fails closed on unreadable evidence.
-          </p>
-        </div>
-        <div class="card">
-          <div class="chip chip-cyan" style="margin-bottom:14px;">DNS-Pinned SSRF Guard</div>
-          <h3 style="margin-bottom:8px;">Connection-Bound web_fetch</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            <code class="inline">web_fetch</code> resolves DNS, rejects private/loopback/link-local ranges, and binds the validated public IP directly to <code class="inline">node:http</code>/<code class="inline">https</code> via custom lookup + TLS SNI — eliminating DNS-rebinding windows.
-          </p>
-        </div>
-        <div class="card">
-          <div class="chip chip-green" style="margin-bottom:14px;">No Workspace .env</div>
-          <h3 style="margin-bottom:8px;">Zero Untrusted Auto-Loading</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            All launchers invoke Bun with <code class="inline">--no-env-file</code> so cloning an untrusted repository can never hijack provider URLs, keys, or kernel env flags. User env files are ACL/mode-verified outside the workspace.
-          </p>
-        </div>
-        <div class="card">
-          <div class="chip chip-cyan" style="margin-bottom:14px;">Windows Path Confinement</div>
-          <h3 style="margin-bottom:8px;">DOS-Device &amp; ADS Guard</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            <code class="inline">sandbox_path_verify.rs</code> rejects Windows reserved DOS device names (<code class="inline">CON</code>, <code class="inline">PRN</code>, <code class="inline">AUX</code>, <code class="inline">NUL</code>, <code class="inline">COM1</code>–<code class="inline">COM9</code>, <code class="inline">LPT1</code>–<code class="inline">LPT9</code>) and NTFS Alternate Data Streams during workspace re-verification.
-          </p>
-        </div>
-        <div class="card">
-          <div class="chip chip-green" style="margin-bottom:14px;">Rust Supply-Chain Gate</div>
-          <h3 style="margin-bottom:8px;">Allowlist &amp; Clippy Guardrails</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            The Rust kernel enforces an explicit crate allowlist (<code class="inline">kernel/deps-allow.txt</code>), <code class="inline">kernel/deny.toml</code>, <code class="inline">clippy.toml</code> disallowed-methods (<code class="inline">set_var</code>/<code class="inline">remove_var</code>), and a dependency DAG check via <code class="inline">ops/check-rust-guardrails.mjs</code>.
-          </p>
-        </div>
-        <div class="card">
-          <div class="chip chip-cyan" style="margin-bottom:14px;">Session Durability &amp; Quarantine</div>
-          <h3 style="margin-bottom:8px;">Inbox, Quarantine &amp; Secret Hygiene</h3>
-          <p style="color:var(--text-muted);font-size:0.9rem;">
-            <code class="inline">SessionInboxStore</code>, <code class="inline">InstructionBlobStore</code>, and atomic <code class="inline">session-transfer</code> keep sessions durable, while <code class="inline">bash-hardening</code>, <code class="inline">mcp/schema-quarantine</code>, and <code class="inline">PIIVault</code> HMAC obfuscation isolate hostile shells, schemas, and secrets.
-          </p>
+        <div class="hairline-cell">
+          <span class="cell-num">04 / CRYPTOGRAPHIC LEASES</span>
+          <h3>Ed25519 Human Approvals</h3>
+          <p>When you approve a sensitive command or write in the TUI, the kernel issues a scoped Ed25519 lease bound to the exact action and session—preventing the model from silently reusing permissions.</p>
         </div>
       </div>
     </div>
@@ -95,109 +58,87 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
   <section class="section">
     <div class="container">
       <div class="section-head">
-        <div class="eyebrow">Interactive Policy Simulator</div>
-        <h2>See how <code class="inline">deny &gt; lease &gt; ask</code> resolves</h2>
-        <p>Click any action scenario to inspect how the Rust kernel evaluates policy, permission modes, and receipts.</p>
+        <div class="eyebrow">§ 02 · Permission Modes</div>
+        <h2>Explicit control over autonomy</h2>
+        <p>Switch modes at any time with <code class="inline">/mode</code> in the TUI or <code class="inline">--permission-mode</code> on the CLI. Kernel hard-denies remain active in every mode.</p>
       </div>
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>Mode</th>
+            <th>File Edits</th>
+            <th>Shell Commands</th>
+            <th>Best For</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code class="inline">plan</code></td>
+            <td>Blocked (read-only)</td>
+            <td>Blocked</td>
+            <td>Codebase audits, architecture reviews, and CI diff analysis</td>
+          </tr>
+          <tr>
+            <td><code class="inline">default</code></td>
+            <td>Prompt per edit</td>
+            <td>Prompt per command</td>
+            <td>Everyday interactive work with explicit review on every mutation</td>
+          </tr>
+          <tr>
+            <td><code class="inline">accept-edits</code></td>
+            <td>Auto-approved in workspace</td>
+            <td>Prompt per command</td>
+            <td>Fast iteration where you review diffs via <code class="inline">/diff</code> before running commands</td>
+          </tr>
+          <tr>
+            <td><code class="inline">bypass-permissions</code></td>
+            <td>Auto-approved in workspace</td>
+            <td>Auto-approved (sandboxed)</td>
+            <td>Trusted autonomous runs inside isolated worktrees or containers (hard denies still enforced)</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
 
-      <div class="sim-box">
-        <div class="sim-scenarios" id="sim-tabs">
-          <button class="sim-tab active" data-s="read">read src/auth.ts (plan)</button>
-          <button class="sim-tab" data-s="write">edit src/auth.ts (default)</button>
-          <button class="sim-tab" data-s="state">shell: rm -rf .hz/state/kernel</button>
-          <button class="sim-tab" data-s="ssrf">web_fetch: http://169.254.169.254</button>
-          <button class="sim-tab" data-s="unpinned">hz-kernel unpinned (auto)</button>
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 03 · OS Sandboxing</div>
+        <h2>Honest platform isolation</h2>
+        <p>Shell commands run via <code class="inline">hz-sandbox-exec</code> using each operating system's native isolation primitives, with clear reporting in <code class="inline">hzcode doctor</code>.</p>
+      </div>
+      <div class="hairline-grid cols-3">
+        <div class="hairline-cell">
+          <span class="cell-num">LINUX</span>
+          <h3>Landlock + seccomp</h3>
+          <p>Restricts filesystem write access to the workspace root and filters dangerous syscalls at the kernel level without requiring root privileges.</p>
         </div>
-        <div class="sim-output" id="sim-out">
-          <div class="sim-row"><span class="k">ACTION</span><span class="v mono" id="s-action">fs.read · src/auth.ts</span></div>
-          <div class="sim-row"><span class="k">DECISION</span><span class="v mono c-green" id="s-decision">ALLOW (READ_ONLY_TOOLS in plan mode)</span></div>
-          <div class="sim-row"><span class="k">MECHANISM</span><span class="v" id="s-mech">Classified in READ_ONLY_TOOLS; workspace boundary and symlink checks pass before read.</span></div>
-          <div class="sim-row"><span class="k">RECEIPT</span><span class="v mono" id="s-receipt">hash-chained event recorded · zero disk mutation</span></div>
+        <div class="hairline-cell">
+          <span class="cell-num">MACOS</span>
+          <h3>Seatbelt Profiles</h3>
+          <p>Applies generated <code class="inline">sandbox-exec</code> profiles confining subprocess writes to the workspace and temp directories while blocking access to user keychains and SSH keys.</p>
+        </div>
+        <div class="hairline-cell">
+          <span class="cell-num">WINDOWS</span>
+          <h3>Job Objects &amp; Process Trees</h3>
+          <p>Enforces kill-on-close Job Objects and cross-platform process-tree teardown so background child processes never leak or outlive a session.</p>
         </div>
       </div>
     </div>
   </section>
 
-  <style>
-    .sim-box {
-      background: var(--bg-elev); border: 1px solid var(--border-strong);
-      border-radius: 14px; overflow: hidden;
-    }
-    .sim-scenarios {
-      display: flex; flex-wrap: wrap; gap: 6px; padding: 14px 16px;
-      background: rgba(255, 255, 255, 0.02); border-bottom: 1px solid var(--border);
-    }
-    .sim-tab {
-      background: var(--bg); border: 1px solid var(--border); color: var(--text-muted);
-      font-family: var(--mono); font-size: 0.72rem; padding: 7px 10px; border-radius: 7px;
-      cursor: pointer; transition: all 0.14s; white-space: nowrap;
-    }
-    .sim-tab:hover { color: var(--text); border-color: var(--border-strong); }
-    .sim-tab.active { background: var(--cyan-soft); border-color: rgba(34, 211, 238, 0.5); color: #67e8f9; }
-    .sim-output { padding: 22px 24px; display: flex; flex-direction: column; gap: 14px; }
-    .sim-row { display: grid; grid-template-columns: 130px 1fr; gap: 16px; align-items: baseline; }
-    .sim-row .k { font-family: var(--mono); font-size: 0.74rem; color: var(--text-dim); letter-spacing: 0.08em; }
-    .sim-row .v { font-size: 0.92rem; color: var(--text); }
-    .c-green { color: var(--emerald) !important; }
-    .c-amber { color: var(--amber) !important; }
-    .c-rose { color: var(--rose) !important; }
-    @media (max-width: 640px) { .sim-row { grid-template-columns: 1fr; gap: 4px; } }
-  </style>
-
-  <script>
-    const scenarios: Record<string, { action: string; decision: string; cls: string; mech: string; receipt: string }> = {
-      read: {
-        action: "fs.read · src/auth.ts",
-        decision: "ALLOW (READ_ONLY_TOOLS in plan mode)",
-        cls: "c-green",
-        mech: "Classified in READ_ONLY_TOOLS; workspace boundary and symlink checks pass before read.",
-        receipt: "hash-chained event recorded · zero disk mutation",
-      },
-      write: {
-        action: "fs.write · src/auth.ts",
-        decision: "ASK → interactive approval card (y / a / n)",
-        cls: "c-amber",
-        mech: "Pre-repaired arguments digested by Guard G1; pressing 'a' mints a target-bound session lease signed with humanSig.",
-        receipt: "keyed v2 issuer stamp + preimage/postimage sha256",
-      },
-      state: {
-        action: "shell.exec · rm -rf .hz/state/kernel",
-        decision: "HARD DENY (even in bypass-permissions mode)",
-        cls: "c-rose",
-        mech: "Protected kernel state boundary rejects mutations to .hz/state/kernel across both TS guard and Rust kernel.",
-        receipt: "refusal logged in receipt chain · command never spawned",
-      },
-      ssrf: {
-        action: "web_fetch · http://169.254.169.254/latest/meta-data/",
-        decision: "HARD DENY (private/link-local IP blocked)",
-        cls: "c-rose",
-        mech: "checkDnsNotPrivatePinned rejects RFC1918/loopback/link-local targets before opening any socket; public IPs are pinned directly to the connection.",
-        receipt: "refused before TCP connect · zero outbound packet",
-      },
-      unpinned: {
-        action: "KernelClient.start() · HZ_KERNEL_PIN=auto (no manifest)",
-        decision: "DEGRADE TO UNTRUSTED (read-only posture)",
-        cls: "c-amber",
-        mech: "Refuses to assert 'trusted' mode without a verified SHA-256 digest pin. Set HZ_KERNEL_SHA256 / kernel.sha256 or explicit HZ_KERNEL_PIN=off for local dev.",
-        receipt: "session.start records mode=untrusted honestly",
-      },
-    };
-    const tabs = document.querySelectorAll<HTMLButtonElement>("#sim-tabs .sim-tab");
-    const elAction = document.getElementById("s-action")!;
-    const elDec = document.getElementById("s-decision")!;
-    const elMech = document.getElementById("s-mech")!;
-    const elRec = document.getElementById("s-receipt")!;
-    tabs.forEach((t) => {
-      t.addEventListener("click", () => {
-        tabs.forEach((x) => x.classList.remove("active"));
-        t.classList.add("active");
-        const s = scenarios[t.dataset.s!];
-        elAction.textContent = s.action;
-        elDec.textContent = s.decision;
-        elDec.className = "v mono " + s.cls;
-        elMech.textContent = s.mech;
-        elRec.textContent = s.receipt;
-      });
-    });
-  </script>
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 04 · Audit Trail</div>
+        <h2>Offline-verifiable session receipts</h2>
+        <p>Every tool call, file hash, and approval lease is appended to a hash-chained receipt log. Verify any session locally or attach an offline HTML replay to pull requests:</p>
+      </div>
+      <div class="card" style="max-width:680px;">
+        <pre class="mono" style="font-size:0.82rem;line-height:1.8;color:var(--text);overflow-x:auto;"><code>hzcode session verify &lt;session-id&gt;
+hzcode share &lt;session-id&gt; --out review-replay.html</code></pre>
+      </div>
+    </div>
+  </section>
 </MarketingLayout>

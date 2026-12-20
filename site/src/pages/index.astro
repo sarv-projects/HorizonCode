@@ -1,939 +1,750 @@
 ---
 import MarketingLayout from "../layouts/MarketingLayout.astro";
+
 const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
-const siteOrigin = (Astro.site?.toString() || "https://sarv-projects.github.io").replace(/\/+$/, "");
-const installShUrl = `${siteOrigin}${base}/install.sh`;
-const installPs1Url = `${siteOrigin}${base}/install.ps1`;
-
-const providers = [
-  "Anthropic",
-  "OpenAI",
-  "Google Gemini",
-  "Vertex AI",
-  "AWS Bedrock",
-  "Azure OpenAI",
-  "OpenRouter",
-  "Ollama",
-  "NVIDIA NIM",
-  "DeepSeek",
-  "Groq",
-  "xAI",
-];
+const siteOrigin = (Astro.site?.toString() || "https://sarv-projects.github.io").replace(/\/$/, "");
+const installBase = `${siteOrigin}${base}`;
+const unixCmd = `curl -fsSL ${installBase}/install.sh | bash`;
+const winCmd = `irm ${installBase}/install.ps1 | iex`;
 ---
+
 <MarketingLayout
-  title="HorizonCode — The Coding Agent with a Rust Security Kernel"
-  description="Local, terminal-first AI coding agent with a compiled Rust security kernel, Ed25519 human-signed leases, 46 native tools, Code Mode VM, and verifiable hash-chained receipts."
+  title="HorizonCode — Terminal Coding Agent with a Rust Security Kernel"
+  description="HorizonCode (hzcode) is a local, terminal-first AI coding agent backed by a compiled Rust security kernel, 46 built-in tools, and verifiable receipts."
   active="home"
 >
-  <section class="hero-stage">
-    <canvas id="hz-wave" class="hero-canvas" aria-hidden="true"></canvas>
-    <div class="container hero-inner">
-      <div class="hero-eyebrow">
-        <span class="pulse-dot"></span>
-        <span>RUST 1.92+ KERNEL · 25 RPCS · BUN 1.3+ · APACHE-2.0</span>
-      </div>
-      <h1>
-        <span class="h1-main">A coding agent</span>
-        <span class="h1-muted"> with a </span>
-        <span class="h1-accent">Rust kernel wired in.</span>
-      </h1>
-      <p class="hero-sub">
-        LLM reasoning runs in TypeScript with zero runtime npm dependencies. Every file write, shell command, MCP call, and SQLite session mutation is mediated, pinned, and receipted out-of-process by compiled Rust.
-      </p>
-
-      <div class="hero-actions">
-        <a class="btn btn-primary" href={`${base}/install/`}>Install hzcode</a>
-        <a class="btn btn-ghost" href={`${base}/getting-started/overview/`}>Read Docs →</a>
-      </div>
-
-      <div class="install-bar" data-sh={installShUrl} data-ps1={installPs1Url}>
-        <div class="install-bar-head">
-          <div class="install-tabs" id="hero-inst-tabs" role="tablist">
-            <button class="i-tab active" data-k="curl" role="tab" aria-selected="true">CURL</button>
-            <button class="i-tab" data-k="ps1" role="tab" aria-selected="false">POWERSHELL</button>
-            <button class="i-tab" data-k="source" role="tab" aria-selected="false">SOURCE</button>
-            <button class="i-tab" data-k="ci" role="tab" aria-selected="false">CI AUDIT</button>
-          </div>
-          <span class="install-platform mono" id="hero-inst-platform">MACOS · LINUX · WSL</span>
-        </div>
-        <div class="install-bar-body">
-          <div class="install-cmd-wrap">
-            <span class="cmd-prompt">$</span>
-            <code id="hero-inst-cmd">{`curl -fsSL ${installShUrl} | bash`}</code>
-          </div>
-          <button class="copy-btn" id="hero-inst-copy" type="button">COPY</button>
-        </div>
-      </div>
-
-      <div class="metrics-strip">
-        <div class="m-cell">
-          <div class="m-val">46</div>
-          <div class="m-lbl">Native Tools</div>
-        </div>
-        <div class="m-cell">
-          <div class="m-val">25</div>
-          <div class="m-lbl">Rust Kernel RPCs</div>
-        </div>
-        <div class="m-cell">
-          <div class="m-val">0</div>
-          <div class="m-lbl">Runtime npm Deps</div>
-        </div>
-        <div class="m-cell">
-          <div class="m-val">8 + 33</div>
-          <div class="m-lbl">Adapters &amp; Presets</div>
-        </div>
-        <div class="m-cell">
-          <div class="m-val">38+</div>
-          <div class="m-lbl">Studio Themes</div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Live Interactive Terminal Showcase -->
-  <section class="section showcase-section">
-    <div class="container">
-      <div class="showcase-top">
-        <div class="section-head" style="margin-bottom:0;">
-          <div class="eyebrow">§ 01 LIVE TERMINAL SHOWCASE</div>
-          <h2>Inspect every guard, diff, and receipt before anything runs</h2>
-        </div>
-        <div class="theme-picker" id="term-themes" aria-label="Terminal theme">
-          <button class="t-btn active" data-theme="obsidian"><span class="t-dot" style="background:#22d3ee"></span>Obsidian</button>
-          <button class="t-btn" data-theme="dracula"><span class="t-dot" style="background:#bd93f9"></span>Dracula</button>
-          <button class="t-btn" data-theme="catppuccin"><span class="t-dot" style="background:#89b4fa"></span>Catppuccin</button>
-          <button class="t-btn" data-theme="tokyo"><span class="t-dot" style="background:#7aa2f7"></span>Tokyo</button>
-          <button class="t-btn" data-theme="nord"><span class="t-dot" style="background:#88c0d0"></span>Nord</button>
-        </div>
-      </div>
-
-      <div class="demo-shell" id="demo-shell" data-theme="obsidian">
-        <aside class="demo-rail" id="demo-rail" aria-label="Interactive scenarios">
-          <button class="rail-item active" data-scene="guard">
-            <span class="rail-num">01</span>
-            <span class="rail-label">Kernel Guard</span>
-          </button>
-          <button class="rail-item" data-scene="diff">
-            <span class="rail-num">02</span>
-            <span class="rail-label">AST &amp; Diff</span>
-          </button>
-          <button class="rail-item" data-scene="codemode">
-            <span class="rail-num">03</span>
-            <span class="rail-label">Code Mode VM</span>
-          </button>
-          <button class="rail-item" data-scene="subagents">
-            <span class="rail-num">04</span>
-            <span class="rail-label">Subagents &amp; PTY</span>
-          </button>
-          <button class="rail-item" data-scene="verify">
-            <span class="rail-num">05</span>
-            <span class="rail-label">Receipt Verify</span>
-          </button>
-        </aside>
-
-        <div class="term-window">
-          <div class="term-chrome">
-            <div class="term-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <div class="term-title mono" id="term-title">hzcode — guard.g1 · ed25519 lease</div>
-            <div class="term-badge mono" id="term-badge">LIVE · KERNEL PINNED</div>
-          </div>
-
-          <div class="term-body mono" id="term-body"></div>
-
-          <div class="term-status mono">
-            <span><span class="st-accent" id="st-mode">default</span> · hz-kernel <span class="st-ok">trusted</span></span>
-            <span>egress:advisory · 14 receipts · <span id="st-theme">theme:obsidian</span></span>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Compatible Providers -->
-  <section class="section" style="padding-top:24px;padding-bottom:24px;">
-    <div class="container">
-      <div class="compat-row">
-        <span class="compat-label mono">COMPATIBLE</span>
-        <div class="compat-list">
-          {providers.map((name) => (
-            <span class="compat-item mono">{name}</span>
-          ))}
-          <a class="compat-more mono" href={`${base}/models/`}>+25 presets →</a>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Two-Layer Architecture Pipeline -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 02 AUTHORITY SEPARATION</div>
-        <h2>Reasoning in TypeScript. Enforcement in Rust.</h2>
-        <p>Most coding agents enforce policy inside the same JS/Python process as the LLM loop. HorizonCode splits them across a pinned NDJSON boundary.</p>
-      </div>
-
-      <div class="arch-flow">
-        <div class="arch-node">
-          <div class="arch-step mono">01 · SURFACES</div>
-          <h3>TUI · Headless · ACP · Web</h3>
-          <p>Scrollback or fullscreen Studio TUI, piped CI <code class="inline">-p</code>, ACP v2 editor server, and offline HTML replay.</p>
-        </div>
-        <div class="arch-arrow" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
-        </div>
-        <div class="arch-node">
-          <div class="arch-step mono">02 · RUNTIME (BUN)</div>
-          <h3>Agent Loop &amp; 46 Tools</h3>
-          <p>Zero runtime npm deps. Pre-guard <code class="inline">repairToolInput</code>, PageRank <code class="inline">repo_map</code>, AST/LSP, and prompt-cache deltas.</p>
-        </div>
-        <div class="arch-arrow" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
-        </div>
-        <div class="arch-node arch-node-rust">
-          <div class="arch-step mono">03 · HZ-KERNEL (RUST)</div>
-          <h3>Guard G1 &amp; OwnerLog</h3>
-          <p>SHA-256 pinned binary (<code class="inline">HZ_KERNEL_PIN=auto</code>), <code class="inline">deny &gt; lease &gt; ask</code>, Ed25519 leases, and <code class="inline">sqlite.exec</code>.</p>
-        </div>
-        <div class="arch-arrow" aria-hidden="true">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
-        </div>
-        <div class="arch-node">
-          <div class="arch-step mono">04 · LEDGER</div>
-          <h3>Hash-Chained Receipts</h3>
-          <p>Keyed v2 issuer stamps, preimage/postimage SHA-256 digests, and <code class="inline">hzcode session verify</code>.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Core Capabilities (Crisp Inline SVGs, Zero Emoji Tofu) -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 03 CORE CAPABILITIES</div>
-        <h2>Engineered for real repositories and hostile edge cases</h2>
-      </div>
-
-      <div class="grid-3">
-        <div class="card cap-card">
-          <div class="cap-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-          </div>
-          <h3>Pinned Rust Kernel &amp; Sandbox</h3>
-          <p>Out-of-process <code class="inline">hz-kernel</code> enforces workspace confinement, Windows DOS-device/ADS guards, post-canary sandbox SHA-256 re-verification, and Ed25519 leases.</p>
-        </div>
-        <div class="card cap-card">
-          <div class="cap-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-          </div>
-          <h3>AST, LSP &amp; PageRank Maps</h3>
-          <p>Compiled typed-array PageRank <code class="inline">repo_map</code>, structural <code class="inline">ast_search</code>/<code class="inline">ast_edit</code>, live LSP diagnostics, and checkpoint-backed <code class="inline">undo</code>.</p>
-        </div>
-        <div class="card cap-card">
-          <div class="cap-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2"/><path d="M13 14h4"/></svg>
-          </div>
-          <h3>Code Mode VM &amp; PTY Daemon</h3>
-          <p>Chain multiple tools in one round-trip inside an isolated Bun VM (<code class="inline">code_mode_vm</code>) or run interactive REPLs over <code class="inline">hz-pty-daemon</code>.</p>
-        </div>
-        <div class="card cap-card">
-          <div class="cap-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M3 12h18"/></svg>
-          </div>
-          <h3>Provider Resilience Built In</h3>
-          <p>8 native adapters plus 33 curated presets with Vertex <code class="inline">global</code> 404 fallback, Anthropic beta strip-and-retry, OpenAI in-band SSE error recovery, and UTF-16 wire sanitization.</p>
-        </div>
-        <div class="card cap-card">
-          <div class="cap-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>
-          </div>
-          <h3>Durable Sessions &amp; Cache Deltas</h3>
-          <p>Kernel-owned SQLite FTS sessions, atomic <code class="inline">session-transfer</code> with Windows AV retries, <code class="inline">InstructionBlobStore</code> SHA-256 deltas, and <code class="inline">PIIVault</code> secret hygiene.</p>
-        </div>
-        <div class="card cap-card">
-          <div class="cap-icon" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><path d="m9 15 2 2 4-4"/></svg>
-          </div>
-          <h3>Honest Security Posture</h3>
-          <p>Enforced kernel guarantees are verified by <code class="inline">hzcode doctor</code>; advisory surfaces like shell egress (<code class="inline">egress:advisory</code>) are labeled honestly in the status bar.</p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- Concise Architectural Comparison -->
-  <section class="section">
-    <div class="container">
-      <div class="section-head">
-        <div class="eyebrow">§ 04 ARCHITECTURAL DIFFERENCE</div>
-        <h2>What changes when enforcement moves out-of-process</h2>
-      </div>
-
-      <div class="cmp-wrap">
-        <table class="cmp-table">
-          <thead>
-            <tr>
-              <th>LAYER</th>
-              <th>IN-PROCESS AGENT LOOP</th>
-              <th>HORIZONCODE (HZ-KERNEL)</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td class="mono">Policy Boundary</td>
-              <td>Prompt instructions &amp; regex checks inside JS/Python</td>
-              <td>Out-of-process Rust binary (<code class="inline">hz-kernel</code>), SHA-256 pinned</td>
-            </tr>
-            <tr>
-              <td class="mono">Approvals</td>
-              <td>In-memory UI booleans</td>
-              <td>Target-bound Ed25519 human-signed leases (<code class="inline">deny &gt; lease &gt; ask</code>)</td>
-            </tr>
-            <tr>
-              <td class="mono">Audit Trail</td>
-              <td>Mutable local chat logs</td>
-              <td>Hash-chained receipts + keyed v2 issuer stamps (<code class="inline">session verify</code>)</td>
-            </tr>
-            <tr>
-              <td class="mono">Session Storage</td>
-              <td>Direct ambient DB / JSON writes</td>
-              <td>Kernel <code class="inline">sqlite.exec</code> OwnerLog + atomic AV-safe transfer</td>
-            </tr>
-            <tr>
-              <td class="mono">Runtime Supply Chain</td>
-              <td>Hundreds of transitive npm packages</td>
-              <td>0 runtime npm deps + 84-crate Rust allowlist (<code class="inline">deps-allow.txt</code>)</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <!-- Minimal Closing CTA -->
-  <section class="section" style="padding-bottom:16px;">
-    <div class="container">
-      <div class="cta-strip">
-        <div>
-          <h2>Start coding with verifiable control.</h2>
-          <p>Install the standalone binary in one command, or inspect the Rust kernel spec first.</p>
-        </div>
-        <div class="cta-actions">
-          <a class="btn btn-primary" href={`${base}/install/`}>Install hzcode</a>
-          <a class="btn btn-ghost" href={`${base}/security/`}>Security Spec</a>
-        </div>
-      </div>
-    </div>
-  </section>
-
   <style>
-    .hero-stage {
-      position: relative;
-      overflow: hidden;
-      padding: 88px 0 64px;
+    /* Asymmetric 2-column split hero */
+    .hero {
+      padding: 64px 0 60px;
       border-bottom: 1px solid var(--border);
     }
-    .hero-canvas {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      opacity: 0.72;
-    }
-    .hero-inner {
-      position: relative;
-      z-index: 2;
-      max-width: 920px;
-    }
-    .hero-eyebrow {
-      display: inline-flex;
+    .hero-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.08fr);
+      gap: 44px;
       align-items: center;
-      gap: 8px;
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      letter-spacing: 0.08em;
-      color: var(--text-muted);
-      margin-bottom: 24px;
     }
-    .hero-stage h1 {
-      font-size: clamp(2.6rem, 6vw, 4.4rem);
-      font-weight: 500;
-      line-height: 0.99;
+    .hero h1 {
+      font-size: clamp(2.15rem, 4.1vw, 3.25rem);
+      font-weight: 600;
+      line-height: 1.05;
       letter-spacing: -0.038em;
-      margin-bottom: 22px;
-      max-width: 820px;
+      margin-bottom: 20px;
       text-wrap: balance;
     }
-    .h1-main { color: #ffffff; }
-    .h1-muted { color: #6e7685; }
-    .h1-accent { color: var(--cyan); }
-    .hero-sub {
-      font-size: clamp(1rem, 1.6vw, 1.12rem);
+    .hero p.lead {
+      font-size: 1.02rem;
       color: var(--text-muted);
-      max-width: 640px;
-      margin-bottom: 28px;
-      line-height: 1.65;
-    }
-    .hero-actions {
-      display: flex;
-      gap: 12px;
-      flex-wrap: wrap;
-      margin-bottom: 32px;
+      line-height: 1.66;
+      max-width: 540px;
+      margin-bottom: 26px;
     }
 
-    /* Scrollbar-free install bar */
-    .install-bar {
-      max-width: 740px;
-      background: #07080b;
+    /* Inline install bar */
+    .install-box {
       border: 1px solid var(--border-strong);
-      border-radius: 10px;
-      overflow: hidden;
-      margin-bottom: 32px;
+      background: var(--bg-surface);
+      margin-bottom: 22px;
+      max-width: 560px;
     }
-    .install-bar-head {
+    .install-tabs {
       display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 0 14px;
       border-bottom: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.02);
     }
-    .install-tabs { display: flex; gap: 4px; }
-    .i-tab {
-      background: none;
+    .install-tab {
+      background: transparent;
       border: none;
-      border-bottom: 2px solid transparent;
-      color: var(--text-dim);
+      border-right: 1px solid var(--border);
+      padding: 7px 14px;
       font-family: var(--mono);
       font-size: 0.72rem;
-      letter-spacing: 0.06em;
-      padding: 10px 10px;
+      color: var(--text-dim);
       cursor: pointer;
-      transition: color 0.14s, border-color 0.14s;
+      transition: color 0.12s, background 0.12s;
     }
-    .i-tab:hover { color: var(--text); }
-    .i-tab.active { color: var(--text); border-bottom-color: var(--cyan); }
-    .install-platform { font-size: 0.68rem; color: var(--text-dim); letter-spacing: 0.06em; }
-    .install-bar-body {
+    .install-tab:hover { color: var(--text); }
+    .install-tab.active {
+      color: var(--accent);
+      background: rgba(245, 158, 11, 0.08);
+    }
+    .install-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 14px;
-      padding: 14px 16px;
+      gap: 12px;
+      padding: 11px 14px;
     }
-    .install-cmd-wrap {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-      overflow-x: auto;
+    .install-cmd {
       font-family: var(--mono);
-      font-size: 0.84rem;
-      color: #e4e8f0;
+      font-size: 0.78rem;
+      color: var(--text);
+      overflow-x: auto;
       white-space: nowrap;
+      scrollbar-width: none;
     }
-    .cmd-prompt { color: var(--cyan); user-select: none; }
+    .install-cmd::-webkit-scrollbar { display: none; }
+    .install-prompt { color: var(--accent); margin-right: 8px; user-select: none; }
     .copy-btn {
       flex-shrink: 0;
-      background: rgba(255, 255, 255, 0.05);
+      background: transparent;
       border: 1px solid var(--border-strong);
       color: var(--text-muted);
       font-family: var(--mono);
-      font-size: 0.7rem;
-      letter-spacing: 0.06em;
-      padding: 6px 11px;
-      border-radius: 6px;
+      font-size: 0.72rem;
+      padding: 5px 11px;
       cursor: pointer;
-      transition: color 0.14s, border-color 0.14s;
+      transition: border-color 0.12s, color 0.12s;
     }
-    .copy-btn:hover { color: var(--text); border-color: var(--cyan); }
+    .copy-btn:hover { border-color: var(--text); color: var(--text); }
+    .copy-btn.copied { border-color: var(--ok); color: var(--ok); }
 
-    /* Real metrics strip */
-    .metrics-strip {
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      border-top: 1px solid var(--border);
-      padding-top: 22px;
-      gap: 16px;
-    }
-    .m-val {
-      font-family: var(--mono);
-      font-size: 1.35rem;
-      font-weight: 600;
-      color: var(--text);
-      letter-spacing: -0.03em;
-    }
-    .m-lbl {
-      font-family: var(--mono);
-      font-size: 0.7rem;
-      color: var(--text-dim);
-      margin-top: 2px;
-    }
-
-    /* Live Terminal Showcase */
-    .showcase-section { padding-top: 64px; }
-    .showcase-top {
+    .hero-meta {
+      margin-top: 22px;
       display: flex;
-      align-items: flex-end;
-      justify-content: space-between;
       flex-wrap: wrap;
       gap: 18px;
-      margin-bottom: 24px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--text-dim);
     }
-    .theme-picker { display: flex; flex-wrap: wrap; gap: 6px; }
-    .t-btn {
+    .hero-meta span::before {
+      content: "— ";
+      color: var(--accent);
+    }
+
+    /* Interactive Terminal Showcase */
+    .term {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      display: flex;
+      flex-direction: column;
+      min-height: 416px;
+    }
+    .term-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      background: #050507;
+      padding: 0 12px 0 0;
+    }
+    .term-tabs {
+      display: flex;
+    }
+    .term-tab {
+      background: transparent;
+      border: none;
+      border-right: 1px solid var(--border);
+      padding: 10px 14px;
+      font-family: var(--mono);
+      font-size: 0.73rem;
+      color: var(--text-dim);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      transition: color 0.12s, background 0.12s;
+    }
+    .term-tab:hover { color: var(--text); }
+    .term-tab.active {
+      color: var(--text);
+      background: var(--bg-surface);
+      border-bottom-color: var(--accent);
+    }
+    .term-status {
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      color: var(--text-dim);
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      background: var(--bg-card);
-      border: 1px solid var(--border);
+    }
+    .term-status-dot {
+      width: 6px;
+      height: 6px;
+      background: var(--ok);
+      display: inline-block;
+    }
+    .term-body {
+      flex: 1;
+      padding: 18px 18px 16px;
+      font-family: var(--mono);
+      font-size: 0.79rem;
+      line-height: 1.65;
       color: var(--text-muted);
+      overflow-x: auto;
+    }
+    .t-line {
+      opacity: 0;
+      transform: translateY(3px);
+      animation: lineIn 0.18s ease forwards;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    @keyframes lineIn {
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .t-line { opacity: 1; transform: none; animation: none; }
+    }
+    .t-prompt { color: var(--accent); font-weight: 600; }
+    .t-cmd { color: var(--text); }
+    .t-dim { color: var(--text-dim); }
+    .t-ok { color: var(--ok); }
+    .t-err { color: var(--err); }
+    .t-accent { color: var(--accent); }
+    .t-diff-del {
+      display: block;
+      background: rgba(239, 68, 68, 0.10);
+      color: #fca5a5;
+      padding: 0 6px;
+      margin: 1px -6px;
+    }
+    .t-diff-add {
+      display: block;
+      background: rgba(34, 197, 94, 0.10);
+      color: #86efac;
+      padding: 0 6px;
+      margin: 1px -6px;
+    }
+    .t-gate-box {
+      margin: 10px 0;
+      padding: 12px 14px;
+      border: 1px solid var(--accent-border);
+      background: rgba(245, 158, 11, 0.05);
+    }
+    .t-gate-title {
+      color: var(--accent);
+      font-weight: 600;
+      font-size: 0.75rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      margin-bottom: 6px;
+    }
+    .t-gate-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .t-gate-btn {
       font-family: var(--mono);
       font-size: 0.72rem;
       padding: 5px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: border-color 0.14s, color 0.14s;
-    }
-    .t-btn:hover { color: var(--text); border-color: var(--border-strong); }
-    .t-btn.active { color: var(--text); border-color: var(--demo-accent, var(--cyan)); }
-    .t-dot { width: 7px; height: 7px; border-radius: 50%; }
-
-    .demo-shell {
-      --demo-bg: #07080b;
-      --demo-chrome: #0c0e13;
-      --demo-accent: #22d3ee;
-      --demo-ok: #34d399;
-      --demo-err: #fb7185;
-      --demo-warn: #fbbf24;
-      --demo-dim: #667084;
-      display: grid;
-      grid-template-columns: 205px 1fr;
       border: 1px solid var(--border-strong);
-      border-radius: 12px;
-      overflow: hidden;
-      background: var(--demo-bg);
-    }
-    .demo-shell[data-theme="dracula"] {
-      --demo-bg: #1b1c28;
-      --demo-chrome: #212232;
-      --demo-accent: #bd93f9;
-      --demo-ok: #50fa7b;
-      --demo-err: #ff5555;
-      --demo-warn: #f1fa8c;
-      --demo-dim: #7b84a8;
-    }
-    .demo-shell[data-theme="catppuccin"] {
-      --demo-bg: #181825;
-      --demo-chrome: #1e1e2e;
-      --demo-accent: #89b4fa;
-      --demo-ok: #a6e3a1;
-      --demo-err: #f38ba8;
-      --demo-warn: #f9e2af;
-      --demo-dim: #7f849c;
-    }
-    .demo-shell[data-theme="tokyo"] {
-      --demo-bg: #16161e;
-      --demo-chrome: #1a1b26;
-      --demo-accent: #7aa2f7;
-      --demo-ok: #9ece6a;
-      --demo-err: #f7768e;
-      --demo-warn: #e0af68;
-      --demo-dim: #6e7699;
-    }
-    .demo-shell[data-theme="nord"] {
-      --demo-bg: #242933;
-      --demo-chrome: #2e3440;
-      --demo-accent: #88c0d0;
-      --demo-ok: #a3be8c;
-      --demo-err: #bf616a;
-      --demo-warn: #ebcb8b;
-      --demo-dim: #7b88a1;
-    }
-
-    .demo-rail {
-      display: flex;
-      flex-direction: column;
-      border-right: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.015);
-      padding: 10px;
-      gap: 4px;
-    }
-    .rail-item {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      text-align: left;
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 7px;
-      padding: 10px 10px;
-      color: var(--text-muted);
-      font-family: var(--mono);
-      font-size: 0.76rem;
-      cursor: pointer;
-      transition: background 0.14s, color 0.14s, border-color 0.14s;
-    }
-    .rail-item:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); }
-    .rail-item.active {
+      background: #000000;
       color: var(--text);
-      background: rgba(255, 255, 255, 0.05);
-      border-color: var(--demo-accent);
+      cursor: pointer;
+      transition: border-color 0.12s, background 0.12s, color 0.12s;
     }
-    .rail-num { color: var(--demo-accent); font-weight: 600; font-size: 0.72rem; }
-
-    .term-window { display: flex; flex-direction: column; min-width: 0; }
-    .term-chrome {
+    .t-gate-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .t-gate-btn.primary { border-color: var(--ok); color: var(--ok); }
+    .t-gate-btn.primary:hover { background: var(--ok); color: #000000; }
+    .t-gate-btn.danger:hover { border-color: var(--err); color: var(--err); }
+    .term-foot {
+      border-top: 1px solid var(--border);
+      background: #050507;
+      padding: 8px 16px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      padding: 10px 16px;
-      background: var(--demo-chrome);
-      border-bottom: 1px solid var(--border);
-      font-size: 0.74rem;
-    }
-    .term-dots { display: flex; gap: 6px; }
-    .term-dots span { width: 9px; height: 9px; border-radius: 50%; background: rgba(255, 255, 255, 0.14); }
-    .term-title { color: var(--text-muted); }
-    .term-badge { color: var(--demo-accent); font-size: 0.68rem; letter-spacing: 0.06em; }
-
-    .term-body {
-      padding: 20px 22px;
-      min-height: 300px;
-      font-size: 0.8rem;
-      line-height: 1.7;
-      color: #e4e8f0;
-      overflow-x: auto;
-      white-space: pre;
-    }
-    :global(.t-dim) { color: var(--demo-dim); }
-    :global(.t-acc) { color: var(--demo-accent); }
-    :global(.t-ok) { color: var(--demo-ok); }
-    :global(.t-err) { color: var(--demo-err); }
-    :global(.t-warn) { color: var(--demo-warn); }
-    :global(.t-add) { color: var(--demo-ok); background: rgba(52, 211, 153, 0.1); display: inline-block; width: 100%; }
-    :global(.t-del) { color: var(--demo-err); background: rgba(251, 113, 133, 0.1); display: inline-block; width: 100%; }
-
-    .term-status {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      padding: 9px 16px;
-      border-top: 1px solid var(--border);
-      background: var(--demo-chrome);
-      font-size: 0.72rem;
-      color: var(--demo-dim);
-    }
-    .st-accent { color: var(--demo-accent); font-weight: 600; }
-    .st-ok { color: var(--demo-ok); }
-
-    /* Compatible providers row */
-    .compat-row {
-      display: flex;
-      align-items: center;
-      gap: 20px;
-      padding: 18px 0;
-      border-top: 1px solid var(--border);
-      border-bottom: 1px solid var(--border);
-      flex-wrap: wrap;
-    }
-    .compat-label { font-size: 0.68rem; letter-spacing: 0.12em; color: var(--text-dim); }
-    .compat-list { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: center; }
-    .compat-item { font-size: 0.78rem; color: var(--text-muted); }
-    .compat-more { font-size: 0.76rem; color: var(--cyan); }
-    .compat-more:hover { text-decoration: underline; }
-
-    /* Architecture pipeline */
-    .arch-flow {
-      display: grid;
-      grid-template-columns: 1fr auto 1fr auto 1fr auto 1fr;
-      align-items: stretch;
-      gap: 12px;
-    }
-    .arch-node {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 18px;
-    }
-    .arch-node-rust {
-      border-color: rgba(34, 211, 238, 0.35);
-      background: rgba(34, 211, 238, 0.03);
-    }
-    .arch-step { font-size: 0.68rem; letter-spacing: 0.08em; color: var(--cyan); margin-bottom: 8px; }
-    .arch-node h3 { font-size: 0.96rem; font-weight: 600; margin-bottom: 6px; }
-    .arch-node p { font-size: 0.84rem; color: var(--text-muted); line-height: 1.55; }
-    .arch-arrow {
-      display: flex;
-      align-items: center;
-      justify-content: center;
+      font-family: var(--mono);
+      font-size: 0.69rem;
       color: var(--text-dim);
     }
 
-    /* Capabilities */
-    .cap-card h3 { font-size: 0.98rem; font-weight: 600; margin-bottom: 8px; }
-    .cap-card p { font-size: 0.87rem; color: var(--text-muted); line-height: 1.6; }
-    .cap-icon {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      width: 34px;
-      height: 34px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.03);
-      color: var(--cyan);
-      margin-bottom: 14px;
-    }
-
-    /* Comparison table */
-    .cmp-wrap {
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      overflow-x: auto;
-      background: var(--bg-card);
-    }
-    .cmp-table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    .cmp-table th {
-      text-align: left;
+    /* Section typography helpers */
+    .cell-num {
       font-family: var(--mono);
       font-size: 0.7rem;
-      letter-spacing: 0.08em;
-      color: var(--text-dim);
-      padding: 12px 16px;
-      border-bottom: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.02);
+      color: var(--accent);
+      margin-bottom: 12px;
+      display: block;
     }
-    .cmp-table td {
-      padding: 13px 16px;
-      border-bottom: 1px solid var(--border);
+    .hairline-cell h3 {
+      font-size: 1.02rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin-bottom: 8px;
+      color: var(--text);
+    }
+    .hairline-cell p {
+      font-size: 0.88rem;
       color: var(--text-muted);
-      vertical-align: top;
+      line-height: 1.6;
+      margin-bottom: 14px;
     }
-    .cmp-table td:first-child { color: var(--text); white-space: nowrap; }
-    .cmp-table td:last-child { color: #e4e8f0; }
-    .cmp-table tr:last-child td { border-bottom: none; }
+    .cell-cmd {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--text);
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      padding: 6px 9px;
+      display: inline-block;
+    }
+
+    /* Kernel boundary comparison */
+    .boundary-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+    }
+    .boundary-col {
+      background: #000000;
+      padding: 28px;
+    }
+    .boundary-col.kernel {
+      background: var(--bg-surface);
+    }
+    .boundary-col h3 {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 18px;
+      color: var(--text-muted);
+    }
+    .boundary-col.kernel h3 { color: var(--accent); }
+    .boundary-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .boundary-list li {
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      padding-left: 18px;
+      position: relative;
+      line-height: 1.55;
+    }
+    .boundary-list li::before {
+      content: "—";
+      position: absolute;
+      left: 0;
+      color: var(--text-dim);
+    }
+    .boundary-col.kernel .boundary-list li::before { color: var(--accent); }
+    .boundary-list strong { color: var(--text); font-weight: 500; }
+
+    /* Provider strip */
+    .provider-strip {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 1px;
+      background: var(--border);
+      border: 1px solid var(--border);
+      margin-bottom: 20px;
+    }
+    .provider-item {
+      background: #000000;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .provider-item strong {
+      font-size: 0.88rem;
+      font-weight: 500;
+      color: var(--text);
+    }
+    .provider-item span {
+      font-family: var(--mono);
+      font-size: 0.7rem;
+      color: var(--text-dim);
+    }
 
     /* Closing CTA */
-    .cta-strip {
+    .cta-box {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-surface);
+      padding: 40px;
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 28px;
       flex-wrap: wrap;
-      gap: 20px;
-      padding: 32px;
-      border: 1px solid var(--border-strong);
-      border-radius: 12px;
-      background: var(--bg-card);
     }
-    .cta-strip h2 { font-size: 1.5rem; font-weight: 500; letter-spacing: -0.025em; margin-bottom: 6px; }
-    .cta-strip p { color: var(--text-muted); font-size: 0.92rem; }
-    .cta-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .cta-box h2 {
+      font-size: clamp(1.4rem, 2.5vw, 1.95rem);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      margin-bottom: 8px;
+    }
+    .cta-box p {
+      color: var(--text-muted);
+      font-size: 0.94rem;
+      max-width: 520px;
+    }
 
     @media (max-width: 960px) {
-      .metrics-strip { grid-template-columns: repeat(3, 1fr); }
-      .demo-shell { grid-template-columns: 1fr; }
-      .demo-rail { flex-direction: row; overflow-x: auto; border-right: none; border-bottom: 1px solid var(--border); }
-      .rail-item { white-space: nowrap; }
-      .arch-flow { grid-template-columns: 1fr; }
-      .arch-arrow { transform: rotate(90deg); height: 18px; }
+      .hero-grid { grid-template-columns: 1fr; }
+      .boundary-grid { grid-template-columns: 1fr; }
+      .provider-strip { grid-template-columns: repeat(2, 1fr); }
     }
     @media (max-width: 640px) {
-      .metrics-strip { grid-template-columns: repeat(2, 1fr); }
-      .install-platform { display: none; }
+      .cta-box { padding: 26px; }
     }
   </style>
 
-  <script>
-    // Subtle dithered horizon canvas (respects prefers-reduced-motion)
-    const canvas = document.getElementById("hz-wave") as HTMLCanvasElement | null;
-    if (canvas) {
-      const ctx = canvas.getContext("2d");
-      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      let t = 0;
-      const draw = () => {
-        if (!ctx) return;
-        const w = (canvas.width = canvas.offsetWidth);
-        const h = (canvas.height = canvas.offsetHeight);
-        ctx.clearRect(0, 0, w, h);
-        const step = 18;
-        for (let x = Math.floor(w * 0.35); x < w; x += step) {
-          for (let y = 0; y < h; y += step) {
-            const nx = x / w;
-            const ny = y / h;
-            const wave = Math.sin(nx * 5.2 + t * 0.4) * 0.18 + Math.cos(ny * 4.1 - t * 0.25) * 0.12;
-            const dist = Math.abs(ny - (0.72 - (nx - 0.35) * 0.65 + wave));
-            if (dist < 0.22) {
-              const alpha = (1 - dist / 0.22) * 0.36;
-              ctx.fillStyle = nx > 0.72 ? `rgba(52, 211, 153, ${alpha})` : `rgba(34, 211, 238, ${alpha})`;
-              ctx.fillRect(x, y, 2, 2);
-            }
-          }
+  <!-- Hero -->
+  <section class="hero">
+    <div class="container hero-grid">
+      <div>
+        <div class="eyebrow">§ 00 · Terminal Coding Agent</div>
+        <h1>Code faster in your terminal. Keep every write inside a kernel boundary.</h1>
+        <p class="lead">
+          HorizonCode (<code class="inline">hzcode</code>) reads, edits, tests, and ships code directly inside your shell. A compiled Rust security kernel mediates every file write, command approval, and sandbox boundary—with hash-chained receipts you can verify offline.
+        </p>
+
+        <div class="install-box">
+          <div class="install-tabs" role="tablist" aria-label="Operating system">
+            <button class="install-tab active" type="button" data-os="unix" role="tab" aria-selected="true">macOS / Linux / WSL</button>
+            <button class="install-tab" type="button" data-os="win" role="tab" aria-selected="false">Windows PowerShell</button>
+          </div>
+          <div class="install-row">
+            <code class="install-cmd" id="hero-install-cmd"><span class="install-prompt">$</span>{unixCmd}</code>
+            <button class="copy-btn" id="hero-copy-btn" type="button">Copy</button>
+          </div>
+        </div>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href={`${base}/getting-started/overview/`}>Read Docs</a>
+          <a class="btn btn-ghost" href={`${base}/install/`}>Install Guide</a>
+        </div>
+
+        <div class="hero-meta">
+          <span>46 built-in tools</span>
+          <span>BYO key or local Ollama</span>
+          <span>Zero cloud lock-in</span>
+        </div>
+      </div>
+
+      <!-- Interactive Terminal Showcase -->
+      <div class="term" aria-label="Interactive HorizonCode terminal preview">
+        <div class="term-bar">
+          <div class="term-tabs" role="tablist" aria-label="Workflow demos">
+            <button class="term-tab active" type="button" data-scene="bugfix" role="tab" aria-selected="true">01 Fix Bug</button>
+            <button class="term-tab" type="button" data-scene="gate" role="tab" aria-selected="false">02 Kernel Gate</button>
+            <button class="term-tab" type="button" data-scene="ci" role="tab" aria-selected="false">03 Headless CI</button>
+          </div>
+          <div class="term-status">
+            <span class="term-status-dot"></span>
+            <span id="term-mode-label">hz-kernel · verified</span>
+          </div>
+        </div>
+        <div class="term-body" id="term-body"></div>
+        <div class="term-foot">
+          <span id="term-foot-left">workspace: ~/acme-api · mode: default</span>
+          <span id="term-foot-right">receipt chain: intact</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- § 01 Four Surfaces -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 01 · Surfaces</div>
+        <h2>Four ways to run. One binary.</h2>
+        <p>Start in your native shell scrollback, switch to a split-pane studio view when reviewing large diffs, or pipe git output straight into headless CI.</p>
+      </div>
+      <div class="hairline-grid cols-4">
+        <div class="hairline-cell">
+          <span class="cell-num">01 / DEFAULT</span>
+          <h3>Scrollback TUI</h3>
+          <p>Native terminal scrollback you can select and copy, streaming Markdown, folded read runs, and one-key approval cards.</p>
+          <span class="cell-cmd">hzcode</span>
+        </div>
+        <div class="hairline-cell">
+          <span class="cell-num">02 / STUDIO</span>
+          <h3>Fullscreen TUI</h3>
+          <p>Alt-screen workspace with persistent status bar, live <code class="inline">/diff</code> pane, <code class="inline">/timeline</code> rewind, and 38+ built-in themes.</p>
+          <span class="cell-cmd">hzcode --fullscreen</span>
+        </div>
+        <div class="hairline-cell">
+          <span class="cell-num">03 / AUTOMATION</span>
+          <h3>Headless &amp; CI</h3>
+          <p>Pipe stdin, enforce strict read-only or accept-edits policies, and emit structured JSON or NDJSON streams for pipelines.</p>
+          <span class="cell-cmd">hzcode -p "..." --output-format json</span>
+        </div>
+        <div class="hairline-cell">
+          <span class="cell-num">04 / PROTOCOLS</span>
+          <h3>Editors &amp; ACP</h3>
+          <p>Connect Zed, JetBrains, VS Code, or Neovim over ACP v2, or drive sessions from custom tooling over NDJSON JSON-RPC.</p>
+          <span class="cell-cmd">hzcode acp</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- § 02 Kernel-Enforced Boundaries -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 02 · Security Architecture</div>
+        <h2>Policy enforced by Rust, not by prompts.</h2>
+        <p>Prompt instructions can be bypassed by adversarial repo content. HorizonCode separates the LLM runtime from a pinned, compiled Rust security kernel that checks every path, command, and approval lease before execution.</p>
+      </div>
+      <div class="boundary-grid">
+        <div class="boundary-col">
+          <h3>Untrusted Agent Runtime</h3>
+          <ul class="boundary-list">
+            <li><strong>Reads repository files</strong>, web docs, and MCP tool outputs that may contain prompt injection.</li>
+            <li><strong>Proposes tool calls</strong>—file edits, shell commands, git operations, or subagent spawns.</li>
+            <li><strong>Cannot touch disk or spawn shells directly</strong> without presenting a structured request to the kernel.</li>
+            <li><strong>Never auto-loads repo <code class="inline">.env</code> files</strong>—credentials stay in your OS keyring outside the working tree.</li>
+          </ul>
+        </div>
+        <div class="boundary-col kernel">
+          <h3>Compiled Rust Kernel (hz-kernel)</h3>
+          <ul class="boundary-list">
+            <li><strong>SHA-256 binary pinning</strong> verifies the kernel executable before any session starts.</li>
+            <li><strong>Workspace confinement</strong> canonicalizes symlinks and blocks writes outside your project root or into sensitive dotfiles.</li>
+            <li><strong>OS-level sandboxing</strong> isolates command execution via Linux Landlock/seccomp, macOS Seatbelt, and Windows Job Objects.</li>
+            <li><strong>Ed25519 approval leases &amp; receipts</strong> sign human approvals and append every action to a tamper-evident hash chain.</li>
+          </ul>
+        </div>
+      </div>
+      <div style="margin-top: 20px;">
+        <a class="btn btn-ghost btn-sm" href={`${base}/security/`}>Explore Security Architecture →</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- § 03 Models & Providers -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 03 · Model Agnostic</div>
+        <h2>Use your existing keys, cloud accounts, or local Ollama.</h2>
+        <p>Switch providers mid-session with <code class="inline">/model</code>. Credentials are stored in your OS keyring—never committed to your repo.</p>
+      </div>
+      <div class="provider-strip">
+        <div class="provider-item"><strong>Anthropic</strong><span>Claude Opus / Sonnet</span></div>
+        <div class="provider-item"><strong>OpenAI</strong><span>GPT / o-series / OAuth</span></div>
+        <div class="provider-item"><strong>Google Gemini</strong><span>Gemini API / Vertex AI</span></div>
+        <div class="provider-item"><strong>Local Ollama</strong><span>Zero cloud spend</span></div>
+        <div class="provider-item"><strong>AWS Bedrock</strong><span>IAM / Enterprise</span></div>
+        <div class="provider-item"><strong>OpenRouter</strong><span>Multi-model routing</span></div>
+        <div class="provider-item"><strong>NVIDIA NIM</strong><span>Hosted open weights</span></div>
+        <div class="provider-item"><strong>GitHub Copilot</strong><span>Device OAuth flow</span></div>
+        <div class="provider-item"><strong>Azure OpenAI</strong><span>Custom endpoints</span></div>
+        <div class="provider-item"><strong>OpenAI-Compatible</strong><span>vLLM / LiteLLM / LM Studio</span></div>
+      </div>
+      <a class="btn btn-ghost btn-sm" href={`${base}/models/`}>View All Providers &amp; Setup →</a>
+    </div>
+  </section>
+
+  <!-- § 04 Built for Real Repositories -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <div class="eyebrow">§ 04 · Engineering Depth</div>
+        <h2>Designed for large codebases, not toy scripts.</h2>
+      </div>
+      <div class="hairline-grid cols-3">
+        <div class="hairline-cell">
+          <span class="cell-num">01 / NAVIGATION</span>
+          <h3>AST &amp; PageRank Repo Maps</h3>
+          <p>Native Rust AST indexing ranks the files and symbols that matter before spending tokens, keeping context sharp and prompt cache hit rates high.</p>
+        </div>
+        <div class="hairline-cell">
+          <span class="cell-num">02 / EXECUTION</span>
+          <h3>Subagents &amp; Code Mode</h3>
+          <p>Delegate parallel read-only exploration to isolated subagents or run batched tool scripts in a sandboxed Code Mode turn without bloating your main thread.</p>
+        </div>
+        <div class="hairline-cell">
+          <span class="cell-num">03 / AUDITABILITY</span>
+          <h3>Git Worktrees &amp; Replay</h3>
+          <p>Isolate risky refactors with <code class="inline">hzcode --worktree</code>, verify every tool receipt via <code class="inline">hzcode session verify</code>, and export offline HTML replays for code review.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Closing CTA -->
+  <section class="section">
+    <div class="container">
+      <div class="cta-box">
+        <div>
+          <h2>Ready to run in under 60 seconds.</h2>
+          <p>Install the standalone binary, verify your Rust kernel with <code class="inline">hzcode doctor</code>, and connect a provider or local Ollama.</p>
+        </div>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href={`${base}/getting-started/quickstart/`}>Quickstart Guide</a>
+          <a class="btn btn-ghost" href={`${base}/features/`}>Browse 46 Tools</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script define:vars={{ unixCmd, winCmd }}>
+    // Install OS tab + copy
+    const osTabs = document.querySelectorAll(".install-tab");
+    const cmdEl = document.getElementById("hero-install-cmd");
+    const copyBtn = document.getElementById("hero-copy-btn");
+    let currentCmd = unixCmd;
+
+    osTabs.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const os = btn.getAttribute("data-os");
+        currentCmd = os === "win" ? winCmd : unixCmd;
+        osTabs.forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", String(active));
+        });
+        if (cmdEl) {
+          cmdEl.innerHTML = `<span class="install-prompt">${os === "win" ? ">" : "$"}</span>${currentCmd}`;
         }
-        if (!reduced) {
-          t += 0.025;
-          requestAnimationFrame(draw);
+      });
+    });
+
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(currentCmd);
+          copyBtn.textContent = "Copied";
+          copyBtn.classList.add("copied");
+          setTimeout(() => {
+            copyBtn.textContent = "Copy";
+            copyBtn.classList.remove("copied");
+          }, 1600);
+        } catch {
+          copyBtn.textContent = "Select & Copy";
         }
-      };
-      draw();
-      window.addEventListener("resize", draw);
+      });
     }
 
-    // Hero install bar switcher
-    const bar = document.querySelector<HTMLElement>(".install-bar")!;
-    const shUrl = bar.dataset.sh!;
-    const ps1Url = bar.dataset.ps1!;
-    const cmds: Record<string, { cmd: string; platform: string }> = {
-      curl: { cmd: `curl -fsSL ${shUrl} | bash`, platform: "MACOS · LINUX · WSL" },
-      ps1: { cmd: `irm ${ps1Url} | iex`, platform: "WINDOWS POWERSHELL" },
-      source: { cmd: `git clone https://github.com/sarv-projects/HorizonCode.git && cd HorizonCode && bash ops/build-binary.sh`, platform: "RUST 1.92+ · BUN 1.3+" },
-      ci: { cmd: `git diff origin/main...HEAD | hzcode --permission-mode plan -p "Audit this diff for regressions"`, platform: "HEADLESS · READ-ONLY" },
-    };
-    let activeInst = "curl";
-    const instCmd = document.getElementById("hero-inst-cmd")!;
-    const instPlat = document.getElementById("hero-inst-platform")!;
-    const instCopy = document.getElementById("hero-inst-copy")!;
-    document.querySelectorAll<HTMLButtonElement>("#hero-inst-tabs .i-tab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#hero-inst-tabs .i-tab").forEach((x) => {
-          x.classList.remove("active");
-          x.setAttribute("aria-selected", "false");
-        });
-        btn.classList.add("active");
-        btn.setAttribute("aria-selected", "true");
-        activeInst = btn.dataset.k!;
-        instCmd.textContent = cmds[activeInst].cmd;
-        instPlat.textContent = cmds[activeInst].platform;
-      });
-    });
-    instCopy.addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(cmds[activeInst].cmd);
-        instCopy.textContent = "COPIED";
-        setTimeout(() => (instCopy.textContent = "COPY"), 1400);
-      } catch {}
-    });
+    // Interactive terminal scenes
+    const termBody = document.getElementById("term-body");
+    const termTabs = document.querySelectorAll(".term-tab");
+    const footLeft = document.getElementById("term-foot-left");
+    const footRight = document.getElementById("term-foot-right");
+    const modeLabel = document.getElementById("term-mode-label");
 
-    // Interactive 5-scenario live ANSI terminal showcase
-    const scenes: Record<string, { title: string; badge: string; mode: string; html: string }> = {
-      guard: {
-        title: "hzcode — guard.g1 · ed25519 lease",
-        badge: "LIVE · KERNEL PINNED",
-        mode: "default",
-        html: `<span class="t-dim">you ›</span> Fix the async EPIPE unhandled rejection in app/src/tools/ignore.ts
-
-<span class="t-acc">◆ guard.g1</span>  fs.write  app/src/tools/ignore.ts
-  <span class="t-dim">preimage</span>  sha256:9f2a4c…81e0   <span class="t-dim">kernel</span> hz-kernel (pinned)
-  <span class="t-dim">decision</span>  <span class="t-warn">ASK</span> — write inside workspace requires approval
-
-  ┌─ Approval Required ──────────────────────────────────────────────┐
-  │  Target: app/src/tools/ignore.ts (+7 / -4 lines)                 │
-  │  <span class="t-ok">[y] allow once</span>   <span class="t-acc">[a] sign session lease</span>   <span class="t-err">[n] decline</span>       │
-  └──────────────────────────────────────────────────────────────────┘
-
-<span class="t-ok">✓ humanSig verified</span> (ed25519) · lease minted · receipt #14 chained`,
+    const scenes = {
+      bugfix: {
+        footLeft: "workspace: ~/acme-api · mode: accept-edits",
+        footRight: "receipt #04 · sha256 verified",
+        mode: "hz-kernel · verified",
+        lines: [
+          `<span class="t-prompt">&gt;</span> <span class="t-cmd">Fix the concurrent token refresh race in src/auth/refresh.ts and add a regression test.</span>`,
+          `<span class="t-dim">▸ read src/auth/refresh.ts, src/auth/refresh.test.ts (2 files, 184 lines)</span>`,
+          `<span class="t-accent">◆</span> Found unguarded concurrent refresh: two simultaneous 401s trigger duplicate rotation requests.`,
+          `<span class="t-dim">▸ edit src/auth/refresh.ts (+9 / -2)</span>`,
+          `<span class="t-diff-del">- export async function refreshToken(userId: string) {</span>`,
+          `<span class="t-diff-add">+ const inflight = new Map&lt;string, Promise&lt;TokenPair&gt;&gt;();</span>`,
+          `<span class="t-diff-add">+ export function refreshToken(userId: string) {</span>`,
+          `<span class="t-diff-add">+   return inflight.get(userId) ?? track(userId, rotateToken(userId));</span>`,
+          `<span class="t-dim">▸ bash (sandboxed) · bun test src/auth/refresh.test.ts</span>`,
+          `<span class="t-ok">✓</span> 14 pass · 0 fail · 182ms`,
+          `<span class="t-dim">receipt: sha256:9f4c…e81b · 2 files modified · 0 policy violations</span>`
+        ]
       },
-      diff: {
-        title: "hzcode — ast_edit · /diff",
-        badge: "LIVE · ANSI DIFF",
-        mode: "accept-edits",
-        html: `<span class="t-acc">◆ repo_map</span>  PageRank top-5 symbols in 0.21s (655 TS files)
-<span class="t-acc">◆ edit</span>      app/src/tools/ignore.ts
-
-<span class="t-dim">@@ -53,8 +53,10 @@ export async function gitIgnoredPaths(</span>
-     stdin.on?.("error", () =&gt; undefined);
-     try {
-<span class="t-del">-      stdin.write(absolutePaths.join("\\0"));</span>
-<span class="t-del">-      stdin.end();</span>
-<span class="t-add">+      await Promise.resolve(stdin.write(absolutePaths.join("\\0"))).catch(() =&gt; undefined);</span>
-<span class="t-add">+      await Promise.resolve(stdin.end()).catch(() =&gt; undefined);</span>
-     } catch {
-       /* pipe closed early; proc.exited still reports status */
-     }
-
-<span class="t-ok">✓ bun test tests/tools/glob.test.ts</span> — 13 pass, 0 fail (19.1s)`,
+      gate: {
+        footLeft: "workspace: ~/acme-api · mode: default",
+        footRight: "waiting for human approval",
+        mode: "hz-kernel · gate active",
+        interactive: true,
+        lines: [
+          `<span class="t-prompt">&gt;</span> <span class="t-cmd">Run database migrations and clean up unused env secrets.</span>`,
+          `<span class="t-err">✗ hz-kernel DENY</span> <span class="t-dim">read .env.production — blocked by workspace secret protection</span>`,
+          `<span class="t-accent">◆</span> Skipping <span class="t-cmd">.env.production</span>. Requesting approval to run pending migration script:`
+        ]
       },
-      codemode: {
-        title: "hzcode — code_mode_vm · isolated round-trip",
-        badge: "LIVE · EFFECTHOST VM",
-        mode: "default",
-        html: `<span class="t-acc">◆ code_mode_vm</span>  admitted via EffectHost (HZ_CODEMODE_EFFECT_HOST=1)
-<span class="t-dim">  // Chain grep + ast_search in 1 LLM turn (Bun.Transpiler TS erasure)</span>
-  <span class="t-acc">const</span> hits = <span class="t-acc">await</span> tools.grep({ pattern: <span class="t-ok">"stripInvisibleUnicode"</span> });
-  <span class="t-acc">const</span> defs = <span class="t-acc">await</span> tools.ast_search({ lang: <span class="t-ok">"ts"</span>, pattern: <span class="t-ok">"export function $FN"</span> });
-  <span class="t-acc">return</span> { duplicateExports: hits.files.length, defs: defs.matches.length };
-
-<span class="t-dim">stdout ›</span> { <span class="t-ok">"duplicateExports"</span>: 2, <span class="t-ok">"defs"</span>: 2 }
-<span class="t-ok">✓ completed in 142ms</span> · 1 round-trip · 0 ambient FS escapes`,
-      },
-      subagents: {
-        title: "hzcode — agent(explore, review) · shell_session",
-        badge: "LIVE · PARALLEL AGENTS",
-        mode: "plan",
-        html: `<span class="t-acc">◆ agent[explore]</span>  <span class="t-dim">read-only</span>  Auditing 12 duplicate exports in app/src/
-<span class="t-acc">◆ agent[review]</span>   <span class="t-dim">read-only</span>  Checking kernel/clippy.toml &amp; deps-allow.txt
-
-  <span class="t-ok">✓ explore</span>  2 real duplicates found (stripInvisibleUnicode, trimHistory)
-  <span class="t-ok">✓ review</span>   84 crates match Cargo.lock · 0 DAG cycles · 0 warnings
-
-<span class="t-acc">◆ shell_session</span>  pty-01 (hz-pty-daemon.exe)
-  $ cargo clippy --bin hz-pty-daemon --bin hz-sandbox-exec
-  <span class="t-ok">Finished \`dev\` profile in 3.05s · 0 warnings</span>`,
-      },
-      verify: {
-        title: "hzcode — session verify · receipt chain",
-        badge: "LIVE · CRYPTO AUDIT",
-        mode: "read-only",
-        html: `<span class="t-dim">$</span> hzcode session verify 6680235b
-
-  kernel binary   <span class="t-ok">PINNED</span>   sha256:4920a420…a029 (kernel.sha256.win32)
-  sqlite store    <span class="t-ok">OWNERLOG</span> sessionStoreMutationIsOwnerLog() = true
-  receipt chain   <span class="t-ok">VALID</span>    14 / 14 receipts · keyed v2 issuer stamps
-  open unknowns   <span class="t-ok">0</span>        no unpaired mutating effects
-
-<span class="t-ok">VERIFIED</span> — session 6680235b passed integrity check (exit 0)`,
-      },
+      ci: {
+        footLeft: "headless · --permission-mode plan --output-format json",
+        footRight: "exit code 0 · 0 writes",
+        mode: "hz-kernel · read-only",
+        lines: [
+          `<span class="t-prompt">$</span> <span class="t-cmd">git diff origin/main | hzcode -p "Audit diff for auth or SQL risks" --output-format json</span>`,
+          `<span class="t-dim">{"type":"session.start","mode":"plan","kernel_pin":"verified"}</span>`,
+          `<span class="t-dim">{"type":"tool.read","files":["src/db/orders.ts","src/routes/checkout.ts"]}</span>`,
+          `<span class="t-accent">{"type":"finding","severity":"high","file":"src/db/orders.ts:48","issue":"Unsanitized ORDER BY column"}</span>`,
+          `<span class="t-ok">{"type":"session.end","findings":1,"writes":0,"receipt_ok":true}</span>`
+        ]
+      }
     };
 
-    const shell = document.getElementById("demo-shell")!;
-    const termTitle = document.getElementById("term-title")!;
-    const termBadge = document.getElementById("term-badge")!;
-    const termBody = document.getElementById("term-body")!;
-    const stMode = document.getElementById("st-mode")!;
-    const stTheme = document.getElementById("st-theme")!;
-
-    const renderScene = (key: string) => {
+    function renderScene(key) {
       const s = scenes[key];
-      termTitle.textContent = s.title;
-      termBadge.textContent = s.badge;
-      stMode.textContent = s.mode;
-      termBody.innerHTML = s.html;
-    };
-    renderScene("guard");
+      if (!s || !termBody) return;
+      termBody.innerHTML = "";
+      if (footLeft) footLeft.textContent = s.footLeft;
+      if (footRight) footRight.textContent = s.footRight;
+      if (modeLabel) modeLabel.textContent = s.mode;
 
-    document.querySelectorAll<HTMLButtonElement>("#demo-rail .rail-item").forEach((btn) => {
+      s.lines.forEach((html, idx) => {
+        const div = document.createElement("div");
+        div.className = "t-line";
+        div.style.animationDelay = `${idx * 55}ms`;
+        div.innerHTML = html;
+        termBody.appendChild(div);
+      });
+
+      if (s.interactive) {
+        const gate = document.createElement("div");
+        gate.className = "t-gate-box t-line";
+        gate.style.animationDelay = `${s.lines.length * 55}ms`;
+        gate.innerHTML = `
+          <div class="t-gate-title">Approval Required · bash (sandboxed)</div>
+          <div class="t-cmd">$ bun run db:migrate --env staging</div>
+          <div class="t-dim" style="margin-top:4px;">Scope: workspace write · network: db-staging only</div>
+          <div class="t-gate-actions">
+            <button type="button" class="t-gate-btn primary" data-decision="allow">[y] Allow once</button>
+            <button type="button" class="t-gate-btn" data-decision="session">[a] Allow session</button>
+            <button type="button" class="t-gate-btn danger" data-decision="deny">[n] Deny</button>
+          </div>
+        `;
+        termBody.appendChild(gate);
+
+        gate.querySelectorAll(".t-gate-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const decision = btn.getAttribute("data-decision");
+            gate.remove();
+            const out = [];
+            if (decision === "deny") {
+              out.push(`<span class="t-err">✗ Denied by user</span> <span class="t-dim">· lease not issued · command aborted</span>`);
+              out.push(`<span class="t-dim">receipt: sha256:41a0…9c2e · decision=DENY · 0 side effects</span>`);
+              if (footRight) footRight.textContent = "denied · 0 side effects";
+            } else {
+              const scope = decision === "session" ? "session lease (Ed25519)" : "single-use lease (Ed25519)";
+              out.push(`<span class="t-ok">✓ Approved</span> <span class="t-dim">· ${scope} issued by hz-kernel</span>`);
+              out.push(`<span class="t-dim">▸ running bun run db:migrate --env staging</span>`);
+              out.push(`<span class="t-ok">✓</span> Applied 20261220_add_audit_idx.sql (42ms)`);
+              out.push(`<span class="t-dim">receipt: sha256:7c8e…104f · chain verified</span>`);
+              if (footRight) footRight.textContent = "lease signed · receipt verified";
+            }
+            out.forEach((html, i) => {
+              const row = document.createElement("div");
+              row.className = "t-line";
+              row.style.animationDelay = `${i * 55}ms`;
+              row.innerHTML = html;
+              termBody.appendChild(row);
+            });
+          });
+        });
+      }
+    }
+
+    termTabs.forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll("#demo-rail .rail-item").forEach((x) => x.classList.remove("active"));
-        btn.classList.add("active");
-        renderScene(btn.dataset.scene!);
+        const key = btn.getAttribute("data-scene");
+        termTabs.forEach((b) => {
+          const active = b === btn;
+          b.classList.toggle("active", active);
+          b.setAttribute("aria-selected", String(active));
+        });
+        renderScene(key);
       });
     });
 
-    document.querySelectorAll<HTMLButtonElement>("#term-themes .t-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("#term-themes .t-btn").forEach((x) => x.classList.remove("active"));
-        btn.classList.add("active");
-        const theme = btn.dataset.theme!;
-        shell.dataset.theme = theme;
-        stTheme.textContent = `theme:${theme}`;
-      });
-    });
+    renderScene("bugfix");
   </script>
 </MarketingLayout>

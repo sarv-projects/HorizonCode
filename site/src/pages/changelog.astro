@@ -1,110 +1,142 @@
 ---
 import MarketingLayout from "../layouts/MarketingLayout.astro";
+
 const rawBase = import.meta.env.BASE_URL || "/HorizonCode";
 const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
+
+const releases = [
+  {
+    version: "v0.9.0",
+    date: "December 2026",
+    tag: "Latest",
+    title: "Native AST engine, cross-platform process isolation, and security hardening",
+    items: [
+      "Wired native Rust AST indexing (hz-natives) into build, install, and release pipelines for faster symbol outlines and PageRank repo maps.",
+      "Added cross-platform process-tree teardown so background PTY and shell child processes terminate cleanly on Windows, macOS, and Linux.",
+      "Hardened TLS egress interception checks to fail closed on missing or invalid CA configuration.",
+      "Improved Windows OS keyring credential caching and graceful fallback when PowerShell Constrained Language Mode is active.",
+      "Added OS-specific sandboxing honesty notes in hzcode doctor so platform isolation guarantees are always transparent.",
+      "Eliminated panic-prone unwraps across the Rust security kernel and added unref'd background timers for instant CLI exit.",
+    ],
+  },
+  {
+    version: "v0.8.0",
+    date: "November 2026",
+    tag: "Release",
+    title: "Fullscreen Studio TUI, ACP v2 editor protocol, and offline replays",
+    items: [
+      "Introduced Fullscreen Studio TUI (hzcode --fullscreen) with persistent status bar, split-pane /diff, /timeline rewind, and 38+ themes.",
+      "Added Agent Client Protocol (ACP v2) via hzcode acp for connecting Zed, JetBrains, VS Code, and Neovim.",
+      "Added hzcode share to export self-contained offline HTML session replays with verified receipt metadata.",
+      "Added /import command to discover and migrate project rules, MCP servers, and skills from Claude Code, Codex, and OpenCode setups.",
+    ],
+  },
+  {
+    version: "v0.7.0",
+    date: "October 2026",
+    tag: "Release",
+    title: "Compiled Rust security kernel, Ed25519 leases, and hash-chained receipts",
+    items: [
+      "Separated untrusted agent runtime from the SHA-256-pinned hz-kernel Rust binary.",
+      "Added Ed25519-signed human approval leases and tamper-evident receipt verification (hzcode session verify).",
+      "Added Landlock/seccomp (Linux) and Seatbelt (macOS) command sandboxing via hz-sandbox-exec.",
+      "Launched headless CI mode (hzcode -p) with structured JSON and NDJSON streaming output.",
+    ],
+  },
+];
 ---
+
 <MarketingLayout
   title="Changelog — HorizonCode"
-  description="Recent engineering milestones, security hardening waves, and runtime upgrades in HorizonCode."
+  description="User-facing release notes for HorizonCode (hzcode): security kernel updates, native AST indexing, TUI improvements, and editor protocols."
   active="changelog"
 >
-  <section class="page-hero">
+  <style>
+    .release-list {
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+      max-width: 860px;
+    }
+    .release-card {
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      padding: 28px;
+    }
+    .release-meta {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 12px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+    }
+    .release-ver {
+      color: var(--text);
+      font-weight: 600;
+      font-size: 0.92rem;
+    }
+    .release-date { color: var(--text-dim); }
+    .release-card h2 {
+      font-size: 1.24rem;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      margin-bottom: 16px;
+      color: var(--text);
+    }
+    .release-items {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .release-items li {
+      position: relative;
+      padding-left: 18px;
+      font-size: 0.9rem;
+      color: var(--text-muted);
+      line-height: 1.6;
+    }
+    .release-items li::before {
+      content: "—";
+      position: absolute;
+      left: 0;
+      color: var(--accent);
+    }
+  </style>
+
+  <section class="sub-hero">
     <div class="container">
-      <div class="pill"><span class="pulse-dot"></span> Active Engineering Log</div>
-      <h1>What's new in <span class="grad">HorizonCode</span></h1>
-      <p class="sub">
-        Every architectural milestone, security audit closure, and runtime capability shipped to <code class="inline">main</code>.
+      <div class="eyebrow">§ 00 · Changelog</div>
+      <h1>Release notes</h1>
+      <p class="lead">
+        Product milestones, security hardening, and runtime improvements for <code class="inline">hzcode</code> and <code class="inline">hz-kernel</code>.
       </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href={`${base}/install/`}>Install Latest</a>
+        <a class="btn btn-ghost" href={`${base}/getting-started/overview/`}>Read Docs</a>
+      </div>
     </div>
   </section>
 
-  <section class="section" style="padding-top:8px;">
-    <div class="container" style="max-width:860px;display:flex;flex-direction:column;gap:22px;">
-      <article class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <span class="chip chip-green">2026-12-20</span>
-          <span class="chip chip-cyan">15-Batch Hardening &amp; Full-Codebase Audit</span>
-        </div>
-        <h2 style="font-size:1.35rem;margin-bottom:10px;">Provider Resilience, Critical-Bash Escalation, MCP Quarantine &amp; Windows Parity Fixes</h2>
-        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li><strong>Provider &amp; Wire Resilience:</strong> Added Google Vertex <code class="inline">global</code> 404 fallback, Google RPC <code class="inline">RetryInfo</code> backoff parsing, Anthropic rejected-beta strip-and-retry, OpenAI in-band SSE error recovery, SSE idle watchdogs, UTF-16 lone-surrogate <code class="inline">wire-sanitize</code>, and <code class="inline">api-normalize</code> tool-call ID repair.</li>
-          <li><strong>Shell, Tool &amp; MCP Hardening:</strong> Wired <code class="inline">bash-hardening</code> destructive-command escalation, <code class="inline">safe-git</code> env/flag defaults, <code class="inline">glob</code> <code class="inline">root_guard</code> depth capping, <code class="inline">repeat-read-guard</code>, <code class="inline">mcp/schema-quarantine</code>, <code class="inline">.ipynb</code> notebook codec, and streaming output elision.</li>
-          <li><strong>Session &amp; Windows Reliability:</strong> Added <code class="inline">win-fs-retry</code> for Windows AV/indexer file locks, atomic <code class="inline">session-transfer</code>, <code class="inline">YieldQueue</code>, <code class="inline">ApprovalJournal</code>, <code class="inline">AbortableSemaphore</code>, and <code class="inline">PIIVault</code> HMAC secret obfuscation + history secret filtering.</li>
-          <li><strong>Codebase Audit Cleanup:</strong> Refreshed <code class="inline">kernel.sha256.win32</code>, normalized Windows <code class="inline">glob</code> separators + Rust fast-path parity, caught async Bun <code class="inline">FileSink</code> <code class="inline">EOF</code>/<code class="inline">EPIPE</code> rejections in <code class="inline">tools/ignore.ts</code>, deduplicated shared helpers, and cleared all Clippy warnings across <code class="inline">hz-pty-daemon</code> and <code class="inline">hz-sandbox-exec</code>.</li>
-        </ul>
-      </article>
-
-      <article class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <span class="chip chip-green">2026-12-19</span>
-          <span class="chip chip-cyan">Rust Guardrails, Session Durability &amp; Audit Cleanup</span>
-        </div>
-        <h2 style="font-size:1.35rem;margin-bottom:10px;">Rust Supply-Chain Gates, Windows DOS-Device Confinement &amp; Live Session Inbox Wiring</h2>
-        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li><strong>Rust Supply-Chain &amp; Clippy Guardrails:</strong> Added <code class="inline">kernel/deps-allow.txt</code> (84-crate explicit allowlist), <code class="inline">kernel/deny.toml</code>, <code class="inline">kernel/clippy.toml</code> banning <code class="inline">std::env::set_var</code>/<code class="inline">remove_var</code>, <code class="inline">profile.dev</code> <code class="inline">line-tables-only</code>, and <code class="inline">ops/check-rust-guardrails.mjs</code>.</li>
-          <li><strong>Windows DOS-Device Confinement:</strong> Hardened <code class="inline">kernel/src/sandbox_path_verify.rs</code> to reject Windows reserved DOS device names (<code class="inline">CON</code>, <code class="inline">PRN</code>, <code class="inline">AUX</code>, <code class="inline">NUL</code>, <code class="inline">COM1</code>–<code class="inline">COM9</code>, <code class="inline">LPT1</code>–<code class="inline">LPT9</code>) and NTFS Alternate Data Streams.</li>
-          <li><strong>Live Runtime Wiring — Instruction Deltas, Session Inbox, 3-Channel Tool.make &amp; Catalog.transform():</strong> Wired <code class="inline">InstructionBlobStore</code> (<code class="inline">hz.session.instructions.updated</code> SHA-256 value deltas) into <code class="inline">loop.ts</code>, <code class="inline">SessionInboxStore</code> onto <code class="inline">HzRuntimeImpl</code>, 3-channel <code class="inline">Tool.make</code> + <code class="inline">ScopedToolRegistry</code> + typed <code class="inline">code_mode_vm</code> host bridge (<code class="inline">runProgramWithTools</code>), and replayable <code class="inline">CatalogTransformPipeline</code> into <code class="inline">loadCatalog()</code>.</li>
-          <li><strong>Codebase Deduplication, Release Hygiene &amp; Repo-Wide Doc Sync:</strong> Pruned dead duplicate <code class="inline">app/src/core/loop-budget.ts</code>, consolidated <code class="inline">kernelStateDir</code> in <code class="inline">owned-spawn.ts</code>, standardized root <code class="inline">NOTICE</code>, excluded the 8.2 MB <code class="inline">models-dev.snapshot.json</code> from release tarballs (shipping only the 3.2 KB curated boot floor), bundled <code class="inline">LICENSE</code>/<code class="inline">NOTICE</code> in <code class="inline">release.yml</code>, and synced all 33 curated provider presets across docs and site pages.</li>
-        </ul>
-      </article>
-
-      <article class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <span class="chip chip-green">2026-12-18</span>
-          <span class="chip chip-cyan">Tracks A–E &amp; Docs/Site Sync</span>
-        </div>
-        <h2 style="font-size:1.35rem;margin-bottom:10px;">Tri-State Shell Guard, Vertex AI &amp; Bedrock Mantle, 33 Presets &amp; 46-Tool Catalog Parity</h2>
-        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li><strong>Track A — Shell Policy &amp; Crash Recovery:</strong> Shipped tri-state shell command parsing, asymmetric ALLOW/DENY wrapper/env normalization, the <code class="inline">cd &amp;&amp; git</code> guard, and <code class="inline">recover_torn_tail</code> / <code class="inline">replace_corrupt_database</code> recovery.</li>
-          <li><strong>Track B — Providers &amp; Gated Mock:</strong> Added native Google Vertex AI (<code class="inline">google-vertex</code>), Amazon Bedrock Mantle, Azure OpenAI, and 33 curated OpenAI-compatible presets (including <code class="inline">byteplus</code> and <code class="inline">volcengine</code>), plus gated <code class="inline">HZ_ALLOW_MOCK_PROVIDER=1 hzcode --mock</code> for offline demos/tests.</li>
-          <li><strong>Tracks C &amp; D — Context, Memory &amp; Tools:</strong> Landed <code class="inline">api-normalize</code>, <code class="inline">content-replacement</code>, <code class="inline">context-fragments</code>, <code class="inline">guardian</code> composer, memory store-day decay/trash/supersession/<code class="inline">open_todos</code>, <code class="inline">shell_bg</code> <code class="inline">wake_on</code> triggers, <code class="inline">ExecutionClaimStore</code>, and HTML-to-Markdown conversion in <code class="inline">web_fetch</code>.</li>
-          <li><strong>Track E &amp; Track 6 — Windows Packaging &amp; Full Docs Sync:</strong> Added <code class="inline">ops/build-binary.ps1</code>, <code class="inline">release.yml</code>, <code class="inline">hz-sandbox-exec.exe --probe</code>, and <code class="inline">hz-pty-daemon.exe</code>, and synced all 46 statically registered tools, ruling ceiling 1403, and honest egress posture across docs and site pages.</li>
-        </ul>
-      </article>
-
-      <article class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <span class="chip chip-green">2026-12-16</span>
-          <span class="chip chip-cyan">Security &amp; OwnerLog Remediation</span>
-        </div>
-        <h2 style="font-size:1.35rem;margin-bottom:10px;">8 Audit Findings Closed — Including SessionStore SQLite OwnerLog</h2>
-        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li><strong>SessionStore SQLite OwnerLog (P0):</strong> Routed all <code class="inline">SessionStore</code> mutations through the Rust kernel <code class="inline">sqlite.exec</code> primitive with preimage-digest pinning, file-locked chunked batches, and an in-memory read-through overlay.</li>
-          <li><strong>Strict <code class="inline">HZ_KERNEL_PIN=auto</code> Trust:</strong> Unpinned kernels no longer enter <code class="inline">trusted</code> mode automatically; requires a verified SHA-256 pin or explicit <code class="inline">HZ_KERNEL_PIN=off</code> for local dev.</li>
-          <li><strong>Windows Sandbox Canary &amp; Post-Canary SHA-256 Re-Verify:</strong> Added <code class="inline">hz-sandbox-exec.exe</code> discovery + live Windows canary and pre-spawn SHA-256 re-verification on both Linux and Windows.</li>
-          <li><strong>Ledger, Issuer &amp; SSRF Hardening:</strong> Collision-free percent-encoded event-stream filenames, strict <code class="inline">NotFound</code>-only empty-chain verification, race-safe concurrent receipt issuer key initialization, and DNS-pinned <code class="inline">web_fetch</code> connections.</li>
-        </ul>
-      </article>
-
-      <article class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <span class="chip chip-cyan">2026-12-15</span>
-          <span class="chip">Runtime Waves 1–5</span>
-        </div>
-        <h2 style="font-size:1.35rem;margin-bottom:10px;">Pre-Guard Tool Repair, Loop Monitor, Symbol Graph &amp; Jujutsu</h2>
-        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li><strong>Pre-Guard Input Repair:</strong> Schema-driven <code class="inline">repairToolInput</code> normalizes aliases before Guard G1 so the kernel authorizes and digests exact canonical arguments.</li>
-          <li><strong>AgentLoopMonitor:</strong> Live TTFT, decode tok/s, prototype-safe tool latency tracking, and an escalating repeat-tool guard.</li>
-          <li><strong>Code Intelligence &amp; VCS:</strong> Typed-array <code class="inline">repo_map</code> PageRank, lexical <code class="inline">code_navigate</code>, symbol-graph blast-radius queries, <code class="inline">AGENTS.override.md</code>, and deferred <code class="inline">jj_status</code> / <code class="inline">jj_diff</code> / <code class="inline">jj_log</code> tools.</li>
-          <li><strong>Code Mode TS Erasure:</strong> <code class="inline">Bun.Transpiler</code> TypeScript erasure and revisioned catalog admission inside isolated Code Mode runs.</li>
-        </ul>
-      </article>
-
-      <article class="card">
-        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
-          <span class="chip">2026-12-08</span>
-          <span class="chip">Kernel &amp; Phase 2B</span>
-        </div>
-        <h2 style="font-size:1.35rem;margin-bottom:10px;">Hardened Confinement, SystemRandom Receipts &amp; Prompt Cache Forensics</h2>
-        <ul style="color:var(--text-muted);font-size:0.92rem;padding-left:20px;display:flex;flex-direction:column;gap:8px;">
-          <li>Tightened Linux seccomp filters (<code class="inline">clone3</code>, <code class="inline">AF_VSOCK</code>, <code class="inline">io_uring</code>) + <code class="inline">PR_SET_DUMPABLE=0</code> and Windows Restricted Token + Low IL + Job Object confinement.</li>
-          <li>Switched receipt issuer CSPRNG to <code class="inline">SystemRandom</code> with interior checkpoint hashing.</li>
-          <li>Wired <code class="inline">PromptCacheForensics</code>, dual-path <code class="inline">microCompact</code>, and <code class="inline">StreamingToolExecutor</code>.</li>
-        </ul>
-      </article>
-
-      <div style="text-align:center;margin-top:8px;">
-        <a class="btn btn-ghost" href={`${base}/getting-started/overview/`}>Explore Full Documentation →</a>
+  <section class="section">
+    <div class="container">
+      <div class="release-list">
+        {releases.map((r) => (
+          <article class="release-card">
+            <div class="release-meta">
+              <span class="release-ver">{r.version}</span>
+              <span class={`tag ${r.tag === "Latest" ? "tag-accent" : ""}`}>{r.tag}</span>
+              <span class="release-date">{r.date}</span>
+            </div>
+            <h2>{r.title}</h2>
+            <ul class="release-items">
+              {r.items.map((item) => (
+                <li>{item}</li>
+              ))}
+            </ul>
+          </article>
+        ))}
       </div>
     </div>
   </section>

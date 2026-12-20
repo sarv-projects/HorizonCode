@@ -1,88 +1,60 @@
 ---
 title: Quickstart
-description: Build the Rust security kernel, install dev types with Bun, connect a provider, and run your first HorizonCode session.
+description: Install the standalone hzcode binary, verify the Rust security kernel, connect a provider or local Ollama, and start your first session.
 ---
 
 import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
 
-## Prerequisites
-
-- [Bun](https://bun.sh/) `1.3+`
-- [Rust](https://rustup.rs/) `1.92+` (`cargo`) for building `hz-kernel`
-- `git` (recommended for diffs, PageRank repo maps, and `--worktree`)
-- An API key, OAuth login, Free model, or local Ollama instance
+Get `hzcode` installed, kernel-verified, and running inside a real repository in under two minutes.
 
 <Steps>
 
 1. ### Install the standalone `hzcode` binary
 
-   Use the automatic one-command installer on the [Install page](/HorizonCode/install/) (`install.sh` for macOS/Linux/WSL or `install.ps1` for Windows PowerShell) to install the standalone `hzcode` binary, pin `hz-kernel`, and configure your `PATH` automatically—or build and install directly from a local checkout:
+   Use the one-command installer on the [Install page](/HorizonCode/install/) (`install.sh` for macOS/Linux/WSL or `install.ps1` for Windows PowerShell) to install the standalone `hzcode` binary, pin `hz-kernel`, and configure your `PATH` automatically.
 
-   <Tabs>
-     <TabItem label="macOS / Linux / WSL">
-       ```bash
-       git clone https://github.com/sarv-projects/HorizonCode.git
-       cd HorizonCode
-       (cd kernel && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
-       (cd app && bun install)
-       bash ops/build-binary.sh && bash ops/install.sh
-       ```
-     </TabItem>
-     <TabItem label="Windows (PowerShell)">
-       ```powershell
-       git clone https://github.com/sarv-projects/HorizonCode.git
-       cd HorizonCode
-       cd kernel; cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon; cd ..
-       cd app; bun install; cd ..
-       powershell -ExecutionPolicy Bypass -File ops\build-binary.ps1
-       powershell -ExecutionPolicy Bypass -File ops\install.ps1
-       ```
-     </TabItem>
-   </Tabs>
+2. ### Verify the installation and kernel pin
 
-2. ### Verify your installation
-
-   Open a fresh terminal and confirm `hzcode`, the compiled `hz-kernel` binary, SHA-256 pin status, git, and terminal capabilities:
+   Open a fresh terminal and confirm `hzcode`, the compiled `hz-kernel` binary, its SHA-256 pin, and your terminal environment:
 
    ```bash
    hzcode --version
-   hzcode --help
    hzcode doctor
    ```
 
-3. ### Connect a provider
+3. ### Connect a model provider (or local Ollama)
 
-   HorizonCode never loads untrusted `.env` files from arbitrary repositories. Store credentials safely outside your repo in the OS keyring (with `0600` SQLite fallback) via `login` or `/connect`:
+   HorizonCode never auto-loads untrusted `.env` files from repositories. Store credentials safely in your OS keyring (with `0600` local fallback) using `hzcode login` or `/connect`:
 
    ```bash
    hzcode login
    ```
 
-   Or export a provider key in your shell:
+   Or export a provider key in your current shell before launching `hzcode`:
 
    <Tabs>
-     <TabItem label="OpenAI">
-       ```bash
-       export OPENAI_API_KEY="sk-..."
-       bun run app/src/main.ts --provider openai
-       ```
-     </TabItem>
      <TabItem label="Anthropic">
        ```bash
        export ANTHROPIC_API_KEY="sk-ant-..."
-       bun run app/src/main.ts --provider anthropic
+       hzcode --provider anthropic
+       ```
+     </TabItem>
+     <TabItem label="OpenAI">
+       ```bash
+       export OPENAI_API_KEY="sk-..."
+       hzcode --provider openai
        ```
      </TabItem>
      <TabItem label="Google Gemini">
        ```bash
        export GEMINI_API_KEY="..."
-       bun run app/src/main.ts --provider google
+       hzcode --provider google
        ```
      </TabItem>
      <TabItem label="NVIDIA NIM">
        ```bash
        export NVIDIA_API_KEY="nvapi-..."
-       bun run app/src/main.ts --provider nvidia
+       hzcode --provider nvidia
        ```
      </TabItem>
      <TabItem label="Local Ollama">
@@ -93,26 +65,55 @@ import { Aside, Steps, Tabs, TabItem } from "@astrojs/starlight/components";
      </TabItem>
    </Tabs>
 
-4. ### Launch in your repository
+4. ### Launch inside your repository
 
    ```bash
-   bun run app/src/main.ts --workspace /path/to/your/project
+   cd /path/to/your/project
+   hzcode
    ```
 
-   Try a few starter prompts:
+   Starter prompts to try first:
 
    - `Map this repository and explain where the entry point lives.`
-   - `Find all TODO comments in src/ and prioritize the risky ones.`
+   - `Find all TODO comments in src/ and rank the highest-risk ones.`
    - `/mode plan` followed by `Add input validation to the login handler and write unit tests.`
 
 </Steps>
 
-<Aside type="note" title="Migrating from another coding agent?">
-  Run `/import` inside the TUI to discover and idempotently migrate project rules, MCP servers, and skills from existing Claude Code, Codex, or OpenCode setups.
+## Building from source (optional)
+
+If you prefer to compile all native Rust binaries (`hz-kernel`, `hz-sandbox-exec`, `hz-pty-daemon`, and `hz-natives`) and package `hzcode` from a local checkout, you need **Bun 1.3+** and **Rust 1.92+**:
+
+<Tabs>
+  <TabItem label="macOS / Linux / WSL">
+    ```bash
+    git clone https://github.com/sarv-projects/HorizonCode.git
+    cd HorizonCode
+    (cd kernel && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
+    (cd natives && cargo build --release --locked)
+    (cd app && bun install)
+    bash ops/build-binary.sh && bash ops/install.sh
+    ```
+  </TabItem>
+  <TabItem label="Windows (PowerShell)">
+    ```powershell
+    git clone https://github.com/sarv-projects/HorizonCode.git
+    cd HorizonCode
+    cd kernel; cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon; cd ..
+    cd natives; cargo build --release --locked; cd ..
+    cd app; bun install; cd ..
+    powershell -ExecutionPolicy Bypass -File ops\build-binary.ps1
+    powershell -ExecutionPolicy Bypass -File ops\install.ps1
+    ```
+  </TabItem>
+</Tabs>
+
+<Aside type="note" title="Migrating from Claude Code, Codex, or OpenCode?">
+  Run `/import` inside the TUI to discover and idempotently migrate existing project rules, MCP servers, and skills into `.hz/`.
 </Aside>
 
 ## Next steps
 
-- Follow real-world copy-paste recipes in [Common Workflows](/HorizonCode/everyday-use/common-workflows/).
+- Follow real-world playbooks in [Common Workflows](/HorizonCode/everyday-use/common-workflows/).
 - Learn all shortcuts and slash commands in [Keybinds & Slash Commands](/HorizonCode/reference/keybinds-and-commands/).
-- Customize `.hz/` files and hooks in [Configuration & `.hz/` Layout](/HorizonCode/customize/configuration/).
+- Configure `.hz/` policies and hooks in [Configuration & `.hz/` Layout](/HorizonCode/customize/configuration/).
