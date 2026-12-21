@@ -6,15 +6,15 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 ---
 
 <MarketingLayout
-  title="Security — HorizonCode"
-  description="Reasoning in TypeScript, enforcement in a SHA-256-pinned Rust kernel: Ed25519 leases, 6 permission modes, verifiable receipts, and explicit reporting of current advisory boundaries."
+  title="Permissions & Security — HorizonCode"
+  description="Choose what HorizonCode can do, review important actions, and understand exactly which protections are enforced today and which are still in development."
   active="security"
 >
   <section class="page-header">
     <div class="container">
-      <h1>Enforced by a Rust kernel, not in prompts.</h1>
+      <h1>You decide what the coding agent is allowed to do.</h1>
       <p class="lead">
-        Repositories, dependencies, and web pages can carry prompt injections. HorizonCode keeps the TypeScript/Bun agent runtime separate from <code class="inline">hz-kernel</code>—a SHA-256-pinned Rust binary (25 RPCs) that verifies every path, command, and Ed25519 approval lease before anything runs.
+        HorizonCode has six permission modes, from read-only reviews to more autonomous coding. A separate security component checks protected file changes and commands against those permissions. Important actions are recorded so you can verify what happened after a session.
       </p>
       <div class="actions">
         <a class="btn btn-primary" href={`${base}/security/kernel-and-receipts/`}>Read Security Docs</a>
@@ -27,22 +27,22 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
   <section class="band band-white">
     <div class="container">
       <div class="band-head">
-        <h2>What is enforced vs. what is advisory today</h2>
-        <p>Pre-release <code class="inline">v0.1.0</code> honesty: we document current gaps prominently instead of hiding them in footnotes.</p>
+        <h2>What is protected today — and what is not</h2>
+        <p>HorizonCode is still in pre-release. Here is a clear view of the protections that are active and the limitations that remain.</p>
       </div>
       <div class="grid-2">
         <div class="surface-card">
           <span class="badge badge-ok" style="margin-bottom:10px;">Enforced by hz-kernel (Rust)</span>
-          <h3 style="font-size:1.08rem;margin-bottom:8px;">Hard boundaries active today</h3>
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">Protections enforced today</h3>
           <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.68;">
-            SHA-256 kernel binary pinning (<code class="inline">HZ_KERNEL_PIN=auto</code>), canonical workspace path confinement (including Windows DOS-device and alternate data stream guards), zero repo <code class="inline">.env</code> auto-loading, Ed25519 human-signed capability leases, tamper-evident hash-chained receipts, and fail-closed narrowing to <code class="inline">read-only</code> whenever <code class="inline">hz-kernel</code> is missing or untrusted.
+            A separate, verified security component checks protected file and command actions, keeps changes within the allowed workspace, and requires approval where your permission mode calls for it. If that component is missing or cannot be trusted, HorizonCode falls back to read-only mode. Important actions are recorded in a tamper-evident session history.
           </p>
         </div>
         <div class="surface-card">
           <span class="badge badge-amber" style="margin-bottom:10px;">Explicitly Advisory Today</span>
-          <h3 style="font-size:1.08rem;margin-bottom:8px;">Current known gaps (on the roadmap)</h3>
+          <h3 style="font-size:1.08rem;margin-bottom:8px;">Limitations to understand</h3>
           <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.68;">
-            <strong>Shell network egress is <code class="inline">egress:advisory</code></strong>—it is observed and surfaced in the status bar and <code class="inline">hzcode doctor</code>, not yet kernel-enforced via Linux <code class="inline">netns</code>. On native Windows, child processes use Job Objects for clean tree teardown rather than Landlock/Seatbelt filesystem sandboxing.
+            Shell network access is currently monitored and reported, but is not yet fully restricted by the security component. Native Windows also does not currently provide the same filesystem sandboxing used on Linux and macOS. These limitations are shown by <code class="inline">hzcode doctor</code>; do not treat the current protections as a replacement for isolating untrusted code.
           </p>
         </div>
       </div>
@@ -52,8 +52,8 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
   <section class="band">
     <div class="container">
       <div class="band-head">
-        <h2>All 6 permission modes</h2>
-        <p>Switch anytime with <code class="inline">/mode</code> in chat or <code class="inline">--permission-mode</code> on the CLI. Kernel hard-denies remain active in every mode.</p>
+        <h2>Choose how much freedom the agent has</h2>
+        <p>Change modes at any time with <code class="inline">/mode</code> or the <code class="inline">--permission-mode</code> command-line option. Some hard security restrictions remain active in every mode.</p>
       </div>
       <table class="clean-table">
         <thead>
@@ -109,8 +109,8 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
   <section class="band band-white">
     <div class="container">
       <div class="band-head">
-        <h2>Honest platform isolation</h2>
-        <p>HorizonCode reports exact sandbox capability per OS in <code class="inline">hzcode doctor</code> (76 checks) instead of making blanket claims.</p>
+        <h2>Protection depends on your operating system</h2>
+        <p>The available isolation features differ across Linux, macOS, and Windows. HorizonCode checks your system and reports what is actually available instead of claiming every platform has identical protection.</p>
       </div>
       <div class="grid-3">
         <div class="surface-card">
