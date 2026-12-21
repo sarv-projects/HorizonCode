@@ -430,9 +430,10 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
           const reader = response.body.getReader();
           let buffer = new Uint8Array(0);
           let streamCompleted = false;
+          const MAX_BEDROCK_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
           try {
             for (;;) {
-              const { done, value } = await readWithIdleTimeout(reader, timeouts.idleMs);
+              const { done, value } = await readWithIdleTimeout(reader, timeouts.idleMs, deadline.signal);
               if (done) {
                 streamCompleted = true;
                 break;
@@ -445,7 +446,7 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
                 if (buffer.length < 12) break;
                 const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
                 const totalLen = view.getUint32(0);
-                if (totalLen < 16) {
+                if (totalLen < 16 || totalLen > MAX_BEDROCK_EVENT_STREAM_FRAME_BYTES) {
                   yield { type: "error", message: `${name}: malformed event-stream frame length`, code: "UNKNOWN" };
                   return;
                 }
@@ -499,7 +500,12 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
                 const open = tools.get(idx);
                 if (open) {
                   tools.delete(idx);
-                  yield { type: "tool_call", id: open.id, name: open.name, arguments: open.input };
+                  yield {
+                    type: "tool_call",
+                    id: open.id,
+                    name: open.name,
+                    arguments: open.input.trim() === "" ? "{}" : open.input,
+                  };
                 }
                 break;
               }

@@ -22,6 +22,24 @@ export interface FdWorkspaceRefusal {
 }
 
 /**
+ * Compare two stat `(dev, ino)` pairs. On Windows, libuv `lstat`/`stat` can
+ * report `dev === 0` on fast-path calls while `handle.stat()` or a subsequent
+ * `lstat` reports the NTFS volume serial for the exact same inode (`ino`).
+ * Reject any `ino` mismatch and any non-zero cross-volume `dev` mismatch.
+ */
+export function sameDevIno(
+  a: { dev: number | bigint; ino: number | bigint },
+  b: { dev: number | bigint; ino: number | bigint },
+): boolean {
+  if (a.ino !== b.ino) return false;
+  if (a.dev === b.dev) return true;
+  if (process.platform === "win32" && (a.dev === 0 || a.dev === 0n || b.dev === 0 || b.dev === 0n)) {
+    return true;
+  }
+  return false;
+}
+
+/**
  * After open, verify the descriptor is inside `workspace` and (when given)
  * still matches the guard-approved `expectedReal` spelling.
  */
@@ -39,7 +57,7 @@ export async function verifyFdInWorkspace(
   } else {
     const viaPath = await lstat(requestedPath).catch(() => undefined);
     const viaFd = await handle.stat();
-    if (viaPath === undefined || viaPath.dev !== viaFd.dev || viaPath.ino !== viaFd.ino) {
+    if (viaPath === undefined || !sameDevIno(viaPath, viaFd)) {
       return {
         refusal:
           `HZ_PRECONDITION_FAILED: write refused: ${requestedPath} changed while being opened; nothing was written`,

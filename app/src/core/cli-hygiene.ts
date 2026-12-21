@@ -130,6 +130,39 @@ export interface SignalTarget {
   removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
+export interface PendingTeardown {
+  readonly label: string;
+  readonly ms: number;
+}
+
+const activeTeardowns = new Map<symbol, { readonly label: string; readonly startedAt: number }>();
+
+/**
+ * Registers a named teardown step while it is running (ported from OpenCode's
+ * `Teardown` tracker). Call the returned disposer in `finally` once done.
+ */
+export function trackTeardown(label: string): () => void {
+  const token = Symbol(label);
+  activeTeardowns.set(token, { label, startedAt: Date.now() });
+  return () => {
+    activeTeardowns.delete(token);
+  };
+}
+
+/** Returns currently running teardown steps ordered longest-stuck first. */
+export function pendingTeardowns(now = Date.now()): PendingTeardown[] {
+  return [...activeTeardowns.values()]
+    .map((entry) => ({ label: entry.label, ms: Math.max(0, now - entry.startedAt) }))
+    .sort((a, b) => b.ms - a.ms);
+}
+
+/** Formats a diagnostic report naming any pending teardown tasks on forced exit. */
+export function formatShutdownPendingReport(reason: string, pending: readonly PendingTeardown[]): string {
+  if (pending.length === 0) return `hzcode: ${reason}; forcing exit\n`;
+  const lines = pending.map((item) => `  ${(item.ms / 1000).toFixed(1)}s  ${item.label}`);
+  return [`hzcode: ${reason}; forcing exit. Still pending:`, ...lines, ""].join("\n");
+}
+
 export interface SignalHandlerOptions {
   /** Async or sync teardown callback invoked on first signal. */
   onShutdown?: (signal: TrackedSignal) => void | Promise<void>;
@@ -143,6 +176,11 @@ export interface SignalHandlerOptions {
   forceExitCode?: number;
   /** Whether to listen to SIGINT in addition to SIGTERM (default: true). */
   handleSigint?: boolean;
+  /**
+   * Forward SIGHUP as SIGTERM when attached to a TTY (default: true when stdin
+   * or stdout is a TTY; disabled under nohup/daemons without a TTY).
+   */
+  handleSighup?: boolean;
   /** Optional stderr writer for deadline / second-signal notices. */
   stderrWrite?: (chunk: string) => unknown;
   /** Normal exit handler called after teardown completes (default: flushStreamsAndExit). */
@@ -167,9 +205,9 @@ export interface SignalHandlerController {
 }
 
 /**
- * Installs SIGTERM (and optionally SIGINT) handlers with:
+ * Installs SIGTERM (and optionally SIGINT / TTY SIGHUP) handlers with:
  * - `terminated` tracking so SIGTERM exits with 143 (and SIGINT with 130),
- * - a second-signal immediate exit (code 1) during teardown,
+ * - a second-signal immediate exit (code 1) during teardown with pending task report,
  * - an `unref()`'d 10s shutdown deadline so hung teardown never zombies the CLI.
  */
 export function installSignalAndExitHandlers(
@@ -180,6 +218,8 @@ export function installSignalAndExitHandlers(
   const sigintExitCode = opts.sigintExitCode ?? 130;
   const forceExitCode = opts.forceExitCode ?? 1;
   const handleSigint = opts.handleSigint !== false;
+  const hasTty = Boolean(process.stdin?.isTTY || process.stdout?.isTTY);
+  const handleSighup = opts.handleSighup ?? (opts.target === undefined && hasTty);
   const stderrWrite = opts.stderrWrite ?? ((chunk: string) => process.stderr.write(chunk));
   const forceExit = opts.forceExit ?? ((code: number) => process.exit(code));
   const exit = opts.exit ?? ((code: number) => {
@@ -206,7 +246,12 @@ export function installSignalAndExitHandlers(
     if (shuttingDown) {
       clearDeadline();
       try {
-        stderrWrite(`hzcode: received ${signal} again during shutdown; exiting immediately\n`);
+        const pending = pendingTeardowns();
+        stderrWrite(
+          pending.length > 0
+            ? formatShutdownPendingReport(`received ${signal} again during shutdown`, pending)
+            : `hzcode: received ${signal} again during shutdown; exiting immediately\n`,
+        );
       } catch {
         /* best effort */
       }
@@ -223,7 +268,7 @@ export function installSignalAndExitHandlers(
     deadlineTimer = setTimeout(() => {
       deadlineTimer = undefined;
       try {
-        stderrWrite(`hzcode: shutdown did not finish within ${deadlineMs}ms; forcing exit\n`);
+        stderrWrite(formatShutdownPendingReport(`shutdown did not finish within ${deadlineMs}ms`, pendingTeardowns()));
       } catch {
         /* best effort */
       }
@@ -250,9 +295,11 @@ export function installSignalAndExitHandlers(
 
   const onSigterm = (): void => handleSignal("SIGTERM");
   const onSigint = (): void => handleSignal("SIGINT");
+  const onSighup = (): void => handleSignal("SIGTERM");
 
   target.on("SIGTERM", onSigterm);
   if (handleSigint) target.on("SIGINT", onSigint);
+  if (handleSighup) target.on("SIGHUP", onSighup);
 
   const dispose = (): void => {
     if (disposed) return;
@@ -261,9 +308,11 @@ export function installSignalAndExitHandlers(
     if (typeof target.off === "function") {
       target.off("SIGTERM", onSigterm);
       if (handleSigint) target.off("SIGINT", onSigint);
+      if (handleSighup) target.off("SIGHUP", onSighup);
     } else if (typeof target.removeListener === "function") {
       target.removeListener("SIGTERM", onSigterm);
       if (handleSigint) target.removeListener("SIGINT", onSigint);
+      if (handleSighup) target.removeListener("SIGHUP", onSighup);
     }
   };
 

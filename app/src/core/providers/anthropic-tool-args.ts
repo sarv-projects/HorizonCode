@@ -14,11 +14,14 @@
 import { toolArgsJson } from "./tool-args-object";
 
 /** Contract tool-call `arguments` (JSON string) → Anthropic `tool_use.input`. */
-export function anthropicToolInput(text: unknown): unknown {
+export function anthropicToolInput(text: unknown): Record<string, unknown> {
   const raw = typeof text === "string" ? text.trim() : "";
   if (raw === "") return {};
   try {
-    return JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
   } catch {
     return {};
   }

@@ -122,11 +122,11 @@ describe("onboarding notice content", () => {
 /* --------------------------- hints are real ------------------------------ */
 
 describe("onboarding hints are accurate", () => {
-  test("--help documents --list-models and --mock; login has its own usage line", async () => {
+  test("--help documents --list-models (not the test-only --mock); login has its own usage line", async () => {
     const help = await runApp(appSpec(["--help"]));
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("--list-models");
-    expect(help.stdout).toContain("--mock");
+    expect(help.stdout).not.toContain("--mock"); // ruling 1403: mock is test-harness only
 
     const login = await runApp(appSpec(["login"]));
     expect(login.stderr).toContain("usage: hzcode login <provider> [--device]");

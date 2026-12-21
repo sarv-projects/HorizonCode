@@ -566,11 +566,11 @@ export class McpClient implements McpToolCaller {
     } catch (err) {
       throw new McpTransportError(this.serverId, `could not start ${this.command}: ${errorMessage(err)}`);
     }
+    this.proc = proc;
     if (this.stopping) {
       await this.killChild();
       throw new McpTransportError(this.serverId, "client was stopped during connect");
     }
-    this.proc = proc;
     void this.pumpStdout(proc, epoch);
     void this.pumpStderr(proc, epoch);
     void proc.exited.then(
@@ -649,6 +649,7 @@ export class McpClient implements McpToolCaller {
       }
       const location = response.headers.get("location");
       if (!location) return response;
+      void response.body?.cancel().catch(() => undefined);
       if (hop === MAX_REDIRECTS) {
         throw new McpTransportError(this.serverId, `too many HTTP redirects (>${MAX_REDIRECTS})`);
       }
@@ -724,8 +725,12 @@ export class McpClient implements McpToolCaller {
     if (timeoutMs <= 0) throw new McpTimeoutError(this.serverId, `${method}: deadline expired before dispatch`);
     const id = this.nextId++;
     const controller = new AbortController();
+    let timedOut = false;
     this.httpControllers.add(controller);
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
     const onAbort = (): void => controller.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
     try {
@@ -738,6 +743,7 @@ export class McpClient implements McpToolCaller {
           signal: controller.signal,
         });
       } catch (err) {
+        if (timedOut) throw new McpTimeoutError(this.serverId, `${method}: no response within ${timeoutMs}ms`);
         if (signal?.aborted) throw new McpAbortedError(this.serverId, `${method}: aborted`);
         throw new McpTransportError(
           this.serverId,
@@ -753,10 +759,34 @@ export class McpClient implements McpToolCaller {
       const contentType = response.headers.get("content-type") ?? "";
       let message: Record<string, unknown> | undefined;
       if (contentType.includes("text/event-stream") && response.body !== null) {
-        message = await this.readSseResponseMessage(response.body, id, Math.max(0, timeoutMs));
+        try {
+          message = await this.readSseResponseMessage(response.body, id, controller.signal);
+        } catch (err) {
+          if (timedOut) throw new McpTimeoutError(this.serverId, `${method}: no response within ${timeoutMs}ms`);
+          if (signal?.aborted) throw new McpAbortedError(this.serverId, `${method}: aborted`);
+          throw err;
+        }
       } else {
-        const text = await this.readTextBounded(response, 16 * 1024 * 1024);
-        const parsed: unknown = JSON.parse(text);
+        let text: string;
+        try {
+          text = await this.readTextBounded(response, 16 * 1024 * 1024);
+        } catch (err) {
+          if (timedOut) throw new McpTimeoutError(this.serverId, `${method}: no response within ${timeoutMs}ms`);
+          if (signal?.aborted) throw new McpAbortedError(this.serverId, `${method}: aborted`);
+          throw err;
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch (err) {
+          throw new McpProtocolError(
+            this.serverId,
+            `${method}: invalid JSON response (${err instanceof Error ? err.message : String(err)})`,
+          );
+        }
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new McpProtocolError(this.serverId, `${method}: JSON-RPC response must be an object`);
+        }
         message = parsed as Record<string, unknown>;
       }
       if (message === undefined) {
@@ -818,16 +848,29 @@ export class McpClient implements McpToolCaller {
   private async readSseResponseMessage(
     body: ReadableStream<Uint8Array>,
     id: number,
-    _timeoutMs: number,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown> | undefined> {
     const MAX_MCP_SSE_CHARS = 16 * 1024 * 1024;
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let streamDone = false;
+    const onAbort = (): void => {
+      void reader.cancel().catch(() => undefined);
+    };
+    if (signal?.aborted) {
+      onAbort();
+      reader.releaseLock();
+      throw new McpAbortedError(this.serverId, "SSE response aborted");
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
     try {
       for (;;) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          streamDone = true;
+          break;
+        }
         buffer += decoder.decode(value, { stream: true });
         if (buffer.length > MAX_MCP_SSE_CHARS) {
           throw new McpTransportError(this.serverId, `MCP SSE buffer exceeded maximum size (${MAX_MCP_SSE_CHARS} chars)`);
@@ -848,17 +891,20 @@ export class McpClient implements McpToolCaller {
           if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) continue;
           const msg = parsed as Record<string, unknown>;
           if (msg.id === id) {
-            try {
-              await reader.cancel();
-            } catch {
-              /* stream already closing */
-            }
             return msg;
           }
           // Notifications / other ids on this stream: dropped (reduced form).
         }
       }
     } finally {
+      signal?.removeEventListener("abort", onAbort);
+      if (!streamDone) {
+        try {
+          void reader.cancel().catch(() => undefined);
+        } catch {
+          /* stream already closing */
+        }
+      }
       try {
         reader.releaseLock();
       } catch {

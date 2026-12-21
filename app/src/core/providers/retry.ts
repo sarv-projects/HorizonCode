@@ -343,6 +343,11 @@ export async function fetchWithRetry(
   const overall = createProviderDeadline(userSignal, { requestMs: 0, totalMs: timeouts.totalMs });
   let lastError: unknown;
   let attempts = Math.max(1, Math.floor(policy.attempts ?? DEFAULT_ATTEMPTS));
+  // Bound repeated timeout retries (OpenCode model-retry.ts): a timed-out
+  // attempt already spent the full request budget, so cap at 3 timeout retries.
+  const MAX_TIMEOUT_RETRIES = 3;
+  const RETRY_AFTER_MAX_MS = 15 * 60_000;
+  let timeoutRetries = 0;
 
   try {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -357,7 +362,16 @@ export async function fetchWithRetry(
           ? sharedBreakers.forRoute(policy.breakerRoute)
           : undefined);
       activeBreaker?.check();
-      const activePacer: AdaptiveRpmPacer | undefined = policy.fetch === undefined ? sharedRpmPacer : undefined;
+      const isLoopback = (() => {
+        try {
+          const host = new URL(url).hostname.toLowerCase();
+          return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+        } catch {
+          return false;
+        }
+      })();
+      const activePacer: AdaptiveRpmPacer | undefined =
+        policy.fetch === undefined && !isLoopback ? sharedRpmPacer : undefined;
       const pacerRoute = routeKeyForUrl(url, policy.breakerRoute);
       if (activePacer) {
         await activePacer.acquire(pacerRoute, overall.signal);
@@ -415,26 +429,27 @@ export async function fetchWithRetry(
         if (!shouldRetryResponse(response.status, detail, response.headers) || attempt >= attempts) {
           return new Response(detail, { status: response.status, headers: response.headers });
         }
+        // Respect Retry-After header first, then structured/prose body retry hint,
+        // bounded by RETRY_AFTER_MAX_MS so a hostile header cannot stall for hours.
+        const rawRetryAfterMs =
+          parseRetryAfter(response.headers.get("retry-after")) ?? extractRetryHintMs(detail);
+        const boundedRetryAfterMs =
+          rawRetryAfterMs === null ? null : Math.min(rawRetryAfterMs, RETRY_AFTER_MAX_MS);
         // Typed policy (HorizonCode port, opt-in): terminal never retries; server-
         // directed refuses without Retry-After; backoff/fallback use advice or
         // exponential backoff. Absent env = byte-identical existing behavior.
         let waitMs: number;
         if (typedRetryEnabled() && headerOverride !== true) {
           const typed = retryPolicyForCode(code);
-          const decided = retryDelayFor(
-            typed,
-            attempt,
-            parseRetryAfter(response.headers.get("retry-after")) ?? undefined,
-          );
+          const decided = retryDelayFor(typed, attempt, boundedRetryAfterMs ?? undefined);
           if (decided === null) {
             return new Response(detail, { status: response.status, headers: response.headers });
           }
           waitMs = Math.min(decided, maxDelayMs);
         } else {
-          const retryAfterMs = parseRetryAfter(response.headers.get("retry-after"));
           const isRateLimit = response.status === 429;
           const effBase =
-            isRateLimit && policy.baseDelayMs === undefined && retryAfterMs === null
+            isRateLimit && policy.baseDelayMs === undefined && boundedRetryAfterMs === null
               ? RATE_LIMIT_BASE_DELAY_MS
               : baseDelayMs;
           const effMax =
@@ -444,7 +459,7 @@ export async function fetchWithRetry(
           waitMs = backoffDelay(attempt, {
             baseDelayMs: effBase,
             maxDelayMs: effMax,
-            retryAfterMs,
+            retryAfterMs: boundedRetryAfterMs,
           });
         }
         policy.onRetry?.({ attempt, status: response.status, delayMs: waitMs });
@@ -459,6 +474,7 @@ export async function fetchWithRetry(
         if (userSignal?.aborted) throw timedOut ?? err;
         activeBreaker?.record("failure");
         if (timedOut?.kind === "total") throw timedOut;
+        if (timedOut !== undefined && ++timeoutRetries > MAX_TIMEOUT_RETRIES) throw timedOut;
         if (isTlsCertError(lastError)) throw lastError;
         if (policy.shouldRetryError !== undefined && !policy.shouldRetryError(lastError)) throw lastError;
         if (

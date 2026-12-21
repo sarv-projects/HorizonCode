@@ -1766,7 +1766,7 @@ export function mcpServerLaunchSpec(
   workspace: string,
   env: NodeJS.ProcessEnv = process.env,
 ): { command: string[]; env?: Record<string, string>; cwd?: string } | undefined {
-  const home = (env.HOME ?? "").trim() || homedir();
+  const home = (env.HOME ?? env.USERPROFILE ?? "").trim() || homedir();
   const cfg = loadConfig(env, defaultConfigPath(home), workspace);
   const server = cfg.mcp?.servers?.find((s) => s.id === serverId);
   if (server === undefined || typeof server.command !== "string" || server.command.trim() === "") {

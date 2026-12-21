@@ -205,6 +205,9 @@ function reclaimIfStale(lockPath: string, opts: { emptyGraceMs: number; isAlive:
     mtimeMs = statSync(lockPath).mtimeMs;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY")) {
+      return { kind: "busy", holderPid: undefined };
+    }
     if (code === "EACCES" || code === "EPERM") {
       return { kind: "error", error: new LockAccessError(lockPath, code, err) };
     }
@@ -226,6 +229,9 @@ function reclaimIfStale(lockPath: string, opts: { emptyGraceMs: number; isAlive:
     renameSync(lockPath, grave);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY")) {
+      return { kind: "busy", holderPid: undefined };
+    }
     if (code === "EACCES" || code === "EPERM") {
       return { kind: "error", error: new LockAccessError(lockPath, code, err) };
     }

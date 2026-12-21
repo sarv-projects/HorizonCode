@@ -119,6 +119,9 @@ export function startOwnerDeathSupervisor(opts: OwnerDeathSupervisorOptions): Ow
           stdio: "ignore",
           detached: true,
           windowsHide: true,
+          // Ensure compiled Bun binaries (hzcode.exe) execute the inline JS watcher
+          // instead of re-entering the HorizonCode CLI argument parser.
+          env: { ...process.env, BUN_BE_BUN: "1" },
         },
       )
     : spawn("sh", ["-c", ownerDeathSupervisorScript(opts.ownerPid, opts.workerPid, opts.pollMs)], {

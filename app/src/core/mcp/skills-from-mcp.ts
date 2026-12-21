@@ -47,7 +47,13 @@ export async function previewMcpSkillResource(
   read: McpSkillContentReader,
   env: Record<string, string | undefined> = process.env,
 ): Promise<McpSkillPreview> {
+  if (!isMcpSkillResource(claim)) {
+    throw new Error(`HZ_PRECONDITION_FAILED: MCP resource URI must use skill:// scheme (got ${JSON.stringify(claim.uri)})`);
+  }
   const content = await read(claim.uri);
+  if (typeof content?.text !== "string") {
+    throw new Error(`HZ_PRECONDITION_FAILED: MCP skill resource ${claim.uri} returned no text content`);
+  }
   const mode = effectHostKernelMode(env);
   return {
     uri: claim.uri,

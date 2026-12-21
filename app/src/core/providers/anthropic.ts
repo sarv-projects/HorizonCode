@@ -127,7 +127,12 @@ export function toAnthropicMessages(messages: ChatMsg[], formatter?: MessageForm
       if (msg.redactedThinking) blocks.push({ type: "redacted_thinking", data: msg.redactedThinking });
       if (typeof msg.content === "string" && msg.content.trim() !== "") blocks.push({ type: "text", text: msg.content });
       for (const call of msg.toolCalls ?? []) {
-        blocks.push({ type: "tool_use", id: call.id, name: call.name, input: anthropicToolInput(call.arguments) });
+        blocks.push({
+          type: "tool_use",
+          id: call.id,
+          name: call.name,
+          input: call.toolInputError !== undefined ? {} : anthropicToolInput(call.arguments),
+        });
       }
       push("assistant", blocks);
       continue;
@@ -373,8 +378,8 @@ async function* streamAnthropic(
   };
 
   try {
-    for await (const message of readSse(response.body, { idleTimeoutMs: timeouts.idleMs })) {
-      if (req.signal.aborted) {
+    for await (const message of readSse(response.body, { idleTimeoutMs: timeouts.idleMs, signal: deadline.signal })) {
+      if (req.signal?.aborted) {
         yield { type: "done", stopReason: "abort" };
         return;
       }
@@ -503,7 +508,7 @@ async function* streamAnthropic(
     return;
   }
 
-  if (req.signal.aborted) {
+  if (req.signal?.aborted) {
     yield { type: "done", stopReason: "abort" };
     return;
   }

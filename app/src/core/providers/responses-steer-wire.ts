@@ -86,6 +86,7 @@ export class ResponsesSteerWire {
   #responseId: string | undefined;
   #pending: PendingSteer[] = [];
   #openPromise: Promise<void> | undefined;
+  #rejectOpen: ((err: Error) => void) | undefined;
   #closed = false;
 
   constructor(opts: ResponsesSteerWireOptions) {
@@ -107,20 +108,40 @@ export class ResponsesSteerWire {
     if (this.#closed) return Promise.reject(new Error("ResponsesSteerWire is closed"));
     if (this.#openPromise !== undefined) return this.#openPromise;
     this.#openPromise = new Promise<void>((resolve, reject) => {
+      let openSettled = false;
+      const settleOpen = (err?: Error): void => {
+        if (openSettled) return;
+        openSettled = true;
+        this.#rejectOpen = undefined;
+        if (err !== undefined) reject(err);
+        else resolve();
+      };
+      this.#rejectOpen = (err: Error) => settleOpen(err);
       let socket: SteerSocket;
       try {
         socket = this.#socketFactory(this.#url, this.#headers);
       } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
+        settleOpen(err instanceof Error ? err : new Error(String(err)));
         return;
       }
       this.#socket = socket;
       const failed = (err: unknown): void => {
         const message = err instanceof Error ? err.message : String(err);
         this.#rejectPending(`websocket error: ${message}`);
-        reject(new Error(message));
+        settleOpen(new Error(message));
       };
-      socket.onopen = () => resolve();
+      socket.onopen = () => {
+        if (this.#closed) {
+          try {
+            socket.close(1000, "client done");
+          } catch {
+            /* ignore */
+          }
+          settleOpen(new Error("ResponsesSteerWire is closed"));
+          return;
+        }
+        settleOpen();
+      };
       socket.onmessage = (event) => {
         let parsed: unknown;
         try {
@@ -141,6 +162,7 @@ export class ResponsesSteerWire {
       socket.onclose = (event) => {
         const reason = event.reason || `closed (${event.code ?? "?"})`;
         this.#rejectPending(`websocket ${reason}`);
+        settleOpen(new Error(`websocket ${reason}`));
       };
     });
     return this.#openPromise;
@@ -208,11 +230,19 @@ export class ResponsesSteerWire {
 
   close(): void {
     this.#closed = true;
+    this.#rejectOpen?.(new Error("ResponsesSteerWire closed by client"));
     this.#rejectPending("websocket closed by client");
-    try {
-      this.#socket?.close(1000, "client done");
-    } catch {
-      /* already gone */
+    const socket = this.#socket;
+    if (socket !== undefined) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        socket.close(1000, "client done");
+      } catch {
+        /* already gone */
+      }
     }
   }
 }

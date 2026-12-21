@@ -769,6 +769,8 @@ export class KernelClient {
   }
 
   private wire(child: ChildProcessWithoutNullStreams): void {
+    // Absorb async EPIPE/write errors if the kernel dies mid-request.
+    child.stdin.on("error", (err: Error) => this.capture(`kernel stdin error: ${err.message}`));
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string | Buffer) => {
       // When socket RPC is primary, ignore stdio responses to avoid double-dispatch.
@@ -1165,9 +1167,9 @@ export class KernelClient {
               // close must no-op instead of emitting write-after-end errors.
               if (this.closed) {
                 done();
-              } else if (socket) {
+              } else if (socket && !socket.destroyed) {
                 socket.write(payload, "utf8", () => done());
-              } else if (child) {
+              } else if (child?.stdin && !child.stdin.destroyed && !child.stdin.writableEnded) {
                 child.stdin.write(payload, "utf8", () => done());
               } else {
                 done();

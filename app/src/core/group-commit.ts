@@ -13,7 +13,6 @@ import { sha256Hex } from "./canon";
 import { assertSqliteReconcileBarrierClear } from "./session";
 import {
   appendSessionEvent,
-  readSessionEvents,
   type SessionEventSeed,
 } from "./session-event-store";
 
@@ -62,20 +61,22 @@ export function commitTaskGroup(
   assertSqliteReconcileBarrierClear("group-commit.commitTaskGroup");
   if (seeds.length === 0) throw new Error("HZ_PRECONDITION_FAILED: empty task group");
   const groupId = seeds[0]!.groupId;
+  if (typeof groupId !== "string" || groupId.trim() === "") {
+    throw new Error("HZ_PRECONDITION_FAILED: group id must be a non-empty string");
+  }
   if (seeds.some((s) => s.groupId !== groupId)) {
     throw new Error("HZ_PRECONDITION_FAILED: all seeds must share one group id");
   }
-  const existing = readTaskGroup(db, groupId);
-  if (existing !== undefined) {
-    return {
-      committed: 0,
-      groupDigest: existing.groupDigest,
-      alreadyCommitted: true,
-    };
-  }
 
   const run = db.transaction(() => {
-    const before = readSessionEvents(db, aggregateId).length;
+    const existing = readTaskGroup(db, groupId);
+    if (existing !== undefined) {
+      return {
+        committed: 0,
+        groupDigest: existing.groupDigest,
+        alreadyCommitted: true,
+      };
+    }
     const seedsToAppend: SessionEventSeed[] = seeds.map((seed) => ({
       aggregateId,
       type: seed.type,
@@ -86,8 +87,7 @@ export function commitTaskGroup(
         groupId,
       },
     }));
-    for (const seed of seedsToAppend) appendSessionEvent(db, seed);
-    const rows = readSessionEvents(db, aggregateId).slice(before);
+    const rows = seedsToAppend.map((seed) => appendSessionEvent(db, seed));
     const groupDigest = sha256Hex(rows.map((r) => `${r.seq}:${r.digest}`).join("\n"));
     db.query(
       `INSERT INTO task_group (group_id, aggregate_id, group_digest, event_count, committed_at)

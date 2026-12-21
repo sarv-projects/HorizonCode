@@ -103,6 +103,7 @@ export interface TaskBoardOrchestratorOptions {
   coordinatorId?: string;
   workerIdPrefix?: string;
   maxAttemptsPerTask?: number;
+  signal?: AbortSignal;
   runWorker: (workerId: string, task: OrchestratorTask) => Promise<WorkerRunResult>;
   verifyTask?: (task: OrchestratorTask) => Promise<TaskVerificationResult>;
   onTaskTransition?: (task: OrchestratorTask, from: string, to: string) => void;
@@ -114,6 +115,7 @@ export interface OrchestrationResult {
   completedCount: number;
   failedCount: number;
   rounds: number;
+  aborted?: boolean;
   deadlocked?: boolean;
   deadlockReport?: TaskDeadlockReport;
 }
@@ -124,6 +126,7 @@ export class TaskBoardOrchestrator {
   private coordinatorId: string;
   private readonly workerIdPrefix: string;
   private readonly maxAttemptsPerTask: number;
+  private readonly signal?: AbortSignal;
   private readonly runWorker: (workerId: string, task: OrchestratorTask) => Promise<WorkerRunResult>;
   private readonly verifyTask?: (task: OrchestratorTask) => Promise<TaskVerificationResult>;
   private readonly onTaskTransition?: (task: OrchestratorTask, from: string, to: string) => void;
@@ -138,6 +141,7 @@ export class TaskBoardOrchestrator {
     this.coordinatorId = opts.coordinatorId ?? "coordinator";
     this.workerIdPrefix = opts.workerIdPrefix ?? "worker";
     this.maxAttemptsPerTask = Math.max(1, opts.maxAttemptsPerTask ?? 3);
+    this.signal = opts.signal;
     this.runWorker = opts.runWorker;
     this.verifyTask = opts.verifyTask;
     this.onTaskTransition = opts.onTaskTransition;
@@ -163,6 +167,7 @@ export class TaskBoardOrchestrator {
         if (t.status === "pending") {
           t.status = "failed";
           t.feedback = "Dependency cycle or unresolvable prerequisite detected";
+          this.onTaskTransition?.(t, "pending", "failed");
         }
       }
       return {
@@ -180,6 +185,16 @@ export class TaskBoardOrchestrator {
     let workerCounter = 0;
 
     while (true) {
+      if (this.signal?.aborted) {
+        return {
+          ok: false,
+          tasks: this.tasks,
+          completedCount: this.tasks.filter((t) => t.status === "passed").length,
+          failedCount: this.tasks.filter((t) => t.status === "failed").length,
+          rounds,
+          aborted: true,
+        };
+      }
       // Find the next task to work on
       let nextTask = this.tasks.find((t) => t.status === "in_progress");
       if (!nextTask) {
@@ -199,9 +214,18 @@ export class TaskBoardOrchestrator {
           for (const t of remainingPending) {
             t.status = "failed";
             t.feedback = "Blocked by failed or unsatisfied dependency";
+            this.onTaskTransition?.(t, "pending", "failed");
           }
         }
         break;
+      }
+
+      if ((nextTask.attempts ?? 0) >= this.maxAttemptsPerTask) {
+        const from = nextTask.status ?? "pending";
+        nextTask.status = "failed";
+        nextTask.feedback = nextTask.feedback ?? "Maximum attempts already exhausted";
+        this.onTaskTransition?.(nextTask, from, "failed");
+        continue;
       }
 
       rounds += 1;

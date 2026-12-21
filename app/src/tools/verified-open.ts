@@ -41,7 +41,7 @@ import { constants } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
 import * as path from "node:path";
 import type { GuardAction, ToolContext } from "../contracts";
-import { verifyFdInWorkspace } from "../core/sandbox-fd-verify";
+import { sameDevIno, verifyFdInWorkspace } from "../core/sandbox-fd-verify";
 import { kernelStateDir, realpathish } from "../core/paths";
 
 /**
@@ -121,7 +121,7 @@ export function pathAncestorDrift(
   for (let i = 0; i < before.length; i += 1) {
     const left = before[i]!;
     const right = after[i]!;
-    if (left.path !== right.path || left.dev !== right.dev || left.ino !== right.ino) return left.path;
+    if (left.path !== right.path || !sameDevIno(left, right)) return left.path;
   }
   return undefined;
 }
@@ -191,7 +191,7 @@ export async function openVerifiedWrite(
   // Parent directory TOCTOU check (ruling 861): refuse if parent directory changed
   const parentPost = await lstat(parentDir).catch(() => undefined);
   if (parentPre !== undefined && parentPost !== undefined) {
-    if (parentPre.dev !== parentPost.dev || parentPre.ino !== parentPost.ino) {
+    if (!sameDevIno(parentPre, parentPost)) {
       await handle.close();
       return {
         refusal: `HZ_PRECONDITION_FAILED: write refused: parent directory of ${resolved} changed while being opened; nothing was written`,

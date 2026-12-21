@@ -34,6 +34,14 @@ export {
   type PidAliveCheck,
 };
 
+/** Synthetic continuation prompt injected after a server/daemon restart (OpenCode SessionRestart). */
+export const CONTINUE_AFTER_SERVER_RESTART =
+  "The server restarted while you were working. Continue from where you left off without repeating completed work.";
+
+/** Terminal message emitted when durable resume attempts exceed the crash-loop budget. */
+export const RESUME_EXHAUSTED_MESSAGE =
+  "Execution was interrupted repeatedly and will not be resumed automatically.";
+
 export type WakeScope = "turn" | "steer" | "background";
 
 export interface RunCoordinatorOptions<Key, Reason = string> {
@@ -49,6 +57,12 @@ export interface RunCoordinatorOptions<Key, Reason = string> {
   parentSessionId?: (key: Key) => string | null | undefined;
   /** Optional owner PID override for `claimStore` (defaults to `process.pid`). */
   ownerPid?: number;
+  /**
+   * When returning true for an interruption reason (e.g. graceful daemon restart),
+   * the durable claim in `claimStore` is intentionally preserved rather than
+   * released so the next boot's orphan sweeper resumes the interrupted turn.
+   */
+  preserveClaimOnInterrupt?: (reason: Reason | undefined) => boolean;
 }
 
 export interface SessionRunCoordinator<Key, Reason = string> {
@@ -68,6 +82,12 @@ export interface SessionRunCoordinator<Key, Reason = string> {
   interruption(key: Key): Reason | undefined;
   /** Resolves once `key` is idle. Returns immediately if already idle; never starts work. */
   awaitIdle(key: Key): Promise<void>;
+  /**
+   * Gracefully stops all active executions while preserving their durable
+   * `claimStore` entries so the next boot resumes them automatically.
+   * Returns the number of active sessions interrupted.
+   */
+  shutdown(reason?: Reason): Promise<number>;
 }
 
 interface ExecutionState<Reason> {
@@ -79,6 +99,7 @@ interface ExecutionState<Reason> {
   pendingWake?: WakeScope;
   stopping: boolean;
   settling: boolean;
+  preserveClaim: boolean;
   interruptionReason?: Reason;
 }
 
@@ -111,6 +132,7 @@ export function createSessionRunCoordinator<Key, Reason = string>(
       scope,
       stopping: false,
       settling: false,
+      preserveClaim: false,
     };
     executions.set(key, exec);
 
@@ -120,28 +142,33 @@ export function createSessionRunCoordinator<Key, Reason = string>(
       let claimAcquired = false;
       try {
         await Promise.resolve(); // yield one microtask so map state is observable before drain
-        if (options.claimStore) {
-          options.claimStore.acquireClaim(String(key), {
-            parentSessionId: options.parentSessionId ? options.parentSessionId(key) : undefined,
-            ownerPid: options.ownerPid,
-          });
-          claimAcquired = true;
-        }
-        if (options.started) await options.started(key);
-        let first = true;
-        for (;;) {
-          const currentScope = exec.scope;
-          await options.drain(key, {
-            force: first ? force : false,
-            scope: currentScope,
-            continued: first ? continued : false,
-            signal: exec.controller.signal,
-          });
-          first = false;
-          if (exec.stopping || exec.pendingWake === undefined) break;
-          exec.scope = exec.pendingWake;
-          exec.pendingWake = undefined;
-          await Promise.resolve(); // trampoline
+        if (exec.stopping) {
+          // Interrupted before the first microtask could start execution; skip claim/started/drain.
+        } else {
+          if (options.claimStore) {
+            options.claimStore.acquireClaim(String(key), {
+              parentSessionId: options.parentSessionId ? options.parentSessionId(key) : undefined,
+              ownerPid: options.ownerPid,
+            });
+            claimAcquired = true;
+          }
+          if (options.started) await options.started(key);
+          let first = true;
+          for (;;) {
+            if (exec.stopping) break;
+            const currentScope = exec.scope;
+            await options.drain(key, {
+              force: first ? force : false,
+              scope: currentScope,
+              continued: first ? continued : false,
+              signal: exec.controller.signal,
+            });
+            first = false;
+            if (exec.stopping || exec.pendingWake === undefined) break;
+            exec.scope = exec.pendingWake;
+            exec.pendingWake = undefined;
+            await Promise.resolve(); // trampoline
+          }
         }
       } catch (err) {
         ok = false;
@@ -149,7 +176,10 @@ export function createSessionRunCoordinator<Key, Reason = string>(
       }
 
       exec.settling = true;
-      if (options.claimStore && claimAcquired) {
+      const keepClaim =
+        exec.preserveClaim ||
+        (exec.stopping && options.preserveClaimOnInterrupt?.(exec.interruptionReason) === true);
+      if (options.claimStore && claimAcquired && !keepClaim) {
         try {
           if (ok) options.claimStore.releaseClaim(String(key));
           else options.claimStore.markFailed(String(key));
@@ -225,6 +255,19 @@ export function createSessionRunCoordinator<Key, Reason = string>(
     }
   };
 
+  const shutdown = async (reason?: Reason): Promise<number> => {
+    const keys = [...executions.keys()];
+    let count = 0;
+    for (const key of keys) {
+      const existing = executions.get(key);
+      if (!existing) continue;
+      existing.preserveClaim = true;
+      if (interrupt(key, reason)) count += 1;
+    }
+    await Promise.all(keys.map((key) => awaitIdle(key)));
+    return count;
+  };
+
   return {
     active: () => new Set(executions.keys()),
     draining: () => {
@@ -240,5 +283,6 @@ export function createSessionRunCoordinator<Key, Reason = string>(
     interrupt,
     interruption: (key) => executions.get(key)?.interruptionReason,
     awaitIdle,
+    shutdown,
   };
 }

@@ -85,7 +85,10 @@ async function readBoundedBodyText(
 export function startAcpServer(opts: AcpServerOptions = {}): RunningAcpServer {
   const host = opts.host ?? "127.0.0.1";
   const requestedPort = opts.port ?? 0;
-  const authToken = opts.authToken ?? randomBytes(24).toString("hex");
+  const authToken =
+    opts.authToken !== undefined && opts.authToken.trim() !== ""
+      ? opts.authToken.trim()
+      : randomBytes(24).toString("hex");
   const subscribers = new Set<SseSubscriber>();
 
   const broadcast = (notification: AcpSessionUpdateNotification) => {
@@ -149,7 +152,20 @@ export function startAcpServer(opts: AcpServerOptions = {}): RunningAcpServer {
             { status: 400 },
           );
         }
-        const reply = await agent.handleMessage(body);
+        let reply: unknown;
+        try {
+          reply = await agent.handleMessage(body);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const reqId =
+            body !== null && typeof body === "object" && "id" in body
+              ? ((body as { id?: unknown }).id ?? null)
+              : null;
+          return Response.json(
+            { jsonrpc: "2.0", id: reqId, error: { code: -32603, message: `internal error: ${message}` } },
+            { status: 500 },
+          );
+        }
         if (reply === null) {
           return new Response(null, { status: 204 });
         }
@@ -247,7 +263,20 @@ export async function serveAcpStdio(
       continue;
     }
     if (parsed === null) continue;
-    const reply = await agent.handleMessage(parsed);
+    let reply: unknown;
+    try {
+      reply = await agent.handleMessage(parsed);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const reqId =
+        parsed !== null && typeof parsed === "object" && "id" in parsed
+          ? ((parsed as { id?: unknown }).id ?? null)
+          : null;
+      writeLine(
+        JSON.stringify({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: `internal error: ${message}` } }),
+      );
+      continue;
+    }
     if (reply !== null) {
       writeLine(JSON.stringify(reply));
     }

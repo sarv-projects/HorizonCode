@@ -35,6 +35,16 @@ import { sha256Hex } from "./canon";
 import type { ChatMsg } from "../contracts";
 import { textFromChatContent } from "./chat-content";
 import { admitPredsOutWrite } from "./preds-writer";
+import { sweepSpillDirectory } from "./spill-retention";
+export {
+  DEFAULT_SPILL_RETENTION_MS,
+  formatByteSize,
+  sliceHeadAndTailUtf8,
+  splitUtf8Character,
+  sweepSpillDirectory,
+  type HeadTailSlice,
+  type SweepSpillResult,
+} from "./spill-retention";
 export {
   StreamingOutputBuffer,
   capLineWidth,
@@ -158,6 +168,21 @@ function setOwnerOnly(target: string, mode: number): void {
 }
 
 /**
+ * 7-day retention sweep of the ambient spill dir, at most once per 6h per dir.
+ * Ambient (Bun) deletes only: the kernel-routed writer must not call this.
+ */
+const SPILL_SWEEP_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const sweptSpillDirs = new Map<string, number>();
+
+function maybeSweepSpillDir(dir: string): void {
+  const now = Date.now();
+  const last = sweptSpillDirs.get(dir);
+  if (last !== undefined && now - last < SPILL_SWEEP_INTERVAL_MS) return;
+  sweptSpillDirs.set(dir, now);
+  sweepSpillDirectory(dir, { nowMs: now });
+}
+
+/**
  * Materialise one planned spill, owner-only (docs/03 D12): the directory is
  * chmod 0700 and the file 0600 after the create, umask-proof, and an existing
  * loose-mode file is tightened. Never throws — spilling is best-effort by
@@ -178,6 +203,7 @@ export function writeSpillFile(spill: { file: string; contents: string }): void 
     } catch {
       /* the caller's own write may still succeed */
     }
+    maybeSweepSpillDir(dir);
     setOwnerOnly(dir, 0o700);
     try {
       writeFileSync(spill.file, spill.contents, { encoding: "utf8", flag: "wx", mode: 0o600 });
@@ -210,6 +236,7 @@ export async function writeSpillFileGuarded(
     } catch {
       /* kernel write below still reports honestly */
     }
+    // No retention sweep here: ambient unlinks would bypass the kernel route (ruling 1366).
     setOwnerOnly(dir, 0o700);
     const result = await kernel.executeEffect({
       effectId: `spill-write-${randomBytes(8).toString("hex")}`,

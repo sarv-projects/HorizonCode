@@ -169,10 +169,10 @@ export class ExecutionClaimStore {
     return txn();
   }
 
-  /** Release an active claim cleanly on settlement. */
+  /** Release an active claim cleanly on settlement, resetting per-turn retry budget. */
   releaseClaim(sessionId: string): boolean {
     const res = this.db
-      .query(`UPDATE session_execution_claims SET state = 'released' WHERE session_id = ?`)
+      .query(`UPDATE session_execution_claims SET state = 'released', attempts = 0 WHERE session_id = ?`)
       .run(sessionId);
     return res.changes > 0;
   }

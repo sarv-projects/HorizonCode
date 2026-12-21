@@ -10,7 +10,7 @@ import { randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import path from "node:path";
-import { recheckPathInWorkspace, verifyFdInWorkspace } from "./sandbox-fd-verify";
+import { recheckPathInWorkspace, sameDevIno, verifyFdInWorkspace } from "./sandbox-fd-verify";
 import {
   captureWorkspaceBinding,
   isWorkspaceBindingError,
@@ -19,7 +19,9 @@ import {
 
 async function sameDevice(a: string, b: string): Promise<boolean> {
   const [sa, sb] = await Promise.all([stat(a), stat(b)]);
-  return sa.dev === sb.dev;
+  if (sa.dev === sb.dev) return true;
+  if (process.platform === "win32" && (sa.dev === 0 || sb.dev === 0)) return true;
+  return false;
 }
 
 async function syncDirBestEffort(dir: string): Promise<void> {
@@ -121,10 +123,7 @@ export async function writeBytesAtomicInSandbox(
   // P0-3/1024/1064: pin parent + create/overwrite leaf identity across temp→rename.
   const parentIdentity = await dirIdentityNofollow(parent);
   if (pins?.expectedParent !== undefined) {
-    if (
-      parentIdentity.dev !== pins.expectedParent.dev ||
-      parentIdentity.ino !== pins.expectedParent.ino
-    ) {
+    if (!sameDevIno(parentIdentity, pins.expectedParent)) {
       throw new Error(
         "HZ_PRECONDITION_FAILED: atomic write refused: parent identity does not match caller expectedParent",
       );
@@ -137,7 +136,7 @@ export async function writeBytesAtomicInSandbox(
         "HZ_PRECONDITION_FAILED: atomic write refused: caller expectedLeaf but target is missing",
       );
     }
-    if (leafAtEntry.dev !== pins.expectedLeaf.dev || leafAtEntry.ino !== pins.expectedLeaf.ino) {
+    if (!sameDevIno(leafAtEntry, pins.expectedLeaf)) {
       throw new Error(
         "HZ_PRECONDITION_FAILED: mutation path identity changed (alias swap between read and write)",
       );
@@ -173,7 +172,7 @@ export async function writeBytesAtomicInSandbox(
       );
     }
     const parentNow = await dirIdentityNofollow(parent);
-    if (parentNow.dev !== parentIdentity.dev || parentNow.ino !== parentIdentity.ino) {
+    if (!sameDevIno(parentNow, parentIdentity)) {
       await unlink(tmp).catch(() => undefined);
       throw new Error(
         "HZ_PRECONDITION_FAILED: atomic write refused: parent identity changed before rename",
@@ -193,7 +192,7 @@ export async function writeBytesAtomicInSandbox(
       );
     }
     if (overwriteIdentity !== undefined && leafNow !== "missing") {
-      if (leafNow.dev !== overwriteIdentity.dev || leafNow.ino !== overwriteIdentity.ino) {
+      if (!sameDevIno(leafNow, overwriteIdentity)) {
         await unlink(tmp).catch(() => undefined);
         throw new Error(
           "HZ_PRECONDITION_FAILED: mutation path identity changed (alias swap between read and write)",

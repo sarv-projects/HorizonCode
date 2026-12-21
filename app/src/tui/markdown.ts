@@ -18,6 +18,8 @@
 
 import { bgCode, colorLevel, fgCode, onBg, visibleWidth, type ColorLevel, type Role } from "./style";
 import { healStreamingInline } from "./markdown-tail-heal";
+import { isLikelyInlineMath, renderLatexMath } from "./markdown-math";
+import { renderMermaidBlock } from "./markdown-mermaid";
 
 export interface MarkdownOptions {
   /** columns available (callers leave the last one free) */
@@ -153,6 +155,20 @@ export function renderInline(s: string, c: MdCtx): string {
         out += shown + (m[1] === rawUrl ? "" : run("2", "22", ` (${url})`, c.level));
         i += m[0].length;
         continue;
+      }
+    }
+    if (ch === "$" && c.unicode) {
+      const isDouble = s[i + 1] === "$";
+      const delim = isDouble ? "$$" : "$";
+      const openEnd = i + delim.length;
+      const close = s.indexOf(delim, openEnd);
+      if (close > openEnd) {
+        const inner = s.slice(openEnd, close);
+        if (isDouble || isLikelyInlineMath(inner)) {
+          out += fgRun("info", renderLatexMath(inner), c);
+          i = close + delim.length;
+          continue;
+        }
       }
     }
     out += ch;
@@ -314,7 +330,8 @@ const TABLE_ROW = /^\s*\|.*\|?\s*$/;
 
 /** A pending partial that may still become a block opener or hold an open inline marker. */
 const BLOCK_START = /^\s*([`#>|~]|[-*+]\s|\d+[.)]|[-*_]{2})/;
-const INLINE_MARK = /[*_`~\[\\]/;
+// `$` too: streamed prose must hold at a math delimiter so renderInline sees `$x^2$` whole.
+const INLINE_MARK = /[*_`~\[\\$]/;
 
 export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
   const envNoColor = typeof process.env.NO_COLOR === "string" && process.env.NO_COLOR !== "";
@@ -328,6 +345,7 @@ export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
   /** how much of `pending` was already written by flushPartial */
   let shown = 0;
   let fence: { mark: string; lang: string } | undefined;
+  let mermaidLines: string[] | undefined;
   let table: string[] = [];
   let lastBlank = true;
 
@@ -354,15 +372,29 @@ export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
     return renderTable(rows, width, c).join("\n") + "\n";
   };
 
+  const flushMermaid = (): string => {
+    if (!mermaidLines) return "";
+    const lines = mermaidLines;
+    mermaidLines = undefined;
+    lastBlank = false;
+    const rendered = renderMermaidBlock(lines.join("\n"), { width, unicode: c.unicode });
+    if (rendered) return rendered.map((l) => l + "\n").join("");
+    return lines.map((l) => emitCode(l, "mermaid")).join("");
+  };
+
   const renderLine = (raw: string): string => {
     // Inside a fence everything is code until the closing fence.
     if (fence) {
       const close = FENCE.exec(raw);
       if (close && close[1]?.[0] === fence.mark[0] && (close[1] as string).length >= fence.mark.length && (close[2] ?? "") === "") {
         fence = undefined;
-        return "";
+        return flushMermaid();
       }
       lastBlank = false;
+      if (mermaidLines) {
+        mermaidLines.push(raw);
+        return "";
+      }
       return emitCode(raw, fence.lang);
     }
     if (TABLE_ROW.test(raw) && raw.includes("|") && raw.trim().length > 1) {
@@ -373,6 +405,9 @@ export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
     const open = FENCE.exec(raw);
     if (open) {
       fence = { mark: open[1] as string, lang: open[2] ?? "" };
+      if (fence.lang.toLowerCase() === "mermaid") {
+        mermaidLines = [];
+      }
       if (fence.lang !== "" && bgCode("bgPanel", c.level) !== "" && width >= 60) {
         out += "  " + run("2", "22", (c.unicode ? "\u256d\u2500 " : "+- ") + fence.lang, c.level) + "\n";
       }
@@ -484,6 +519,7 @@ export function createMarkdownStream(opts: MarkdownOptions): MarkdownStream {
         out += already > 0 ? renderInline(line.slice(already), c) + "\n" : renderLine(line);
       }
       out += flushTable();
+      out += flushMermaid();
       fence = undefined;
       lastBlank = true;
       return out;

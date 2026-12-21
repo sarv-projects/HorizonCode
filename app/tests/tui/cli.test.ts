@@ -43,7 +43,8 @@ describe("command line", () => {
     expect(run.stdout).toContain("--show-prompts");
     expect(run.stdout).toContain("--show-repo-map");
     expect(run.stdout).toContain("--analytics-log");
-    expect(run.stdout).toContain("--mock");
+    // Ruling 1403: --mock is test-harness only (HZ_ALLOW_MOCK_PROVIDER=1), so --help does not advertise it.
+    expect(run.stdout).not.toContain("--mock");
     expect(run.stdout).toContain("--version");
     expect(run.stdout).toContain("hzcode keybind check");
     // usage is not an error

@@ -21,8 +21,9 @@ export function registerTerminalRestore(restore: () => void): () => void {
     runOnce();
   };
   const onUncaughtException = (err: Error): void => {
+    process.removeListener("uncaughtException", onUncaughtException);
     runOnce();
-    if (process.listenerCount("uncaughtException") <= 1) {
+    if (process.listenerCount("uncaughtException") === 0) {
       throw err;
     }
   };

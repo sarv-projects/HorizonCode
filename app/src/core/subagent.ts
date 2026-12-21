@@ -54,6 +54,20 @@ import {
   clampSteps,
 } from "./subagent-limits";
 export { DEFAULT_SUBAGENT_STEPS, MAX_SUBAGENT_STEPS, clampSteps } from "./subagent-limits";
+import {
+  DEFAULT_MAX_SUBAGENT_DEPTH,
+  SubagentStopTree,
+  subagentDepthReached,
+  type ParentLookup,
+  type StopTreeSessionOps,
+} from "./subagent-stop-tree";
+export {
+  DEFAULT_MAX_SUBAGENT_DEPTH,
+  SubagentStopTree,
+  subagentDepthReached,
+  type ParentLookup,
+  type StopTreeSessionOps,
+} from "./subagent-stop-tree";
 export {
   AbortableSemaphore,
   evaluateSoftRequestBudget,
@@ -207,6 +221,14 @@ export interface NestedRunOptions {
   inbox?: SubagentInbox;
   /** Logical agent identity for the child in the inbox. */
   agentId?: string;
+  /** Optional hierarchical stop-tree coordinator (OpenCode SessionStopTree port). */
+  stopTree?: SubagentStopTree;
+  /** Optional parent-chain lookup for ancestor recursion depth enforcement. */
+  parentLookup?: ParentLookup;
+  /** Optional explicit nesting depth (root = 0, first child = 1). */
+  depth?: number;
+  /** Optional recursion depth ceiling (defaults to DEFAULT_MAX_SUBAGENT_DEPTH). */
+  maxDepth?: number;
 }
 
 /**
@@ -216,6 +238,20 @@ export interface NestedRunOptions {
 export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
   const task = typeof opts?.task === "string" ? opts.task.trim() : "";
   if (task === "") return { ok: false, output: "", error: "task is required" };
+  const preParentId = typeof opts.parentSessionId === "string" ? opts.parentSessionId.trim() : "";
+  if (preParentId !== "" && opts.stopTree?.isStopping(preParentId)) {
+    return { ok: false, output: "", error: "parent session is stopping; refusing to spawn subagent" };
+  }
+  const maxDepth = opts.maxDepth ?? DEFAULT_MAX_SUBAGENT_DEPTH;
+  if (typeof opts.depth === "number" && Number.isInteger(opts.depth) && opts.depth > maxDepth) {
+    return { ok: false, output: "", error: `subagent recursion depth limit reached (${opts.depth}/${maxDepth})` };
+  }
+  if (preParentId !== "" && opts.parentLookup !== undefined) {
+    const reached = await subagentDepthReached(preParentId, opts.parentLookup, maxDepth);
+    if (reached !== undefined) {
+      return { ok: false, output: "", error: `subagent recursion depth limit reached (${reached})` };
+    }
+  }
   let preset: AgentPreset | undefined;
   if (typeof opts.profile === "string" && opts.profile.trim() !== "") {
     const resolved = resolvePreset(opts.workspace, opts.profile.trim(), opts.presetOptions);
@@ -246,6 +282,10 @@ export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, output: "", error: `subagent session ownership failed: ${msg}` };
   }
+  const childController = new AbortController();
+  const onParentAbort = (): void => { childController.abort(opts.signal.reason); };
+  if (opts.signal.aborted) childController.abort(opts.signal.reason);
+  else opts.signal.addEventListener("abort", onParentAbort, { once: true });
   try {
     if (opts.inbox !== undefined) {
       const childId = opts.agentId ?? session.id;
@@ -291,7 +331,7 @@ export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
     provider: opts.provider,
     kernel: opts.kernel,
     store: opts.store,
-    signal: opts.signal,
+    signal: childController.signal,
     // The child's transcript lands in its own session. A bounded subset of its
     // events (tool cards, notices, errors, final text) is also forwarded to the
     // parent as `subagent.event`, capped per run so a chatty child cannot flood
@@ -446,7 +486,7 @@ export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
       });
     }
   }
-  if (opts.inbox !== undefined) {
+  if (opts.inbox !== undefined && !(parentSessionId !== "" && opts.stopTree?.isStopping(parentSessionId))) {
     const recipient = parentSessionId !== "" ? parentSessionId : "parent";
     try {
       opts.inbox.post(recipient, text.trim());
@@ -495,6 +535,7 @@ export async function runNested(opts: NestedRunOptions): Promise<ToolResult> {
     trimmed.length > SUBAGENT_OUTPUT_CAP ? trimmed.slice(0, SUBAGENT_OUTPUT_CAP) + "\n[truncated]" : trimmed;
   return { ok: true, output, ...(childEffectIds.length > 0 ? { childEffectIds } : {}) };
   } finally {
+    opts.signal.removeEventListener("abort", onParentAbort);
     try {
       childLease.release();
     } catch {

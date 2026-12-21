@@ -25,11 +25,23 @@ export function rewriteSinglePath(
   canonicalOldCwd: string,
   newCwd: string,
 ): string | undefined {
+  const isWinStyle = /^[A-Za-z]:[\\/]/.test(path) || path.includes("\\") || newCwd.includes("\\");
+  const norm = (p: string): string => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normPath = norm(path);
+  const cmpPath = isWinStyle ? normPath.toLowerCase() : normPath;
+  const outSep = newCwd.includes("\\") ? "\\" : "/";
+  const cleanNew = newCwd.replace(/[\\/]+$/, "");
+
   for (const prefix of [canonicalOldCwd, oldCwd]) {
-    if (prefix !== "" && (path === prefix || path.startsWith(prefix.endsWith("/") ? prefix : `${prefix}/`))) {
-      const base = prefix.endsWith("/") ? prefix.slice(0, -1) : prefix;
-      const rel = path.slice(base.length).replace(/^\//, "");
-      return rel === "" ? newCwd : `${newCwd.replace(/\/+$/, "")}/${rel}`;
+    if (prefix === "") continue;
+    const normPrefix = norm(prefix);
+    if (normPrefix === "") continue;
+    const cmpPrefix = isWinStyle ? normPrefix.toLowerCase() : normPrefix;
+    if (cmpPath === cmpPrefix || cmpPath.startsWith(`${cmpPrefix}/`)) {
+      const rel = normPath.slice(normPrefix.length).replace(/^\/+/, "");
+      if (rel === "") return newCwd;
+      const joinedRel = outSep === "\\" ? rel.replace(/\//g, "\\") : rel;
+      return `${cleanNew}${outSep}${joinedRel}`;
     }
   }
   return undefined;

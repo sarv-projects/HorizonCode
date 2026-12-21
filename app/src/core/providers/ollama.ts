@@ -88,6 +88,8 @@ export interface OllamaSettings {
 export interface ReadNdjsonOptions {
   /** Longest silence between lines; default env/60s, 0 disables. */
   idleTimeoutMs?: number;
+  /** Optional abort/deadline signal to interrupt a stalled read immediately. */
+  signal?: AbortSignal;
 }
 
 export interface OllamaMessage {
@@ -154,10 +156,14 @@ export async function* readNdjson(
   const idleMs = resolveIdleTimeoutMs(options.idleTimeoutMs);
   const MAX_NDJSON_BUFFER_CHARS = 16 * 1024 * 1024;
   let buffer = "";
+  let streamDone = false;
   try {
     for (;;) {
-      const { done, value } = await readWithIdleTimeout(reader, idleMs);
-      if (done) break;
+      const { done, value } = await readWithIdleTimeout(reader, idleMs, options.signal);
+      if (done) {
+        streamDone = true;
+        break;
+      }
       buffer += decoder.decode(value, { stream: true });
       buffer = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
       let index = buffer.indexOf("\n");
@@ -175,6 +181,9 @@ export async function* readNdjson(
     const tail = buffer.trim();
     if (tail !== "") yield tail;
   } finally {
+    if (!streamDone) {
+      await reader.cancel().catch(() => undefined);
+    }
     try {
       reader.releaseLock();
     } catch {
@@ -236,7 +245,7 @@ async function* consumeOllamaStream(
     return entry;
   };
 
-  for await (const line of readNdjson(body, { idleTimeoutMs: idleMs })) {
+  for await (const line of readNdjson(body, { idleTimeoutMs: idleMs, signal })) {
     if (signal.aborted) {
       outcome.aborted = true;
       return;
@@ -460,7 +469,7 @@ async function* streamOllama(
     const outcome: OllamaOutcome = { sawDone: false, toolCalls: 0 };
     let failure: string | undefined;
     try {
-      for await (const event of consumeOllamaStream(response.body, req.signal, outcome, timeouts.idleMs)) yield event;
+      for await (const event of consumeOllamaStream(response.body, deadline.signal, outcome, timeouts.idleMs)) yield event;
     } catch (err) {
       const timeout = deadline.timedOut() ?? (isProviderTimeoutError(err) ? err : undefined);
       if (timeout) {
@@ -474,6 +483,12 @@ async function* streamOllama(
       failure = `ollama stream failed: ${errorText(err)}`;
     }
 
+    // outcome.aborted also trips when the deadline (not the user) fired: report it as a timeout.
+    const firedDeadline = req.signal.aborted ? undefined : deadline.timedOut();
+    if (firedDeadline) {
+      yield providerTimeoutEvent("ollama", firedDeadline, "stream");
+      return;
+    }
     if (outcome.aborted || req.signal.aborted) {
       yield { type: "done", stopReason: "abort" };
       return;

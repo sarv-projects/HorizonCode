@@ -100,14 +100,17 @@ describe("file-lock unit", () => {
     expect(readFileSync(lock, "utf8")).toContain("another-token");
   });
 
-  test("withFileLock releases on throw; an uncreatable lock dir runs unlocked", async () => {
+  test("withFileLock releases on throw; an uncreatable lock dir fails closed", async () => {
     const dir = root();
     const lock = path.join(dir, "t.lock");
     await expect(withFileLock(lock, async () => { throw new Error("boom"); })).rejects.toThrow("boom");
     expect(existsSync(lock)).toBe(false);
-    // The parent is a FILE: the lock cannot be created (ENOTDIR). The caller's own work still runs.
+    // The parent is a FILE: the lock cannot be created (ENOTDIR). Since the Wave 3
+    // remediation (6f88da1) the lock fails closed: the caller's work never runs unlocked.
     writeFileSync(path.join(dir, "file"), "x");
-    expect(withFileLockSync(path.join(dir, "file", "x.lock"), () => 7)).toBe(7);
+    let ran = false;
+    expect(() => withFileLockSync(path.join(dir, "file", "x.lock"), () => { ran = true; return 7; })).toThrow("HZ_LOCK_ACCESS");
+    expect(ran).toBe(false);
   });
 
   test("pidAlive", async () => {

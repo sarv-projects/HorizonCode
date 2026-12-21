@@ -31,6 +31,7 @@ import type { Stats } from "node:fs";
 import path from "node:path";
 import type { LeaseWorkspaceBinding, ToolContext } from "../contracts";
 import { refuseWorkspaceIdentityDrift } from "../core/workspace-binding";
+import { sameDevIno } from "../core/sandbox-fd-verify";
 import { realpathish } from "../core/paths";
 import { openVerifiedWrite, protectedTargetRefusal, type VerifiedWrite } from "./verified-open";
 
@@ -53,7 +54,7 @@ export function isRefused(outcome: AtomicWriteOutcome): outcome is Extract<Atomi
 
 /** Same file, by device + inode. `undefined` when either side is missing. */
 export function sameIdentity(a: Stats | undefined, b: Stats | undefined): boolean {
-  return a !== undefined && b !== undefined && a.dev === b.dev && a.ino === b.ino;
+  return a !== undefined && b !== undefined && sameDevIno(a, b);
 }
 
 /** Best-effort directory fsync so a successful rename survives a crash. */
@@ -143,7 +144,7 @@ export async function writeAtomic(
           `(caller had pinned leaf ${String(expectedLeaf.dev)}:${String(expectedLeaf.ino)}); nothing was written`,
       };
     }
-    if (before.dev !== expectedLeaf.dev || before.ino !== expectedLeaf.ino) {
+    if (!sameDevIno(before, expectedLeaf)) {
       return {
         ok: false,
         refusal:
@@ -157,7 +158,7 @@ export async function writeAtomic(
   if (dirBefore === undefined) return { ok: false, refusal: `cannot write ${resolved}: ${dir} is not a directory` };
   // Ruling 1061: caller-pinned parent directory must still be this inode.
   if (expectedParent !== undefined) {
-    if (dirBefore.dev !== expectedParent.dev || dirBefore.ino !== expectedParent.ino) {
+    if (!sameDevIno(dirBefore, expectedParent)) {
       return {
         ok: false,
         refusal:
@@ -179,6 +180,7 @@ export async function writeAtomic(
   if ("refusal" in opened) return { ok: false, refusal: opened.refusal };
 
   let written: Stats;
+  let writeFailed = false;
   try {
     await opened.handle.write(content, 0, "utf8");
     // Durability before the rename: a crash after rename must not expose a short file.
@@ -190,8 +192,14 @@ export async function writeAtomic(
       await opened.handle.chmod(before.mode & 0o7777).catch(() => undefined);
       await opened.handle.chown(before.uid, before.gid).catch(() => undefined);
     }
+  } catch (e) {
+    writeFailed = true;
+    throw e;
   } finally {
     await opened.handle.close().catch(() => undefined);
+    if (writeFailed) {
+      await unlink(tmp).catch(() => undefined);
+    }
   }
 
   // The directory must still be the same directory the temp file was created in,
@@ -206,7 +214,7 @@ export async function writeAtomic(
   }
   if (
     expectedParent !== undefined &&
-    (dirAfter === undefined || dirAfter.dev !== expectedParent.dev || dirAfter.ino !== expectedParent.ino)
+    (dirAfter === undefined || !sameDevIno(dirAfter, expectedParent))
   ) {
     await unlink(tmp).catch(() => undefined);
     return {
@@ -260,7 +268,20 @@ export async function writeAtomic(
     }
   }
   try {
-    await rename(tmp, target);
+    const maxRenameAttempts = process.platform === "win32" ? 4 : 1;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await rename(tmp, target);
+        break;
+      } catch (renameErr) {
+        const code = (renameErr as NodeJS.ErrnoException | null)?.code;
+        if (attempt < maxRenameAttempts && (code === "EPERM" || code === "EBUSY")) {
+          await new Promise((r) => setTimeout(r, 25 * attempt));
+          continue;
+        }
+        throw renameErr;
+      }
+    }
   } catch (e) {
     await unlink(tmp).catch(() => undefined);
     return { ok: false, refusal: `could not replace ${resolved}: ${msg(e)}` };

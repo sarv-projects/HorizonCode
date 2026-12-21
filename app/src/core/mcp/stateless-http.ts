@@ -294,6 +294,7 @@ export class McpStatelessHttpClient implements McpToolCaller {
         signal: controller.signal,
       });
       if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
         throw new McpTransportError(
           this.serverId,
           `${method}: HTTP ${response.status} ${response.statusText}`.trim(),
@@ -303,6 +304,9 @@ export class McpStatelessHttpClient implements McpToolCaller {
       try {
         payload = await response.json();
       } catch (err) {
+        if (timedOut || this.closed || opts.signal?.aborted || controller.signal.aborted) {
+          throw err;
+        }
         throw new McpProtocolError(
           this.serverId,
           `${method}: invalid JSON response (${err instanceof Error ? err.message : String(err)})`,

@@ -9,6 +9,7 @@ import { blobBodyPath } from "../core/blobs";
 import { guardEffectivelyAllows } from "../core/guard-g1-wire";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
 import { blobsDir, spillDir } from "../core/paths";
+import { sameDevIno } from "../core/sandbox-fd-verify";
 import { isBinary, relPath, resolvePath } from "./helpers";
 import { anchorAt } from "./hashline";
 import { specialFileKind } from "./file-safety";
@@ -193,7 +194,7 @@ async function readOnePath(
         // A-06: compare (dev, ino) against pre-open lstat when both ino are non-zero;
         // when ino === 0 (Windows NTFS/Bun), re-verify realpath + lstat post-open.
         if (preOpenStat.ino !== 0 && st.ino !== 0) {
-          if (st.dev !== preOpenStat.dev || st.ino !== preOpenStat.ino) {
+          if (!sameDevIno(st, preOpenStat)) {
             return fail(
               `HZ_PRECONDITION_FAILED: read refused: ${rel} changed identity between pre-open check and open; nothing was read`,
             );
@@ -213,7 +214,7 @@ async function readOnePath(
             postReal !== resolved ||
             postLstat.isSymbolicLink() ||
             !postLstat.isFile() ||
-            postLstat.dev !== st.dev ||
+            !sameDevIno(postLstat, st) ||
             postLstat.size !== st.size ||
             postLstat.mtimeMs !== st.mtimeMs ||
             postLstat.birthtimeMs !== st.birthtimeMs

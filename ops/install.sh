@@ -6,16 +6,18 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 mkdir -p "$PREFIX"
 
 if [[ -x "$ROOT/dist/hzcode" ]]; then
-  cp "$ROOT/dist/hzcode" "$PREFIX/hzcode"
-  chmod +x "$PREFIX/hzcode"
+  cp "$ROOT/dist/hzcode" "$PREFIX/.hzcode.tmp.$$"
+  chmod +x "$PREFIX/.hzcode.tmp.$$"
+  mv -f "$PREFIX/.hzcode.tmp.$$" "$PREFIX/hzcode"
   PLATFORM="linux"
   if [[ "$(uname -s)" == "Darwin" ]]; then PLATFORM="darwin"; fi
   for bin in hz-kernel hz-sandbox-exec hz-pty-daemon; do
     BIN_COPIED=0
     for src in "$ROOT/dist/$bin" "$ROOT/kernel/target/release/$bin"; do
       if [[ -x "$src" ]]; then
-        cp "$src" "$PREFIX/$bin"
-        chmod +x "$PREFIX/$bin"
+        cp "$src" "$PREFIX/.${bin}.tmp.$$"
+        chmod +x "$PREFIX/.${bin}.tmp.$$"
+        mv -f "$PREFIX/.${bin}.tmp.$$" "$PREFIX/$bin"
         BIN_COPIED=1
         break
       fi

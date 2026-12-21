@@ -216,10 +216,11 @@ export function loadPolicy(stateDir: string): PolicyRule[] {
  * Workspace root inferred from a kernel state dir spelling:
  * canonical `…/.hz/state/kernel` or legacy `…/.hzcode/kernel`.
  */
-export function workspaceFromKernelStateDir(stateDir: string): string {
+export function workspaceFromKernelStateDir(stateDir: string, platform: NodeJS.Platform = process.platform): string {
   const resolved = path.resolve(stateDir);
   const parent = path.dirname(resolved);
-  if (path.basename(parent) === "state") {
+  const parentName = platform === "win32" ? path.basename(parent).toLowerCase() : path.basename(parent);
+  if (parentName === "state") {
     return path.dirname(path.dirname(parent));
   }
   return path.dirname(parent);
@@ -343,17 +344,24 @@ export function shellCommandReferencesKernelState(
     ? stateNorm.replace(/\/(?:\.hz\/state\/kernel|\.hzcode\/kernel)$/i, "")
     : workspaceFromKernelStateDir(stateDir);
 
+  const onNativeWin32 = platform === "win32" && process.platform === "win32";
   for (const source of [normalized, dequoted]) {
     for (const token of pathTokensInShellCommand(source)) {
       if (/^[A-Za-z]:\//.test(token)) {
         const tokenNorm = normalizePathForCheck(token);
         if (normalizedPathInside(tokenNorm, stateNorm, caseInsensitive)) return true;
-        if (!isWinDriveState && resolvedInside(path.resolve(token), stateDir, platform) !== false) return true;
+        if ((!isWinDriveState || onNativeWin32) && resolvedInside(path.resolve(token), stateDir, platform) !== false) {
+          return true;
+        }
         continue;
       }
       if (isWinDriveState) {
         const joined = token.startsWith("/") ? token : path.posix.normalize(`${workspace}/${token}`);
         if (normalizedPathInside(joined, stateNorm, caseInsensitive)) return true;
+        if (onNativeWin32) {
+          const absWin = token.startsWith("/") ? path.resolve(token) : path.resolve(workspace, token);
+          if (resolvedInside(absWin, stateDir, platform) !== false) return true;
+        }
         continue;
       }
       const abs = token.startsWith("/") ? path.resolve(token) : path.resolve(workspace, token);
@@ -420,10 +428,11 @@ export function protectedPathRefusal(
  * `.hz/MEMORY.md` (or legacy `.hzcode/MEMORY.md`) next to the kernel state tree.
  * Writes may proceed only after human ask/lease — never via a bare policy allow.
  */
-export function memoryManifestPathForStateDir(stateDir: string): string {
+export function memoryManifestPathForStateDir(stateDir: string, platform: NodeJS.Platform = process.platform): string {
   const resolved = path.resolve(stateDir);
   const parent = path.dirname(resolved);
-  const hzRoot = path.basename(parent) === "state" ? path.dirname(parent) : parent;
+  const parentName = platform === "win32" ? path.basename(parent).toLowerCase() : path.basename(parent);
+  const hzRoot = parentName === "state" ? path.dirname(parent) : parent;
   return path.join(hzRoot, "MEMORY.md");
 }
 

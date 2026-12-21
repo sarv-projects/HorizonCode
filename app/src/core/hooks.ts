@@ -716,7 +716,11 @@ interface CappedText {
 }
 
 /** Read a stream to its end, bounded at `cap` bytes (the reader is cancelled on overflow). */
-async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Promise<CappedText> {
+async function readCapped(
+  stream: ReadableStream<Uint8Array>,
+  cap: number,
+  onOverflow?: () => void,
+): Promise<CappedText> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   let text = "";
@@ -724,7 +728,10 @@ async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Prom
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        text += decoder.decode();
+        break;
+      }
       if (value === undefined) continue;
       text += decoder.decode(value, { stream: true });
       bytes += value.byteLength;
@@ -734,6 +741,7 @@ async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Prom
         } catch {
           /* already closed */
         }
+        onOverflow?.();
         return { text, overflow: true };
       }
     }
@@ -747,6 +755,7 @@ async function readCapped(stream: ReadableStream<Uint8Array>, cap: number): Prom
 function withDeadline<T>(promise: Promise<T>, fallback: T, ms: number): Promise<T> {
   return new Promise<T>((resolve) => {
     const timer = setTimeout(() => resolve(fallback), ms);
+    timer.unref?.();
     const settle = (value: T): void => {
       clearTimeout(timer);
       resolve(value);
@@ -974,7 +983,9 @@ async function runHook(
       return { kind: "failure", error: `could not write the hook input: ${writeError}` };
     }
     const [stdout, stderr, code] = await Promise.all([
-      readCapped(proc.stdout, MAX_STDOUT_BYTES),
+      readCapped(proc.stdout, MAX_STDOUT_BYTES, () => {
+        void killGroup(proc);
+      }),
       readCapped(proc.stderr, MAX_STDERR_BYTES),
       proc.exited.catch(() => -1),
     ]);

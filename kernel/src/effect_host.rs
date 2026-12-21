@@ -480,11 +480,36 @@ fn shell_exec_spawn(
         crate::sandbox::host_is_wsl(),
     );
     let path_value = shell_exec_path();
+    let helper_bin = if shell_exec_wrap_disabled() {
+        None
+    } else {
+        crate::sandbox::resolve_sandbox_exec_binary()
+    };
+    let probe_failed_reason: Option<String> = if helper_bin.is_some() {
+        let probe = crate::sandbox::probe_sandbox_exec();
+        if probe.ok {
+            None
+        } else {
+            Some(
+                probe
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "hz-sandbox-exec live canary failed".to_string()),
+            )
+        }
+    } else {
+        None
+    };
     let wrap_reason = |wrapped: bool| -> String {
         if !wrapped {
             if shell_exec_wrap_disabled() {
                 return "HZ_SANDBOX_EXEC=0 — bare argv exec (no OS sandbox confinement; never shell-net enforced)"
                     .to_string();
+            }
+            if let Some(ref reason) = probe_failed_reason {
+                return format!(
+                    "hz-sandbox-exec unavailable ({reason}) — bare argv exec (no OS sandbox confinement; never shell-net enforced)"
+                );
             }
             return "hz-sandbox-exec not found — bare argv exec (no OS sandbox confinement; never shell-net enforced)"
                 .to_string();
@@ -497,11 +522,14 @@ fn shell_exec_spawn(
             "wrapped via hz-sandbox-exec (process/FS confinement applied; child_net=off does not imply product egress enforced)".to_string()
         }
     };
-    if shell_exec_wrap_disabled() || crate::sandbox::resolve_sandbox_exec_binary().is_none() {
+    if helper_bin.is_none() || probe_failed_reason.is_some() {
         if shell_exec_require_wrap() {
+            let detail = probe_failed_reason
+                .as_deref()
+                .unwrap_or_else(|| shell_exec_wrap_unavailable_reason());
             return Err(format!(
                 "HZ_PRECONDITION_FAILED: HZ_SANDBOX_REQUIRE=1 (or HZ_SHELL_EXEC_REQUIRE_WRAP=1) but {} — kernel shell.exec refuses bare argv (never shell-net enforced)",
-                shell_exec_wrap_unavailable_reason()
+                detail
             ));
         }
         let spec = SpawnSpec {

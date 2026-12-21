@@ -19,6 +19,7 @@ import {
   applyLoopbackNoProxy,
   flushStreamsAndExit,
   installSignalAndExitHandlers,
+  trackTeardown,
   watchStdinClose,
 } from "./core/cli-hygiene";
 
@@ -158,7 +159,7 @@ const HELP = [
   "  hzcode share [sessionId] [--out <file>] [--workspace <path>]  export offline shareable dark-mode HTML replay",
   "  --worktree <name>    create a git worktree beside the repo and start there (not OS sandbox)",
   "  --workspace <path>   folder to work in (default: the current folder)",
-  "  --provider <name>    provider override (e.g. openai, anthropic, gemini, ollama, mock)",
+  "  --provider <name>    provider override (e.g. openai, anthropic, gemini, ollama)",
   "  --model <name>       model to use           --continue   resume the last session",
   "  --resume [id]        resume the last session, or a specific session by ID/prefix (--session <id>)",
   "  --restore [path]     resume the conversation from a Markdown transcript (default: <state>/transcripts/<session>.md)",
@@ -167,7 +168,7 @@ const HELP = [
   "  --show-repo-map      dump the repo_map render and exit (no API)",
   "  --analytics-log [path]  opt-in local NDJSON analytics under state (no network)",
   "  --review-fork           opt-in detached post-turn review fork (needs HZ_SPEND_LIMIT_USD; no network claim)",
-  "  --mock               test-harness only (HZ_ALLOW_MOCK_PROVIDER=1)   --version    print the version",
+  "  --version            print the version",
   "  -p, --print [text]   one non-interactive turn, print the answer (prompt from stdin if no text)",
   "  --output-format <f>  with -p: text (default) | json | stream-json",
   "  --permission-mode <m>  default | plan | accept-edits | full-auto | read-only | bypass-permissions (/mode in chat)",
@@ -512,7 +513,12 @@ async function runServe(opts: CliOptions, workspace: string): Promise<number> {
 
   const signals = installSignalAndExitHandlers({
     onShutdown: async () => {
-      await server.stop().catch(() => undefined);
+      const done = trackTeardown("serve.stop");
+      try {
+        await server.stop().catch(() => undefined);
+      } finally {
+        done();
+      }
     },
   });
   // Parent death in stdio server mode triggers clean shutdown; resume=false
@@ -653,8 +659,13 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
   };
   const signals = installSignalAndExitHandlers({
     onShutdown: async () => {
-      stopInput();
-      await closeAllRuntimes();
+      const done = trackTeardown("acp.close-runtimes");
+      try {
+        stopInput();
+        await closeAllRuntimes();
+      } finally {
+        done();
+      }
     },
   });
   const stopStdinWatch = watchStdinClose(stopInput, process.stdin, { resume: false });
@@ -2673,13 +2684,20 @@ export async function main(): Promise<number> {
   // 10s teardown deadline, second-signal immediate exit, and 143/130 exit codes.
   const signals = installSignalAndExitHandlers({
     handleSigint: !interactive,
+    // The TUI owns SIGHUP too (restores the terminal, exits 129).
+    handleSighup: !interactive && Boolean(process.stdin.isTTY || process.stdout.isTTY),
     onShutdown: async () => {
+      const done = trackTeardown("runtime.close");
       try {
-        runtime.abort();
-      } catch {
-        /* nothing in flight */
+        try {
+          runtime.abort();
+        } catch {
+          /* nothing in flight */
+        }
+        await Promise.resolve(runtime.close()).catch(() => undefined);
+      } finally {
+        done();
       }
-      await Promise.resolve(runtime.close()).catch(() => undefined);
     },
   });
 

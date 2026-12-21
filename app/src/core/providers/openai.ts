@@ -305,7 +305,12 @@ async function* streamOpenAiCompatibleInner(
   for (const message of retries) yield { type: "notice", message };
 
   if (response.status === 401 && settings.onUnauthorized) {
-    const refreshed = await settings.onUnauthorized();
+    let refreshed = false;
+    try {
+      refreshed = await settings.onUnauthorized();
+    } catch {
+      refreshed = false;
+    }
     if (refreshed) {
       try {
         await response.body?.cancel();
@@ -382,7 +387,7 @@ async function* streamOpenAiCompatibleInner(
   };
 
   try {
-    for await (const message of readSse(response.body, { idleTimeoutMs: timeouts.idleMs })) {
+    for await (const message of readSse(response.body, { idleTimeoutMs: timeouts.idleMs, signal: deadline.signal })) {
       if (req.signal?.aborted) {
         aborted = true;
         break;

@@ -83,6 +83,7 @@ export async function* readSse(
   let trailingCr = false;
   let sawFirstChunk = false;
   let sawTerminal = false;
+  let streamDone = false;
   try {
     for (;;) {
       const activeTimeoutMs = sawTerminal ? terminalGraceMs : sawFirstChunk ? idleMs : preTtfbMs;
@@ -98,7 +99,10 @@ export async function* readSse(
         throw err;
       }
       const { done, value } = readRes;
-      if (done) break;
+      if (done) {
+        streamDone = true;
+        break;
+      }
       sawFirstChunk = true;
       let chunk = decoder.decode(value, { stream: true });
       if (trailingCr) {
@@ -139,6 +143,13 @@ export async function* readSse(
     const tail = parseBlock(buffer);
     if (tail) yield tail;
   } finally {
+    if (!streamDone) {
+      try {
+        void reader.cancel().catch(() => undefined);
+      } catch {
+        /* stream already cancelled or closed */
+      }
+    }
     try {
       reader.releaseLock();
     } catch {

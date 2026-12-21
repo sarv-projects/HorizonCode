@@ -120,7 +120,12 @@ export function toGoogleContents(messages: ChatMsg[]): GoogleContent[] {
       if (typeof msg.content === "string" && msg.content.trim() !== "") parts.push({ text: msg.content });
       for (const call of msg.toolCalls ?? []) {
         callNames.set(call.id, call.name);
-        parts.push({ functionCall: { name: call.name, args: toolArgsObject(call.arguments) } });
+        parts.push({
+          functionCall: {
+            name: call.name,
+            args: call.toolInputError !== undefined ? {} : toolArgsObject(call.arguments),
+          },
+        });
       }
       push("model", parts);
       continue;
@@ -271,8 +276,8 @@ async function* streamGoogle(
   let calls = 0;
 
   try {
-    for await (const message of readSse(response.body, { idleTimeoutMs: timeouts.idleMs })) {
-      if (req.signal.aborted) {
+    for await (const message of readSse(response.body, { idleTimeoutMs: timeouts.idleMs, signal: deadline.signal })) {
+      if (req.signal?.aborted) {
         aborted = true;
         break;
       }
@@ -345,7 +350,7 @@ async function* streamGoogle(
     return;
   }
 
-  if (aborted || req.signal.aborted) {
+  if (aborted || req.signal?.aborted) {
     yield { type: "done", stopReason: "abort" };
     return;
   }

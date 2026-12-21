@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cleaned repository root and `.gitignore` to keep internal workspace logs out of public source control.
 
 ### Fixed
+- **2026-12-21 Audit pass (OpenCode port waves 1–4 review):**
+  - `model-fallback`: abort/iterator cleanup on early exit; TS2367 narrowing error fixed so `tsc --noEmit` is clean again.
+  - Ollama: a fired request/stream deadline is reported as a typed timeout instead of a user abort.
+  - Spill retention: the 7-day sweep runs only on the ambient spill path; the kernel-routed writer no longer does ambient deletes under EffectHost.
+  - Signals: interactive TUIs keep sole ownership of SIGHUP (terminal restore, exit 129); the new TTY SIGHUP→SIGTERM forward applies to non-interactive modes only.
+  - Markdown streaming holds partial flushes at `$`, so streamed inline math renders like completed lines.
+  - Tests aligned with shipped behavior: fail-closed file lock (6f88da1), `--mock` hidden from `--help` (ruling 1403), fast backoff in the Anthropic 429 test.
 - **2026-12-20 Codebase Audit Fixes:**
   - Refreshed `kernel/kernel.sha256.win32` to match the rebuilt Windows release `hz-kernel.exe` so trusted-mode kernel verification passes cleanly on Windows.
   - Normalized Windows path separators (`\`) to POSIX `/` in `tools/glob.ts` and aligned Rust fast-path `broadRoot` / `excludeGlob` filtering with the JS fallback.

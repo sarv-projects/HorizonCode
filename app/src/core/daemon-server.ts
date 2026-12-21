@@ -12,8 +12,11 @@
 import { spawnSync } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
+import { isInstalledBinary, retainRunningImage } from "./retained-image";
 import { safeGitEnv, safeGitExecArgs } from "./safe-git";
+import { createSessionRunCoordinator } from "./session-run-coordinator";
 import { CURATED_MODELS } from "../tui/interactive-model-picker";
 import { readGitBranch } from "../tui/live";
 import { currentAgentProfile } from "../tui/agent-config-modals";
@@ -111,23 +114,54 @@ async function readJsonBounded<T>(req: Request): Promise<{ ok: true; value: T } 
   if (Number.isFinite(cl) && cl > MAX_JSON_BODY_BYTES) {
     return { ok: false, status: 413, error: "request body exceeds 1 MiB cap" };
   }
-  const raw = await req.text();
-  if (Buffer.byteLength(raw, "utf8") > MAX_JSON_BODY_BYTES) {
-    return { ok: false, status: 413, error: "request body exceeds 1 MiB cap" };
+  let raw: string;
+  if (req.body) {
+    const reader = req.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > MAX_JSON_BODY_BYTES) {
+          await reader.cancel().catch(() => undefined);
+          return { ok: false, status: 413, error: "request body exceeds 1 MiB cap" };
+        }
+        chunks.push(value);
+      }
+    } catch {
+      return { ok: false, status: 400, error: "invalid request body" };
+    }
+    raw = Buffer.concat(chunks, total).toString("utf8");
+  } else {
+    raw = await req.text();
+    if (Buffer.byteLength(raw, "utf8") > MAX_JSON_BODY_BYTES) {
+      return { ok: false, status: 413, error: "request body exceeds 1 MiB cap" };
+    }
   }
   if (raw.trim() === "") return { ok: true, value: {} as T };
   try {
-    return { ok: true, value: JSON.parse(raw) as T };
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, status: 400, error: "json body must be an object" };
+    }
+    return { ok: true, value: parsed as T };
   } catch {
     return { ok: false, status: 400, error: "invalid json" };
   }
+}
+
+function isSkippedDirName(name: string): boolean {
+  return FS_SKIP_DIRS.has(process.platform === "win32" ? name.toLowerCase() : name);
 }
 
 function hasSkippedDirSegment(workspaceRoot: string, resolvedTarget: string): boolean {
   const rootReal = resolveRealWithNonexistentLeaf(path.resolve(workspaceRoot)) ?? path.resolve(workspaceRoot);
   const rel = path.relative(rootReal, resolvedTarget);
   if (rel === "" || rel === ".") return false;
-  return rel.split(path.sep).some((seg) => FS_SKIP_DIRS.has(seg));
+  return rel.split(path.sep).some((seg) => isSkippedDirName(seg));
 }
 
 function resolveRealWithNonexistentLeaf(p: string): string | null {
@@ -153,15 +187,23 @@ function isSensitiveEnvName(p: string): boolean {
   return base === ".env" || base.startsWith(".env.");
 }
 
-function resolveContainedPath(workspaceRoot: string, rel: string): string | null {
+function isContainedInRoot(root: string, target: string, platform: NodeJS.Platform = process.platform): boolean {
+  const cmpRoot = platform === "win32" ? root.toLowerCase() : root;
+  const cmpTarget = platform === "win32" ? target.toLowerCase() : target;
+  if (cmpTarget === cmpRoot) return true;
+  const prefix = cmpRoot.endsWith(path.sep) ? cmpRoot : cmpRoot + path.sep;
+  return cmpTarget.startsWith(prefix);
+}
+
+export function resolveContainedPath(workspaceRoot: string, rel: string): string | null {
   const root = path.resolve(workspaceRoot);
   const target = path.resolve(root, rel || ".");
-  if (target !== root && !target.startsWith(root + path.sep)) return null;
+  if (!isContainedInRoot(root, target)) return null;
   if (isSensitiveEnvName(target)) return null;
   const rootReal = resolveRealWithNonexistentLeaf(root);
   const targetReal = resolveRealWithNonexistentLeaf(target);
   if (!rootReal || !targetReal) return null;
-  if (targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep)) return null;
+  if (!isContainedInRoot(rootReal, targetReal)) return null;
   if (isSensitiveEnvName(targetReal)) return null;
   return targetReal;
 }
@@ -205,6 +247,50 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
   const permissions = new Map<string, DaemonPermissionRequest>();
   const sockets = new Set<{ send(data: string): unknown; data?: WsClientData }>();
   let totalMessages = 0;
+
+  interface PendingSend {
+    readonly session: DaemonSession;
+    readonly text: string;
+    readonly resolve: (reply: string) => void;
+    readonly reject: (err: Error) => void;
+  }
+  const pendingSends = new Map<string, PendingSend[]>();
+  const rejectQueuedSends = (sessionId: string, reason: string): void => {
+    const queued = pendingSends.get(sessionId);
+    if (!queued) return;
+    pendingSends.delete(sessionId);
+    for (const item of queued) item.reject(new Error(reason));
+  };
+  const runCoordinator = createSessionRunCoordinator<string, string>({
+    async drain(sessionId, { signal }) {
+      const queue = pendingSends.get(sessionId);
+      if (!queue || queue.length === 0) return;
+      while (queue.length > 0) {
+        const item = queue.shift()!;
+        if (signal.aborted || !sessions.has(sessionId)) {
+          item.reject(new Error("session interrupted"));
+          continue;
+        }
+        if (!opts.onSend) {
+          item.resolve("");
+          continue;
+        }
+        try {
+          const reply = await opts.onSend(item.session, item.text);
+          if (signal.aborted || !sessions.has(sessionId)) {
+            item.reject(new Error("session interrupted"));
+          } else {
+            item.resolve(reply);
+          }
+        } catch (err) {
+          item.reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+      if (pendingSends.get(sessionId)?.length === 0) {
+        pendingSends.delete(sessionId);
+      }
+    },
+  });
 
   const isAuthorized = (req: Request, url: URL): boolean => {
     const hdr = req.headers.get("authorization") ?? "";
@@ -354,11 +440,13 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
       if (req.method === "GET" && pathname === "/fs/list") {
         const rel = url.searchParams.get("path") ?? ".";
         const target = resolveContainedPath(defaultWorkspace, rel);
-        if (!target) return jsonResponse({ error: "path outside workspace or restricted" }, 403);
+        if (!target || hasSkippedDirSegment(defaultWorkspace, target)) {
+          return jsonResponse({ error: "path outside workspace or restricted" }, 403);
+        }
         try {
           const entries = fs
             .readdirSync(target, { withFileTypes: true })
-            .filter((e) => !(e.isDirectory() && FS_SKIP_DIRS.has(e.name)) && !e.name.startsWith(".env"))
+            .filter((e) => !(e.isDirectory() && isSkippedDirName(e.name)) && !isSensitiveEnvName(e.name))
             .slice(0, 200)
             .map((e) => ({ name: e.name, type: e.isDirectory() ? "dir" : "file" }));
           return jsonResponse({ path: rel, entries });
@@ -462,9 +550,10 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
           sessionWorkspace = contained;
         }
         const id = `sess_${crypto.randomBytes(6).toString("hex")}`;
+        const rawTitle = typeof body.title === "string" ? body.title : "Untitled session";
         const session: DaemonSession = {
           id,
-          title: (body.title ?? "Untitled session").trim().slice(0, 120) || "Untitled session",
+          title: rawTitle.trim().slice(0, 120) || "Untitled session",
           workspace: sessionWorkspace,
           createdAt: new Date().toISOString(),
           messages: [],
@@ -491,7 +580,7 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
           const parsed = await readJsonBounded<{ title?: string }>(req);
           if ("error" in parsed) return jsonResponse({ error: parsed.error }, parsed.status);
           const body = parsed.value;
-          const nextTitle = (body.title ?? "").trim().slice(0, 120);
+          const nextTitle = typeof body.title === "string" ? body.title.trim().slice(0, 120) : "";
           if (nextTitle === "") return jsonResponse({ error: "title is required" }, 400);
           session.title = nextTitle;
           broadcast({ type: "session.renamed", id, title: nextTitle }, id);
@@ -500,6 +589,8 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
 
         if (!isMessages && req.method === "DELETE") {
           sessions.delete(id);
+          runCoordinator.interrupt(id, "session_deleted");
+          rejectQueuedSends(id, "session deleted");
           broadcast({ type: "session.deleted", id }, id);
           return jsonResponse({ deleted: true, id });
         }
@@ -508,7 +599,7 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
           const parsed = await readJsonBounded<{ text?: string }>(req);
           if ("error" in parsed) return jsonResponse({ error: parsed.error }, parsed.status);
           const body = parsed.value;
-          const text = (body.text ?? "").trim();
+          const text = typeof body.text === "string" ? body.text.trim() : "";
           if (text === "") return jsonResponse({ error: "text is required" }, 400);
 
           const userMsg: DaemonMessage = {
@@ -522,7 +613,25 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
           broadcast({ type: "message.created", message: userMsg }, id);
 
           if (opts.onSend) {
-            const replyText = await opts.onSend(session, text);
+            let replyText: string;
+            try {
+              replyText = await new Promise<string>((resolve, reject) => {
+                let queue = pendingSends.get(id);
+                if (!queue) {
+                  queue = [];
+                  pendingSends.set(id, queue);
+                }
+                queue.push({ session, text, resolve, reject });
+                runCoordinator.wake(id, "turn");
+              });
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
+              const status = !sessions.has(id) ? 410 : 502;
+              return jsonResponse({ error: `onSend failed: ${message}` }, status);
+            }
+            if (!sessions.has(id)) {
+              return jsonResponse({ error: "session deleted during turn" }, 410);
+            }
             const assistantMsg: DaemonMessage = {
               id: `msg_${crypto.randomBytes(6).toString("hex")}`,
               role: "assistant",
@@ -561,6 +670,11 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
     },
   });
 
+  const homeDir = os.homedir();
+  const retainedCacheDir = path.join(homeDir, ".hzcode", "cache", "retained");
+  const retained = isInstalledBinary(homeDir)
+    ? retainRunningImage(retainedCacheDir, "service")
+    : { linkPath: undefined, dispose() {} };
   const actualPort = server.port ?? opts.port ?? 0;
   return {
     url: `http://${host}:${actualPort}`,
@@ -570,6 +684,11 @@ export function startDaemonServer(opts: DaemonServerOptions = {}): DaemonServerH
     enqueuePermission,
     broadcast,
     stop() {
+      for (const sessionId of Array.from(pendingSends.keys())) {
+        rejectQueuedSends(sessionId, "daemon stopping");
+      }
+      void runCoordinator.shutdown("daemon_stop");
+      retained.dispose();
       sockets.clear();
       server.stop(true);
     },

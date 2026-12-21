@@ -162,10 +162,59 @@ export interface DiffEntropyDecision {
 function changedLineRatio(before: string, after: string): number {
   const a = before.split(/\r?\n/);
   const b = after.split(/\r?\n/);
-  const shared = Math.min(a.length, b.length);
-  let changed = Math.abs(a.length - b.length);
-  for (let i = 0; i < shared; i += 1) if (a[i] !== b[i]) changed += 1;
-  return changed / Math.max(1, Math.max(a.length, b.length));
+  const total = Math.max(1, Math.max(a.length, b.length));
+
+  // Trim identical prefix and suffix first so single-line insertions/deletions
+  // at the top or bottom of a file do not falsely register as 100% rewrites.
+  let prefix = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (prefix < minLen && a[prefix] === b[prefix]) prefix += 1;
+
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+
+  const midA = a.slice(prefix, a.length - suffix);
+  const midB = b.slice(prefix, b.length - suffix);
+  let unchangedMid = 0;
+  if (midA.length > 0 && midB.length > 0) {
+    if (midA.length * midB.length <= 250_000) {
+      // Exact two-row LCS length in O(min(m, n)) space.
+      const short = midA.length <= midB.length ? midA : midB;
+      const long = midA.length <= midB.length ? midB : midA;
+      let prev = new Uint32Array(short.length + 1);
+      let curr = new Uint32Array(short.length + 1);
+      for (let i = 0; i < long.length; i += 1) {
+        const li = long[i];
+        curr[0] = 0;
+        for (let j = 0; j < short.length; j += 1) {
+          curr[j + 1] = li === short[j] ? prev[j]! + 1 : Math.max(prev[j + 1]!, curr[j]!);
+        }
+        const tmp = prev;
+        prev = curr;
+        curr = tmp;
+      }
+      unchangedMid = prev[short.length]!;
+    } else {
+      // Large-file fallback: multiset line overlap (O(m + n)).
+      const counts = new Map<string, number>();
+      for (const line of midA) counts.set(line, (counts.get(line) ?? 0) + 1);
+      for (const line of midB) {
+        const c = counts.get(line) ?? 0;
+        if (c > 0) {
+          unchangedMid += 1;
+          counts.set(line, c - 1);
+        }
+      }
+    }
+  }
+
+  const unchanged = prefix + suffix + unchangedMid;
+  return Math.max(0, Math.min(1, (total - unchanged) / total));
 }
 
 /**

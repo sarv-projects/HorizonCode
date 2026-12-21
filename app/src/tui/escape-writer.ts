@@ -114,10 +114,29 @@ export class EscapeWriter {
   restore(): void {
     if (this.restored) return;
     this.restored = true;
-    const bytes = encodeTerminalRestore(this.state, this.opts.hooks);
-    if (bytes !== "") this.opts.hooks.write(bytes);
+    const snapshot = this.state;
     this.state = emptyTerminalRestoreState();
-    for (const off of this.unsubs.splice(0)) off();
+    try {
+      const bytes = encodeTerminalRestore(snapshot, {
+        write: this.opts.hooks.write,
+        leaveRawMode: () => {
+          try {
+            this.opts.hooks.leaveRawMode?.();
+          } catch {
+            /* best-effort raw-mode leave on closed TTY */
+          }
+        },
+      });
+      if (bytes !== "") {
+        try {
+          this.opts.hooks.write(bytes);
+        } catch {
+          /* best-effort escape restore on closed/broken stdout */
+        }
+      }
+    } finally {
+      for (const off of this.unsubs.splice(0)) off();
+    }
   }
 
   /** Register process signal / exit hooks that call `restore` once and optional `onSignal`. */

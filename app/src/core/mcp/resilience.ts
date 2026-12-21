@@ -125,6 +125,7 @@ export function isSavedMcpListingFresh(
 export class McpResilienceCache {
   private readonly entries = new Map<string, SavedMcpListing>();
   private readonly retryState = new Map<string, McpRetryState>();
+  private readonly exhausted = new Set<string>();
 
   constructor(private readonly maxEntries: number = 128) {}
 
@@ -147,21 +148,28 @@ export class McpResilienceCache {
   }
 
   recordFailure(serverKey: string, mode: "drop" | "cold-start", now: number = Date.now()): McpRetryState | undefined {
+    if (mode === "cold-start" && this.exhausted.has(serverKey)) {
+      return undefined;
+    }
     const prev = this.retryState.get(serverKey);
     const next = mode === "drop" ? nextMcpDropRetry(prev, now) : nextMcpColdStartRetry(prev, now);
     if (next === undefined) {
       this.retryState.delete(serverKey);
+      this.exhausted.add(serverKey);
       return undefined;
     }
+    this.exhausted.delete(serverKey);
     this.retryState.set(serverKey, next);
     return next;
   }
 
   recordSuccess(serverKey: string): void {
     this.retryState.delete(serverKey);
+    this.exhausted.delete(serverKey);
   }
 
   canRetryNow(serverKey: string, now: number = Date.now()): boolean {
+    if (this.exhausted.has(serverKey)) return false;
     const state = this.retryState.get(serverKey);
     return state === undefined || now >= state.retryAt;
   }

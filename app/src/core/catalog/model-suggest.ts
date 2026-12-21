@@ -84,6 +84,21 @@ export function isKnownModel(provider: string, model: string, config: Pick<HzCon
     // instead of hard-blocking valid endpoints until `hzcode models refresh` runs (DEF-17).
     if (modelsForProvider(provider, config, catalog).length === 0) return true;
   }
+  const OPEN_CATALOG_GATEWAYS = new Set([
+    "nvidia",
+    "openrouter",
+    "together",
+    "fireworks",
+    "deepinfra",
+    "groq",
+    "cerebras",
+    "ollama",
+    "lmstudio",
+    "vllm",
+  ]);
+  if (OPEN_CATALOG_GATEWAYS.has(provider) && model.includes("/")) {
+    return true;
+  }
   return false;
 }
 

@@ -12,11 +12,16 @@ export const NON_INTERACTIVE_ENV: Readonly<Record<string, string>> = {
   GIT_SEQUENCE_EDITOR: "true",
   GCM_INTERACTIVE: "never",
   PIP_NO_INPUT: "1",
+  PIP_PROGRESS_BAR: "off",
+  CARGO_TERM_PROGRESS_WHEN: "never",
   NPM_CONFIG_YES: "true",
   DEBIAN_FRONTEND: "noninteractive",
   PAGER: "cat",
   GIT_PAGER: "cat",
+  GH_PAGER: "cat",
   LESS: "-FRX",
+  NO_COLOR: "1",
+  COLORTERM: "",
 };
 
 /**

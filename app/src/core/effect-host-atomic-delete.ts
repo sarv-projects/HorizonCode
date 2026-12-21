@@ -7,6 +7,7 @@
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 import { lstatSync, realpathSync } from "node:fs";
+import { sameDevIno } from "./sandbox-fd-verify";
 
 function normalizeForCompare(p: string): string {
   return process.platform === "win32" ? p.toLowerCase() : p;
@@ -55,10 +56,7 @@ export async function deleteFileInSandbox(
   }
   const parentIdentity = { dev: parentMeta.dev, ino: parentMeta.ino };
   if (pins?.expectedParent !== undefined) {
-    if (
-      parentIdentity.dev !== pins.expectedParent.dev ||
-      parentIdentity.ino !== pins.expectedParent.ino
-    ) {
+    if (!sameDevIno(parentIdentity, pins.expectedParent)) {
       throw new Error(
         "HZ_PRECONDITION_FAILED: fs.delete refused: parent identity does not match caller expectedParent",
       );
@@ -81,7 +79,7 @@ export async function deleteFileInSandbox(
   // P0-3/1066 Bun LocalKernel: pin leaf + parent before unlink.
   const leafIdentity = { dev: st.dev, ino: st.ino };
   if (pins?.expectedLeaf !== undefined) {
-    if (leafIdentity.dev !== pins.expectedLeaf.dev || leafIdentity.ino !== pins.expectedLeaf.ino) {
+    if (!sameDevIno(leafIdentity, pins.expectedLeaf)) {
       throw new Error(
         "HZ_PRECONDITION_FAILED: fs.delete refused: leaf identity does not match caller expectedLeaf",
       );
@@ -91,8 +89,7 @@ export async function deleteFileInSandbox(
   if (
     parentNow.isSymbolicLink() ||
     !parentNow.isDirectory() ||
-    parentNow.dev !== parentIdentity.dev ||
-    parentNow.ino !== parentIdentity.ino
+    !sameDevIno(parentNow, parentIdentity)
   ) {
     throw new Error(
       "HZ_PRECONDITION_FAILED: fs.delete refused: parent identity changed before delete",
@@ -102,8 +99,7 @@ export async function deleteFileInSandbox(
   if (
     leafNow.isSymbolicLink() ||
     !leafNow.isFile() ||
-    leafNow.dev !== leafIdentity.dev ||
-    leafNow.ino !== leafIdentity.ino
+    !sameDevIno(leafNow, leafIdentity)
   ) {
     throw new Error(
       "HZ_PRECONDITION_FAILED: fs.delete refused: leaf identity changed before delete",

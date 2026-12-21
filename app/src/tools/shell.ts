@@ -598,12 +598,15 @@ const WIN_GIT_BASH_CANDIDATES = [
   "C:\\Program Files (x86)\\Git\\usr\\bin\\bash.exe",
 ];
 
-function resolveShellArgv(command: string): string[] {
-  if (process.platform !== "win32") return ["bash", "-lc", command];
+export function resolveShellArgv(command: string, platformOverride?: NodeJS.Platform): string[] {
+  const plat = platformOverride ?? process.platform;
+  // Use non-login `-c` (not `-lc`): login shells source `/etc/profile` / `~/.bash_profile`
+  // (and MSYS2 `/etc/profile` on Git Bash), which can mutate CWD (DEF-20) and slow spawns.
+  if (plat !== "win32") return ["bash", "-c", command];
   const envBash = process.env.GIT_BASH_PATH;
-  if (envBash && existsSync(envBash)) return [envBash, "-lc", command];
+  if (envBash && existsSync(envBash)) return [envBash, "-c", command];
   for (const candidate of WIN_GIT_BASH_CANDIDATES) {
-    if (existsSync(candidate)) return [candidate, "-lc", command];
+    if (existsSync(candidate)) return [candidate, "-c", command];
   }
   const comspec = process.env.COMSPEC || "cmd.exe";
   return [comspec, "/d", "/s", "/c", command];
@@ -777,7 +780,8 @@ export const shellTool: Tool = {
         aborted = true;
         kill();
       };
-      ctx.signal.addEventListener("abort", onAbort, { once: true });
+      if (ctx.signal.aborted) onAbort();
+      else ctx.signal.addEventListener("abort", onAbort, { once: true });
 
       const backgroundAt =
         autoBgMs !== undefined && autoBgMs < timeoutMs

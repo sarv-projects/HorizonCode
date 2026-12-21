@@ -192,11 +192,16 @@ export async function collectPostEditLspDiagnostics(
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const queryPromise: Promise<PostEditLspRawResult> = providerFn
-      ? Promise.resolve(providerFn(absPath, { signal: ctx.signal, timeoutMs }))
-      : Promise.resolve(fallbackNotice!([absPath]));
+    const queryPromise: Promise<PostEditLspRawResult> = (
+      providerFn
+        ? Promise.resolve().then(() => providerFn(absPath, { signal: ctx.signal, timeoutMs }))
+        : Promise.resolve().then(() => fallbackNotice!([absPath]))
+    ).catch(() => undefined);
     const timeoutPromise = new Promise<undefined>((resolve) => {
       timer = setTimeout(() => resolve(undefined), timeoutMs);
+      if (typeof (timer as { unref?: () => void }).unref === "function") {
+        (timer as { unref: () => void }).unref();
+      }
     });
     const raw = await Promise.race([queryPromise, timeoutPromise]);
     return formatPostEditLspDiagnostics(raw, rel, maxItems);

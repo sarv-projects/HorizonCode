@@ -24,18 +24,26 @@ export function createLineFramer(maxBytes = MAX_NDJSON_LINE_BYTES): LineFramer {
   let buf = "";
   return {
     feed(chunk: string): string[] {
-      buf += chunk;
-      if (buf.length > maxBytes) {
+      const combined = buf + chunk;
+      const out: string[] = [];
+      let start = 0;
+      let nl: number;
+      while ((nl = combined.indexOf("\n", start)) !== -1) {
+        let line = combined.slice(start, nl);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        if (Buffer.byteLength(line, "utf8") > maxBytes) {
+          buf = "";
+          throw new Error(`HZ_PRECONDITION_FAILED: cancel-safe line too large (>${maxBytes} bytes)`);
+        }
+        if (line !== "") out.push(line);
+        start = nl + 1;
+      }
+      const tail = start === 0 ? combined : combined.slice(start);
+      if (Buffer.byteLength(tail, "utf8") > maxBytes) {
+        buf = "";
         throw new Error(`HZ_PRECONDITION_FAILED: cancel-safe line too large (>${maxBytes} bytes)`);
       }
-      const out: string[] = [];
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        let line = buf.slice(0, nl);
-        if (line.endsWith("\r")) line = line.slice(0, -1);
-        if (line !== "") out.push(line);
-        buf = buf.slice(nl + 1);
-      }
+      buf = tail;
       return out;
     },
     get buffered(): string {

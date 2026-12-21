@@ -6,6 +6,7 @@
 import { rename } from "node:fs/promises";
 import path from "node:path";
 import { lstatSync, realpathSync, statSync } from "node:fs";
+import { sameDevIno } from "./sandbox-fd-verify";
 
 export type RenamePins = {
   expectedSource?: { dev: number; ino: number };
@@ -24,7 +25,11 @@ function realPathInsideRoot(realRoot: string, candidate: string): boolean {
 
 async function sameDevice(a: string, b: string): Promise<boolean> {
   try {
-    return statSync(a).dev === statSync(b).dev;
+    const da = statSync(a).dev;
+    const db = statSync(b).dev;
+    if (da === db) return true;
+    if (process.platform === "win32" && (da === 0 || db === 0)) return true;
+    return false;
   } catch {
     return false;
   }
@@ -92,10 +97,7 @@ export async function renameFileInSandbox(
   // P0-3/1067 Bun LocalKernel: pin source + dest parent/leaf before rename.
   const sourceIdentity = { dev: fromStat.dev, ino: fromStat.ino };
   if (pins?.expectedSource !== undefined) {
-    if (
-      sourceIdentity.dev !== pins.expectedSource.dev ||
-      sourceIdentity.ino !== pins.expectedSource.ino
-    ) {
+    if (!sameDevIno(sourceIdentity, pins.expectedSource)) {
       throw new Error(
         "HZ_PRECONDITION_FAILED: fs.rename refused: source identity does not match caller expectedSource",
       );
@@ -132,8 +134,7 @@ export async function renameFileInSandbox(
   if (
     sourceNow.isSymbolicLink() ||
     !sourceNow.isFile() ||
-    sourceNow.dev !== sourceIdentity.dev ||
-    sourceNow.ino !== sourceIdentity.ino
+    !sameDevIno(sourceNow, sourceIdentity)
   ) {
     throw new Error(
       "HZ_PRECONDITION_FAILED: fs.rename refused: source identity changed before rename",
@@ -143,8 +144,7 @@ export async function renameFileInSandbox(
   if (
     destParentNow.isSymbolicLink() ||
     !destParentNow.isDirectory() ||
-    destParentNow.dev !== destParentIdentity.dev ||
-    destParentNow.ino !== destParentIdentity.ino
+    !sameDevIno(destParentNow, destParentIdentity)
   ) {
     throw new Error(
       "HZ_PRECONDITION_FAILED: fs.rename refused: destination parent identity changed before rename",
@@ -160,8 +160,7 @@ export async function renameFileInSandbox(
     if (
       toNow.isSymbolicLink() ||
       !toNow.isFile() ||
-      toNow.dev !== destLeafIdentity.dev ||
-      toNow.ino !== destLeafIdentity.ino
+      !sameDevIno(toNow, destLeafIdentity)
     ) {
       throw new Error(
         "HZ_PRECONDITION_FAILED: fs.rename refused: destination leaf identity changed before rename",

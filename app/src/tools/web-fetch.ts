@@ -139,13 +139,56 @@ export function pinnedHttpsFetch(
             headers.set(k, v);
           }
         }
+        let settled = false;
+        const cleanupSignal = (): void => {
+          if (init.signal && onAbort) init.signal.removeEventListener("abort", onAbort);
+        };
         const body = new ReadableStream<Uint8Array>({
           start(controller) {
-            res.on("data", (chunk: Buffer) => controller.enqueue(new Uint8Array(chunk)));
-            res.on("end", () => controller.close());
-            res.on("error", (err) => controller.error(err));
+            res.on("data", (chunk: Buffer) => {
+              if (settled) return;
+              try {
+                controller.enqueue(new Uint8Array(chunk));
+              } catch {
+                settled = true;
+                cleanupSignal();
+                res.destroy();
+              }
+            });
+            res.on("end", () => {
+              if (settled) return;
+              settled = true;
+              cleanupSignal();
+              try {
+                controller.close();
+              } catch {
+                /* already closed */
+              }
+            });
+            res.on("error", (err) => {
+              if (settled) return;
+              settled = true;
+              cleanupSignal();
+              try {
+                controller.error(err);
+              } catch {
+                /* already closed */
+              }
+            });
+            res.on("close", () => {
+              if (settled) return;
+              settled = true;
+              cleanupSignal();
+              try {
+                controller.error(new Error("The operation was aborted"));
+              } catch {
+                /* already closed */
+              }
+            });
           },
           cancel() {
+            settled = true;
+            cleanupSignal();
             res.destroy();
           },
         });
@@ -158,13 +201,21 @@ export function pinnedHttpsFetch(
         );
       },
     );
-    req.on("error", reject);
-    if (init.signal) {
+    const onAbort = init.signal
+      ? (): void => {
+          req.destroy(new Error("The operation was aborted"));
+        }
+      : undefined;
+    req.on("error", (err) => {
+      if (init.signal && onAbort) init.signal.removeEventListener("abort", onAbort);
+      reject(err);
+    });
+    if (init.signal && onAbort) {
       if (init.signal.aborted) {
-        req.destroy(new Error("The operation was aborted"));
+        onAbort();
         return;
       }
-      init.signal.addEventListener("abort", () => req.destroy(new Error("The operation was aborted")), { once: true });
+      init.signal.addEventListener("abort", onAbort, { once: true });
     }
     req.end();
   });
@@ -449,6 +500,7 @@ export const webFetchTool: Tool = {
         ? Math.min(MAX_TIMEOUT_MS, Math.max(1000, Math.floor(timeoutRaw)))
         : DEFAULT_TIMEOUT_MS;
 
+    if (ctx.signal.aborted) return fail("aborted");
     const controller = new AbortController();
     const onAbort = () => controller.abort();
     ctx.signal.addEventListener("abort", onAbort, { once: true });

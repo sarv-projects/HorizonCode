@@ -10,6 +10,7 @@
  * than silently becoming a fake offline chat.
  */
 
+import { homedir } from "node:os";
 import type { Provider, ProviderEvent } from "../../contracts";
 import type { HzConfig } from "../config";
 import type { KernelClient } from "../kernel-client";
@@ -218,6 +219,18 @@ function conventionalProviderKey(provider: string): string | undefined {
       return pick("AZURE_OPENAI_API_KEY");
     case "bedrock":
       return pick("AWS_ACCESS_KEY_ID");
+    case "openrouter":
+      return pick("OPENROUTER_API_KEY");
+    case "deepseek":
+      return pick("DEEPSEEK_API_KEY");
+    case "groq":
+      return pick("GROQ_API_KEY");
+    case "xai":
+      return pick("XAI_API_KEY");
+    case "mistral":
+      return pick("MISTRAL_API_KEY");
+    case "together":
+      return pick("TOGETHER_API_KEY");
     default:
       return undefined;
   }
@@ -330,7 +343,10 @@ function makePrimaryProvider(config: HzConfig, opts: MakeProviderOptions = {}): 
     if (config.model === "") {
       return noModelProvider(resolved.name);
     }
-    const home = typeof process.env.HOME === "string" && process.env.HOME !== "" ? process.env.HOME : undefined;
+    const home =
+      (typeof process.env.HOME === "string" && process.env.HOME !== "" ? process.env.HOME : undefined) ??
+      (typeof process.env.USERPROFILE === "string" && process.env.USERPROFILE !== "" ? process.env.USERPROFILE : undefined) ??
+      homedir();
     const key = credentialApiKey(resolved.credential);
     switch (resolved.protocol) {
       case "openai-chat":

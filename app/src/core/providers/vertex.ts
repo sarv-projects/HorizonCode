@@ -242,6 +242,15 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
           try {
             token = await resolveBearerToken(deadline.signal);
           } catch (err) {
+            const timeout = deadline.timedOut() ?? (isProviderTimeoutError(err) ? err : undefined);
+            if (timeout) {
+              yield providerTimeoutEvent(name, timeout, "request");
+              return;
+            }
+            if (req.signal?.aborted || isAbortError(err)) {
+              yield { type: "done", stopReason: "abort" };
+              return;
+            }
             yield {
               type: "error",
               message: `${name} auth failed: ${maskSecrets(errorText(err))}`,
@@ -369,7 +378,16 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
                 if (!response.ok) {
                   detail = maskSecrets(await response.text().catch(() => ""));
                 }
-              } catch {
+              } catch (err) {
+                const timeout = deadline.timedOut() ?? (isProviderTimeoutError(err) ? err : undefined);
+                if (timeout) {
+                  yield providerTimeoutEvent(name, timeout, "request");
+                  return;
+                }
+                if (req.signal?.aborted || isAbortError(err)) {
+                  yield { type: "done", stopReason: "abort" };
+                  return;
+                }
                 // Keep original regional 404 detail when global fallback also throws.
               }
             }
@@ -405,7 +423,7 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
                 return "{}";
               };
 
-              for await (const frame of readSse(response.body, { idleTimeoutMs: timeouts.idleMs })) {
+              for await (const frame of readSse(response.body, { idleTimeoutMs: timeouts.idleMs, signal: deadline.signal })) {
                 if (!frame.data || frame.data === "[DONE]") continue;
                 let ev: Record<string, unknown>;
                 try {
@@ -494,7 +512,7 @@ export function createVertexProvider(opts: VertexProviderOptions): Provider {
               let finishReason: "end" | "max_tokens" = "end";
               let usage: { inputTokens?: number; outputTokens?: number } | undefined;
 
-              for await (const frame of readSse(response.body, { idleTimeoutMs: timeouts.idleMs })) {
+              for await (const frame of readSse(response.body, { idleTimeoutMs: timeouts.idleMs, signal: deadline.signal })) {
                 if (!frame.data || frame.data === "[DONE]") continue;
                 let chunk: Record<string, unknown>;
                 try {

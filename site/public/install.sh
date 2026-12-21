@@ -129,7 +129,7 @@ install_from_source() {
 
   (cd "$SRC_DIR/kernel" && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
   (cd "$SRC_DIR/app" && bun install)
-  (cd "$SRC_DIR" && bash ops/build-binary.sh && HZ_PREFIX="$PREFIX" bash ops/install.sh)
+  (unset BASH_ENV; cd "$SRC_DIR" && bash "$SRC_DIR/ops/build-binary.sh" && HZ_PREFIX="$PREFIX" bash "$SRC_DIR/ops/install.sh")
 }
 
 INSTALLED=0

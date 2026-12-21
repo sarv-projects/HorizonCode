@@ -12,6 +12,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 export type PtyDaemonMeta = {
   pid: number;
@@ -89,6 +90,8 @@ export function formatPtyDaemonRequest(
   return JSON.stringify({ secret, id, method, params }) + "\n";
 }
 
+const MAX_PTY_DAEMON_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 /** Send one newline-JSON RPC request to a running `hz-pty-daemon` endpoint. */
 export async function callPtyDaemonRpc<T = Record<string, unknown>>(
   socketPath: string,
@@ -99,23 +102,32 @@ export async function callPtyDaemonRpc<T = Record<string, unknown>>(
 ): Promise<T> {
   return await new Promise<T>((resolve, reject) => {
     const socket = net.createConnection(socketPath);
+    const decoder = new StringDecoder("utf8");
     let buffer = "";
+    let receivedBytes = 0;
     let settled = false;
 
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      socket.removeAllListeners("data");
       socket.destroy();
       reject(new Error(`pty-daemon RPC timeout (${method})`));
     }, timeoutMs);
+    timer.unref?.();
 
     const finish = (err: Error | null, val?: T) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      socket.end();
-      if (err) reject(err);
-      else resolve(val as T);
+      socket.removeAllListeners("data");
+      if (err) {
+        socket.destroy();
+        reject(err);
+      } else {
+        socket.end();
+        resolve(val as T);
+      }
     };
 
     socket.once("error", (err) => finish(err));
@@ -123,7 +135,12 @@ export async function callPtyDaemonRpc<T = Record<string, unknown>>(
       socket.write(formatPtyDaemonRequest(secret, method, params));
     });
     socket.on("data", (chunk: Buffer) => {
-      buffer += chunk.toString("utf8");
+      receivedBytes += chunk.byteLength;
+      if (receivedBytes > MAX_PTY_DAEMON_RESPONSE_BYTES) {
+        finish(new Error(`pty-daemon response exceeded ${MAX_PTY_DAEMON_RESPONSE_BYTES} bytes (${method})`));
+        return;
+      }
+      buffer += decoder.write(chunk);
       const nl = buffer.indexOf("\n");
       if (nl === -1) return;
       const line = buffer.slice(0, nl).trim();
@@ -185,7 +202,7 @@ export async function reattachPtyDaemonSession(opts: {
     backend: res.backend ?? endpoint.meta.backend,
     afterOffset,
     nextOffset: typeof res.nextOffset === "number" ? res.nextOffset : afterOffset + Buffer.byteLength(decoded),
-    data: Boolean(res.truncated) ? decoded : decoded,
+    data: decoded,
     truncated: Boolean(res.truncated),
     exited: Boolean(res.exited),
     exitCode: res.exitCode ?? null,

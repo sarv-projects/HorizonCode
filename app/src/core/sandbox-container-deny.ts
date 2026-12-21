@@ -38,7 +38,7 @@ export interface ContainerDenyResult {
 const DEFAULT_IMAGE = "alpine:3.20";
 /** The container command: any successful egress is a proof failure. */
 export const DENY_PROBE_SCRIPT =
-  "set -e; if (command -v wget >/dev/null 2>&1 && wget -q -T 3 -O /dev/null https://example.com); then echo REACHABLE; exit 0; fi; echo DENIED";
+  "set -e; if command -v wget >/dev/null 2>&1; then if wget -q -T 3 -O /dev/null https://example.com; then echo REACHABLE; else echo DENIED; fi; elif command -v curl >/dev/null 2>&1; then if curl -fsS --max-time 3 -o /dev/null https://example.com; then echo REACHABLE; else echo DENIED; fi; else echo NO_PROBE_TOOL; exit 2; fi";
 
 function defaultRun(cmd: string, args: string[]): { status: number; stdout: string; stderr: string } {
   const result = spawnSync(cmd, args, { encoding: "utf8", timeout: 30_000 });

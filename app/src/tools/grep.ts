@@ -107,7 +107,7 @@ async function rgSearch(
       /* ignore */
     }
     try {
-      void reader.cancel();
+      void reader.cancel().catch(() => undefined);
     } catch {
       /* ignore */
     }
@@ -136,7 +136,7 @@ async function rgSearch(
     signal.removeEventListener("abort", killRg);
   }
   try {
-    reader.cancel();
+    void reader.cancel().catch(() => undefined);
   } catch {
     /* ignore */
   }
@@ -267,6 +267,7 @@ async function jsSearch(
       continue;
     }
     if (!st.isFile()) continue; // symlinks and special files are not read
+    if (st.size > MAX_FILE_BYTES) continue; // avoid reading huge files into RAM before size check
     if (realpathish(abs) !== abs) continue;
     scanFile(abs, relPath(cwd, abs));
   }
