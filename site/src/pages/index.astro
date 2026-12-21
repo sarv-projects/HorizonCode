@@ -9,8 +9,8 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
 ---
 
 <MarketingLayout
-  title="HorizonCode — The coding agent that can't act without a signed receipt"
-  description="Reasoning in TypeScript. Enforcement in a SHA-256-pinned Rust kernel. Hand HorizonCode real multi-step work—it delegates, verifies, and proves every tool call with an Ed25519-signed receipt."
+  title="HorizonCode — Open-source AI coding agent"
+  description="An open-source AI coding agent like Claude Code, OpenCode, and Codex. Work across your codebase, run commands and tests, delegate tasks, and stay in control with clear permissions and verifiable session history."
   active="home"
 >
   <style>
@@ -337,9 +337,9 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
         <span class="prerelease-dot" aria-hidden="true"></span>
         <span>Pre-release v0.1.0 · Apache-2.0 · Open Source</span>
       </div>
-      <h1>The coding agent that can't act without a signed receipt.</h1>
+      <h1>An open-source AI coding agent that puts you in control.</h1>
       <p class="lead">
-        Most agents keep policy checks inside the same process as the LLM loop. HorizonCode separates <strong>reasoning in TypeScript</strong> from <strong>enforcement in a SHA-256-pinned Rust kernel</strong>—so every edit, subagent delegation, and shell command produces a verifiable hash-chained receipt.
+        Describe the work you want done. HorizonCode explores your codebase, edits files, runs commands and tests, and can delegate tasks to other agents. Choose how much freedom it has, and review a verifiable record of important actions afterwards.
       </p>
       <div class="hero-ctas">
         <a class="btn btn-primary" href="#install">Get v0.1.0 Pre-release</a>
@@ -381,43 +381,37 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
   <section class="band band-white">
     <div class="container">
       <div class="band-head">
-        <h2>Why not Claude Code, Codex, or OpenCode?</h2>
-        <p>Those tools run policy checks in the same process as the model loop. HorizonCode moves enforcement out of process into a compiled Rust binary.</p>
+        <h2>Familiar coding-agent workflow. A different approach to control.</h2>
+        <p>If you have used Claude Code, OpenCode, or Codex, you already know the basic workflow. HorizonCode brings that same hands-on coding experience together with explicit permission modes and a separate security layer for protected actions.</p>
       </div>
       <div class="compare-wrap">
         <table class="compare-table">
           <thead>
             <tr>
-              <th>Layer</th>
-              <th>Claude Code / Codex / OpenCode</th>
-              <th>HorizonCode (hzcode v0.1.0)</th>
+              <th>What you want to do</th>
+              <th>How HorizonCode helps</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <td><strong>Security Boundary</strong></td>
-              <td>In-process JavaScript/Python prompt &amp; regex checks</td>
-              <td>Out-of-process Rust kernel (<code class="inline">hz-kernel</code>, 25 RPCs) pinned by SHA-256</td>
+              <td><strong>Work in your codebase</strong></td>
+              <td>Read and understand files, make changes across the project, and run commands and tests.</td>
             </tr>
             <tr>
-              <td><strong>Approval Authority</strong></td>
-              <td>Ephemeral session booleans</td>
-              <td>Ed25519 human-signed capability leases + 6 explicit permission modes</td>
+              <td><strong>Set the boundaries</strong></td>
+              <td>Choose from six permission modes, from read-only planning to more autonomous work.</td>
             </tr>
             <tr>
-              <td><strong>Proof &amp; Auditability</strong></td>
-              <td>Plain-text chat logs</td>
-              <td>Tamper-evident hash-chained receipts (<code class="inline">session verify</code>) &amp; offline HTML replay</td>
+              <td><strong>Review what happened</strong></td>
+              <td>Verify important actions in a tamper-evident session record and create an offline replay.</td>
             </tr>
             <tr>
-              <td><strong>Long-Horizon Work</strong></td>
-              <td>Single loop or cloud-locked orchestration</td>
-              <td>Local orchestrator + scoped subagents, isolated git worktrees, ACP v2 editor server</td>
+              <td><strong>Take on larger tasks</strong></td>
+              <td>Delegate bounded work to subagents and isolate risky changes in Git worktrees.</td>
             </tr>
             <tr>
-              <td><strong>Migration &amp; Models</strong></td>
-              <td>Manual re-setup or single-vendor pricing</td>
-              <td><code class="inline">/import</code> from Claude Code, Codex &amp; OpenCode + bring your own key (zero markup)</td>
+              <td><strong>Keep your setup</strong></td>
+              <td>Bring your preferred model provider and import project rules, MCP servers, and skills from other coding agents.</td>
             </tr>
           </tbody>
         </table>
@@ -429,26 +423,26 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
   <section class="band">
     <div class="container">
       <div class="band-head">
-        <h2>Built for real engineering workflows, not toy demos.</h2>
-        <p>Switch from Claude Code, Codex, or OpenCode in one command—or pipe diffs straight from git.</p>
+        <h2>Fits the way developers already work.</h2>
+        <p>Bring your existing project setup, work from the terminal, and connect the tools you already use.</p>
       </div>
       <div class="grid-3">
         <div class="surface-card">
-          <span class="badge badge-ok" style="margin-bottom:10px;">Zero-friction switch</span>
+          <span class="badge badge-ok" style="margin-bottom:10px;">Bring your existing setup</span>
           <h3 style="font-size:1.05rem;margin-bottom:8px;">Import existing setups</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Idempotently migrate project rules, MCP servers, and skills from Claude Code, Codex, and OpenCode into <code class="inline">.hz/</code>.</p>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Import your project rules, MCP servers, and skills from Claude Code, Codex, or OpenCode into HorizonCode.</p>
           <code class="cmd-chip">/import</code>
         </div>
         <div class="surface-card">
-          <span class="badge" style="margin-bottom:10px;">Composable Unix</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Pipe diffs into read-only audits</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Review branches in CI or locally without granting write permissions—get plain text or structured JSON output.</p>
+          <span class="badge" style="margin-bottom:10px;">Works with Git and scripts</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Review changes without allowing edits</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Send a Git diff to HorizonCode for a code review while keeping it in read-only mode. Use it locally or in CI.</p>
           <code class="cmd-chip">git diff origin/main | hzcode --permission-mode plan -p "Audit"</code>
         </div>
         <div class="surface-card">
-          <span class="badge" style="margin-bottom:10px;">Delegation &amp; Isolation</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Subagents, worktrees &amp; ACP v2</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Delegate parallel reads to scoped subagents, isolate risky refactors with <code class="inline">--worktree</code>, or connect Zed, JetBrains, VS Code, and Neovim over ACP v2.</p>
+          <span class="badge" style="margin-bottom:10px;">Delegate and isolate work</span>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Parallel tasks and safer refactors</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Split bounded tasks across subagents, keep risky changes in a separate Git worktree, or connect supported editors such as Zed, JetBrains, VS Code, and Neovim.</p>
           <code class="cmd-chip">hzcode --worktree refactor-auth</code>
         </div>
       </div>
@@ -459,9 +453,9 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
   <section class="band band-white">
     <div class="container story">
       <div class="story-copy">
-        <h3>Every security claim is checkable on your own machine.</h3>
+        <h3>See what is protected — and what is still in progress.</h3>
         <p>
-          Run <code class="inline">hzcode doctor</code> at any time to verify the SHA-256 kernel pin, Ed25519 local signing key, platform sandbox status, and provider catalog. Nothing is hidden: when a capability is advisory—like shell network egress today—<code class="inline">hzcode doctor</code> says so plainly.
+          Run <code class="inline">hzcode doctor</code> to check your installation and the protections available on your operating system. HorizonCode also labels limitations clearly: for example, shell network restrictions are currently advisory, not fully enforced by the kernel.
         </p>
         <a class="story-link" href={`${base}/security/`}>Read the honest security posture &amp; known gaps →</a>
       </div>
@@ -485,11 +479,11 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
   <section class="band">
     <div class="container story reverse">
       <div class="story-copy">
-        <h3>Studio TUI by default. Native scrollback when you want it.</h3>
+        <h3>A terminal experience that adapts to how you work.</h3>
         <p>
-          Launch <code class="inline">hzcode</code> for the full-canvas Studio TUI with split-pane <code class="inline">/diff</code>, <code class="inline">/timeline</code> rewind, SGR mouse scrolling, and 6 switchable permission modes via <code class="inline">/mode</code>. Prefer plain terminal scrollback? Pass <code class="inline">hzcode --minimal</code>.
+          Launch <code class="inline">hzcode</code> for the full interactive workspace, where you can inspect changes, revisit earlier steps, switch models, and change permission modes. Prefer a simpler terminal view? Use <code class="inline">hzcode --minimal</code>.
         </p>
-        <a class="story-link" href={`${base}/features/`}>Explore all 46 built-in tools &amp; roadmap →</a>
+        <a class="story-link" href={`${base}/features/`}>Explore what HorizonCode can do →</a>
       </div>
       <div class="story-media shot-frame">
         <img
@@ -511,22 +505,22 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
   <section class="band band-white">
     <div class="container">
       <div class="band-head">
-        <h2>What's shipped vs. what's on the roadmap</h2>
-        <p>HorizonCode is an active <code class="inline">v0.1.0</code> pre-release. We separate shipped capabilities from planned work.</p>
+        <h2>What works today — and what is coming next</h2>
+        <p>HorizonCode is an active <code class="inline">v0.1.0</code> pre-release. Here is what is available now and what is still being built.</p>
       </div>
       <div class="grid-2">
         <div class="surface-card">
           <span class="badge badge-ok" style="margin-bottom:10px;">Shipped in v0.1.0</span>
           <h3 style="font-size:1.06rem;margin-bottom:10px;">Working today</h3>
           <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.7;">
-            SHA-256-pinned Rust <code class="inline">hz-kernel</code> (25 RPCs), Ed25519 leases, hash-chained receipts, 6 permission modes, 46 tools, PageRank <code class="inline">repo_map</code>, scoped subagents, git worktrees, ACP v2 editor server, <code class="inline">/import</code> migration, and Studio / <code class="inline">--minimal</code> TUIs.
+            Codebase-aware editing, terminal commands and tests, 46 built-in tools, six permission modes, subagents, Git worktrees, editor integration, model switching, and imports from other coding agents.
           </p>
         </div>
         <div class="surface-card">
           <span class="badge badge-amber" style="margin-bottom:10px;">Roadmap (Not yet shipped)</span>
           <h3 style="font-size:1.06rem;margin-bottom:10px;">Building next</h3>
           <p style="font-size:0.9rem;color:var(--ink-2);line-height:1.7;">
-            Side-panel repository explorer &amp; inline editor in Studio TUI, kernel-enforced Linux <code class="inline">netns</code> shell egress (upgrading <code class="inline">egress:advisory</code>), Authenticode-signed Windows releases, and published side-by-side coding benchmarks.
+            A built-in repository explorer and file editor, stronger kernel-enforced network restrictions, signed Windows releases, and published coding benchmarks.
           </p>
         </div>
       </div>
@@ -536,9 +530,9 @@ const winCmd = `irm ${siteOrigin}${base}/install.ps1 | iex`;
   <!-- Install moved lower -->
   <section class="closing" id="install">
     <div class="container">
-      <h2>Try the v0.1.0 pre-release locally.</h2>
+      <h2>Put HorizonCode to work in your own project.</h2>
       <p>
-        Bring your own API key (Anthropic, OpenAI, Gemini, NVIDIA NIM, Copilot, OpenRouter) or run free with local Ollama. Zero markup, zero telemetry.
+        Connect a model provider with your own API key, use your GitHub Copilot login, or run a supported local model with Ollama.
       </p>
 
       <div class="install-pill">
