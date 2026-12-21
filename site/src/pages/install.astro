@@ -8,8 +8,8 @@ const installShUrl = `${siteOrigin}${base}/install.sh`;
 const installPs1Url = `${siteOrigin}${base}/install.ps1`;
 ---
 <MarketingLayout
-  title="Install — HorizonCode"
-  description="Install the standalone hzcode binary and compiled Rust security kernel on macOS, Linux, WSL, or Windows."
+  title="Install HorizonCode"
+  description="Install HorizonCode on macOS, Linux, WSL, or Windows, connect a model provider, and start coding in your project."
   active="install"
 >
   <style>
@@ -85,9 +85,9 @@ const installPs1Url = `${siteOrigin}${base}/install.ps1`;
 
   <section class="page-header">
     <div class="container">
-      <h1>Install hzcode in one command.</h1>
+      <h1>Get HorizonCode running in a few steps.</h1>
       <p class="lead">
-        Downloads the standalone binary, pins the compiled Rust security kernel (<code class="inline">hz-kernel</code>), verifies checksums, and adds <code class="inline">hzcode</code> to your <code class="inline">PATH</code>.
+        Install the command-line app and its security component, then connect a model provider and launch HorizonCode from the folder you want to work on.
       </p>
       <div class="actions">
         <a class="btn btn-primary" href={`${base}/getting-started/quickstart/`}>Quickstart Guide</a>
@@ -114,20 +114,20 @@ const installPs1Url = `${siteOrigin}${base}/install.ps1`;
       <div class="grid-3" style="margin-top:32px;">
         <div class="surface-card">
           <span class="badge badge-amber" style="margin-bottom:10px;">Step 1</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Verify with doctor</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Check binary version, SHA-256 kernel pin, sandbox helper, git, and terminal setup.</p>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Check your installation</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Make sure HorizonCode and the security features available on your system are ready to use.</p>
           <code class="step-code">hzcode --version &amp;&amp; hzcode doctor</code>
         </div>
         <div class="surface-card">
           <span class="badge" style="margin-bottom:10px;">Step 2</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Connect a provider</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Save API keys or OAuth logins securely in your OS keyring—never inside repo <code class="inline">.env</code> files.</p>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Connect a model</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Sign in or add your provider key. Credentials are stored in your operating system's keychain when available.</p>
           <code class="step-code">hzcode login</code>
         </div>
         <div class="surface-card">
           <span class="badge" style="margin-bottom:10px;">Step 3</span>
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Launch in your repo</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Opens the full-canvas Studio TUI by default. Use <code class="inline">--minimal</code> for native scrollback.</p>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Open your project</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Open a terminal in your project folder and start HorizonCode. Use <code class="inline">--minimal</code> for a simpler terminal view.</p>
           <code class="step-code">cd ~/your-repo &amp;&amp; hzcode</code>
         </div>
       </div>
