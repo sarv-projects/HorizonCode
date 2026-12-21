@@ -20,8 +20,8 @@ const providers = [
 ---
 
 <MarketingLayout
-  title="Models & Providers — HorizonCode"
-  description="Bring your own API keys, enterprise cloud accounts, OAuth logins, or local Ollama models with HorizonCode."
+  title="Choose Your Models — HorizonCode"
+  description="Connect the AI models and providers you already use, including cloud APIs, local models, and self-hosted endpoints."
   active="models"
 >
   <style>
@@ -43,9 +43,9 @@ const providers = [
 
   <section class="page-header">
     <div class="container">
-      <h1>Any frontier model. Any local server. Zero markup.</h1>
+      <h1>Choose the models you want to code with.</h1>
       <p class="lead">
-        HorizonCode connects straight to your provider endpoints or local Ollama instance. Switch models mid-session with <code class="inline">/model</code> without losing context.
+        Use your preferred cloud provider, model gateway, GitHub Copilot login, or local Ollama model. Switch models during a session with <code class="inline">/model</code> without starting your work over.
       </p>
       <div class="actions">
         <a class="btn btn-primary" href={`${base}/everyday-use/models-and-providers/`}>Provider Docs</a>
@@ -91,16 +91,16 @@ const providers = [
     <div class="container">
       <div class="grid-3">
         <div class="surface-card">
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">High prompt cache hit rates</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Instructions and tool schemas stay content-hashed so repeated turns hit provider caches instead of re-paying input tokens.</p>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Reuse context efficiently</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">HorizonCode keeps stable instructions and tool definitions reusable, helping supported providers avoid sending the same context again and again.</p>
         </div>
         <div class="surface-card">
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Bounded tool output</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Large test logs and diffs spill to disk with clean head/tail previews so one noisy run never blows your context window.</p>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Keep large outputs manageable</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Long test logs and large diffs are saved outside the conversation with useful previews, so a noisy command does not consume the entire context window.</p>
         </div>
         <div class="surface-card">
-          <h3 style="font-size:1.05rem;margin-bottom:8px;">Air-gapped local mode</h3>
-          <p style="font-size:0.88rem;color:var(--ink-2);">Point <code class="inline">OLLAMA_HOST</code> at your workstation or LAN server to keep source code and inference 100% local.</p>
+          <h3 style="font-size:1.05rem;margin-bottom:8px;">Run models locally</h3>
+          <p style="font-size:0.88rem;color:var(--ink-2);">Connect to an Ollama instance on your machine or local network when you want to run a model without sending prompts to a hosted model provider.</p>
         </div>
       </div>
     </div>
