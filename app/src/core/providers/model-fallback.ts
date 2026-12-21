@@ -123,6 +123,8 @@ export function createModelFallbackProvider(
     async *stream(req: ProviderRequest): AsyncIterable<ProviderEvent> {
       let lastFailure: Extract<ProviderEvent, { type: "error" }> | undefined;
       let lastThrown: unknown;
+      // Function form: TS would otherwise keep `aborted` narrowed to false across awaits.
+      const isAborted = (): boolean => req.signal?.aborted === true;
       for (let i = 0; i < targets.length; i += 1) {
         const target = targets[i] as ModelFallbackTarget;
         if (req.signal?.aborted === true) {
@@ -154,20 +156,45 @@ export function createModelFallbackProvider(
         if (meaningful) {
           // Output has begun: yield buffered prelude, then stream live. A
           // later failure surfaces as-is — never fall back mid-output.
-          for (const event of prelude) yield event;
+          let iteratorDone = false;
           try {
+            for (const event of prelude) yield event;
             for (;;) {
               const next = await iterator.next();
-              if (next.done === true) break;
+              if (next.done === true) {
+                iteratorDone = true;
+                break;
+              }
               yield next.value;
             }
           } catch (err) {
-            yield { type: "error", message: errorMessageOf(err) };
+            if (isAborted()) {
+              yield { type: "done", stopReason: "abort" };
+            } else {
+              yield { type: "error", message: errorMessageOf(err) };
+            }
+          } finally {
+            if (!iteratorDone) {
+              try {
+                await iterator.return?.();
+              } catch {
+                /* best-effort iterator cleanup on early consumer exit */
+              }
+            }
           }
           return;
         }
 
         if (failure !== undefined || thrown !== undefined) {
+          try {
+            await iterator.return?.();
+          } catch {
+            /* best-effort iterator cleanup */
+          }
+          if (isAborted()) {
+            yield { type: "done", stopReason: "abort" };
+            return;
+          }
           const message = failure !== undefined ? failure.message : errorMessageOf(thrown);
           if (failure !== undefined) {
             lastFailure = failure;
@@ -175,11 +202,6 @@ export function createModelFallbackProvider(
           } else {
             lastFailure = undefined;
             lastThrown = thrown;
-          }
-          try {
-            await iterator.return?.();
-          } catch {
-            /* best-effort iterator cleanup */
           }
           const nextTarget = targets[i + 1] as ModelFallbackTarget | undefined;
           if (nextTarget !== undefined) {
@@ -198,7 +220,15 @@ export function createModelFallbackProvider(
         }
 
         // Stream ended with only notice/quirks/done prelude: pass through.
-        for (const event of prelude) yield event;
+        try {
+          for (const event of prelude) yield event;
+        } finally {
+          try {
+            await iterator.return?.();
+          } catch {
+            /* best-effort iterator cleanup */
+          }
+        }
         return;
       }
       // Unreachable (loop returns on last target), kept for exhaustiveness.

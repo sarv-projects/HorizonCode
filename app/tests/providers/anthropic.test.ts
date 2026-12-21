@@ -251,7 +251,9 @@ describe("anthropic failures and aborts", () => {
     const payload = { type: "error", error: { type: "rate_limit_error", message: "Number of request tokens has exceeded your per-minute rate limit" } };
 
     await withServer(() => jsonResponse(payload, 429), async (server) => {
-      const result = await collect(providerFor(server));
+      // Fast backoff: the rate-limit default (4s base, doubling) exceeds the test timeout.
+      const provider = createAnthropicProvider({ apiKey: "sk-ant-test", baseUrl: server.baseUrl, retry: { baseDelayMs: 1, maxDelayMs: 5 } });
+      const result = await collect(provider);
       expect(result.thrown).toBeNull();
       // 429 is retryable: the adapter announces each attempt (providers/retry.ts), then
       // surfaces exactly one terminal error carrying the server's detail. Retrying is the
