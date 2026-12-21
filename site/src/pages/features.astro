@@ -23,23 +23,23 @@ const toolGroups = [
   },
   {
     cat: "code",
-    label: "AST, Symbols & LSP",
+    label: "Understand the Codebase",
     tools: [
-      { name: "repo_map", mode: "Read-only", desc: "Native Rust AST + PageRank map ranking central files and symbols." },
-      { name: "ast_grep", mode: "Read-only", desc: "Structural AST pattern matching across TypeScript, Rust, Python, and Go." },
-      { name: "symbol_outline", mode: "Read-only", desc: "List functions, structs, classes, and exports without full file reads." },
-      { name: "lsp_definition", mode: "Read-only", desc: "Jump to exact symbol definitions via attached language servers." },
-      { name: "lsp_references", mode: "Read-only", desc: "Find all call sites and references before refactoring." },
-      { name: "lsp_diagnostics", mode: "Read-only", desc: "Pull live typechecker and compiler errors into the agent loop." },
+      { name: "repo_map", mode: "Read-only", desc: "Build a map of the project to help find important files and connections." },
+      { name: "ast_grep", mode: "Read-only", desc: "Find code patterns by structure across TypeScript, Rust, Python, and Go." },
+      { name: "symbol_outline", mode: "Read-only", desc: "See the main functions, classes, types, and exports in a file." },
+      { name: "lsp_definition", mode: "Read-only", desc: "Jump directly to where a function, class, or variable is defined." },
+      { name: "lsp_references", mode: "Read-only", desc: "Find where a function, class, or variable is used before changing it." },
+      { name: "lsp_diagnostics", mode: "Read-only", desc: "Read current type-checking and compiler errors while working." },
       { name: "lsp_hover", mode: "Read-only", desc: "Inspect inferred types and doc comments." },
       { name: "lsp_rename", mode: "Kernel-gated", desc: "Workspace-wide semantic symbol rename through LSP." },
     ],
   },
   {
     cat: "exec",
-    label: "Shell, PTY & Sandbox",
+    label: "Run Commands & Tools",
     tools: [
-      { name: "bash", mode: "Sandboxed", desc: "Run shell commands with bounded output spilling." },
+      { name: "bash", mode: "Sandboxed", desc: "Run terminal commands and inspect their output." },
       { name: "pty_spawn", mode: "Sandboxed", desc: "Start interactive terminal sessions (REPLs, watchers, dev servers)." },
       { name: "pty_write", mode: "Sandboxed", desc: "Send input to a running background PTY." },
       { name: "pty_read", mode: "Read-only", desc: "Tail live output buffers from active PTY sessions." },
@@ -50,21 +50,21 @@ const toolGroups = [
   },
   {
     cat: "git",
-    label: "Git & Worktrees",
+    label: "Git & Parallel Work",
     tools: [
       { name: "git_status", mode: "Read-only", desc: "Structured branch, staged, unstaged, and untracked status." },
       { name: "git_diff", mode: "Read-only", desc: "Inspect staged, unstaged, or branch-range diffs." },
       { name: "git_log", mode: "Read-only", desc: "Search commit history by author, path, or message." },
       { name: "git_commit", mode: "Kernel-gated", desc: "Create clean commits with explicit staging and approval gates." },
-      { name: "worktree_create", mode: "Kernel-gated", desc: "Spin up an isolated git worktree branch for risky refactors." },
+      { name: "worktree_create", mode: "Kernel-gated", desc: "Create a separate Git workspace for a change you want to keep isolated." },
       { name: "worktree_cleanup", mode: "Kernel-gated", desc: "Merge or remove temporary worktrees safely." },
     ],
   },
   {
     cat: "agents",
-    label: "Subagents, Tasks & Memory",
+    label: "Delegate & Track Work",
     tools: [
-      { name: "spawn_subagent", mode: "Scoped", desc: "Delegate parallel read-only or scoped tasks to subagents." },
+      { name: "spawn_subagent", mode: "Scoped", desc: "Hand a bounded task to another agent while you continue working." },
       { name: "subagent_status", mode: "Read-only", desc: "Check progress and outputs from active background subagents." },
       { name: "task_create", mode: "Workspace", desc: "Track multi-step engineering checklists inside the session." },
       { name: "task_update", mode: "Workspace", desc: "Mark checklist milestones in progress or complete." },
@@ -76,7 +76,7 @@ const toolGroups = [
   },
   {
     cat: "web",
-    label: "Web, MCP & Skills",
+    label: "Connect Tools & Skills",
     tools: [
       { name: "web_search", mode: "Policy-gated", desc: "Query web docs and release notes when enabled." },
       { name: "web_fetch", mode: "Policy-gated", desc: "Fetch and convert web pages to Markdown with egress checks." },
@@ -93,8 +93,8 @@ const totalTools = toolGroups.reduce((acc, g) => acc + g.tools.length, 0);
 ---
 
 <MarketingLayout
-  title="Features & Tools — HorizonCode"
-  description="Browse all 46 built-in HorizonCode tools across file editing, AST/LSP navigation, sandboxed execution, git worktrees, subagents, and MCP."
+  title="What HorizonCode Can Do"
+  description="Explore the tools HorizonCode uses to understand your code, edit files, run commands and tests, work with Git, delegate tasks, and connect external tools."
   active="features"
 >
   <style>
@@ -161,9 +161,9 @@ const totalTools = toolGroups.reduce((acc, g) => acc + g.tools.length, 0);
 
   <section class="page-header">
     <div class="container">
-      <h1>{totalTools} built-in tools, ready out of the box.</h1>
+      <h1>{totalTools} tools to help you get work done.</h1>
       <p class="lead">
-        From surgical multi-file edits and native AST repo maps to sandboxed shells, git worktrees, and MCP—every tool declares a strict schema and passes through <code class="inline">hz-kernel</code>.
+        HorizonCode can explore your project, find the code that matters, edit files, run commands and tests, work with Git, delegate tasks, and connect to external tools. These built-in capabilities are ready to use from the start.
       </p>
       <div class="actions">
         <a class="btn btn-primary" href={`${base}/install/`}>Install hzcode</a>
