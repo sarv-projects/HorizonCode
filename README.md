@@ -1,173 +1,115 @@
 <div align="center">
 
-# ◆ HorizonCode (`hzcode`)
+# ◆ HorizonCode
 
-**The coding agent that can't act without a signed receipt.**
+**An open-source AI coding agent. Give it real work. Stay in control.**
 
-*Pre-release `v0.1.0` · Reasoning in TypeScript (`Bun 1.3+`), enforcement in a SHA-256-pinned Rust kernel (`hz-kernel`, 25 RPCs) · `Apache-2.0`*
+A terminal-based coding agent in the same category as Claude Code, OpenCode, and Codex. HorizonCode explores your codebase, makes changes, runs commands and tests, and can delegate work to other agents. Its difference is a separate security layer that makes permissions explicit and lets you verify what happened.
 
-[**Website & Docs**](https://sarv-projects.github.io/HorizonCode/) · [**Why Not Alternatives?**](#why-horizoncode) · [**Quickstart**](#quickstart) · [**Workflows**](#everyday-workflows) · [**Security & Known Gaps**](#security-posture--transparency) · [**Roadmap**](#roadmap) · [**`llms.txt`**](https://sarv-projects.github.io/HorizonCode/llms.txt)
+[**Website & Docs**](https://sarv-projects.github.io/HorizonCode/) · [**Get Started**](https://sarv-projects.github.io/HorizonCode/getting-started/overview/) · [**Install**](https://sarv-projects.github.io/HorizonCode/install/) · [**Features**](https://sarv-projects.github.io/HorizonCode/features/) · [**Security**](https://sarv-projects.github.io/HorizonCode/security/)
+
+*Pre-release v0.1.0 · Apache-2.0 · Open source*
 
 </div>
 
 ---
 
-## Why HorizonCode
+## What is HorizonCode?
 
-Most coding agents keep policy checks inside the same JavaScript or Python process as the LLM loop. HorizonCode splits the architecture into two strict layers:
+HorizonCode is an AI coding agent that works directly in your project. Give it a task in plain language and it can explore the code, work across files, run terminal commands, execute tests, and keep going when something needs fixing.
 
-- **Reasoning in TypeScript (`app/`)** — Zero runtime npm dependencies on Bun 1.3+. Fast streaming Studio TUI, 46 statically registered tools, PageRank `repo_map`, AST/LSP navigation, Code Mode VM scripting, orchestrator + scoped subagents, MCP, and ACP v2 editor integration.
-- **Enforcement in Rust (`kernel/`)** — A compiled, SHA-256-pinned security kernel (`hz-kernel`, 25 RPCs) that mediates file writes, command approvals, Ed25519 human-signed capability leases, canonical workspace confinement (including Windows DOS-device and alternate data stream guards), and tamper-evident hash-chained receipts.
+If you already use Claude Code, OpenCode, or Codex, the basic workflow will feel familiar. You work from your terminal, choose the model you want to use, and guide the agent as it works.
 
-| Capability | Claude Code / Codex / OpenCode | HorizonCode (`hzcode` v0.1.0 pre-release) |
-| --- | --- | --- |
-| **Security Boundary** | In-process prompt/regex checks | Out-of-process compiled Rust kernel (`hz-kernel`) with SHA-256 binary pin |
-| **Approval Authority** | Ephemeral UI booleans | Cryptographic Ed25519 human-signed leases + 6 permission modes |
-| **Audit & Replay** | Plain-text chat logs | Hash-chained receipts (`hzcode session verify`), offline HTML replay (`hzcode share`) |
-| **Long-Horizon & Delegation** | Single loop or vendor-hosted | Orchestrator + scoped subagents (`spawn_subagent`), isolated git worktrees, ACP v2 editor server |
-| **Code Intelligence** | Basic grep + file read | Native Rust PageRank `repo_map`, AST search/edit, LSP diagnostics, PTY shell |
-| **Switching & Pipe Workflows** | Manual setup per tool | `/import` from Claude Code, Codex, and OpenCode + `git diff \| hzcode -p` |
-| **Model Flexibility** | Vendor lock-in or curated list | Bring your own key (zero markup): Anthropic, OpenAI, Gemini, NVIDIA NIM, Copilot, Bedrock, Vertex, OpenRouter, or local Ollama |
+HorizonCode is built around one extra principle: **the agent should not be the only thing deciding what it is allowed to do.** A separate security layer checks protected actions against your permissions, and records activity so you can verify a session afterwards.
 
----
+## What you can do
 
-## Four Surfaces, One Runtime
+- **Build and change software:** Ask for features, bug fixes, refactors, tests, documentation, or code reviews. HorizonCode can work across your repository rather than just answering with snippets.
+- **Let it do multi-step work:** It can plan a task, use tools, run tests, respond to failures, and continue until the work is complete or it needs your input.
+- **Delegate work:** Send bounded tasks to subagents and keep risky changes in separate Git worktrees.
+- **Choose your model:** Connect cloud providers, model gateways, GitHub Copilot, or local models through Ollama. Bring your own provider credentials.
+- **Choose how much freedom it has:** Start read-only, approve changes as they happen, allow workspace edits, or use more autonomous modes when the environment is appropriate.
+- **Keep your existing workflow:** Use HorizonCode in the terminal, in supported editors through ACP, or in scripts and CI through headless mode. Import project rules, MCP servers, and skills from Claude Code, Codex, and OpenCode.
 
-| Surface | Command | Best For |
-| --- | --- | --- |
-| **Studio TUI** *(default)* | `hzcode` | Full-canvas terminal workspace with live `/diff`, `/timeline` rewind, `/find`, SGR mouse scroll, `/model` switching, and 38+ built-in themes |
-| **Scrollback TUI** | `hzcode --minimal` | Lightweight native terminal scrollback (`--scrollback` / `HZ_TUI_MODE=scrollback`) for direct copy-paste in your shell |
-| **Headless & CI** | `hzcode -p "..."` | Unix pipelines (`git diff \| hzcode -p ...`), scheduled checks, and `--output-format json\|stream-json` |
-| **Editor & RPC Protocols** | `hzcode acp` / `hzcode serve` | Zed, JetBrains, VS Code, Neovim (ACP v2) and custom NDJSON JSON-RPC clients |
+## Why HorizonCode?
 
----
+### Your permissions stay in charge
 
-## Everyday Workflows
+Choose how much the agent can do. HorizonCode has six permission modes, from read-only planning to more autonomous work. Protected file changes and commands are checked by a separate Rust security component rather than relying only on instructions in the model prompt.
+
+### You can inspect what happened
+
+Important actions are recorded in a tamper-evident session history. You can verify the record after a run and create an offline replay to review the work.
+
+### It works with the tools you already use
+
+Use different model providers, connect MCP servers, load skills, work with Git, and bring your existing project instructions across from other coding agents.
+
+### It can work beyond a single prompt
+
+HorizonCode supports scoped subagents, Git worktrees, persistent project context, and long-running terminal processes. Give it a larger task without losing track of what it is doing.
+
+## See it in action
+
+A typical task looks like this:
 
 ```bash
-# 1. Pipe a git diff into a read-only security & regression audit
-git diff origin/main...HEAD | hzcode --permission-mode plan \
-  -p "Review this diff for regressions, missing tests, and security issues"
-
-# 2. Hand off a bounded multi-step task with automatic workspace writes & tests
-hzcode --permission-mode full-auto \
-  -p "Add input validation to the auth handler, write unit tests, and run bun test"
-
-# 3. Isolate a risky refactor in its own git worktree
-hzcode --worktree refactor-auth
-
-# 4. Resume your previous session, verify receipts, and export an offline replay
-hzcode --continue
-hzcode session verify <session-id>
-hzcode share <session-id>
+hzcode -p "Add input validation to the auth handler, write tests, and run them"
 ```
 
-Inside the interactive TUI, slash commands give you instant control:
+HorizonCode explores the relevant code, makes the requested changes, runs the tests, and can fix issues it encounters. You decide which actions it may take through the selected permission mode.
 
-- **`/mode`** — Switch between all 6 permission modes: `default`, `plan`, `accept-edits`, `full-auto`, `read-only`, and `bypass-permissions`.
-- **`/import`** — Idempotently migrate project rules, MCP servers, and skills from existing Claude Code, Codex, or OpenCode setups.
-- **`/model` & `/connect`** — Fuzzy-filter models across Connected, Free, and All scopes; connect Anthropic, OpenAI, Gemini, NVIDIA NIM, GitHub Copilot (Device Flow), Bedrock, Vertex AI, OpenRouter, or local Ollama.
-- **`/diff`, `/timeline`, `/find`, `/undo`** — Inspect unified diffs, rewind or fork turns, search transcripts, or revert edits.
-- **`/theme`, `/vim`, `/config`** — Switch among 38+ built-in JSON themes (plus `.hz/themes/*.json`) or toggle modal Vim composer mode.
+You can also review a change without allowing edits:
 
----
+```bash
+git diff origin/main...HEAD | hzcode --permission-mode plan -p "Review this diff for bugs and missing tests"
+```
 
-## Quickstart (Pre-Release `v0.1.0`)
+## Get started
 
-### Build & Install Locally (Recommended during pre-release)
-
-**Prerequisites:** [Bun](https://bun.sh) (`1.3+`), [Rust](https://rustup.rs) (`1.92+`), and `git`.
+### Install
 
 **macOS / Linux / WSL**
 
 ```bash
-git clone https://github.com/sarv-projects/HorizonCode.git
-cd HorizonCode
-(cd kernel && cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon)
-(cd app && bun install)
-bash ops/build-binary.sh && bash ops/install.sh
+curl -fsSL https://sarv-projects.github.io/HorizonCode/install.sh | bash
 ```
 
-**Windows (PowerShell)**
+**Windows PowerShell**
 
 ```powershell
-git clone https://github.com/sarv-projects/HorizonCode.git
-cd HorizonCode
-cd kernel; cargo build --release --locked --bin hz-kernel --bin hz-sandbox-exec --bin hz-pty-daemon; cd ..
-cd app; bun install; cd ..
-powershell -ExecutionPolicy Bypass -File ops\build-binary.ps1
-powershell -ExecutionPolicy Bypass -File ops\install.ps1
+irm https://sarv-projects.github.io/HorizonCode/install.ps1 | iex
 ```
 
-*(Hosted one-line installers `install.sh` and `install.ps1` are also available on the [Install page](https://sarv-projects.github.io/HorizonCode/install/). Note: without a compiled `hz-kernel` binary, HorizonCode fails closed to `read-only` mode unless `--allow-untrusted` is explicitly passed.)*
-
-### Verify & Connect a Provider
-
-HorizonCode never auto-loads untrusted `.env` files from cloned repositories. Store credentials safely in your OS keyring (`0600` local fallback):
+### Connect a model and launch
 
 ```bash
-hzcode --version   # Verify standalone binary
-hzcode doctor      # Verify Rust kernel SHA-256 pin & host sandbox health
-hzcode login       # Connect OpenAI, Anthropic, Gemini, NVIDIA NIM, Copilot, or Ollama
-hzcode             # Launch the interactive Studio TUI
+hzcode doctor
+hzcode login
+cd /path/to/your/project
+hzcode
 ```
 
----
+HorizonCode supports Anthropic, OpenAI, Google Gemini, NVIDIA NIM, OpenRouter, GitHub Copilot, AWS Bedrock, Google Vertex AI, Azure OpenAI, Ollama, and OpenAI-compatible endpoints. Availability and authentication methods vary by provider.
 
-## Architecture
+## A note on security
 
-```text
-  Studio TUI · Scrollback (--minimal) · Headless (-p) · ACP v2 Server
-                                  │
-                                  ▼
-                   TypeScript / Bun Agent Runtime
-      (loop, 46 tools, InstructionBlobStore, subagents, Code Mode)
-                                  │
-                        NDJSON Guard G1 Boundary
-                                  ▼
-                     hz-kernel (Rust EffectHost)
-             (25 RPCs, Ed25519 leases, path guards, SQLite)
-                                  │
-                                  ▼
-            Hash-Chained Receipts (.hz/state/kernel/)
-```
+HorizonCode is a pre-release, and we publish both what is enforced today and what is still in progress.
 
----
+The separate Rust security component enforces workspace path restrictions and protected-action approvals, and session records can be verified. However, **shell network access is currently advisory rather than fully enforced by the kernel**. Native Windows also has different process-isolation capabilities from Linux and macOS. Do not treat any permission mode as a substitute for running untrusted code in an appropriately isolated environment.
 
-## Security Posture & Transparency
+See the [security overview](https://sarv-projects.github.io/HorizonCode/security/) for the exact platform behavior and current limitations.
 
-We report exact capabilities and current gaps openly instead of claiming blanket sandboxing:
+## Project status
 
-- **Enforced by `hz-kernel` (Rust):** Binary SHA-256 pinning (`HZ_KERNEL_PIN=auto`), canonical workspace path confinement (including Windows DOS-device and alternate data stream guards), Ed25519 human-signed capability leases, kernel-owned SQLite session storage, fail-closed `read-only` narrowing when `hz-kernel` is missing/untrusted, and tamper-evident hash-chained receipts.
-- **Explicitly Advisory Today:** Shell network egress is currently **`egress:advisory`** (observed and surfaced in the status bar and `hzcode doctor`, not kernel-enforced). Native Windows relies on Job Objects for process-tree teardown rather than Linux Landlock/seccomp or macOS Seatbelt.
-- **Release Status:** HorizonCode is **pre-release (`v0.1.0`)** under the [Apache-2.0 License](./LICENSE) (see [NOTICE](./NOTICE)).
+HorizonCode is under active development and currently in pre-release **v0.1.0**. Features, provider integrations, and platform support are evolving. Bug reports and contributions are welcome.
+
+- [Documentation](https://sarv-projects.github.io/HorizonCode/)
+- [Changelog](./CHANGELOG.md)
+- [Contributing](./CONTRIBUTING.md)
+- [Security policy](./SECURITY.md)
+- [License](./LICENSE)
 
 ---
 
-## Roadmap
-
-Shipped in `v0.1.0` today: out-of-process Rust `hz-kernel`, Ed25519 leases, hash-chained receipts, 6 permission modes, 46 tools, orchestrator + scoped subagents, git worktrees, ACP v2 editor server, `/import` migration, and Studio/Scrollback TUIs.
-
-Tracked next on the public roadmap (not yet shipped):
-- **Side-panel repository explorer & inline file editor** inside the Studio TUI.
-- **Kernel-enforced shell network egress** (Linux `netns` routing to upgrade `egress:advisory` to `egress:enforced`).
-- **Signed release binaries** (Authenticode signing for Windows `hzcode.exe` and notarized macOS builds).
-- **Multi-agent swarm benchmarks** and published side-by-side verification suites.
-
----
-
-## Development & Verification
-
-```bash
-# Typecheck and test the TypeScript runtime
-(cd app && bun run typecheck && bun test)
-
-# Test and build the Rust EffectHost kernel + dependency guardrails
-(cd kernel && cargo test --locked && cargo build --release --locked)
-node ops/check-rust-guardrails.mjs
-
-# Build the documentation site locally
-(cd site && bun install && bun run build)
-```
-
-For contributor architecture contracts and subsystem specifications, see [`developer-docs/README.md`](./developer-docs/README.md).
+**HorizonCode — an AI coding agent built to do the work, while keeping you in control.**
