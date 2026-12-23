@@ -1,6 +1,6 @@
 /**
  * output-budget-fit.ts — Provider-anchored output token budget fitter
- * (per HorizonCode's `output-budget.ts`).
+ * (per the internal `output-budget.ts`).
  *
  * Anchors prompt-size estimation on the newest trustworthy provider-reported
  * usage (`inputTokens + cacheReadTokens + cacheWriteTokens`), locally counts

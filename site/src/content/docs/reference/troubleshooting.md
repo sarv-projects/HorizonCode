@@ -5,10 +5,10 @@ description: Solutions for common HorizonCode startup, model picker, Windows ter
 
 ## `/model` shows `no providers connected yet`
 
-By default, `/model` opens in **`[connected only]`** scope so you only see models you can call immediately.
+By default, `/model` opens in **`[connected]`** scope so you only see models from providers with configured credentials.
 
-- Press **`Ctrl+A`** (or run `/connect`) to add an API key for a provider.
-- Press **`Tab`** to toggle to **`[all providers]`** and browse the full catalog.
+- Press **`Ctrl+A`** (or run `/connect`) to add an API key or OAuth login for a provider.
+- Press **`Tab`** to cycle between **`Connected`**, **`Free`**, and **`All`** scopes.
 - Or export a provider API key in your shell (e.g., `NVIDIA_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) and restart HorizonCode.
 
 ## Status bar shows `BLOCK resource` (Effect Reconcile Latch)
@@ -16,7 +16,7 @@ By default, `/model` opens in **`[connected only]`** scope so you only see model
 When the EffectHost kernel detects unpaired mutating receipts or open `UNKNOWN` effects in the active session, HorizonCode latches mutating tools to prevent unverified writes.
 
 1. Run `/unknown reconcile` (or `/unknown reconcile --probe` once the workspace is clean) to inspect and clear the latch.
-2. If you intentionally need to override after reviewing the ledger, run `/unknown release`.
+2. If you intentionally need to override after reviewing the ledger, run `/unknown release` (in Studio TUI, `/unknown` and `/reconcile` run reconciliation and auto-release once clean; use `--scrollback` or `hzcode effect reconcile` for direct subcommand control).
 
 ## Kernel starts in `untrusted` mode (`HZ_KERNEL_PIN=auto`)
 

@@ -7,7 +7,7 @@
     "parameters": {
       "properties": {
         "max_steps": {
-          "description": "Model turns the subagent may use (default 12, max 20).",
+          "description": "Model turns the subagent may use (default 12, max 30).",
           "type": "number"
         },
         "profile": {

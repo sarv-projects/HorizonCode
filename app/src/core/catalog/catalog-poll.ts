@@ -39,7 +39,7 @@ import type { KernelClient } from "../kernel-client";
 import type { HomeWriteRouteOpts } from "../home-write-route";
 import { effectHostKernelMode } from "../effect-kernel-mutation-route";
 
-/** Default 5-minute TTL per HorizonCode's `Duration.minutes(5)`. */
+/** Default 5-minute TTL per the internal `Duration.minutes(5)`. */
 export const DEFAULT_CATALOG_REFRESH_TTL_MS = 5 * 60_000;
 
 /** Default 5-minute background poll interval for long-running TUI/server sessions. */

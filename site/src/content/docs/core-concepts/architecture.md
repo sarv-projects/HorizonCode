@@ -17,3 +17,8 @@ HorizonCode separates **reasoning** (the LLM loop in TypeScript/Bun) from **host
 
 - **`kernel trusted` (when the Rust kernel binary passes SHA-256 pin verification):** Writes, `SessionStore` SQLite mutations, and execution route through the kernel guard with full hard-deny enforcement.
 - **`kernel untrusted` (in-process fallback):** When the Rust kernel binary is absent, fails pin verification, or is unpinned under default `HZ_KERNEL_PIN=auto`, HorizonCode defaults to **read-only** safety posture unless you pin the binary (`HZ_KERNEL_SHA256` / `kernel/kernel.sha256`), pass `HZ_KERNEL_PIN=off` for explicit unpinned local dev, or pass `--allow-untrusted`.
+
+## Runtime Performance & Cache Discipline
+- **Structured prompt prefix**: `system-prompt-wire.ts` separates the cache-stable system prefix from the volatile tail via `SYSTEM_PROMPT_BOUNDARY`, and `content-replacement.ts` freezes tool-result capping decisions per tool-call ID so prompt prefixes stay warm across turns.
+- **In-stream read prefetch**: During SSE streaming, `loop.ts` pre-enqueues guard-checked read-only tool calls (`onToolCall` -> `StreamingToolExecutor`) and reconciles them by SHA-256 fingerprint before post-stream dispatch.
+- **Cache-sharing forked turns**: `forked-agent.ts` (`runForkedAgent`) and `memory/away-summary.ts` reuse the parent's `CacheSafeParams` with `skipCacheWrite: true` for zero-side-effect side tasks like `/away` recaps.

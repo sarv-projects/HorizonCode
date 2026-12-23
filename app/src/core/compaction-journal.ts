@@ -12,7 +12,7 @@ import { canonicalJson, sha256Hex } from "./canon";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { appendJsonlSync } from "./jsonl-append";
 import { writeJsonlHeadSync } from "./jsonl-chain-head";
-import { anchorKeyFromEnv } from "./kernel";
+import { anchorKeyForStateDir } from "./kernel";
 import { kernelStateDir } from "./paths";
 import type { KernelClient } from "./kernel-client";
 
@@ -73,11 +73,25 @@ export function hashCompactionRecord(record: Omit<CompactionRecordV1, "hash">): 
 export function compactionAnchorDigest(
   record: CompactionRecordV1,
   env: Record<string, string | undefined> = process.env,
+  stateDir?: string,
 ): string {
   const canonical = canonicalJson(compactionPreimage(record as unknown as Record<string, unknown>));
-  const anchorKey = anchorKeyFromEnv(env);
+  const anchorKey =
+    stateDir === undefined
+      ? anchorKeyFromStateEnvOnly(env)
+      : anchorKeyForStateDir(stateDir, env);
   if (anchorKey === undefined) return record.hash;
   return createHmac("sha256", anchorKey).update(canonical, "utf8").digest("hex");
+}
+
+function anchorKeyFromStateEnvOnly(env: Record<string, string | undefined>): Buffer | undefined {
+  const raw = env.HZ_ANCHOR_KEY;
+  const hex = typeof raw === "string" ? raw.trim() : "";
+  if (hex === "" || hex === "0" || hex.toLowerCase() === "off") return undefined;
+  if (hex.length % 2 !== 0 || hex.length < 32 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error("HZ_ANCHOR_KEY must be an even-length hex string of at least 32 characters");
+  }
+  return Buffer.from(hex, "hex");
 }
 
 export function compactionsLedgerPath(workspace: string): string {
@@ -178,7 +192,7 @@ export async function appendCompactionRecordGuarded(
         kind: "fs.write",
         spec: {
           path: `${rel}.head`,
-          text: `${canonicalJson({ seq: record.seq, hash: compactionAnchorDigest(record) })}\n`,
+          text: `${canonicalJson({ seq: record.seq, hash: compactionAnchorDigest(record, process.env, kernelStateDir(workspace)) })}\n`,
           expectedPreimageDigest: existsSync(headFile) ? sha256Hex(headCurrent) : null,
         },
       },
@@ -198,7 +212,7 @@ export function appendCompactionRecord(workspace: string, input: AppendCompactio
     mkdirSync(path.dirname(file), { recursive: true });
     const record = buildCompactionRecord(readCompactionTailHash(file), input);
     appendJsonlSync(file, `${JSON.stringify(record)}\n`);
-    writeJsonlHeadSync(file, record.seq, compactionAnchorDigest(record));
+    writeJsonlHeadSync(file, record.seq, compactionAnchorDigest(record, process.env, kernelStateDir(workspace)));
     return record;
   } catch {
     return undefined;

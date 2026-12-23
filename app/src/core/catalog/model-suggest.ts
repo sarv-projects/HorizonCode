@@ -63,9 +63,18 @@ export function allCatalogModelIds(config: Pick<HzConfig, "providers">, catalog:
 }
 
 /** Whether `model` is a configured or catalog-known id for this provider (I-8 reduced). */
-export function isKnownModel(provider: string, model: string, config: Pick<HzConfig, "providers">, catalog: Catalog): boolean {
+export function isKnownModel(
+  provider: string,
+  model: string,
+  config: Pick<HzConfig, "providers"> & Partial<Pick<HzConfig, "sources">>,
+  catalog: Catalog,
+): boolean {
   if (model.trim() === "") return false;
   if (provider === "mock") return model === DEFAULT_MODELS.mock;
+  // Ollama model tags are local installation state, not a central catalog.
+  // Likewise, an explicit endpoint override commonly names a proxy deployment
+  // whose model ids cannot be known from our catalog.
+  if (provider === "ollama" || config.sources?.baseUrl === "env" || config.sources?.baseUrl === "file") return true;
   const reg = config.providers?.providers.find((p) => p.id === provider);
   if (reg !== undefined) {
     const listed = reg.models ?? [];

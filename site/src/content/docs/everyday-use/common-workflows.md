@@ -31,14 +31,14 @@ Once the plan looks right, switch to `accept-edits` (or `default` for per-file a
 Proceed with the plan and run the test suite to verify.
 ```
 
-Use `/diff` at any time to review working-tree hunks side by side, or `/undo` to revert the last workspace edit.
+Use `/diff` at any time to review working-tree hunks side by side, or `/rewind [n]` to restore files from a checkpoint (in Studio TUI, `/rewind` opens `/timeline`).
 
 ## 3. Fix a failing test or stack trace
 
 Paste the failing test command or pipe stderr directly into HorizonCode:
 
 ```bash
-bun test 2>&1 | bun run app/src/main.ts \
+bun test 2>&1 | hzcode \
   --permission-mode plan \
   -p "Diagnose the root cause of this test failure and propose the minimal fix"
 ```
@@ -54,7 +54,7 @@ Run `bun test src/auth/`, trace why token refresh fails on clock skew, fix the r
 Pipe any git diff into headless `plan` mode for a fast, read-only audit with zero risk of unintended file edits:
 
 ```bash
-git diff origin/main...HEAD | bun run app/src/main.ts \
+git diff origin/main...HEAD | hzcode \
   --permission-mode plan \
   -p "Review this diff for logic regressions, missing edge-case tests, and security issues. Cite exact file and line numbers."
 ```
@@ -62,7 +62,7 @@ git diff origin/main...HEAD | bun run app/src/main.ts \
 For machine-readable CI pipelines, add `--output-format json` or `--output-format stream-json`:
 
 ```bash
-git diff origin/main...HEAD | bun run app/src/main.ts \
+git diff origin/main...HEAD | hzcode \
   --permission-mode plan \
   --output-format json \
   -p "Return a JSON list of blocking issues in this diff"
@@ -73,7 +73,7 @@ git diff origin/main...HEAD | bun run app/src/main.ts \
 Run a large refactor or experimental spike on an isolated branch and directory without disturbing your main working tree:
 
 ```bash
-bun run app/src/main.ts --worktree refactor-storage-layer
+hzcode --worktree refactor-storage-layer
 ```
 
 HorizonCode creates and scopes the session to that worktree, keeping receipts, transcripts, and diffs completely separate from your active checkout.
@@ -90,11 +90,11 @@ HorizonCode discovers existing configs and idempotently migrates them into `.hz/
 
 ## 7. Rewind, fork, or share a session
 
-- **Jump or fork mid-conversation:** Run `/timeline` to inspect earlier turns, rewind the view, or fork a fresh branch of exploration.
+- **Jump, fork, or recap mid-conversation:** Run `/timeline` to inspect earlier turns, rewind the view, or fork a fresh branch of exploration, or run `/away` (`/recap`) to summarize where you left off after a break.
 - **Search long sessions:** Run `/find <query>` to fuzzy-search messages and jump directly to the matching turn.
 - **Verify and share:** Audit cryptographic receipts and export a self-contained offline HTML replay for teammates:
 
 ```bash
-bun run app/src/main.ts session verify <session-id>
-bun run app/src/main.ts share <session-id>
+hzcode session verify <session-id>
+hzcode share <session-id>
 ```

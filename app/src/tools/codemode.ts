@@ -62,6 +62,7 @@ import {
 } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { GuardAction, GuardDecision, Tool, ToolContext, ToolResult } from "../contracts";
 import { canonicalJson, digestOf, sha256Hex } from "../core/canon";
 import {
@@ -167,7 +168,8 @@ type CodemodeAmbientChild = {
 
 type CodemodeChild = CodemodeOwnerLogChild | CodemodeAmbientChild;
 
-const CHILD = path.join(import.meta.dir, "codemode-child.ts");
+const THIS_DIR = (import.meta as { dir?: string }).dir ?? path.dirname(fileURLToPath(import.meta.url));
+const CHILD = path.join(THIS_DIR, "codemode-child.ts");
 
 /**
  * Ruling 1223/1224/1226: place the trusted runner in the workspace state dir so

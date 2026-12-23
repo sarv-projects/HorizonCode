@@ -11,11 +11,11 @@ When delegating work via the `agent` tool, HorizonCode enforces strict capabilit
 
 | Profile | Intended role | File writes | Shell execution | Typical use case |
 | --- | --- | --- | --- | --- |
-| `explore` | Fast read-only codebase researcher | Denied | Read-only / denied | Tracing call graphs, finding symbols, mapping modules |
-| `plan` | Architecture & implementation planner | Staged / read-only | Denied | Designing multi-file refactors before applying edits |
-| `code` | Scoped implementation worker | Allowed (within workspace) | Allowed (under active policy) | Implementing an isolated module or test suite |
-| `review` | Adversarial code reviewer | Denied | Read-only checks | Auditing diffs for regressions, security flaws, and edge cases |
-| `never` | Subagent delegation disabled | N/A | N/A | Strict single-agent sessions with zero recursive spawning |
+| `explore` | Fast read-only codebase researcher (`maxSteps: 12`) | Denied | Denied | Tracing call graphs, finding symbols, mapping modules (`read`, `grep`, `glob`, `repo_map`, `ast_search`, `lsp`) |
+| `plan` | Architecture & implementation planner (`maxSteps: 12`) | Denied (read-only) | Denied | Designing multi-file refactors before applying edits |
+| `code` | Scoped implementation worker (`maxSteps: 20`) | Allowed (within workspace) | Allowed (under active policy) | Implementing an isolated module or test suite (`write`, `edit`, `apply_patch`, `ast_edit`, `undo`, `shell`, `todo`) |
+| `review` | Adversarial code reviewer (`maxSteps: 12`) | Denied | Denied | Auditing diffs for regressions, security flaws, and edge cases |
+| `never` | Isolated `grep` / `glob`-only discovery | Denied | Denied | Fast file/pattern discovery with zero side effects and no inherited parent leases |
 
 ## Delegating tasks in practice
 
@@ -45,7 +45,7 @@ Use best_of_n with 3 candidates to optimize the parser hot loop in src/parser.ts
 
 ## Reusable project skills (`.hz/skills/`)
 
-To give HorizonCode repeatable, domain-specific workflows without re-typing instructions every session, place Markdown skill definitions under `.hz/skills/<skill-name>/SKILL.md`:
+To give HorizonCode repeatable, domain-specific workflows without re-typing instructions every session, place Markdown skill definitions under `.hz/state/skills/<skill-name>/SKILL.md` (canonical, written by `/skill save`) or `.hz/skills/<skill-name>/SKILL.md`:
 
 ```markdown
 ---
@@ -58,4 +58,4 @@ description: Verify changelog, typecheck, kernel tests, and site build before ta
 3. Confirm `CHANGELOG.md` has an entry for the target version.
 ```
 
-Invoke any project or user skill directly with `/skill` or `@<skill-name>` in the TUI.
+Invoke any project or user skill directly with `/<skill-name>` or `@skill:<name>` in the TUI (manage skills with `/skill list` or `/skill save <name> [description]`). Custom agent presets can also be defined as Markdown files under `~/.config/horizon/agents/*.md` and `.hz/state/agents/*.md` (enforcing `profile_ceiling_widens` so workspace presets cannot widen tool permissions or override `model`).

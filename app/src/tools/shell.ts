@@ -58,7 +58,7 @@ export type ShellPlan =
   | { action: "intercept-suggest"; tool: string; message: string };
 
 /**
- * A configurable bash interceptor rule, ported per HorizonCode's
+ * A configurable bash interceptor rule, ported per the internal
  * `BashInterceptorRule` (packages/coding-agent/src/exec/settings.ts). A rule
  * matches when its compiled `pattern`/`flags` regex matches an interception
  * candidate AND `tool` is one of the registry's available tool names; the model
@@ -72,7 +72,7 @@ export interface BashInterceptorRule {
 }
 
 /**
- * HorizonCode's default bash interceptor rule table. Ported per HorizonCode's
+ * HorizonCode's default bash interceptor rule table. Ported per the internal
  * DEFAULT_BASH_INTERCEPTOR_RULES but scoped to the dedicated tools this repo
  * actually ships with a path-based equivalent. The `cat`/`head`/`tail` ->
  * `read` rule is deliberately NOT in this table: the existing single-plain-
@@ -117,7 +117,7 @@ function compileRules(rules: readonly BashInterceptorRule[]): CompiledRule[] {
  * Finds the end of a shell word from `start`, respecting single quotes, double
  * quotes and backslash escapes; returns null when the syntax is incomplete (an
  * unterminated quote, or a trailing backslash with nothing to escape). Ported
- * verbatim per HorizonCode's skipShellWord.
+ * verbatim per the internal skipShellWord.
  */
 function skipShellWord(command: string, start: number): number | null {
   let inSingle = false;
@@ -159,7 +159,7 @@ function skipShellWord(command: string, start: number): number | null {
  * Removes leading `NAME=value` assignments without interpreting shell syntax,
  * so `FOO=bar grep x` also matches a `grep` rule. Returns null when nothing was
  * stripped (no leading assignment) or the syntax is incomplete. Ported verbatim
- * per HorizonCode's withoutLeadingEnvironmentAssignments.
+ * per the internal withoutLeadingEnvironmentAssignments.
  */
 function withoutLeadingEnvironmentAssignments(command: string): string | null {
   let index = 0;
@@ -199,7 +199,7 @@ interface FlatShellCommandSegment {
 /**
  * Splits a command into flat shell segments, preserving each segment's original
  * text (quoting/escaping intact for regex matching) and flagging segments that
- * receive piped stdin. Ported per HorizonCode's extractFlatShellCommandSegments.
+ * receive piped stdin. Ported per the internal extractFlatShellCommandSegments.
  *
  * Declines (returns []) on syntax whose execution context this small scanner
  * cannot determine (heredocs, command substitution, backticks, grouping,
@@ -323,7 +323,7 @@ export function interceptionCandidates(command: string): string[] {
  * Run the bash interceptor rule table over a command's interception candidates.
  * A rule fires only when its target `tool` is in `availableTools` (so a rule
  * never steers toward an unregistered tool) and one of the candidates matches
- * its regex. Returns the first matching rule, or null. Ported per HorizonCode's
+ * its regex. Returns the first matching rule, or null. Ported per the internal
  * checkBashInterception.
  */
 export function checkBashInterception(
@@ -730,7 +730,11 @@ export const shellTool: Tool = {
             // The worktree bootstrap is the one controlled command that must
             // create a sibling outside the workspace fence; it is still guard-
             // approved and receipted. Every model-issued shell stays wrapped.
-            sandboxWrap: ctx.sandboxMode === "danger-full-access" ? false : "auto",
+            sandboxWrap: ctx.sandboxMode === "danger-full-access"
+              ? false
+              : ctx.permissionMode === "full-auto"
+                ? "required"
+                : "auto",
             sandboxMode: ctx.sandboxMode ?? "workspace-write",
             kernel: ctx.kernel,
           })

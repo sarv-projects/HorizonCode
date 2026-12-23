@@ -39,7 +39,7 @@
  * backend is available AND not opted out, the command runs under util-linux
  * `script` (`["script","-qec", command, "/dev/null"]`) so the child gets a real
  * /dev/pts tty; otherwise it runs piped (`["bash","-lc", command]`). The opt-out
- * env var is `HZ_NO_PTY=1` (per HorizonCode's PI_NO_PTY). Capability
+ * env var is `HZ_NO_PTY=1` (per the internal PI_NO_PTY). Capability
  * detection checks `Bun.which("script")`. `canUseInteractivePty` is pure and
  * injectable so tests force PTY-vs-piped deterministically on a headless host.
  * Both argv forms go through spawnOwned and the SAME guard/kill/buffer path.
@@ -75,6 +75,7 @@ import {
 } from "../core/effect-kernel-mutation-route";
 import type { KernelClient } from "../core/kernel";
 import { kernelStateDir, spawnOwned, type OwnedProc } from "../core/owned-spawn";
+import { reattachPtyDaemonSession } from "../core/pty-daemon-client";
 import { kernelEnforcesProcessSandbox } from "../core/sandbox-spawn";
 import { planToolOutputCap, writeSpillFile } from "../core/output-budget";
 import { spillDir } from "../core/paths";
@@ -289,7 +290,7 @@ export interface PtyCapabilityOptions {
 }
 
 /**
- * Pure, injectable PTY-selection predicate, per HorizonCode's
+ * Pure, injectable PTY-selection predicate, per the internal
  * `canUseInteractiveBashPty`. Returns true ONLY when a PTY backend is actually
  * available AND the HZ_NO_PTY opt-out is not set. Kept side-effect-free so the
  * tests force PTY-vs-piped without a real tty.
@@ -1003,21 +1004,36 @@ async function closeSession(args: Record<string, unknown>, ctx: ToolContext): Pr
   return { ok: true, output: `Session ${session.id} closed${wasRunning ? " (terminated)" : ""}.` };
 }
 
+async function reattachDaemonSession(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
+  if (ctx.signal.aborted) return fail("aborted");
+  if (typeof args.sessionId !== "string" || args.sessionId.trim() === "") return fail("sessionId is required");
+  const afterOffset = typeof args.afterOffset === "number" && Number.isFinite(args.afterOffset) ? Math.max(0, Math.floor(args.afterOffset)) : 0;
+  const stateDir = kernelStateDir(ctx.workspace);
+  const parentStateDir = path.dirname(stateDir);
+  const res =
+    (await reattachPtyDaemonSession({ stateDir, sessionId: args.sessionId, afterOffset })) ??
+    (await reattachPtyDaemonSession({ stateDir: parentStateDir, sessionId: args.sessionId, afterOffset }));
+  if (res === null) return fail("no running hz-pty-daemon endpoint found for this workspace");
+  const header = `Session ${res.sessionId} [reattached via pty-daemon${res.backend ? `:${res.backend}` : ""}; offset ${res.afterOffset}->${res.nextOffset}; ${res.exited ? `exited(${res.exitCode ?? "?"})` : "running"}${res.truncated ? "; truncated" : ""}]`;
+  return { ok: true, output: res.data !== "" ? `${header}\n${res.data}` : header };
+}
+
 export const interactiveExecTool: Tool = {
   name: "shell_session",
   description:
-    "Drive an interactive terminal session: start a command in a persistent PTY-backed session (mode:start), feed it stdin (mode:write), resize a native OwnerLog PTY (mode:resize), or terminate it (mode:close). Unlike the one-shot shell tool, this is the explicit opt-in for interactive programs. Every start, and every input line written later, is authorized as its own shell.exec effect.",
+    "Drive an interactive terminal session: start a command in a persistent PTY-backed session (mode:start), feed it stdin (mode:write), resize a native OwnerLog PTY (mode:resize), reattach to a surviving hz-pty-daemon session (mode:reattach), or terminate it (mode:close). Unlike the one-shot shell tool, this is the explicit opt-in for interactive programs. Every start, and every input line written later, is authorized as its own shell.exec effect.",
   parameters: {
     type: "object",
     properties: {
       mode: {
         type: "string",
-        enum: ["start", "write", "resize", "close"],
-        description: "start a new session, write stdin, resize native PTY, or close it.",
+        enum: ["start", "write", "resize", "reattach", "close"],
+        description: "start a new session, write stdin, resize native PTY, reattach via hz-pty-daemon, or close it.",
       },
       command: { type: "string", description: "The command line to run (mode:start)." },
       input: { type: "string", description: "Text to feed to the session's stdin (mode:write). Include a trailing newline to submit a line." },
-      sessionId: { type: "string", description: "The session id returned by a start (mode:write / mode:resize / mode:close)." },
+      sessionId: { type: "string", description: "The session id returned by a start (mode:write / mode:resize / mode:reattach / mode:close)." },
+      afterOffset: { type: "number", description: "Byte cursor offset to replay from (mode:reattach; default 0)." },
       cwd: { type: "string", description: "Working directory relative to the workspace (mode:start; default: workspace)." },
       cols: { type: "number", description: "PTY columns (mode:start / mode:resize; default 80; TIOCSWINSZ on native posix_openpt OwnerLog)." },
       rows: { type: "number", description: "PTY rows (mode:start / mode:resize; default 24; TIOCSWINSZ on native posix_openpt OwnerLog)." },
@@ -1032,13 +1048,14 @@ export const interactiveExecTool: Tool = {
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     try {
-      const mode = args.mode as SessionMode | undefined;
+      const mode = args.mode as SessionMode | "reattach" | undefined;
       if (mode === "start") return await startSession(args, ctx);
       if (mode === "write") return await writeToSession(args, ctx);
       if (mode === "close") return await closeSession(args, ctx);
       // Ruling 1144: kernel-listed sessions resize via OwnerLog (parity with close).
       if (mode === "resize") return await resizeKernelSession(args, ctx);
-      return fail('mode is required (one of "start", "write", "resize", "close")');
+      if (mode === "reattach") return await reattachDaemonSession(args, ctx);
+      return fail('mode is required (one of "start", "write", "resize", "reattach", "close")');
     } catch (e) {
       tunnelPermissionError(e);
       return fail(msg(e));

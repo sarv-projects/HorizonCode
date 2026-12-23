@@ -10,7 +10,7 @@ HorizonCode provides six permission modes so you can match autonomy to the task.
 | `default` | Prompt (`y` / `n` / `a`) | Prompt (`y` / `n` / `a`) | Safest interactive default; `a` ("always") mints a target-scoped session lease |
 | `plan` | Staged in memory | Read-only only | Inspect staged diffs with `/changes`, then `/apply` or `/discard` |
 | `accept-edits` | Auto-approved in workspace | Prompt | Fast iteration on code while still gating shell and external tools |
-| `full-auto` | Auto-approved in workspace | Local non-destructive shell auto-approved; network/MCP/push guarded | **Bounded Autonomy (recommended for long uninterrupted runs)** — keeps LLM prompt cache warm while kernel boundaries stay enforced |
+| `full-auto` | Auto-approved in workspace | AST-checked read-only shell commands and configured MCP startup auto-approved; other shell, network and push operations stay guarded | **Bounded Autonomy** — shell auto-approval requires a working OS sandbox; it refuses to run if confinement cannot be verified |
 | `read-only` | Refused | Refused | Safe for auditing unfamiliar repositories or CI analysis |
 | `bypass-permissions` | Auto-approved | Auto-approved | Opt-in escape hatch for throwaway containers/CI; emits a loud warning and audit receipts while **kernel hard denies still remain enforced** |
 
@@ -30,6 +30,11 @@ hzcode --permission-mode accept-edits
 hzcode --permission-mode bypass-permissions
 hzcode --dangerously-skip-permissions
 ```
+
+Full-auto shell admission uses the parser-backed read-only command allowlist (not
+a raw-text denylist). Even an allowed shell command is launched only after the
+workspace filesystem sandbox passes its live check; if the helper or host cannot
+provide that boundary, the command is refused rather than run unconfined.
 
 ## One-key approval cards
 

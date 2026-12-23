@@ -19,11 +19,11 @@ import { fetchWithRetry, type RetryPolicy } from "./retry";
 import {
   isProviderTimeoutError,
   providerTimeoutEvent,
-  readWithIdleTimeout,
   resolveProviderTimeouts,
   withProviderDeadline,
   type ProviderTimeoutOptions,
 } from "./timeout";
+import { consumeBoundedStream } from "./bounded-stream";
 import { toolResultContent } from "./tool-result-content";
 
 export const BEDROCK_STREAM_EXCEPTION_STATUS: Readonly<Record<string, number>> = {
@@ -142,7 +142,13 @@ export function signBedrockRequest(args: {
     .sort(([ak, av], [bk, bv]) => (ak < bk ? -1 : ak > bk ? 1 : av < bv ? -1 : av > bv ? 1 : 0))
     .map(([k, v]) => `${k}=${v}`)
     .join("&");
-  const canonicalRequest = ["POST", url.pathname, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
+  const canonicalUri = url.hostname.startsWith("bedrock-mantle.")
+    ? url.pathname
+    : url.pathname
+        .split("/")
+        .map((segment) => (segment === "" ? "" : rfc3986(rfc3986(decodeURIComponent(segment)))))
+        .join("/");
+  const canonicalRequest = ["POST", canonicalUri, canonicalQuery, canonicalHeaders, signedHeaders, payloadHash].join("\n");
   const scope = `${dateStamp}/${args.region}/bedrock/aws4_request`;
   const stringToSign = ["AWS4-HMAC-SHA256", amz, scope, sha256Hex(canonicalRequest)].join("\n");
   const kDate = hmac(`AWS4${args.credentials.secretAccessKey}`, dateStamp);
@@ -427,17 +433,14 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
           let stopReason: "end" | "tool_use" | "max_tokens" = "end";
           let sawMessageStop = false;
           let usage: { inputTokens?: number; outputTokens?: number } = {};
-          const reader = response.body.getReader();
           let buffer = new Uint8Array(0);
-          let streamCompleted = false;
           const MAX_BEDROCK_EVENT_STREAM_FRAME_BYTES = 16 * 1024 * 1024;
           try {
-            for (;;) {
-              const { done, value } = await readWithIdleTimeout(reader, timeouts.idleMs, deadline.signal);
-              if (done) {
-                streamCompleted = true;
-                break;
-              }
+            for await (const value of consumeBoundedStream(response.body, {
+              idleTimeoutMs: timeouts.idleMs,
+              signal: deadline.signal,
+              label: `${name} event-stream`,
+            })) {
               const merged = new Uint8Array(buffer.length + value.length);
               merged.set(buffer);
               merged.set(value, buffer.length);
@@ -543,19 +546,6 @@ export function createBedrockProvider(opts: BedrockProviderOptions): Provider {
           code: "TRANSIENT",
         };
         return;
-      } finally {
-        if (!streamCompleted) {
-          try {
-            await reader.cancel();
-          } catch {
-            /* ignore */
-          }
-        }
-        try {
-          reader.releaseLock();
-        } catch {
-          /* ignore */
-        }
       }
       if (!sawMessageStop) {
         yield { type: "error", message: `${name}: Bedrock Converse stream ended without messageStop`, code: "UNKNOWN" };

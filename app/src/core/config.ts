@@ -72,7 +72,7 @@ export const DEFAULT_MODELS: Record<ProviderName, string> = {
   openai: "gpt-4o-mini",
   google: "gemini-2.5-flash",
   // models.dev's current NVIDIA default; the catalog snapshot also carries it.
-  nvidia: "minimaxai/minimax-m3.1-flash",
+  nvidia: "qwen/qwen4-35b-a3b",
   ollama: "llama3.1",
   // Azure: the model slot holds the DEPLOYMENT name (user-defined per resource).
   azure: "gpt-4o-mini",

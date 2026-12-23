@@ -375,6 +375,7 @@ async function* streamOpenAiCompatibleInner(
   }
 
   let finish: unknown;
+  let sawDone = false;
   let aborted = false;
   let usage: Usage | undefined;
   const assembler = new ToolCallAssembler();
@@ -392,7 +393,10 @@ async function* streamOpenAiCompatibleInner(
         aborted = true;
         break;
       }
-      if (message.data === "[DONE]") break;
+      if (message.data === "[DONE]") {
+        sawDone = true;
+        break;
+      }
       // H-5: strict frame parse lives in a single-purpose util, never inline
       // in the SSE loop (usage/reasoning parsing below is unchanged).
       const event = parseJsonObject(message.data);
@@ -442,6 +446,12 @@ async function* streamOpenAiCompatibleInner(
     // C-9 assembly-cancel: never flush partial argument JSON after steer/abort.
     yield* yieldAssemblyCancel();
     yield { type: "done", stopReason: "abort" };
+    return;
+  }
+
+  if (!sawDone && finish === undefined) {
+    yield* yieldAssemblyCancel();
+    yield { type: "error", message: `${name} stream ended without a terminal event`, code: "TRANSIENT" };
     return;
   }
 

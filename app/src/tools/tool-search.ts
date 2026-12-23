@@ -26,21 +26,49 @@ function tokenize(text: string): string[] {
     .filter((t) => t.length > 0);
 }
 
+export interface SearchableToolCandidate {
+  name: string;
+  description: string;
+  keywords: readonly string[];
+}
+
 /**
- * A candidate matches if any query token appears (as a substring) in any token
- * of its name/description/keywords, or vice versa. Case-insensitive, data-driven.
+ * Field-weighted relevance score for a deferred tool candidate.
+ * Hierarchy: exact name (100) > name prefix (50) > name tokens (30/18) >
+ * keyword tokens (20/12) > description tokens (8/4). Returns 0 when unmatched.
  */
-function matches(queryTokens: string[], haystack: string[]): boolean {
-  for (const q of queryTokens) {
-    for (const h of haystack) {
-      if (h === q) return true;
-      // Substring matching only kicks in for terms of length >= 3, so common
-      // short stop-words ("a", "an", "to") in a description never spuriously
-      // match an unrelated query token.
-      if (q.length >= 3 && h.length >= 3 && (h.includes(q) || q.includes(h))) return true;
+export function scoreToolCandidate(query: string, candidate: SearchableToolCandidate): number {
+  const qNorm = query.trim().toLowerCase();
+  if (qNorm === "") return 0;
+  const queryTokens = tokenize(qNorm);
+  if (queryTokens.length === 0) return 0;
+
+  const nameNorm = candidate.name.toLowerCase();
+  const nameTokens = tokenize(candidate.name);
+  const keywordTokens = candidate.keywords.flatMap((k) => tokenize(k));
+  const descTokens = tokenize(candidate.description);
+
+  let score = 0;
+  if (nameNorm === qNorm) score += 100;
+  else if (nameNorm.startsWith(qNorm)) score += 50;
+
+  const bestTokenScore = (q: string, tokens: readonly string[], exact: number, partial: number): number => {
+    let best = 0;
+    for (const h of tokens) {
+      if (h === q) return exact;
+      if (q.length >= 3 && h.length >= 3 && (h.includes(q) || q.includes(h))) {
+        if (partial > best) best = partial;
+      }
     }
+    return best;
+  };
+
+  for (const q of queryTokens) {
+    score += bestTokenScore(q, nameTokens, 30, 18);
+    score += bestTokenScore(q, keywordTokens, 20, 12);
+    score += bestTokenScore(q, descTokens, 8, 4);
   }
-  return false;
+  return score;
 }
 
 /**
@@ -99,6 +127,10 @@ export const toolSearchTool: Tool = {
         type: "string",
         description: "What you want to do (e.g. 'start a dev server on localhost'). Matched against deferred tool names, descriptions, and keywords.",
       },
+      maxResults: {
+        type: "number",
+        description: "Optional maximum number of top-ranked deferred tools to unlock (1-50).",
+      },
     },
     required: ["query"],
   },
@@ -117,15 +149,15 @@ export const toolSearchTool: Tool = {
         return { ok: true, output: "No searchable terms in the query; no deferred tools matched." };
       }
 
-      const matched: string[] = [];
+      const scored: Array<{ name: string; score: number }> = [];
       for (const candidate of deferredSearchCandidates()) {
-        const haystack = [
-          ...tokenize(candidate.name),
-          ...tokenize(candidate.description),
-          ...candidate.keywords.flatMap((k) => tokenize(k)),
-        ];
-        if (matches(queryTokens, haystack)) matched.push(candidate.name);
+        const score = scoreToolCandidate(query, candidate);
+        if (score > 0) scored.push({ name: candidate.name, score });
       }
+      scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.name.localeCompare(b.name)));
+      const rawCap = typeof args.maxResults === "number" && Number.isFinite(args.maxResults) ? Math.floor(args.maxResults) : 0;
+      const cap = rawCap > 0 ? Math.min(50, rawCap) : scored.length;
+      const matched = scored.slice(0, cap).map((s) => s.name);
 
       if (matched.length === 0) {
         return { ok: true, output: `No deferred tools matched "${query}".` };

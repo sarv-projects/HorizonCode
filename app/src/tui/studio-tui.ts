@@ -33,7 +33,10 @@ import { effectHostKernelMode } from "../core/effect-kernel-mutation-route";
 import { applyExternalAgentMigration, discoverExternalAgentItems, type ExternalMigrationItem } from "../core/external-agent-migration";
 import { parsePermissionMode } from "../core/permission-mode";
 import { BUILTIN_SLASH_REGISTRY } from "../core/slash-registry";
+import { getLastCacheSafeParams } from "../core/forked-agent";
+import { generateAwaySummary } from "../core/memory/away-summary";
 import { fuzzyScore } from "./fuzzy";
+import { decideReleaseHighlights, formatReleaseHighlights, RELEASE_HIGHLIGHTS } from "./release-highlights";
 import {
   activeStudioThemeId,
   listStudioThemes,
@@ -1483,6 +1486,7 @@ export async function runStudioTui(
   };
   const stdout = (opts.stdout ?? process.stdout) as NodeJS.WriteStream;
   const rt = runtime as Runtime & {
+    provider?: import("../contracts").Provider;
     providerName?: string;
     kernelMode?: string | (() => string);
     newSession?: () => unknown;
@@ -2237,6 +2241,57 @@ export async function runStudioTui(
         paint();
         return;
       }
+      if (verb === "/whats-new" || verb === "/changelog") {
+        const version = state.version || "0.1.0";
+        const decision = decideReleaseHighlights({
+          version,
+          count: RELEASE_HIGHLIGHTS.length,
+          hasHistory: true,
+        });
+        state.messages.push({
+          role: "notice",
+          text:
+            decision === "show" || RELEASE_HIGHLIGHTS.length > 0
+              ? formatReleaseHighlights(version)
+              : `HorizonCode ${version} — no release highlights available.`,
+        });
+        paint();
+        return;
+      }
+      if (verb === "/away" || verb === "/recap") {
+        const cached = getLastCacheSafeParams(runtime.sessionId);
+        const activeProvider = rt.provider;
+        if (!cached || !activeProvider) {
+          state.messages.push({
+            role: "notice",
+            text: !cached
+              ? "No warmed session prefix available yet for an away recap — send at least one turn first."
+              : "Away recap requires an active provider handle on this runtime.",
+          });
+          paint();
+          return;
+        }
+        state.messages.push({ role: "notice", text: "Generating away recap from cached session prefix..." });
+        paint();
+        void generateAwaySummary(activeProvider, cached, { idleMs: 1, minIdleMs: 0 })
+          .then((res) => {
+            state.messages.push({
+              role: "notice",
+              text: res.generated
+                ? `Where you left off:\n${res.summary}`
+                : `Away recap skipped (${res.skippedReason ?? "unavailable"}).`,
+            });
+            paint();
+          })
+          .catch((err) => {
+            state.messages.push({
+              role: "notice",
+              text: `Away recap failed: ${err instanceof Error ? err.message : String(err)}`,
+            });
+            paint();
+          });
+        return;
+      }
       if (verb === "/mcp") {
         const entries = Object.entries(mcpObj);
         // P0-1 / **994**: oneshot kernel-listed schema refresh (no ambient Bun).
@@ -2591,7 +2646,7 @@ export async function runStudioTui(
       if (verb === "/help" || verb === "/?") {
         state.messages.push({
           role: "notice",
-          text: "commands: /connect, /model, /effort, /plan, /mode, /autonomy, /agent, /theme, /sessions, /fork, /rename, /status, /config, /mcp, /files, /context, /changes, /apply, /discard, /reconcile, /copy, /stash, /diff, /timeline, /find, /import, /retry, /btw, /commit, /init, /clear, /exit · shortcuts: Ctrl+P palette, Ctrl+T effort, Shift+Tab plan, Wheel/PgUp/Ctrl+U scroll",
+          text: "commands: /connect, /model, /effort, /plan, /mode, /autonomy, /agent, /theme, /sessions, /fork, /rename, /status, /whats-new, /config, /mcp, /files, /context, /changes, /apply, /discard, /reconcile, /copy, /stash, /diff, /timeline, /find, /import, /retry, /btw, /commit, /init, /clear, /exit · shortcuts: Ctrl+P palette, Ctrl+T effort, Shift+Tab plan, Wheel/PgUp/Ctrl+U scroll",
         });
         paint();
         return;

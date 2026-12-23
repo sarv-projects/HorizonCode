@@ -7,11 +7,12 @@
 
 import { createHmac } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import * as path from "node:path";
 import type { EventEnvelope, Receipt } from "../contracts";
 import { hashEnvelope } from "../contracts";
 import { hashReceiptVersioned, receiptPreimageVersioned } from "./receipt-schema";
 import { canonicalJson, sha256Hex } from "./canon";
-import { acceptLegacyAnchorsFromEnv, anchorKeyFromEnv } from "./kernel";
+import { acceptLegacyAnchorsForStateDir, anchorKeyForStateDir } from "./kernel";
 import {
   type CompactionRecordV1,
   compactionAnchorDigest,
@@ -60,18 +61,51 @@ function anchorDigest(
   kind: "event" | "receipt" | "compaction",
   record: unknown,
   env: Record<string, string | undefined>,
+  stateDir?: string,
 ): string {
   if (kind === "compaction") {
-    return compactionAnchorDigest(record as CompactionRecordV1, env);
+    return compactionAnchorDigest(record as CompactionRecordV1, env, stateDir);
   }
   const preimage =
     kind === "event"
       ? preimageOf(record, EVENT_PREIMAGE_FIELDS)
       : receiptPreimageOf(record);
   const canonical = canonicalJson(preimage);
-  const anchorKey = anchorKeyFromEnv(env);
+  const anchorKey = stateDir === undefined ? anchorKeyFromStateEnv(env) : anchorKeyForStateDir(stateDir, env);
   if (anchorKey === undefined) return sha256Hex(canonical);
   return createHmac("sha256", anchorKey).update(canonical, "utf8").digest("hex");
+}
+
+function anchorKeyFromStateEnv(env: Record<string, string | undefined>): Buffer | undefined {
+  const raw = env.HZ_ANCHOR_KEY;
+  const hex = typeof raw === "string" ? raw.trim() : "";
+  if (hex === "" || hex === "0" || hex.toLowerCase() === "off") return undefined;
+  if (hex.length % 2 !== 0 || hex.length < 32 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error("HZ_ANCHOR_KEY must be an even-length hex string of at least 32 characters");
+  }
+  return Buffer.from(hex, "hex");
+}
+
+function anchorKeyAndLegacy(
+  env: Record<string, string | undefined>,
+  stateDir?: string,
+): { anchorKey: Buffer | undefined; acceptLegacy: boolean } {
+  if (stateDir !== undefined) {
+    return {
+      anchorKey: anchorKeyForStateDir(stateDir, env),
+      acceptLegacy: acceptLegacyAnchorsForStateDir(stateDir, env),
+    };
+  }
+  return {
+    anchorKey: anchorKeyFromStateEnv(env),
+    acceptLegacy: acceptLegacyAnchorsFromEnvLegacy(env),
+  };
+}
+
+function acceptLegacyAnchorsFromEnvLegacy(env: Record<string, string | undefined>): boolean {
+  const raw = env.HZ_ACCEPT_LEGACY_ANCHORS;
+  const value = typeof raw === "string" ? raw.trim() : "";
+  return value !== "" && value !== "0" && value.toLowerCase() !== "false";
 }
 
 function legacyRefusal(detail: string): string {
@@ -110,13 +144,14 @@ export function checkChainAnchorSync(opts: {
   kind: "event" | "receipt" | "compaction";
   label: string;
   env?: Record<string, string | undefined>;
+  /** Kernel state directory; when present, `.anchor.key` is read like the Rust verifier. */
+  stateDir?: string;
 }): { ok: boolean; brokenAt?: number; refusal?: string; anchorAbsent?: boolean } {
   const env = opts.env ?? process.env;
   const head = opts.head;
   const count = opts.count;
   const last = opts.last;
-  const anchorKey = anchorKeyFromEnv(env);
-  const acceptLegacy = acceptLegacyAnchorsFromEnv(env);
+  const { anchorKey, acceptLegacy } = anchorKeyAndLegacy(env, opts.stateDir);
 
   if (head === undefined) {
     if (anchorKey !== undefined && count > 0) {
@@ -131,7 +166,7 @@ export function checkChainAnchorSync(opts: {
   if (last === undefined) return { ok: false, brokenAt: count };
 
   if (anchorKey !== undefined) {
-    if (anchorDigest(opts.kind, last.record, env) === head.hash) return { ok: true };
+    if (anchorDigest(opts.kind, last.record, env, opts.stateDir) === head.hash) return { ok: true };
     if (last.hash === head.hash) {
       if (acceptLegacy) return { ok: true };
       return { ok: false, refusal: legacyRefusal(`chain ${opts.label} is anchored with an unkeyed anchor`) };
@@ -294,6 +329,7 @@ function verifyCompactionHashWalk(
 /** Compaction chain: hash walk for CompactionRecordV1 when present; legacy line-count `.head` otherwise. */
 export function verifyCompactionAnchorSync(file: string, env?: Record<string, string | undefined>): ChainAnchorVerdict {
   const label = file.endsWith("compactions.jsonl") ? "compactions.jsonl" : file;
+  const stateDir = path.basename(path.dirname(file)) === "events" ? path.dirname(path.dirname(file)) : path.dirname(file);
   if (!existsSync(file)) {
     return { ok: true, label, count: 0, skipped: true };
   }
@@ -304,7 +340,7 @@ export function verifyCompactionAnchorSync(file: string, env?: Record<string, st
   if (!walk.v1) {
     const head = readHeadSync(file);
     const count = walk.count;
-    const anchorKey = anchorKeyFromEnv(env ?? process.env);
+    const anchorKey = anchorKeyAndLegacy(env ?? process.env, stateDir).anchorKey;
     if (head === undefined) {
       if (anchorKey !== undefined && count > 0) {
         return {
@@ -329,6 +365,7 @@ export function verifyCompactionAnchorSync(file: string, env?: Record<string, st
     kind: "compaction",
     label: file,
     env,
+    stateDir,
   });
   if (check.refusal) return { ok: false, label, count: walk.count, refusal: check.refusal };
   if (!check.ok) return { ok: false, label, count: walk.count, brokenAt: check.brokenAt };
@@ -352,6 +389,7 @@ export function verifyReceiptAnchorSync(
     kind: "receipt",
     label: file,
     env,
+    stateDir: kernelStateDir(workspace),
   });
   if (check.refusal) return { ok: false, label, count: walk.count, refusal: check.refusal };
   if (!check.ok) return { ok: false, label, count: walk.count, brokenAt: check.brokenAt };
@@ -379,6 +417,7 @@ export function verifySessionEventAnchorSync(
     kind: "event",
     label: file,
     env,
+    stateDir: kernelStateDir(workspace),
   });
   if (check.refusal) return { ok: false, label, count: walk.count, refusal: check.refusal };
   if (!check.ok) return { ok: false, label, count: walk.count, brokenAt: check.brokenAt };

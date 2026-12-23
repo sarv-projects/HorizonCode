@@ -137,6 +137,7 @@ import {
   getApprovalHandler,
   getAskUserHandler,
   MAX_PROVIDER_CALLS,
+  pathInsideWorkspace,
   runTurn,
   scopeFor,
   SESSION_LEASE_TTL_MS,
@@ -235,7 +236,7 @@ import {
   type CheckpointView,
 } from "./checkpoints";
 import type { PermissionMode } from "./permission-mode";
-import { isPermissionMode, meetPermissionMode, permissionModeError } from "./permission-mode";
+import { isPermissionMode, meetPermissionMode, modeAutoApproves, permissionModeError } from "./permission-mode";
 import { consumeChangeGuarded, reloadFromDisk } from "../tools/change-journal";
 import { receiptHead, type ChainStatus } from "./convo";
 import { isRefused, writeAtomic } from "../tools/atomic-write";
@@ -1586,7 +1587,12 @@ class HzRuntimeImpl implements HzRuntime {
       kernel: this.kernel,
       guard: (action: GuardAction) =>
         this.kernel.checkGuard(action, scopeFor(action, this.workspace), this.leases, this.session.id),
-      approve: (req: ApprovalRequest) => (this.instanceApproval ?? getApprovalHandler())(req),
+      approve: (req: ApprovalRequest, action?: GuardAction) => {
+        if (action !== undefined && modeAutoApproves(this.permissionMode(), action, this.workspace, pathInsideWorkspace)) {
+          return Promise.resolve(true);
+        }
+        return (this.instanceApproval ?? getApprovalHandler())(req);
+      },
       onNotice: (message: string) => this.note(message),
     });
   }
@@ -1981,16 +1987,29 @@ class HzRuntimeImpl implements HzRuntime {
     const admissionId = queue.admit(this.session.id, text);
     if (!queue.begin(admissionId)) {
       const next = queue.nextRunnable(this.session.id);
-      const reason =
-        next.runnable === false && next.halted === true
-          ? `admission halted (blocked by ${next.blockedBy})`
-          : "admission could not begin (queue busy or already settled)";
+      if (next.runnable === false && next.halted === true) {
+        const hint = `admission halted (blocked by ${next.blockedBy}) — resolve it with 'hzcode session resolve ${next.blockedBy} drop' (or 'requeue')`;
+        emit(cb, { type: "error", message: hint });
+        queue.settle(admissionId, "failed", "admission halted", this.session.id);
+        if (this.controller === controller) this.controller = undefined;
+        if (this.active === cb) this.active = undefined;
+        if (this.turnInterjection === interjection) this.turnInterjection = undefined;
+        return { text: "", aborted: false, exit: { terminal: "failed", detail: "internal_error" } };
+      }
+      const reason = "admission could not begin (queue busy or already settled)";
       emit(cb, { type: "error", message: reason });
       queue.settle(admissionId, "failed", reason, this.session.id);
       if (this.controller === controller) this.controller = undefined;
       if (this.active === cb) this.active = undefined;
       if (this.turnInterjection === interjection) this.turnInterjection = undefined;
       return { text: "", aborted: false, exit: { terminal: "failed", detail: "internal_error" } };
+    }
+    // Defer configured MCP startup until the surface has attached its approval
+    // handler. createRuntime runs before a TUI/headless client can install one.
+    try {
+      await this.startMcp(this.config.mcp);
+    } catch (err) {
+      this.note(`MCP startup skipped: ${errorMessage(err)}`);
     }
     // C-12: opt-in owner↔worker OS pipe (HZ_OWNER_WORKER_PIPE=1). Gate OFF =
     // no spawn. When ON, the worker proves identity + FIFO reserve over NDJSON
@@ -2365,10 +2384,14 @@ class HzRuntimeImpl implements HzRuntime {
           emit(cb, { type: "notice", message: `review fork: ${errorMessage(err)}` });
         }
       }
+      // A cleanly aborted/interrupted turn settled its own input: mark the
+      // admission `failed` (evidence interrupted), not `unknown`. `unknown`
+      // halts every follower and is reserved for a turn whose outcome could
+      // not be observed (crash recovery / internal failure).
       const settlement =
         outcome.exit.terminal === "succeeded"
           ? "done"
-          : outcome.exit.terminal === "interrupted" || outcome.exit.terminal === "unknown" || outcome.aborted
+          : outcome.exit.terminal === "unknown"
             ? "unknown"
             : "failed";
       await this.append(
@@ -2395,7 +2418,14 @@ class HzRuntimeImpl implements HzRuntime {
         },
         true,
       );
-      queue.settle(admissionId, settlement, outcome.exit.detail ?? outcome.exit.terminal, this.session.id);
+      queue.settle(
+        admissionId,
+        settlement,
+        outcome.aborted || outcome.exit.terminal === "interrupted"
+          ? "interrupted"
+          : (outcome.exit.detail ?? outcome.exit.terminal),
+        this.session.id,
+      );
       return outcome;
     } catch (err) {
       try {
@@ -2904,17 +2934,15 @@ export async function createRuntime(opts: RuntimeOptions): Promise<HzRuntime> {
   }
   if (interrupted.length > 0) {
     // The admission side of the same crash: a turn that was 'running' when the
-    // process died is now 'unknown' and will never be silently replayed. It
-    // halts its followers until a human resolves it (requeue/drop/cancel).
+    // process died is recovered by the owner lease and dropped so the next
+    // prompt can start. The interrupted input is never replayed.
     impl.note(
-      `settled ${interrupted.length} interrupted admission row(s) left 'running' by a killed run ` +
-        `(${interrupted.join(", ")}) — each is now 'unknown' (evidence 'interrupted') and will never be replayed; ` +
-        `resolve it before the queue can advance`,
+      `abandoned ${interrupted.length} interrupted admission row(s) left 'running' by a killed run ` +
+        `(${interrupted.join(", ")}) — each is now 'cancelled' (evidence 'interrupted; resolve:drop') and will never be replayed`,
     );
   }
   // MCP servers: user-config only, spawned via the spawn-kind admission, and
   // reaped by close(). Starting them never fails the session.
-  await impl.startMcp(config.mcp);
   impl.wireDefaultModelsCatalogPoll();
   impl.beginAnthropicCacheKeepalive(
     startAnthropicCacheKeepalive({

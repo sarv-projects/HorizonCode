@@ -137,6 +137,8 @@ export type AcpAgentOptions = {
   toolDispatcher?: (sessionId: string, toolName: string, args: Record<string, unknown>) => Promise<unknown>;
   /** Optional interactive permission handler for `session/request_permission` elicitation. */
   permissionHandler?: (req: AcpPermissionRequest) => Promise<AcpPermissionResponse>;
+  /** Default workspace directory for sessions that omit `cwd` in `session/new`. */
+  cwd?: string;
 };
 
 export const ACP_AGENT_CAPABILITIES_HONEST = {
@@ -161,6 +163,7 @@ export class AcpAgent {
   private readonly sessionLoader?: (sessionId: string) => Promise<AcpSession | undefined> | AcpSession | undefined;
   private readonly toolDispatcher?: (sessionId: string, toolName: string, args: Record<string, unknown>) => Promise<unknown>;
   private readonly permissionHandler?: (req: AcpPermissionRequest) => Promise<AcpPermissionResponse>;
+  private readonly defaultCwd?: string;
 
   constructor(opts: AcpAgentOptions = {}) {
     this.promptHandler =
@@ -178,6 +181,7 @@ export class AcpAgent {
     this.sessionLoader = opts.sessionLoader;
     this.toolDispatcher = opts.toolDispatcher;
     this.permissionHandler = opts.permissionHandler;
+    this.defaultCwd = typeof opts.cwd === "string" && opts.cwd.trim() !== "" ? opts.cwd.trim() : undefined;
   }
 
   private emitUpdate(sessionId: string, update: AcpUpdatePayload): void {
@@ -316,7 +320,8 @@ export class AcpAgent {
   }
 
   private sessionNew(id: AcpJsonRpcId, params: unknown): AcpResponse {
-    const cwd = isRecord(params) && typeof params.cwd === "string" ? params.cwd.trim() : "";
+    const requestedCwd = isRecord(params) && typeof params.cwd === "string" ? params.cwd.trim() : "";
+    const cwd = requestedCwd !== "" ? requestedCwd : (this.defaultCwd ?? "");
     const absolute =
       cwd.startsWith("/") || /^[A-Za-z]:[\\/]/.test(cwd) || cwd.startsWith("\\\\");
     if (!absolute) {

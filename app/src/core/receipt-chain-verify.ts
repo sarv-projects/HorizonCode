@@ -185,6 +185,7 @@ export function readVerifiedReceiptSnapshotSync(workspace: string): VerifiedRece
     } : undefined,
     kind: "receipt",
     label: "receipts.jsonl",
+    stateDir: kernelStateDir(workspace),
   });
   if (!anchor.ok) {
     return { ok: false, receipts: [], count: records.length,

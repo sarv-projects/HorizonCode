@@ -101,6 +101,20 @@ describe("bedrock SigV4 (1291)", () => {
     expect(withToken["x-amz-security-token"]).toBe("tok123");
     expect(withToken["authorization"]).toContain("x-amz-security-token");
   });
+
+  test("signs canonical paths containing reserved, spaced, and Unicode model ids", () => {
+    for (const modelId of ["org/model:variant", "model with space", "模型:版本"]) {
+      const url = bedrockConverseUrl("https://bedrock-runtime.us-east-1.amazonaws.com", modelId);
+      const headers = signBedrockRequest({
+        url,
+        body: "{}",
+        credentials: CREDS,
+        region: "us-east-1",
+        now: FIXED_NOW,
+      });
+      expect(headers.authorization).toMatch(/Signature=[0-9a-f]{64}$/);
+    }
+  });
 });
 
 describe("bedrock event-stream decode (1291)", () => {

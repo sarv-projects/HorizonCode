@@ -51,6 +51,7 @@ import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { sha256Hex } from "../core/canon";
 import { checkpointDirtyPathBeforeEdit, formatLintFixCommitSuffixes } from "../core/git-dirty-checkpoint";
+import { isPathInsideRoot, isSamePath } from "../core/path-containment";
 import { realpathish } from "../core/paths";
 import { guardEffectivelyAllows } from "../core/guard-g1-wire";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
@@ -121,8 +122,7 @@ async function pathExists(resolved: string): Promise<boolean> {
 
 /** Confinement: the resolved path must stay inside the workspace/cwd. */
 function escapesCwd(cwd: string, resolved: string): boolean {
-  const rel = path.relative(cwd, resolved);
-  return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  return !isPathInsideRoot(cwd, resolved);
 }
 
 /** Levenshtein edit distance between two strings (iterative, O(n*m) space O(m)). */
@@ -424,13 +424,14 @@ async function guardAndPreimage(
     const approved = await ctx.approve({ title: `${verb} ${rel}`, detail: `${verb}${targetNote}`, kind: "fs.write" }, action);
     if (!approved) return { ok: false, error: `apply_patch: declined by user (${rel})` };
   }
+  if (ctx.signal?.aborted) return { ok: false, error: "apply_patch: aborted" };
 
   // Effect-time protected-target refusal against the kernel state dir. The path
   // is re-resolved first: a racer that swapped the requested spelling while the
   // human was deciding must not redirect a delete/read to a path the policy
   // never classified. The refusal names the requested and the new real path.
   const effectReal = realpathish(resolved);
-  if (effectReal !== real) {
+  if (!isSamePath(effectReal, real)) {
     return {
       ok: false,
       error:
@@ -662,7 +663,7 @@ async function applyOpLocked(
         const drift = removeLeafIdentityDrift(pinned.pin, st, rel);
         if (drift !== undefined) return drift;
         if (st.isSymbolicLink()) {
-          if (realpathish(resolved) !== target.real) {
+          if (!isSamePath(realpathish(resolved), target.real)) {
             return `HZ_PRECONDITION_FAILED: apply_patch refused: symlink ${rel} drifted before delete`;
           }
           await unlink(resolved);
@@ -751,6 +752,9 @@ async function applyOpLocked(
   if (escapesCwd(ctx.cwd, destResolved) || escapesCwd(realpathish(ctx.cwd), destReal)) {
     return { ok: false, error: `apply_patch: move destination escapes the workspace: ${op.movePath}` };
   }
+  if (isSamePath(real, destReal) || isSamePath(resolved, destResolved)) {
+    return { ok: false, error: `apply_patch: move destination is the same file as source: ${op.movePath}` };
+  }
   // A move may legitimately land on an existing file. Unlike Add File we do not
   // refuse, but we must NOT journal `before: null` and silently destroy the
   // destination's content: read its real bytes first (when `needsPreimage`,
@@ -821,7 +825,7 @@ async function applyOpLocked(
           ? `apply_patch: refusing to remove directory during move: ${rel}`
           : `apply_patch: moved content to ${destRel} but could not remove ${rel}: ${drift}`;
       }
-      if (realpathish(resolved) !== real) {
+      if (!isSamePath(realpathish(resolved), real)) {
         return `HZ_PRECONDITION_FAILED: apply_patch refused: source ${rel} drifted before move cleanup`;
       }
       if (st.isSymbolicLink()) {
@@ -873,6 +877,7 @@ export const applyPatchTool: Tool = {
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     try {
+      if (ctx.signal?.aborted) return fail("aborted");
       // Ruling 1208: Bun apply_patch execute is last-resort ambient — under
       // EffectHost-on refuse here (loop kernel route + NO_AMBIENT already gate;
       // this closes direct library/tool.execute reopen).
@@ -899,6 +904,11 @@ export const applyPatchTool: Tool = {
       // landed stay on disk — name them in the error so the caller can recover
       // (each is individually undoable via the change journal).
       for (const op of parsed.patch.ops) {
+        if (ctx.signal?.aborted) {
+          const applied = summarizeApplied(summary);
+          const note = applied === "" ? "no ops were applied before abort" : `already applied before abort: ${applied}`;
+          return fail(`apply_patch: aborted (${note})`);
+        }
         const r = await applyOp(op, ctx, summary, warnings);
         if (r.ok !== true) {
           const applied = summarizeApplied(summary);

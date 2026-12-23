@@ -10,6 +10,7 @@
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { AcpAgent, parseAcpLine, type AcpAgentOptions, type AcpSessionUpdateNotification } from "./acp-agent";
+import { createLineFramer } from "./cancel-safe-line-reader";
 
 export type AcpServerOptions = AcpAgentOptions & {
   host?: string;
@@ -244,8 +245,12 @@ export async function serveAcpStdio(
   input: AsyncIterable<string>,
   writeLine: (line: string) => void,
 ): Promise<void> {
-  for await (const rawLine of input) {
-    if (Buffer.byteLength(rawLine, "utf8") > MAX_ACP_STDIO_LINE_BYTES) {
+  const framer = createLineFramer(MAX_ACP_STDIO_LINE_BYTES);
+  for await (const rawChunk of input) {
+    let lines: string[];
+    try {
+      lines = framer.feed(rawChunk.endsWith("\n") ? rawChunk : `${rawChunk}\n`);
+    } catch {
       writeLine(
         JSON.stringify({
           jsonrpc: "2.0",
@@ -255,6 +260,7 @@ export async function serveAcpStdio(
       );
       continue;
     }
+    for (const rawLine of lines) {
     let parsed: unknown | null;
     try {
       parsed = parseAcpLine(rawLine);
@@ -280,5 +286,7 @@ export async function serveAcpStdio(
     if (reply !== null) {
       writeLine(JSON.stringify(reply));
     }
+    }
   }
+  framer.finish();
 }

@@ -30,6 +30,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 
@@ -75,7 +76,7 @@ export interface KernelPinOptions {
 
 /** The repository root (app/src/core -> repo root). */
 export function kernelRepoRoot(): string {
-  return path.resolve(import.meta.dir, "../../..");
+  return path.resolve(((import.meta as { dir?: string }).dir ?? path.dirname(fileURLToPath(import.meta.url))), "../../..");
 }
 
 /**

@@ -283,7 +283,7 @@ export function createVirtualDiffChunks(
 
 /**
  * Compute the inclusive `[startChunk, endChunk]` range overlapping the viewport
- * plus `±overscan` (default `±1`) neighbor chunks, per HorizonCode's
+ * plus `±overscan` (default `±1`) neighbor chunks, per the internal
  * `VirtualAddedPatch` lifecycle pass.
  */
 export function visibleDiffChunkRange(

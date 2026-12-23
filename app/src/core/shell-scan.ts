@@ -1,8 +1,8 @@
 /**
  * shell-scan.ts — Portable zero-dependency static Shell AST scanner.
  *
- * Ported and per HorizonCode's `packages/core/src/shell/scan.ts` to cover
- * Bash/Zsh/POSIX and PowerShell syntax without external runtime dependencies.
+ * Covers Bash/Zsh/POSIX and PowerShell syntax without external runtime
+ * dependencies, with bounded wall-clock and node-count DoS caps.
  *
  * Key capabilities:
  * - Splits pipelines (`|`, `|&`), logical lists (`&&`, `||`, `;`, `&`, newlines),
@@ -80,10 +80,16 @@ export type ShellScanResult =
 export interface ShellScanOptions {
   dialect?: ShellDialect;
   shell?: string;
+  /** Wall-clock parser deadline in ms (default: PARSE_TIMEOUT_MS = 50). */
+  timeoutMs?: number;
+  /** Maximum AST/scanner steps before failing closed as opaque (default: MAX_NODES = 50_000). */
+  maxNodes?: number;
 }
 
-const MAX_INPUT_LENGTH = 64 * 1024;
-const MAX_NESTING_DEPTH = 32;
+export const MAX_INPUT_LENGTH = 64 * 1024;
+export const MAX_NESTING_DEPTH = 32;
+export const PARSE_TIMEOUT_MS = 50;
+export const MAX_NODES = 50_000;
 
 const POSIX_REDIRECT_OPS = ["&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", ">&", ">|", ">>", ">", "<"];
 const POSIX_DECLARATIONS = new Set(["declare", "typeset", "export", "readonly", "local", "unset", "unsetenv"]);
@@ -146,8 +152,40 @@ type OpaqueSignal = { reason: ShellOpaqueReason; detail: string };
 
 interface ScanBudget {
   remaining: number;
+  nodes: number;
+  maxNodes: number;
+  timeoutMs: number;
+  deadlineMs: number;
+  ticks: number;
   dialect: ShellDialect;
   opaque?: OpaqueSignal;
+}
+
+function createScanBudget(dialect: ShellDialect, opts?: Pick<ShellScanOptions, "timeoutMs" | "maxNodes">): ScanBudget {
+  const timeoutMs = typeof opts?.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) ? Math.max(0, opts.timeoutMs) : PARSE_TIMEOUT_MS;
+  const maxNodes = typeof opts?.maxNodes === "number" && Number.isFinite(opts.maxNodes) ? Math.max(1, Math.floor(opts.maxNodes)) : MAX_NODES;
+  return {
+    remaining: Math.min(maxNodes, MAX_INPUT_LENGTH * MAX_NESTING_DEPTH),
+    nodes: 0,
+    maxNodes,
+    timeoutMs,
+    deadlineMs: performance.now() + timeoutMs,
+    ticks: 0,
+    dialect,
+  };
+}
+
+function consumeBudget(budget: ScanBudget): OpaqueSignal | undefined {
+  budget.nodes += 1;
+  if (--budget.remaining < 0 || budget.nodes > budget.maxNodes) {
+    return { reason: "invalid-structure", detail: `scanner node cap exceeded (${budget.maxNodes})` };
+  }
+  if (budget.timeoutMs === 0 || (budget.ticks++ & 0xff) === 0) {
+    if (performance.now() >= budget.deadlineMs) {
+      return { reason: "invalid-structure", detail: `scanner timeout exceeded (${budget.timeoutMs}ms)` };
+    }
+  }
+  return undefined;
 }
 
 interface PendingHeredoc {
@@ -585,7 +623,7 @@ function scanPosixHeredocExpansions(
   commands: ShellInvocation[],
 ): OpaqueSignal | undefined {
   for (let i = 0; i < body.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     const c = body[i]!;
     if (c === "\\") {
       i++;
@@ -631,7 +669,7 @@ function scanPosixBacktick(
   if (depth > MAX_NESTING_DEPTH) return { reason: "command-substitution", detail: "max nesting depth exceeded" };
   let inner = "";
   for (let i = start + 1; i < input.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     const c = input[i]!;
     if (c === "`") {
       const res = scanPosixList(inner, 0, depth, budget, undefined, true);
@@ -663,7 +701,7 @@ function scanPosixArithmetic(
   if (depth > MAX_NESTING_DEPTH) return { reason: "invalid-structure", detail: "max nesting depth exceeded" };
   let parenDepth = 0;
   for (let i = start; i < input.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     const c = input[i]!;
     if (c === "\\" && i + 1 < input.length) {
       i++;
@@ -728,7 +766,7 @@ function scanPosixParamExpansion(
   let braceDepth = 1;
   let quote: "'" | '"' | null = null;
   for (let i = start; i < input.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     const c = input[i]!;
     if (quote === "'") {
       if (c === "'") quote = null;
@@ -798,7 +836,7 @@ function scanPosixDoubleQuote(
 ): { value: string; end: number } | OpaqueSignal {
   let value = "";
   for (let i = startAfterQuote; i < input.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     const c = input[i]!;
     if (c === '"') return { value, end: i };
     if (c === "\\") {
@@ -986,7 +1024,7 @@ function scanPosixList(
 
   let i = start;
   for (; i < input.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     const c = input[i]!;
 
     // Line continuation outside quotes
@@ -1440,7 +1478,7 @@ function scanPsHereString(
 
   let lineStart = true;
   for (let i = bodyStart; i < input.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     if (lineStart && input[i] === quote && input[i + 1] === "@") {
       return { value: input.slice(bodyStart, i).replace(/\r?\n$/, ""), end: i + 1 };
     }
@@ -1609,7 +1647,7 @@ function scanPowerShellList(
 
   let i = start;
   for (; i < input.length; i++) {
-    if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+    const cap = consumeBudget(budget); if (cap !== undefined) return cap;
     const c = input[i]!;
 
     if (!wordStarted) {
@@ -1735,7 +1773,7 @@ function scanPowerShellList(
       let val = "";
       let closed = false;
       for (; j < input.length; j++) {
-        if (--budget.remaining < 0) return { reason: "invalid-structure", detail: "scanner budget exceeded" };
+        const cap = consumeBudget(budget); if (cap !== undefined) return cap;
         const ch = input[j]!;
         if (ch === '"' && input[j + 1] === '"') {
           val += '"';
@@ -1902,7 +1940,11 @@ export function detectShellDialect(command: string, shell?: string): ShellDialec
   return "posix";
 }
 
-export function scanPosixShell(command: string, dialect: "posix" | "bash" | "zsh" = "posix"): ShellScanResult {
+export function scanPosixShell(
+  command: string,
+  dialect: "posix" | "bash" | "zsh" = "posix",
+  opts?: Pick<ShellScanOptions, "timeoutMs" | "maxNodes">,
+): ShellScanResult {
   if (command.length > MAX_INPUT_LENGTH) {
     return {
       ok: false,
@@ -1923,7 +1965,7 @@ export function scanPosixShell(command: string, dialect: "posix" | "bash" | "zsh
       commands: [],
     };
   }
-  const budget: ScanBudget = { remaining: MAX_INPUT_LENGTH * MAX_NESTING_DEPTH, dialect };
+  const budget = createScanBudget(dialect, opts);
   const res = scanPosixList(command, 0, 0, budget);
   if ("reason" in res) {
     return {
@@ -1953,7 +1995,10 @@ export function scanPosixShell(command: string, dialect: "posix" | "bash" | "zsh
   };
 }
 
-export function scanPowerShellCommand(command: string): ShellScanResult {
+export function scanPowerShellCommand(
+  command: string,
+  opts?: Pick<ShellScanOptions, "timeoutMs" | "maxNodes">,
+): ShellScanResult {
   const dialect: ShellDialect = "powershell";
   if (command.length > MAX_INPUT_LENGTH) {
     return {
@@ -1985,7 +2030,7 @@ export function scanPowerShellCommand(command: string): ShellScanResult {
       commands: [],
     };
   }
-  const budget: ScanBudget = { remaining: MAX_INPUT_LENGTH * MAX_NESTING_DEPTH, dialect };
+  const budget = createScanBudget(dialect, opts);
   const res = scanPowerShellList(command, 0, 0, budget);
   if ("reason" in res) {
     return {
@@ -2017,6 +2062,6 @@ export function scanPowerShellCommand(command: string): ShellScanResult {
 
 export function scanShellCommand(command: string, opts?: ShellScanOptions): ShellScanResult {
   const dialect = opts?.dialect ?? detectShellDialect(command, opts?.shell);
-  if (dialect === "powershell") return scanPowerShellCommand(command);
-  return scanPosixShell(command, dialect);
+  if (dialect === "powershell") return scanPowerShellCommand(command, opts);
+  return scanPosixShell(command, dialect, opts);
 }

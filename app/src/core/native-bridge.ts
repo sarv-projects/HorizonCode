@@ -9,6 +9,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { spawnOwned } from "./owned-spawn";
 
@@ -65,7 +66,7 @@ export function detectHzNatives(repoHint?: string): string | null {
     candidates.push(path.join(repoHint, "natives", "target", "release", exeName));
     candidates.push(path.join(repoHint, "natives", "target", "debug", exeName));
   }
-  const moduleRoot = path.resolve(import.meta.dir, "..", "..", "..");
+  const moduleRoot = path.resolve(((import.meta as { dir?: string }).dir ?? path.dirname(fileURLToPath(import.meta.url))), "..", "..", "..");
   candidates.push(path.join(moduleRoot, "natives", "target", "release", exeName));
   candidates.push(path.join(moduleRoot, "natives", "target", "debug", exeName));
 

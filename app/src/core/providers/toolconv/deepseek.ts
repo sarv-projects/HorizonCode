@@ -102,7 +102,7 @@ export function parseDeepseekToolCalls(
   return { calls, rest, errors };
 }
 
-/** System prompt appendix per HorizonCode's `## Tools` advertisement. */
+/** System prompt appendix per the internal `## Tools` advertisement. */
 export function renderDeepseekToolInstructions(specs: ToolSpec[]): string {
   if (specs.length === 0) return "";
   const sections: string[] = [

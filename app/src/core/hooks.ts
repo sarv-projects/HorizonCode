@@ -114,11 +114,11 @@
  *     anything that is not an exact allow/deny (plus the optional observation
  *     context note) is an unclassified output and fails closed at a deciding
  *     point (H3).
- *   - Trust (H7/D31): a workspace hook is NOT yet trust-gated. The repo has no
- *     trust store in v1 (config.ts's MCP note makes the same admission), so a
- *     cloned repository can name a hook program; the mitigation v1 has is the
- *     owned-spawn ledger, which records every hook run. The trust record is a
- *     named residual that must land before hooks can be called `VERIFIED`.
+ *   - Trust (H7/D31): workspace hooks are fail-closed by default via
+ *     `opts.trustWorkspaceHooks === true` (backed by `trust.ts` digest
+ *     verification and user `trustedWorkspaceHooks`). Untrusted workspace
+ *     `hooks.json` files are ignored with a notice. Every hook run is also
+ *     recorded in the owned-spawn ledger.
  *   - Receipts (H6/§1.2): a hook run is not yet a receipted `terminal.run`
  *     effect; only the spawn-ledger row exists. NF-066's "ordinary effects"
  *     classification is future work.

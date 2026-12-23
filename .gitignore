@@ -27,6 +27,7 @@ target/
 # Local environment secrets (configure credentials via `hzcode login` or `/connect`)
 .env
 .env.*
+!.env.example
 
 # Runtime-fetched model catalog snapshot (shipped curated floor only; refreshed via `hzcode models refresh`)
 app/src/core/catalog/models-dev.snapshot.json
@@ -42,6 +43,7 @@ app/src/core/catalog/models-dev.snapshot.json
 # Local runtime config, code-intelligence cache, and browser automation state
 app/.config/
 .code-intelligence/
+.freebuff/
 .playwright-mcp/
 
 # Windows PowerShell ModuleAnalysisCache

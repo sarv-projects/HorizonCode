@@ -387,8 +387,10 @@ describe("session-owner: recovery only after ownership", () => {
     expect(claim.tookOver).toBe(true);
     expect(claim.repaired.repaired).toBe(1);
     expect(claim.interrupted).toEqual([admissionId]);
-    expect(admissions.get(admissionId)?.state).toBe("unknown");
-    expect(admissions.get(admissionId)?.evidence).toBe("interrupted");
+    // A dead owner's interrupted admission is recovered then dropped so the
+    // session stays usable and the interrupted input is never replayed.
+    expect(admissions.get(admissionId)?.state).toBe("cancelled");
+    expect(admissions.get(admissionId)?.evidence).toContain("interrupted");
     expect(store.history(session.id).some((m) => m.role === "tool" && m.toolCallId === "call-1")).toBe(true);
     expect(claim.lease.release()).toBe(true);
     expect(readSessionOwner(store, session.id)).toBeNull();
@@ -454,7 +456,8 @@ describe("createRuntime: ownership gates the open path", () => {
     }
 
     const after = openStore(workspace);
-    expect(new AdmissionQueue(after).get(admissionId)?.state).toBe("unknown");
+    expect(new AdmissionQueue(after).get(admissionId)?.state).toBe("cancelled");
+    expect(new AdmissionQueue(after).get(admissionId)?.evidence).toContain("interrupted");
     expect(after.history(session.id).some((m) => m.role === "tool" && m.toolCallId === "call-1")).toBe(true);
     expect(readSessionOwner(after, session.id)).toBeNull();
   }, 120_000);

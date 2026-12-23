@@ -13,6 +13,7 @@
  */
 
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { accessSync, constants, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import * as path from "node:path";
@@ -163,7 +164,7 @@ import {
 import { metricContract } from "./metrics";
 import { inspectLocalHumanKey } from "./human-principal-keys";
 
-const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
+const REPO_ROOT = path.resolve(((import.meta as { dir?: string }).dir ?? path.dirname(fileURLToPath(import.meta.url))), "../../..");
 const LICENSE_STATUS_DOC = "docs/LICENSE-STATUS.md";
 
 export type DoctorStatus = "ok" | "warn" | "fail";
@@ -259,7 +260,7 @@ function checkBun(d: DoctorEnv): DoctorCheck {
 }
 
 function kernelPinFix(d: DoctorEnv): string {
-  const manifest = d.kernelPinManifest ?? path.join(path.resolve(import.meta.dir, "../../.."), "kernel", "kernel.sha256");
+  const manifest = d.kernelPinManifest ?? path.join(path.resolve(((import.meta as { dir?: string }).dir ?? path.dirname(fileURLToPath(import.meta.url))), "../../.."), "kernel", "kernel.sha256");
   return `pin the exact binary you built: sha256sum ${d.kernelBinary ?? "kernel/target/release/hz-kernel"} > ${manifest} (or set HZ_KERNEL_SHA256); never rebuild just to make a mismatch disappear`;
 }
 

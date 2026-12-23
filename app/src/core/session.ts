@@ -31,11 +31,13 @@ import { userInfo } from "node:os";
 import * as path from "node:path";
 import type { ChatContentPart, ChatMsg, SessionToolAccess, SessionToolSummary, ToolCall } from "../contracts";
 import { contentForStorage, contentFromStorage } from "./chat-content";
+import { maskSecrets } from "./compaction";
 import { newId, nowIso } from "../contracts";
 import { effectHostKernelMode } from "./effect-kernel-mutation-route";
 import { withEffectR170BunMutationFenceSync } from "./effect-r170-bun-mutation-fence";
 import { withFileLock, withFileLockSync } from "./file-lock";
 import type { KernelClient } from "./kernel-client";
+import { isPathInsideRoot, isSamePath } from "./path-containment";
 import { chmodSqliteFiles, sessionDbPath, setOwnerOnly } from "./paths";
 import { migrateSessionDb } from "./session-migrate";
 import { parsePermissionMode, type PermissionMode } from "./permission-mode";
@@ -92,7 +94,13 @@ function quarantineDatabase(dbPath: string): string {
   renameSync(dbPath, dest);
   for (const suffix of ["-wal", "-shm"]) {
     const sidecar = `${dbPath}${suffix}`;
-    if (existsSync(sidecar)) renameSync(sidecar, `${dest}${suffix}`);
+    if (existsSync(sidecar)) {
+      try {
+        renameSync(sidecar, `${dest}${suffix}`);
+      } catch {
+        /* sidecar vanished concurrently */
+      }
+    }
   }
   return dest;
 }
@@ -260,6 +268,53 @@ export function unpairedToolCallTail(messages: readonly ChatMsg[]): ToolCall[] {
   return [];
 }
 
+export function strictToolResultPairingEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.HZ_STRICT_TOOL_PAIRING?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+}
+
+/**
+ * Strict tool-use / tool-result pairing invariant for evals and training harnesses.
+ * Throws `HZ_STRICT_TOOL_PAIRING_VIOLATION` on any unanswered assistant tool_call
+ * or orphan tool_result message instead of inserting synthetic placeholders.
+ */
+export function assertStrictToolResultPairing(messages: readonly ChatMsg[]): void {
+  const issues: string[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i];
+    if (m === undefined) continue;
+    if (m.role === "tool") {
+      issues.push(`orphan tool_result at index ${i} (${m.toolCallId ?? "missing-id"})`);
+      continue;
+    }
+    if (m.role !== "assistant" || !m.toolCalls || m.toolCalls.length === 0) continue;
+    const declared = new Set(m.toolCalls.map((c) => c.id));
+    const answered = new Set<string>();
+    let j = i + 1;
+    while (j < messages.length && messages[j]?.role === "tool") {
+      const tr = messages[j]!;
+      const id = tr.toolCallId ?? "";
+      if (id === "" || !declared.has(id)) {
+        issues.push(`orphan tool_result at index ${j} (${id || "missing-id"})`);
+      } else if (answered.has(id)) {
+        issues.push(`duplicate tool_result at index ${j} (${id})`);
+      } else {
+        answered.add(id);
+      }
+      j += 1;
+    }
+    for (const call of m.toolCalls) {
+      if (!answered.has(call.id)) {
+        issues.push(`dangling tool_use ${call.name}#${call.id} at index ${i}`);
+      }
+    }
+    i = j - 1;
+  }
+  if (issues.length > 0) {
+    throw new Error(`HZ_STRICT_TOOL_PAIRING_VIOLATION: ${issues.join("; ")}`);
+  }
+}
+
 /**
  * The minimum a row needs for the boundary computation: its role and the tool
  * calls an assistant message declared (the only two facts the cut depends on).
@@ -353,15 +408,23 @@ export function rowToChatMsg(row: MessageRow): ChatMsg {
 
 function metaFor(msg: ChatMsg): string | null {
   const meta: MessageMeta = {};
-  const stored = contentForStorage(msg.content);
+  const stored = contentForStorage(maskStoredMessage(msg.content));
   if (stored.parts && stored.parts.length > 0) meta.contentParts = stored.parts;
   if (msg.toolCallId) meta.toolCallId = msg.toolCallId;
   if (msg.toolName) meta.toolName = msg.toolName;
-  if (msg.toolCalls && msg.toolCalls.length > 0) meta.toolCalls = msg.toolCalls;
-  if (msg.thinking) meta.thinking = msg.thinking;
+  if (msg.toolCalls && msg.toolCalls.length > 0) {
+    meta.toolCalls = msg.toolCalls.map((call) => ({ ...call, arguments: maskSecrets(call.arguments) }));
+  }
+  if (msg.thinking) meta.thinking = maskSecrets(msg.thinking);
   if (msg.thinkingSignature) meta.thinkingSignature = msg.thinkingSignature;
   if (msg.redactedThinking) meta.redactedThinking = msg.redactedThinking;
   return Object.keys(meta).length > 0 ? JSON.stringify(meta) : null;
+}
+
+/** Redact sensitive text before it reaches the durable message/search stores. */
+function maskStoredMessage(content: ChatMsg["content"]): ChatMsg["content"] {
+  if (typeof content === "string") return maskSecrets(content);
+  return content.map((part) => part.type === "text" ? { ...part, text: maskSecrets(part.text) } : part);
 }
 
 /** R170 reconcile barrier callback checked before mutating SQLite writes. */
@@ -437,7 +500,7 @@ export function trustedSessionStoreRoute(
   return sessionStoreRoute !== undefined &&
     sessionStoreRoute.kernel.mode === "trusted" &&
     effectHostKernelMode(process.env) !== "off" &&
-    path.resolve(sessionStoreRoute.workspace) === path.resolve(workspace)
+    isSamePath(sessionStoreRoute.workspace, workspace)
     ? sessionStoreRoute
     : undefined;
 }
@@ -473,10 +536,10 @@ export async function executeSessionStoreStatements(
 ): Promise<void> {
   if (statements.length === 0) return;
   const dbPath = sessionDbPath(workspace);
-  const rel = path.relative(path.resolve(workspace), path.resolve(dbPath));
-  if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (!isPathInsideRoot(workspace, dbPath) || isSamePath(dbPath, workspace)) {
     throw new Error("[effect-host-kernel] session-store sqlite refused: database outside workspace");
   }
+  const rel = path.relative(path.resolve(workspace), path.resolve(dbPath));
   mkdirSync(path.dirname(dbPath), { recursive: true });
   await withFileLock(`${dbPath}${SESSION_SQL_LOCK_SUFFIX}`, async () => {
     for (let i = 0; i < statements.length; i += SESSION_SQL_CHUNK_SIZE) {
@@ -592,6 +655,13 @@ export class SessionStore {
       let db: Database | undefined;
       try {
         db = new Database(this.dbPath, { create: true });
+        // Set busy_timeout BEFORE the integrity probe so concurrent openers wait
+        // instead of throwing SQLITE_BUSY during startup.
+        try {
+          db.exec("PRAGMA busy_timeout = 5000;");
+        } catch {
+          /* best effort */
+        }
         // The single integrity probe at open: the empty-file shape was handled
         // above; every other corrupt shape surfaces here (SQLite validates the
         // header and reads page 1 / the schema table). A healthy open pays one
@@ -1039,7 +1109,7 @@ export class SessionStore {
     if (route !== undefined) {
       const id = newId();
       const ts = nowIso();
-      const stored = contentForStorage(msg.content);
+      const stored = contentForStorage(maskStoredMessage(msg.content));
       const meta = metaFor(msg);
       const currentRows = this.readMessageRows(sessionId);
       currentRows.push({ id, role: msg.role, content: stored.storedText, ts, meta });
@@ -1072,7 +1142,7 @@ export class SessionStore {
     return this.withBunMutationFence(() => {
       const id = newId();
       const ts = nowIso();
-      const stored = contentForStorage(msg.content);
+      const stored = contentForStorage(maskStoredMessage(msg.content));
       this.db.run("INSERT INTO messages (id, session_id, role, content, ts, meta) VALUES (?, ?, ?, ?, ?, ?)", [
         id,
         sessionId,
@@ -1244,10 +1314,17 @@ export class SessionStore {
    * `claimSessionForRecovery`). Never run it against a transcript another live
    * process is writing.
    */
-  repairDanglingToolCalls(sessionId: string): { repaired: number; calls: string[] } {
+  repairDanglingToolCalls(
+    sessionId: string,
+    opts?: { strict?: boolean },
+  ): { repaired: number; calls: string[] } {
     this.assertReconcileBarrierClear("repairDanglingToolCalls");
     const rows = this.readMessageRows(sessionId);
     if (rows.length === 0) return { repaired: 0, calls: [] };
+    if (opts?.strict === true || strictToolResultPairingEnabled()) {
+      assertStrictToolResultPairing(rows.map((r) => rowToChatMsg({ role: r.role, content: r.content ?? "", meta: r.meta })));
+      return { repaired: 0, calls: [] };
+    }
 
     const ordered: RepairRow[] = [];
     const inserted: string[] = [];

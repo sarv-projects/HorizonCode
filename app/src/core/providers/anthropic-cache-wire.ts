@@ -8,6 +8,8 @@
  * Residual: live cache-hit measure (keep-alive stub: ruling 246).
  */
 
+import type { ChatMsg } from "../../contracts";
+import { buildWarmCacheEdits, type WarmCacheEditOptions, type WarmCacheEditsResult } from "../compaction-micro";
 import { cacheableBlocksCutIndex } from "./cacheable-messages-prefix";
 import {
   applyCacheBreakpoints,
@@ -24,6 +26,59 @@ export interface AnthropicWireMessage {
 type WireSlot =
   | { target: "system"; blockIndex: number }
   | { target: "message"; msgIndex: number; blockIndex: number };
+
+export type AnthropicCacheTtl = "5m" | "1h";
+
+/**
+ * Sticky-on per-session prompt-cache latches.
+ * Once a cache-key-affecting posture turns on, it stays latched for the
+ * remainder of the session so mid-session toggles never bust warmed prefixes.
+ */
+export interface PromptCacheLatches {
+  promptCache1hEligible: boolean;
+  thinkingClearLatched: boolean;
+  readonly stickyBetaHeaders: Set<string>;
+}
+
+export function createPromptCacheLatches(env: NodeJS.ProcessEnv = process.env): PromptCacheLatches {
+  const oneHour = is1hCacheEnabled(env);
+  const stickyBetaHeaders = new Set<string>();
+  if (oneHour) stickyBetaHeaders.add("extended-cache-ttl-2025-04-11");
+  return {
+    promptCache1hEligible: oneHour,
+    thinkingClearLatched: false,
+    stickyBetaHeaders,
+  };
+}
+
+export function is1hCacheEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.HZ_ANTHROPIC_CACHE_1H?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+}
+
+export function latch1hCacheEligible(latches: PromptCacheLatches): void {
+  latches.promptCache1hEligible = true;
+  latches.stickyBetaHeaders.add("extended-cache-ttl-2025-04-11");
+}
+
+export function latchThinkingCleared(latches: PromptCacheLatches): void {
+  latches.thinkingClearLatched = true;
+}
+
+export function latchBetaHeader(latches: PromptCacheLatches, beta: string): void {
+  const trimmed = beta.trim();
+  if (trimmed !== "") latches.stickyBetaHeaders.add(trimmed);
+}
+
+export interface AnthropicCacheWireOptions {
+  /** Explicit TTL override; "1h" stamps `{ type: "ephemeral", ttl: "1h" }`. */
+  ttl?: AnthropicCacheTtl;
+  /** Optional per-session sticky latches. */
+  latches?: PromptCacheLatches;
+  /** Fire-and-forget forked-agent mode: skip stamping new cache_control writes. */
+  skipCacheWrite?: boolean;
+  env?: NodeJS.ProcessEnv;
+}
 
 export function anthropicCacheBreakpointsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   // D-11: one reading for planner + wire (cache-breakpoints.ts owns it).
@@ -51,8 +106,20 @@ function blockText(block: Record<string, unknown>): string {
 export function applyAnthropicRequestCacheBreakpoints(
   system: string | Array<Record<string, unknown>> | undefined,
   messages: AnthropicWireMessage[],
+  options?: AnthropicCacheWireOptions,
 ): { system: typeof system; messages: AnthropicWireMessage[] } {
-  if (!anthropicCacheBreakpointsEnabled()) return { system, messages };
+  if (options?.skipCacheWrite === true) return { system, messages };
+  const env = options?.env ?? process.env;
+  if (!anthropicCacheBreakpointsEnabled(env)) return { system, messages };
+  const use1h =
+    options?.ttl === "1h" ||
+    options?.latches?.promptCache1hEligible === true ||
+    is1hCacheEnabled(env);
+  if (use1h && options?.latches !== undefined) {
+    latch1hCacheEligible(options.latches);
+  }
+  const stampControl = (cc: Record<string, unknown>): Record<string, unknown> =>
+    use1h ? { ...cc, ttl: "1h" } : cc;
   // Foreign message formatters (H-4) may yield string/`parts` shapes Anthropic
   // wire does not use. Never crash the provider path — skip stamping instead.
   if (messages.some((m) => !Array.isArray(m.content))) return { system, messages };
@@ -105,12 +172,12 @@ export function applyAnthropicRequestCacheBreakpoints(
       const blocks = [{ type: "text", text: systemOut }];
       systemOut = applyCacheBreakpoints(
         blocks,
-        systemPlanned.map(({ p }) => ({ ...p, index: 0 })),
+        systemPlanned.map(({ p }) => ({ ...p, index: 0, cache_control: stampControl(p.cache_control) as typeof p.cache_control })),
       );
     } else if (Array.isArray(systemOut)) {
       systemOut = applyCacheBreakpoints(
         systemOut.map((b) => ({ ...b })),
-        systemPlanned.map(({ p, slot }) => ({ ...p, index: slot.blockIndex })),
+        systemPlanned.map(({ p, slot }) => ({ ...p, index: slot.blockIndex, cache_control: stampControl(p.cache_control) as typeof p.cache_control })),
       );
     }
   }
@@ -120,8 +187,47 @@ export function applyAnthropicRequestCacheBreakpoints(
     if (!slot || slot.target !== "message") continue;
     const block = messagesOut[slot.msgIndex]!.content[slot.blockIndex]!;
     if (block.type !== "text" && block.type !== "tool_result") continue;
-    block.cache_control = p.cache_control;
+    block.cache_control = stampControl(p.cache_control);
   }
 
   return { system: systemOut, messages: messagesOut };
+}
+
+export const WARM_CACHE_EDITS_BETA = "context-management-2025-06-27";
+
+const rejectedBetas = new Set<string>();
+
+export function markBetaRejected(beta: string): void {
+  if (beta.trim() !== "") rejectedBetas.add(beta.trim());
+}
+
+export function isBetaRejected(beta: string): boolean {
+  return rejectedBetas.has(beta.trim());
+}
+
+export function clearRejectedBetasForTests(): void {
+  rejectedBetas.clear();
+}
+
+export function warmCacheEditsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.HZ_ANTHROPIC_WARM_CACHE_EDITS?.trim().toLowerCase();
+  return (raw === "1" || raw === "true" || raw === "on" || raw === "yes") && !isBetaRejected(WARM_CACHE_EDITS_BETA);
+}
+
+/**
+ * Opt-in warm-cache MicroCompact wire helper: invokes `buildWarmCacheEdits`
+ * behind `HZ_ANTHROPIC_WARM_CACHE_EDITS=1` (with `RejectedBetaCache` fallback)
+ * and latches `WARM_CACHE_EDITS_BETA` when edits are emitted.
+ */
+export function planAnthropicWarmCacheEdits(
+  messages: readonly ChatMsg[],
+  options?: WarmCacheEditOptions & { latches?: PromptCacheLatches; env?: NodeJS.ProcessEnv },
+): { enabled: boolean; betaHeader?: string; result?: WarmCacheEditsResult } {
+  if (!warmCacheEditsEnabled(options?.env ?? process.env)) {
+    return { enabled: false };
+  }
+  const result = buildWarmCacheEdits(messages, options);
+  if (result.clearedCount === 0) return { enabled: true, result };
+  if (options?.latches !== undefined) latchBetaHeader(options.latches, WARM_CACHE_EDITS_BETA);
+  return { enabled: true, betaHeader: WARM_CACHE_EDITS_BETA, result };
 }

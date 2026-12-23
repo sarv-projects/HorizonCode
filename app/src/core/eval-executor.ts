@@ -61,7 +61,7 @@ import { createRuntime } from "./index";
 import { KernelClient } from "./kernel";
 import type { LoopDeps } from "./loop";
 import { runTurn } from "./loop";
-import { SessionStore } from "./session";
+import { assertStrictToolResultPairing, SessionStore, strictToolResultPairingEnabled } from "./session";
 
 export interface LoopEvalExecutorOptions {
   /** Parent directory for scratch workspaces. Default: the OS temp dir. */
@@ -86,6 +86,11 @@ export interface LoopEvalExecutorOptions {
    * asks are refused. Only for disposable, hermetic runs.
    */
   autoApprove?: boolean;
+  /**
+   * Fail fast if any assistant tool_call lacks a paired tool_result (or vice versa).
+   * Defaults to `HZ_STRICT_TOOL_PAIRING=1` when unset.
+   */
+  strictPairing?: boolean;
 }
 
 /** What one executed case left behind, for the runner's report. */
@@ -307,7 +312,11 @@ export function makeRuntimeExecutor(opts: LoopEvalExecutorOptions = {}): LoopEva
         budget: opts.budget ?? DEFAULT_EVAL_BUDGET,
       });
       const result = await runtime.send(caseObj.task, { onEvent: (ev) => captured.onEvent(ev) });
-      const toolCalls = toolCallsFromHistory(runtime.history());
+      const history = runtime.history();
+      if (opts.strictPairing ?? strictToolResultPairingEnabled()) {
+        assertStrictToolResultPairing(history);
+      }
+      const toolCalls = toolCallsFromHistory(history);
       const terminal = terminalOf(result.exit, result.aborted);
       const keep = opts.keepWorkspaces === true;
       const usage = captured.snapshot();
@@ -384,7 +393,11 @@ export function makeScriptedExecutor(
         budget: opts.budget ?? DEFAULT_EVAL_BUDGET,
       };
       const result = await runTurn(deps, caseObj.task);
-      const toolCalls = toolCallsFromHistory(store.history(session.id));
+      const history = store.history(session.id);
+      if (opts.strictPairing ?? strictToolResultPairingEnabled()) {
+        assertStrictToolResultPairing(history);
+      }
+      const toolCalls = toolCallsFromHistory(history);
       const terminal = terminalOf(result.exit, result.aborted);
       const keep = opts.keepWorkspaces === true;
       const usage = captured.snapshot();

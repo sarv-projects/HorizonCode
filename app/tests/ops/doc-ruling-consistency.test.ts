@@ -86,7 +86,7 @@ describe.skipIf(!hasStatusDoc)("ruling ceiling consistency", () => {
     "docs/28-implementation-status.md",
     "docs/00-index.md",
     "docs/AGENT-DOC-NAVIGATION.md",
-    "AGENTS.md",
+    "docs/AGENTS-INTERNAL.md",
     "docs/GOAL-PROGRESS.md",
   ]) {
     test.skipIf(!hasDoc(doc))(doc + " cites the current ceiling", () => {

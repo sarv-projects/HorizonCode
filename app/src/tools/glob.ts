@@ -45,7 +45,10 @@ function relDepth(rel: string): number {
 
 /** True when any path segment is a directory we never descend into. */
 function skipPath(rel: string): boolean {
-  for (const segment of rel.split(/[\\/]/)) if (SKIP_DIRS.has(segment)) return true;
+  for (const segment of rel.split(/[\\/]/)) {
+    const key = process.platform === "win32" ? segment.toLowerCase() : segment;
+    if (SKIP_DIRS.has(key)) return true;
+  }
   return false;
 }
 
@@ -84,8 +87,9 @@ export const globTool: Tool = {
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     try {
+      if (ctx.signal.aborted) return fail("aborted");
       if (typeof args.pattern !== "string" || args.pattern === "") return fail("pattern is required");
-      let pattern = args.pattern;
+      let pattern = args.pattern.replace(/\\/g, "/");
       // A slash-less pattern is meant recursively: '*.ts' -> '**/*.ts'.
       if (!pattern.includes("/") && !pattern.startsWith("**")) pattern = `**/${pattern}`;
 
@@ -117,8 +121,15 @@ export const globTool: Tool = {
 
       const broadRoot = isBroadRoot(root);
       const rawExclude = typeof args.exclude === "string" ? args.exclude.trim() : "";
-      const excludePattern = rawExclude.startsWith("!") ? rawExclude.slice(1) : rawExclude;
-      const excludeGlob = excludePattern ? new Bun.Glob(excludePattern) : null;
+      const excludePattern = (rawExclude.startsWith("!") ? rawExclude.slice(1) : rawExclude).replace(/\\/g, "/");
+      let excludeGlob: Bun.Glob | null = null;
+      if (excludePattern) {
+        try {
+          excludeGlob = new Bun.Glob(excludePattern);
+        } catch {
+          return fail(`invalid exclude pattern: ${excludePattern}`);
+        }
+      }
 
       const found: string[] = [];
       let scanned = 0;
@@ -146,6 +157,7 @@ export const globTool: Tool = {
       if (!usedRustFastPath) try {
         const scan = glob.scanSync({ cwd: root, onlyFiles: true, dot: false, followSymlinks: false });
         for (const rel of scan) {
+          if (ctx.signal.aborted) return fail("aborted");
           if (++scanned > MAX_SCANNED) {
             stoppedBy = "scanned";
             break;

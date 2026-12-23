@@ -15,6 +15,7 @@ import type { ChatMsg, Runtime } from "../contracts";
 import { historyFilePath } from "../core/paths";
 import { type CellBuffer } from "./cellbuffer";
 import type { ApprovalUi } from "./approval";
+import { withExclusiveStdin as runWithExclusiveStdin } from "./stdin-exclusive";
 import {
   type ApprovalStageResolution,
   type ApprovalStageState,
@@ -847,27 +848,22 @@ export async function runFullscreenExperimentalChat(
 
   const withExclusiveStdin = async <T>(fn: () => Promise<T>): Promise<T> => {
     const stdin = process.stdin as NodeJS.ReadStream & { isRaw?: boolean; setRawMode?: (on: boolean) => void };
-    const wasRaw = stdin.isRaw === true;
-    if (stdin.isTTY) {
-      stdin.off("keypress", onKeypress);
-      stdin.off("data", onStdinData);
-      try {
-        stdin.setRawMode?.(false);
-      } catch {
-        /* ignore */
-      }
-    }
     try {
-      return await fn();
+      return await runWithExclusiveStdin(fn, {
+        events: ["keypress", "data"],
+        before: () => {
+          if (stdin.isTTY) {
+            try {
+              stdin.setRawMode?.(false);
+            } catch {
+              /* ignore */
+            }
+          }
+        },
+        shouldRestore: () => !exiting && Boolean(stdin.isTTY),
+      });
     } finally {
       if (!exiting && stdin.isTTY) {
-        try {
-          stdin.setRawMode?.(wasRaw);
-        } catch {
-          /* ignore */
-        }
-        stdin.on("keypress", onKeypress);
-        if (mouseEnabled) stdin.on("data", onStdinData);
         lastPaintedFrame = null;
         paint();
       }

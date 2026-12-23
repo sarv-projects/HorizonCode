@@ -162,6 +162,7 @@ import {
   DEFAULT_GAP_THRESHOLD_MINUTES,
   microCompactColdPath,
 } from "./compaction-micro";
+import { captureCacheSafeParams, rememberCacheSafeParams } from "./forked-agent";
 import { PromptCacheForensics } from "./providers/cache-break-forensics";
 import { isRetryableFailureCode } from "./providers/failure-codes";
 import { delay as retryDelay } from "./providers/retry";
@@ -311,6 +312,27 @@ import {
   stripToolOutputContinuationArgs,
   windowForModel,
 } from "./output-budget";
+import {
+  createContentReplacementState,
+  decideContentReplacement,
+  type ContentReplacementState,
+} from "./content-replacement";
+
+const MAX_SESSION_REPLACEMENT_STATES = 256;
+const sessionContentReplacementStates = new Map<string, ContentReplacementState>();
+
+function getSessionContentReplacementState(sessionId: string): ContentReplacementState {
+  let state = sessionContentReplacementStates.get(sessionId);
+  if (state === undefined) {
+    if (sessionContentReplacementStates.size >= MAX_SESSION_REPLACEMENT_STATES) {
+      const oldest = sessionContentReplacementStates.keys().next().value;
+      if (oldest !== undefined) sessionContentReplacementStates.delete(oldest);
+    }
+    state = createContentReplacementState();
+    sessionContentReplacementStates.set(sessionId, state);
+  }
+  return state;
+}
 import type { KernelClient } from "./kernel";
 import { KNOWN_GUARD_KINDS, resolvedInside, resolveSymlinkChain } from "./kernel";
 import { mintHumanApprovalLease } from "./human-approval-principal";
@@ -356,7 +378,7 @@ export { realpathish };
 export { resolvedInside, resolveSymlinkChain };
 
 /** Hard ceiling on provider calls inside a single send(). */
-export const MAX_PROVIDER_CALLS = 25;
+export const MAX_PROVIDER_CALLS = 200;
 /**
  * Track A (prompt-cache-safe maxSteps): concise final-step guidance injected
  * at the tail of the message list when the step ceiling is reached, while
@@ -2385,6 +2407,29 @@ export function buildSpeculationHost(
       return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     },
   });
+  // Speculative execution is not a committed effect: its allow/execute steps
+  // must never land in the real EffectHost (they would dangle as UNKNOWN when
+  // the prefetched call is later settled under its own effect id, or when the
+  // speculation is discarded). Reads delegate to the real host so reconcile
+  // latches still gate; writes go to an in-memory scratch host that is thrown
+  // away. The committed call records its own single effect in runToolCall.
+  const scratchHost = deps.effectHost === undefined ? undefined : new EffectHost();
+  const effectHostProxy =
+    deps.effectHost === undefined || scratchHost === undefined
+      ? undefined
+      : (new Proxy(deps.effectHost, {
+          get(target, prop) {
+            if (prop === "begin" || prop === "recordAllow" || prop === "recordExecute" ||
+                prop === "recordObserve" || prop === "persistRecord" || prop === "replaceRecord" ||
+                prop === "hydrate") {
+              const fn = Reflect.get(scratchHost, prop) as unknown;
+              return typeof fn === "function" ? (fn as (...a: unknown[]) => unknown).bind(scratchHost) : fn;
+            }
+            const value = Reflect.get(target, prop, target) as unknown;
+            return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+          },
+        }) as EffectHost);
+  const specDeps = effectHostProxy === undefined ? deps : { ...deps, effectHost: effectHostProxy };
   return {
     async run(candidate: SpeculativeToolCandidate): Promise<SpeculativeRunResult> {
       const call: ToolCall = { id: candidate.id, name: candidate.name, arguments: JSON.stringify(candidate.args) };
@@ -2392,8 +2437,8 @@ export function buildSpeculationHost(
       // Route through executeTool so admissionFor -> gate.check -> tool.execute
       // happens exactly as it would for a non-speculative call.
       const specEffectId = createEffectId();
-      deps.effectHost?.begin(specEffectId, call.name, call.id, deps.sessionId);
-      const executed = await executeTool(deps, speculativeGate, call, parsed, faults, hooks, specEffectId);
+      effectHostProxy?.begin(specEffectId, call.name, call.id, deps.sessionId);
+      const executed = await executeTool(specDeps, speculativeGate, call, parsed, faults, hooks, specEffectId);
       return { ok: executed.result.ok, output: executed.result.output, error: executed.result.error };
     },
   };
@@ -2862,6 +2907,8 @@ async function collectAssistant(
     /** Wave 7: turn-frozen environment baseline so systemHash stays stable across steps within a turn. */
     turnEnvBaseline?: EnvironmentInfo;
     turnEnvResolved?: boolean;
+    /** Optional in-stream hook fired as each tool_call SSE block completes during streaming. */
+    onToolCall?: (call: ToolCall) => void;
   },
 ): Promise<AssistantTurn> {
   // Research §1.6: toolSpecs is session-aware — a Deferred tool this session has
@@ -3038,6 +3085,7 @@ async function collectAssistant(
         ? thinkingBudget.usedTokens() + thinkingBudget.remainingTokens()
         : null,
   });
+  rememberCacheSafeParams(deps.sessionId, captureCacheSafeParams(request));
   let textChunks = 0;
   let textBytes = 0;
   try {
@@ -3083,6 +3131,7 @@ async function collectAssistant(
         turn.toolCalls.push(call);
         if (call.toolInputError === undefined) {
           speculation?.noteToolCall(call, deps.workspace);
+          rails?.onToolCall?.(call);
         }
       } else if (event.type === "notice") {
         // A retry on the way in, or any other provider-side fact the human should
@@ -4382,6 +4431,7 @@ async function executeTool(
     cwd: deps.workspace,
     workspace: deps.workspace,
     sessionId: deps.sessionId,
+    permissionMode: deps.permissionMode,
     signal: deps.signal,
     // B-2: the model's context window drives the repo-map no-files budget cap.
     contextWindowTokens: windowForModel(deps.model),
@@ -4667,6 +4717,7 @@ async function runToolCall(
   // Absent for callers that run no mistake tracker.
   attemptsAfterFailure?: (formatError: boolean) => number,
   speculation?: TurnSpeculationLane,
+  inStreamPrefetched?: ReadonlyMap<string, ToolResult>,
 ): Promise<ToolCallOutcome> {
   let parsed = parseCall(call);
   let repairNote: string | undefined;
@@ -4741,7 +4792,7 @@ async function runToolCall(
   );
 
   const todoVerBefore = todoVersion(deps.sessionId);
-  const prefetched = speculation?.consume(call, deps.workspace);
+  const prefetched = speculation?.consume(call, deps.workspace) ?? inStreamPrefetched?.get(call.id);
   let executed: Awaited<ReturnType<typeof executeTool>>;
   let permissionDeclined: unknown;
   try {
@@ -4880,7 +4931,15 @@ async function runToolCall(
   const plan =
     outputOffset !== undefined && outputOffset > 0
       ? planToolOutputFromOffset(fullOutput, outputOffset, capOpts)
-      : planToolOutputCap(fullOutput, capOpts);
+      : (() => {
+          const outcome = decideContentReplacement(
+            getSessionContentReplacementState(deps.sessionId),
+            call.id,
+            fullOutput,
+            capOpts,
+          );
+          return { text: outcome.content, spill: outcome.spill };
+        })();
   if (plan.spill) {
     // Under-admission (ruling 584): Guard fs.write before materialising a spill/blob.
     // Uses the turn's GuardGate so ask can ride the same approve path as tools.
@@ -5854,6 +5913,16 @@ export async function runTurn(
       }
       let turn: Awaited<ReturnType<typeof collectAssistant>>;
       const finalStepReached = ledger.countdown().steps === 0;
+      const inStreamPrefetched = new Map<string, ToolResult>();
+      const inStreamFingerprints = new Map<string, string>();
+      const inStreamReadExecutor =
+        process.env.HZ_STREAMING_TOOL_EXEC !== "0" && !finalStepReached && speculationLane === undefined
+          ? new StreamingToolExecutor({
+              maxConcurrency: DEFAULT_MAX_BATCH_CONCURRENCY,
+              signal: deps.signal,
+            })
+          : undefined;
+      const inStreamHost = inStreamReadExecutor !== undefined ? buildSpeculationHost(deps, gate, faults) : undefined;
       try {
         turn = await collectAssistant(deps, faults, history, speculationLane, {
           pinned,
@@ -5874,10 +5943,30 @@ export async function runTurn(
           ...(llmCompactionActive ? { llmCompactionActive: true } : {}),
           ...(finalStepReached ? { toolChoice: "none" as const, finalStepPrompt: MAX_STEPS_FINAL_PROMPT } : {}),
           onFirstToken: () => loopMonitor.onFirstToken(1, calls),
+          onToolCall: (call) => {
+            if (inStreamReadExecutor === undefined || inStreamHost === undefined) return;
+            if (inStreamReadExecutor.hasEnqueued(call.id)) return;
+            const parsed = parseCall(call);
+            if (parsed.error !== undefined) return;
+            const effect = speculationEffectForToolCall(call.name, parsed.args, deps.workspace);
+            if (effect === undefined) return;
+            const candidate = makeCandidate({ id: call.id, name: call.name, args: parsed.args, effect });
+            inStreamFingerprints.set(call.id, candidate.fingerprint);
+            inStreamReadExecutor.enqueue({
+              id: call.id,
+              name: call.name,
+              concurrencyClass: "shared",
+              execute: async () => {
+                const r = await inStreamHost.run(candidate);
+                return { ok: r.ok, output: r.output, error: r.error };
+              },
+            });
+          },
           turnEnvBaseline,
           turnEnvResolved: true,
         });
       } catch (err) {
+        inStreamReadExecutor?.discard("provider-stream-threw");
         if (spendLedger !== undefined && spendReservationId !== undefined) {
           try {
             if (deps.kernel.mode === "trusted" && effectHostKernelMode() !== "off") {
@@ -5895,6 +5984,27 @@ export async function runTurn(
       loopMonitor.onAssistantMessage(1, calls, turn.usage?.outputTokens ?? null);
       if (speculationLane !== undefined && turn.toolCalls.length > 0) {
         await speculationLane.finalize(turn.toolCalls, deps.workspace);
+      }
+      if (inStreamReadExecutor !== undefined) {
+        if (turn.error || deps.signal.aborted || finalStepReached || turn.toolCalls.length === 0) {
+          inStreamReadExecutor.discard("turn-ended-without-tool-dispatch");
+        } else {
+          const drained = await inStreamReadExecutor.drainResults();
+          const committedById = new Map<string, ToolCall>(turn.toolCalls.map((c) => [c.id, c]));
+          for (const entry of drained) {
+            if (entry.aborted || entry.discarded) continue;
+            const committed = committedById.get(entry.id);
+            if (!committed) continue;
+            const parsed = parseCall(committed);
+            if (parsed.error !== undefined) continue;
+            const effect = speculationEffectForToolCall(committed.name, parsed.args, deps.workspace);
+            if (effect === undefined) continue;
+            const fp = fingerprintCandidate(committed.name, parsed.args, effect);
+            if (inStreamFingerprints.get(entry.id) === fp) {
+              inStreamPrefetched.set(entry.id, entry.result);
+            }
+          }
+        }
       }
       if (spendLedger !== undefined && spendReservationId !== undefined) {
         const actualUsd = turn.usage
@@ -6430,6 +6540,7 @@ export async function runTurn(
               return formatError ? Math.min(mistakeLeft, MAX_CONSECUTIVE_FORMAT_ERRORS - consecutiveFormatErrors - 1) : mistakeLeft;
             },
             speculationLane,
+            inStreamPrefetched,
           );
           loopMonitor.onToolResult(call.id, outcome.ok);
           monitorRecorded = true;
@@ -6481,43 +6592,40 @@ export async function runTurn(
       };
       try {
         if (process.env.HZ_STREAMING_TOOL_EXEC !== "0") {
-          // Phase 2B: StreamingToolExecutor with exact shared/exclusive
-          // scheduling barriers and bash-only sibling cancellation.
+          // Phase 2B: StreamingToolExecutor with native shared/exclusive
+          // scheduling barriers and shell-only sibling cancellation.
           const executor = new StreamingToolExecutor({
             maxConcurrency: DEFAULT_MAX_BATCH_CONCURRENCY,
             signal: deps.signal,
           });
           let streamFatal = false;
-          for (const segment of batchSegments(turn.toolCalls)) {
+          for (const call of turn.toolCalls) {
             if (deps.signal.aborted || streamFatal || permissionDeclined) break;
-            const segmentPromises = segment.map((call) => {
-              let parsedArgs: Record<string, unknown> | undefined;
-              if (typeof call.arguments === "string" && call.arguments.trim() !== "") {
-                const repaired = parseToolArguments(call.arguments, call.name);
-                if (repaired.error === undefined) {
-                  parsedArgs = repaired.args;
-                }
+            let parsedArgs: Record<string, unknown> | undefined;
+            if (typeof call.arguments === "string" && call.arguments.trim() !== "") {
+              const repaired = parseToolArguments(call.arguments, call.name);
+              if (repaired.error === undefined) {
+                parsedArgs = repaired.args;
               }
-              const concurrencyClass = concurrencyClassOf(call.name, parsedArgs);
-              return executor.enqueue({
-                id: call.id,
-                name: call.name,
-                concurrencyClass,
-                execute: async (callSignal): Promise<ToolResult> => {
-                  try {
-                    return await executeSingleBatchCall(call, callSignal);
-                  } catch (err) {
-                    const verdict = handleBatchCallError(call, err);
-                    if (verdict === "fatal") {
-                      streamFatal = true;
-                      executor.discard(errorMessage(err));
-                    }
-                    return { ok: false, output: "", error: errorMessage(err) };
+            }
+            const concurrencyClass = concurrencyClassOf(call.name, parsedArgs);
+            executor.enqueue({
+              id: call.id,
+              name: call.name,
+              concurrencyClass,
+              execute: async (callSignal): Promise<ToolResult> => {
+                try {
+                  return await executeSingleBatchCall(call, callSignal);
+                } catch (err) {
+                  const verdict = handleBatchCallError(call, err);
+                  if (verdict === "fatal") {
+                    streamFatal = true;
+                    executor.discard(errorMessage(err));
                   }
-                },
-              });
+                  return { ok: false, output: "", error: errorMessage(err) };
+                }
+              },
             });
-            await Promise.all(segmentPromises);
           }
           const drained = await executor.drainResults();
           // Process any short-circuited sibling shell calls in submission order

@@ -33,6 +33,7 @@ import * as path from "node:path";
 import type { GuardAction } from "../contracts";
 import { realpathish } from "./paths";
 import { isSensitiveRel } from "./sensitive-paths";
+import { planModeShellRefusal } from "./command-guard";
 export { isSensitiveRel } from "./sensitive-paths";
 
 export type PermissionMode = "default" | "plan" | "accept-edits" | "full-auto" | "read-only" | "bypass-permissions";
@@ -131,11 +132,11 @@ export function acceptEditsWriteAutoApproves(
   return !isSensitiveRel(lexical) && !isSensitiveRel(real);
 }
 
-/** Commands that must stay guarded even under `full-auto` Bounded Autonomy. */
-const FULL_AUTO_GUARDED_SHELL_RE =
-  /(?:\brm\b[^|;&]*(?:-[a-zA-Z]*r[a-zA-Z]*|--recursive)\b|\bdel\s+[^|;&]*\/[sfq]|\berase\s+[^|;&]*\/[sfq]|\b(?:rmdir|rd)\s+[^|;&]*\/s|\b(?:Remove-Item|ri)\b[^|;&]*-(?:r(?:ecurse)?|f(?:orce)?)\b|\b(?:Clear-Content|clc)\b|\bformat\s+[a-z]:|\bdiskpart\b|\breg\s+delete\b|\bcipher\s+[^|;&]*\/w\b|\bcmd(?:\.exe)?\b[^|;&]*\/c\b|\b(?:powershell|pwsh)(?:\.exe)?\b[^|;&]*-(?:enc(?:odedcommand)?|e|ec|c(?:ommand)?)\b|\bpython3?(?:\.exe)?\b[^|;&]*\s-c\b|\b(?:node|bun)(?:\.exe)?\b[^|;&]*\s-e\b|\b(?:iex|Invoke-Expression)\b|\b(?:irm|Invoke-RestMethod|iwr|Invoke-WebRequest|curl|wget|nc|ssh|scp)\b|\bgit\b[^|;&]*\bpush\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\s+-[^\s]*f|\bsudo\b|\bchmod\s+777\b|\bmkfs\b|\bdd\s+if=)/i;
-
-/** In-workspace non-sensitive writes and non-destructive local shell commands for `full-auto`. */
+/**
+ * Full-auto shell uses the existing AST-backed plan-mode read-only allowlist.
+ * Unknown programs, opaque syntax, writes, command execution and redirects stay
+ * guarded; this is intentionally an allowlist rather than a raw-string denylist.
+ */
 export function fullAutoApproves(
   action: GuardAction,
   workspace: string,
@@ -148,11 +149,23 @@ export function fullAutoApproves(
     return inside(action.target, workspace);
   }
   if (action.kind === "shell.exec") {
-    return !FULL_AUTO_GUARDED_SHELL_RE.test(action.target);
+    if (planModeShellRefusal(action.target) !== undefined) return false;
+    // The shell guard is intentionally not a general secret-reader; keep the
+    // full-auto path from treating obvious host credential/system paths as
+    // ordinary workspace inspection.
+    return !/(?:^|[\s"'`])(?:~\/|\$HOME\/|\/(?:etc|proc|sys|root|home)\/)|(?:^|[\\/])\.(?:ssh|aws|azure|gnupg|kube|gcloud)(?:[\\/]|$)|(?:^|[\\/])(?:credentials|id_rsa|id_ed25519|\.env)(?:$|[\s"'`])/i.test(
+      action.target,
+    );
   }
   if (action.kind === "net.fetch") {
     // Public HTTPS read-only lookups auto-approve in full-auto (kernel egress deny rules + SSRF blocks still apply).
     return /^https:\/\//i.test(action.target);
+  }
+  // MCP startup is an explicit, configured-server admission (the manager still
+  // applies its digest/trust checks). Permit that admission headlessly in
+  // full-auto; arbitrary process-spawn actions remain guarded.
+  if (action.kind === "spawn") {
+    return /^mcp [a-z0-9-]+ [a-f0-9]{64}$/i.test(action.target);
   }
   return false;
 }

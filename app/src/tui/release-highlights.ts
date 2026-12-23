@@ -48,3 +48,16 @@ export function decideReleaseHighlights(input: HighlightsDecisionInput): Highlig
   if (seen && !isNewerSemver(current, seen)) return "none";
   return input.count > 0 ? "show" : "record";
 }
+
+export const RELEASE_HIGHLIGHTS: readonly string[] = [
+  "Serialized per-session daemon turns with graceful interruption",
+  "Hardened provider streaming abort/timeout handling across all native adapters",
+  "Windows NTFS verification, path containment, and UTF-8 framing fixes",
+  "Cancel-safe ACP v2 stdio + HTTP/SSE server support (`hzcode acp --http`)",
+];
+
+export function formatReleaseHighlights(version: string, highlights: readonly string[] = RELEASE_HIGHLIGHTS): string {
+  const header = `What's new in HorizonCode ${version}:`;
+  if (highlights.length === 0) return `${header} no highlights bundled for this build.`;
+  return `${header}\n${highlights.map((h) => `  • ${h}`).join("\n")}`;
+}

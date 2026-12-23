@@ -15,20 +15,52 @@ import { staticPrompt } from "./prompt";
 
 export const SYSTEM_UPDATE_TAG = "[harness-system-update]";
 export const SYSTEM_PROMPT_UPDATE_ENV = "HZ_SYSTEM_PROMPT_IN_HISTORY";
+/** Explicit structured boundary between cache-stable prefix and volatile tail. */
+export const SYSTEM_PROMPT_BOUNDARY = "\n\n<!-- hz:volatile-boundary -->\n\n";
+
+export interface StructuredSystemPrompt {
+  stablePrefix: string;
+  volatileTail: string;
+}
 
 export function systemPromptUpdateInHistory(env: Record<string, string | undefined> = process.env): boolean {
   return env[SYSTEM_PROMPT_UPDATE_ENV] === "1";
 }
 
+/** Combine a structured system prompt using the explicit volatile boundary marker. */
+export function joinStructuredSystem(parts: StructuredSystemPrompt): string {
+  if (parts.volatileTail.trim() === "") return parts.stablePrefix;
+  return `${parts.stablePrefix}${SYSTEM_PROMPT_BOUNDARY}${parts.volatileTail}`;
+}
+
 /**
- * Split stable prefix from volatile tail at the Environment block (the first
- * place the cache-stable sections end in our assembler).
+ * Split stable prefix from volatile tail.
+ *
+ * Precedence:
+ * 1. Explicit `{ stablePrefix, volatileTail }` object.
+ * 2. Explicit `SYSTEM_PROMPT_BOUNDARY` marker emitted by the prompt assembler.
+ * 3. Legacy fallback markers (`"\n\nEnvironment:"`, `"\nEnvironment:"`, `"\n\n# Environment"`).
  */
-export function splitStableSystem(system: string): { stable: string; volatile: string } {
-  const marker = "\n\nEnvironment:";
-  const at = system.indexOf(marker);
-  if (at === -1) return { stable: system, volatile: "" };
-  return { stable: system.slice(0, at), volatile: system.slice(at) };
+export function splitStableSystem(
+  system: string | StructuredSystemPrompt,
+): { stable: string; volatile: string } {
+  if (typeof system !== "string") {
+    return { stable: system.stablePrefix, volatile: system.volatileTail };
+  }
+  const explicitAt = system.indexOf(SYSTEM_PROMPT_BOUNDARY);
+  if (explicitAt !== -1) {
+    return {
+      stable: system.slice(0, explicitAt),
+      volatile: system.slice(explicitAt + SYSTEM_PROMPT_BOUNDARY.length),
+    };
+  }
+  for (const marker of ["\n\nEnvironment:", "\nEnvironment:", "\n\n# Environment"]) {
+    const at = system.indexOf(marker);
+    if (at !== -1) {
+      return { stable: system.slice(0, at), volatile: system.slice(at) };
+    }
+  }
+  return { stable: system, volatile: "" };
 }
 
 /**

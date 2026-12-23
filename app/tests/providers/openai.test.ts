@@ -58,6 +58,18 @@ async function collect(
 }
 
 describe("openai text streaming", () => {
+  test("does not accept an EOF after partial text without a terminal marker", async () => {
+    const body = chunk({ index: 0, delta: { content: "partial answer" }, finish_reason: null });
+    await withServer(() => sseResponse(body), async (server) => {
+      const result = await collect(providerFor(server));
+      expect(result.events.at(-1)).toMatchObject({
+        type: "error",
+        code: "TRANSIENT",
+        message: expect.stringContaining("without a terminal event"),
+      });
+    });
+  });
+
   test("translates choices[0].delta.content in order, then done/end, and reassembles the text", async () => {
     const body =
       chunk({ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }) +

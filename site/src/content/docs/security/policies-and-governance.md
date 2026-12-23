@@ -18,55 +18,12 @@ Every tool call, provider connection, and MCP server invocation is evaluated in 
 
 Managed policies support glob-style wildcard patterns across providers, models, built-in tools, and MCP servers:
 
-```json
-{
-  "hzManagedPolicy": {
-    "providers": {
-      "allow": ["anthropic", "openai", "azure-*"],
-      "deny": ["*untrusted*"]
-    },
-    "models": {
-      "allow": ["claude-*", "gpt-5*"],
-      "deny": ["*-preview"]
-    },
-    "tools": {
-      "deny": ["web_search", "shell_session"]
-    },
-    "mcp": {
-      "allow": ["internal-*"],
-      "deny": ["*"]
-    }
-  }
-}
-```
+In the current Rust kernel (`kernel/src/managed_policy.rs`), `hzManagedPolicy` is an **Ed25519-signed envelope** embedded in `policy.json` and verified against trusted public keys supplied in `HZ_MANAGED_POLICY_PUBKEYS`:
 
-| Rule scope | Match target | Behavior when `allow` is set |
-| --- | --- | --- |
-| `providers` | Built-in or custom provider ID | Only matching providers can be selected or connected |
-| `models` | Model ID (`claude-sonnet-4-6`, `gpt-5-codex`, etc.) | Unlisted models are blocked in `/model` and headless runs |
-| `tools` | Static tool name (`shell`, `web_fetch`, `edit`, etc.) | Denied tools are hidden from the model and refused by the kernel |
-| `mcp` | MCP server ID from `.hz/mcp.json` or user config | Unapproved MCP servers are never spawned |
+- **Canonical signing payload**: `hz-managed-policy-v1\nkey_id=<id>\npayload_sha256=<hex>\nexpires_at=<rfc3339>`
+- **Verification behavior**: The kernel validates the Ed25519 signature, checks `payload_sha256` against the canonical policy payload, and rejects expired or unknown-key envelopes fail-closed.
 
-## Shared authentication headers (`{identity:<id>}`)
-
-Enterprise LLM gateways (such as corporate proxies, LiteLLM, or Portkey) often require caller-bound identity headers without duplicating secrets across every developer's `.hz/providers.json`.
-
-HorizonCode supports `{identity:<id>}` interpolation tokens in custom provider headers, resolving the credential from the user's OS keyring (or `0600` credential store) at request time without ever writing the token to disk or session transcripts:
-
-```json
-{
-  "providers": [
-    {
-      "id": "corp-gateway",
-      "baseUrl": "https://llm.internal.example/v1",
-      "headers": {
-        "X-Corp-Identity": "{identity:corp-sso}",
-        "X-Team": "platform-eng"
-      }
-    }
-  ]
-}
-```
+> **Scope note:** Org-wide wildcard `providers` / `models` / `tools` / `mcp` policy filters and `{identity:<id>}` gateway header interpolation are not yet wired in `app/src/`; workspace-level tool/command rules are enforced via `policy.json` and `execpolicy.rs`.
 
 ## Ed25519 capability leases & receipt verification
 

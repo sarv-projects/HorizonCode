@@ -242,6 +242,7 @@ export const SHIPPED_TO_HZ_MAP: readonly ShippedToHzMapEntry[] = [
   { shipped: EventTypes.effectUnknown, hz: ["hz.effect.unknown"], relation: "equivalent", note: "EffectHost reconcile unknown (missing phase or receipt)" },
   { shipped: EventTypes.effectReconciled, hz: ["hz.effect.reconciled"], relation: "equivalent", note: "durable ledger attach: prior unknown/open effect now settled from logs" },
   { shipped: EventTypes.error, hz: ["hz.error.raised"], relation: "equivalent", note: "runtime/provider/tool error" },
+  { shipped: EventTypes.sessionInstructionsUpdated, hz: [], relation: "unmapped_shipped", note: "content-addressed instruction snapshot is a shipped extension not yet in the closed canonical 44" },
   { shipped: COMPACTION_EVENT, hz: ["hz.session.compacted"], relation: "equivalent", note: "context compaction view" },
   {
     shipped: "hook.decision",

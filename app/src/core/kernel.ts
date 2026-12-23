@@ -25,7 +25,9 @@ export {
 
 export {
   acceptLegacyAnchorsFromEnv,
+  acceptLegacyAnchorsForStateDir,
   anchorKeyFromEnv,
+  anchorKeyForStateDir,
   sanitizeStream,
   streamNameRefusal,
 } from "./kernel-receipts";

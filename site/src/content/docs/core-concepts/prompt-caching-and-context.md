@@ -29,7 +29,7 @@ Verbose test runs, build logs, or large file reads can easily dump 100 KB+ into 
 
 The TUI status bar displays a live context gauge (`◑ 4% · 12k/262k`) tracking active token usage against the selected model's context window.
 
-- **Manual compaction:** Run `/compact` at any natural milestone (for example, after finishing a research phase and before starting implementation) to summarize prior exploration into a dense checkpoint while keeping active file references intact.
+- **Branching or resetting at milestones:** Use `/fork` or `/new` at natural phase boundaries (for example, after finishing a research phase and before starting implementation) to keep context lean while preserving prior sessions.
 - **Automatic safeguards:** When a session approaches context capacity, HorizonCode compacts older tool outputs and low-signal turns before the provider rejects the request.
 - **Fresh turns with `/clear` or `/timeline`:** Use `/clear` when pivoting to an unrelated task, or `/timeline` to fork back to an earlier turn before a dead-end debugging tangent polluted the context.
 
@@ -38,7 +38,14 @@ The TUI status bar displays a live context gauge (`◑ 4% · 12k/262k`) tracking
 | Habit | Why it helps |
 | --- | --- |
 | Use `@file` mentions instead of asking the agent to grep broadly | Pins exact files into context in one step and avoids multi-turn search noise |
-| Compact at phase boundaries (`/compact` after planning) | Clears exploratory tool outputs while preserving architectural decisions |
+| Fork or start fresh at phase boundaries (`/fork` or `/new` after planning) | Clears exploratory tool outputs while preserving prior session history |
 | Use `/mode plan` for initial scoping | Prevents speculative edits and rollback noise from filling the transcript |
 | Offload multi-file batch reads to subagents or Code Mode | Keeps intermediate inspection loops out of the main conversation window |
 | Start a fresh session or `--worktree` per task | Avoids dragging stale diffs and unrelated symbol graphs across features |
+
+## Anthropic Cache Breakpoints, 1h TTL & Warm Cache Edits
+- **Cache breakpoints (ON by default)**: `applyAnthropicRequestCacheBreakpoints` stamps up to 4 ephemeral breakpoints across system and stable message prefixes (`HZ_ANTHROPIC_CACHE_BREAKPOINTS=0` disables).
+- **1-hour TTL & sticky latches**: Set `HZ_ANTHROPIC_CACHE_1H=1` to stamp `ttl: "1h"` and latch the `extended-cache-ttl-2025-04-11` beta header via per-session `PromptCacheLatches`.
+- **Warm-cache MicroCompact**: Set `HZ_ANTHROPIC_WARM_CACHE_EDITS=1` to emit non-mutating `context_management.edits` (`context-management-2025-06-27` beta, with automatic `rejectedAnthropicBetas` fallback).
+- **In-history system updates & forensics**: Set `HZ_SYSTEM_PROMPT_IN_HISTORY=1` to keep the base system prompt byte-stable while delivering volatile updates as trailing `[harness-system-update]` blocks; `PromptCacheForensics` monitors 12 cache-break signals across turns.
+- **Cache-sharing forked turns**: `runForkedAgent` (`forked-agent.ts`) reuses the parent's exact `CacheSafeParams` with `skipCacheWrite: true` so side recaps (`/away`) hit the warmed prefix without busting it.

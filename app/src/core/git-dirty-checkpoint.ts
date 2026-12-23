@@ -1,5 +1,5 @@
 /**
- * E-1 (default-on, opt-out): commit dirty pre-edit state before a file edit so
+ * E-1 (opt-in): commit dirty pre-edit state before a file edit so
  * every mutation has a revertible checkpoint (`HZ_GIT_DIRTY_COMMIT_BEFORE_EDIT=0`
  * opts out), plus a separate lint-fix commit after a successful mutation
  * (`edit` / `write` / `apply_patch`) that follows `lint` on the same path
@@ -15,12 +15,12 @@ import { insideGitRepo } from "./prompt/environment";
 import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 
 /**
- * E-1 (default-on, opt-out): commit dirty pre-edit state so every edit has a
- * revertible checkpoint. `HZ_GIT_DIRTY_COMMIT_BEFORE_EDIT=0` opts out; the
- * workspace must already be a git repo (checked before any commit).
+ * E-1 (opt-in): commit dirty pre-edit state so every edit has a
+ * revertible checkpoint. `HZ_GIT_DIRTY_COMMIT_BEFORE_EDIT=1` opts in; user
+ * work is never committed automatically by default.
  */
 export function dirtyCommitBeforeEditEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  return env.HZ_GIT_DIRTY_COMMIT_BEFORE_EDIT !== "0";
+  return env.HZ_GIT_DIRTY_COMMIT_BEFORE_EDIT === "1";
 }
 
 /** Opt-in: commit post-edit dirt as an independently revertible lint-fix unit. */

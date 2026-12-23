@@ -1,7 +1,7 @@
 /**
  * interactive-model-picker.ts — Interactive TTY Model & Provider Selector
  *
- * per HorizonCode's DialogModel <-> DialogIntegration loop, HorizonCode's
+ * per the internal DialogModel <-> DialogIntegration loop, HorizonCode's
  * ModelPicker, and HorizonCode's SwitchCoder:
  *   - Live fuzzy search with provider connection badges (active / ready / no key)
  *   - Ctrl+P hotkey inside the modal to connect/configure any provider without leaving TUI

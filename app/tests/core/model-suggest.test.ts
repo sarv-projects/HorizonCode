@@ -34,5 +34,10 @@ describe("model-suggest", () => {
     };
     expect(isKnownModel("openai", "gpt-4o-mini", { providers: undefined }, catalog)).toBe(true);
     expect(isKnownModel("openai", "not-a-model", { providers: undefined }, catalog)).toBe(false);
+    expect(isKnownModel("openai", "proxy/deployment-42", {
+      providers: undefined,
+      sources: { baseUrl: "env" },
+    }, catalog)).toBe(true);
+    expect(isKnownModel("ollama", "qwen3:8b", { providers: undefined }, catalog)).toBe(true);
   });
 });

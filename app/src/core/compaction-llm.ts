@@ -1,7 +1,7 @@
 /**
- * Opt-in LLM semantic compaction for elided history (extends ruling 668).
+ * LLM semantic compaction for elided history (extends ruling 668).
  *
- * Default-off: `HZ_LLM_COMPACTION=1` or `LoopDeps.llmCompaction`. One weak-or-main
+ * Default-on: `HZ_LLM_COMPACTION=0` disables it. One weak-or-main
  * provider call per compaction when enabled; on error/timeout/empty output, the
  * loop falls back to deterministic `summariseElided`.
  */
@@ -43,8 +43,8 @@ export function llmCompactionEnabled(
   deps: { llmCompaction?: boolean },
   env: Record<string, string | undefined> = process.env as Record<string, string | undefined>,
 ): boolean {
-  if (deps.llmCompaction === true) return true;
-  return env[LLM_COMPACTION_ENV] === "1";
+  if (deps.llmCompaction !== undefined) return deps.llmCompaction;
+  return env[LLM_COMPACTION_ENV] !== "0";
 }
 
 export function compactionSummaryModels(

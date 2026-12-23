@@ -270,6 +270,7 @@ async function* streamGoogle(
   }
 
   let finish: unknown;
+  let sawDone = false;
   let aborted = false;
   let usage: { inputTokens?: number; outputTokens?: number } | undefined;
   let emittedTool = false;
@@ -281,7 +282,10 @@ async function* streamGoogle(
         aborted = true;
         break;
       }
-      if (message.data === "[DONE]") break; // not sent by Gemini; tolerated for gateways that add it
+      if (message.data === "[DONE]") {
+        sawDone = true;
+        break; // not sent by Gemini; tolerated for gateways that add it
+      }
       // H-5: strict frame parse via a single-purpose util (no inline parse in
       // this loop); a malformed frame is named, then reading continues.
       const event = parseJsonObject(message.data);
@@ -352,6 +356,11 @@ async function* streamGoogle(
 
   if (aborted || req.signal?.aborted) {
     yield { type: "done", stopReason: "abort" };
+    return;
+  }
+
+  if (!sawDone && finish === undefined) {
+    yield { type: "error", message: "google stream ended without a terminal event", code: "TRANSIENT" };
     return;
   }
 

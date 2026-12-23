@@ -177,6 +177,12 @@ export interface SignalHandlerOptions {
   /** Whether to listen to SIGINT in addition to SIGTERM (default: true). */
   handleSigint?: boolean;
   /**
+   * Whether to listen to SIGTERM (default: true). Non-interactive surfaces
+   * (`-p`, pipe) own SIGTERM/SIGINT/SIGHUP so they can abort, settle the
+   * admission row, and report the signal instead of exiting mid-turn.
+   */
+  handleSigterm?: boolean;
+  /**
    * Forward SIGHUP as SIGTERM when attached to a TTY (default: true when stdin
    * or stdout is a TTY; disabled under nohup/daemons without a TTY).
    */
@@ -218,6 +224,7 @@ export function installSignalAndExitHandlers(
   const sigintExitCode = opts.sigintExitCode ?? 130;
   const forceExitCode = opts.forceExitCode ?? 1;
   const handleSigint = opts.handleSigint !== false;
+  const handleSigterm = opts.handleSigterm !== false;
   const hasTty = Boolean(process.stdin?.isTTY || process.stdout?.isTTY);
   const handleSighup = opts.handleSighup ?? (opts.target === undefined && hasTty);
   const stderrWrite = opts.stderrWrite ?? ((chunk: string) => process.stderr.write(chunk));
@@ -297,7 +304,7 @@ export function installSignalAndExitHandlers(
   const onSigint = (): void => handleSignal("SIGINT");
   const onSighup = (): void => handleSignal("SIGTERM");
 
-  target.on("SIGTERM", onSigterm);
+  if (handleSigterm) target.on("SIGTERM", onSigterm);
   if (handleSigint) target.on("SIGINT", onSigint);
   if (handleSighup) target.on("SIGHUP", onSighup);
 
@@ -306,11 +313,11 @@ export function installSignalAndExitHandlers(
     disposed = true;
     clearDeadline();
     if (typeof target.off === "function") {
-      target.off("SIGTERM", onSigterm);
+      if (handleSigterm) target.off("SIGTERM", onSigterm);
       if (handleSigint) target.off("SIGINT", onSigint);
       if (handleSighup) target.off("SIGHUP", onSighup);
     } else if (typeof target.removeListener === "function") {
-      target.removeListener("SIGTERM", onSigterm);
+      if (handleSigterm) target.removeListener("SIGTERM", onSigterm);
       if (handleSigint) target.removeListener("SIGINT", onSigint);
       if (handleSighup) target.removeListener("SIGHUP", onSighup);
     }

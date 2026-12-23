@@ -11,9 +11,10 @@
  *     task; covered here for the open-path);
  *   - the ADMISSION FIFO has a 'running' row the killed turn never settled,
  *     which would silently replay — `recoverInterrupted` settles it to
- *     'unknown' (evidence 'interrupted') so it HALTS its followers instead.
- *     recoverInterrupted was DEAD CODE on the live path (finding 2); this suite
- *     is the revert check that it is now invoked on open.
+ *     'unknown' (evidence 'interrupted') and the live open path drops it
+ *     (cancelled) so the next prompt can run while the interrupted input is
+ *     never replayed. recoverInterrupted was DEAD CODE on the live path
+ *     (finding 2); this suite is the revert check that it is now invoked on open.
  *
  * Every assertion reads rows back through a SECOND SQLite connection, so it is
  * about bytes on disk after the runtime opened, not an in-memory object.
@@ -132,7 +133,7 @@ describe("crash recovery is wired into createRuntime (external audit finding 2)"
     expect(answer?.content).toContain("shell");
   });
 
-  test("(b) a 'running' admission row becomes 'unknown' (evidence 'interrupted'); the queue halts", async () => {
+  test("(b) a 'running' admission row is dropped (evidence 'interrupted'); the queue is usable", async () => {
     const { workspace, dbPath, sessionId, admissionId } = seedCrashedSession("hz-crash-admission-", {
       runningAdmission: "run-1",
     });
@@ -148,17 +149,18 @@ describe("crash recovery is wired into createRuntime (external audit finding 2)"
     expect(rows.length).toBe(1);
     expect(rows[0]?.id).toBe(admissionId);
     // THE revert check: without the recoverInterrupted wiring this row would
-    // still read 'running'. createRuntime settled it to 'unknown' on open.
-    expect(rows[0]?.state).toBe("unknown");
-    expect(rows[0]?.evidence).toBe("interrupted");
+    // still read 'running'. createRuntime recovered it and dropped it so the
+    // session is usable and the interrupted input is never replayed.
+    expect(rows[0]?.state).toBe("cancelled");
+    expect(rows[0]?.evidence).toContain("interrupted");
+    expect(rows[0]?.evidence).toContain("resolve:drop");
 
-    // And the queue is honestly halted: a follower cannot replay around it.
     const verify = new SessionStore(workspace);
     try {
       const queue = new AdmissionQueue(verify);
-      expect(queue.nextRunnable(sessionId)).toEqual({ runnable: false, halted: true, blockedBy: admissionId });
+      expect(queue.nextRunnable(sessionId)).toEqual({ runnable: false, halted: false });
       queue.admit(sessionId, "follower", "run-2");
-      expect(queue.begin("run-2")).toBe(false);
+      expect(queue.begin("run-2")).toBe(true);
     } finally {
       verify.close();
     }
@@ -177,7 +179,8 @@ describe("crash recovery is wired into createRuntime (external audit finding 2)"
     const admAfterFirst = readAdmissions(dbPath, sessionId);
     // Both repairs landed on the first open.
     expect(msgsAfterFirst.some((row) => row.role === "tool" && metaOf(row).toolCallId === "c1")).toBe(true);
-    expect(admAfterFirst[0]?.state).toBe("unknown");
+    expect(admAfterFirst[0]?.state).toBe("cancelled");
+    expect(admAfterFirst[0]?.evidence).toContain("interrupted");
     expect(admAfterFirst[0]?.id).toBe(admissionId);
 
     // A second open re-runs both recoveries — and changes nothing on disk.

@@ -1,7 +1,7 @@
 /**
  * frame-plan.ts — Explicit History vs. Viewport Frame Renderer (Wave 25)
  *
- * per HorizonCode's `TerminalFramePlan` contract (`docs/tui-core-renderer.md`):
+ * per the internal `TerminalFramePlan` contract (`docs/tui-core-renderer.md`):
  *   - Explicit split between immutable `history` batches (monotonic id, acknowledged
  *     exactly once) and the mutable bottom `viewport` (diff-painted row-by-row).
  *   - Identical frames emit zero bytes.

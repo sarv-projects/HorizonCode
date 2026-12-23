@@ -8,7 +8,7 @@
  * or a typed parse error. The tool (./apply-patch.ts) owns every effect, guard,
  * receipt and preimage check; the parser only decides shape.
  *
- * The grammar markers are EXACT (a leading `*** ` sentinel), per HorizonCode's
+ * The grammar markers are EXACT (a leading `*** ` sentinel), per the internal
  * `apply-patch/parser.rs` and HorizonCode's `apply-patch-parser.ts`:
  *
  *   *** Begin Patch           opens the patch

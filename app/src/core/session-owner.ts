@@ -228,9 +228,11 @@ export function isOwnerLive(
 }
 
 function sameIdentity(owner: SessionOwnerRecord, identity: SessionOwnerRecord): boolean {
+  // Epoch identifies one acquisition, not one process: a runtime re-opening a
+  // session it already owns (or currentOwnerIdentity() with no epoch) must be
+  // recognised by its live process identity, not refused as a foreign owner.
   return (
     owner.pid === identity.pid &&
-    owner.epoch === identity.epoch &&
     (owner.bootId ?? null) === (identity.bootId ?? null) &&
     (owner.startTicks ?? null) === (identity.startTicks ?? null) &&
     (owner.host ?? null) === (identity.host ?? null)
@@ -546,7 +548,12 @@ export function claimSessionForRecovery(
   try {
     const repaired =
       opts.reexecTail === true ? { repaired: 0, calls: [] as string[] } : store.repairDanglingToolCalls(sessionId);
-    const interrupted = new AdmissionQueue(store).recoverInterrupted(sessionId);
+    const queue = new AdmissionQueue(store);
+    const interrupted = queue.recoverInterrupted(sessionId);
+    // A dead owner's interrupted turn must not wedge the session forever.
+    // Drop each recovered row (evidence keeps 'interrupted') so the next
+    // prompt can begin; the interrupted input itself is never replayed.
+    for (const id of interrupted) queue.resolve(id, "drop");
     return { lease, repaired, interrupted, tookOver: lease.tookOver };
   } catch (err) {
     lease.release();

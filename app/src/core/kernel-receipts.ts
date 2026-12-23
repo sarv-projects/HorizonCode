@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
@@ -61,17 +61,54 @@ export function receiptPreimageOf(record: unknown): Record<string, unknown> {
 
 /**
  * HZ_ANCHOR_KEY: hex key enabling keyed anchors (HMAC-SHA256 over the record
- * preimage). Undefined when unset or empty; a malformed value throws — a
- * configured-but-broken key must never quietly become unkeyed mode.
+ * preimage). Undefined when unset, empty, or explicitly off/0; a malformed
+ * value throws — a configured-but-broken key must never quietly become
+ * unkeyed mode.
  */
 export function anchorKeyFromEnv(env: Record<string, string | undefined> = process.env): Buffer | undefined {
   const raw = env.HZ_ANCHOR_KEY;
   const hex = typeof raw === "string" ? raw.trim() : "";
-  if (hex === "") return undefined;
+  if (hex === "" || hex === "0" || hex.toLowerCase() === "off") return undefined;
   if (hex.length % 2 !== 0 || hex.length < 32 || !/^[0-9a-fA-F]+$/.test(hex)) {
     throw new Error("HZ_ANCHOR_KEY must be an even-length hex string of at least 32 characters");
   }
   return Buffer.from(hex, "hex");
+}
+
+/** Mirror the kernel's `AnchorConfig::from_env_or_state_dir`: env override, else `<stateDir>/.anchor.key`. */
+export function anchorKeyForStateDir(
+  stateDir: string,
+  env: Record<string, string | undefined> = process.env,
+): Buffer | undefined {
+  const envKey = anchorKeyFromEnv(env);
+  if (envKey !== undefined) return envKey;
+  const raw = env.HZ_ANCHOR_KEY;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "0" || trimmed.toLowerCase() === "off") return undefined;
+  }
+  const keyPath = path.join(stateDir, ".anchor.key");
+  if (!existsSync(keyPath)) return undefined;
+  let text: string;
+  try {
+    text = readFileSync(keyPath, "utf8");
+  } catch (err) {
+    throw new Error(`cannot read ${keyPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const hex = text.trim();
+  if (hex.length % 2 !== 0 || hex.length < 32 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error(`HZ_PRECONDITION_FAILED: invalid anchor key file ${keyPath}`);
+  }
+  return Buffer.from(hex, "hex");
+}
+
+/** Mirror the kernel's legacy compatibility marker beside a state-dir key. */
+export function acceptLegacyAnchorsForStateDir(
+  stateDir: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (acceptLegacyAnchorsFromEnv(env)) return true;
+  return existsSync(path.join(stateDir, ".anchor.legacy-compat"));
 }
 
 /** HZ_ACCEPT_LEGACY_ANCHORS truthiness (1/true yes; 0/false/empty no). */

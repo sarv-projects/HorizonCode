@@ -596,6 +596,8 @@ export interface ToolContext {
   cwd: string;
   workspace: string;
   sessionId: string;
+  /** Active permission posture, used by tools that must fail closed under full-auto. */
+  permissionMode?: "default" | "plan" | "accept-edits" | "full-auto" | "read-only" | "bypass-permissions";
   signal: AbortSignal;
   guard(action: GuardAction): Promise<GuardDecision>;
   approve(req: ApprovalRequest, action?: GuardAction): Promise<boolean>;

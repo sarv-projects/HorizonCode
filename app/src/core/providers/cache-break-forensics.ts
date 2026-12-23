@@ -1,6 +1,6 @@
 /**
  * cache-break-forensics.ts — 12-signal prompt-cache break forensics
- * (per HorizonCode's `promptCacheBreakDetection.ts`).
+ * (per the internal `promptCacheBreakDetection.ts`).
  *
  * Two-phase tracker:
  *   1. `recordPromptState(req)` (pre-call) captures request fingerprints and

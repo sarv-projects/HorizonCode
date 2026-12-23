@@ -1,7 +1,7 @@
 /**
  * daemon-server.ts — Unified Multi-Client HTTP/WS Agent Daemon (Waves 29 & 32)
  *
- * per HorizonCode's `packages/server/src/routes.ts` & `handlers/*` and
+ * per the internal `packages/server/src/routes.ts` & `handlers/*` and
  * HorizonCode's `app-server-daemon`:
  *   - Loopback-only (`127.0.0.1`) HTTP + WebSocket server with constant-time Bearer auth.
  *   - Full multi-client surface: `/health`, `/config`, `/models`, `/sessions` (CRUD + rename),
@@ -14,6 +14,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { isPathInsideRoot } from "./path-containment";
 import { isInstalledBinary, retainRunningImage } from "./retained-image";
 import { safeGitEnv, safeGitExecArgs } from "./safe-git";
 import { createSessionRunCoordinator } from "./session-run-coordinator";
@@ -187,23 +188,15 @@ function isSensitiveEnvName(p: string): boolean {
   return base === ".env" || base.startsWith(".env.");
 }
 
-function isContainedInRoot(root: string, target: string, platform: NodeJS.Platform = process.platform): boolean {
-  const cmpRoot = platform === "win32" ? root.toLowerCase() : root;
-  const cmpTarget = platform === "win32" ? target.toLowerCase() : target;
-  if (cmpTarget === cmpRoot) return true;
-  const prefix = cmpRoot.endsWith(path.sep) ? cmpRoot : cmpRoot + path.sep;
-  return cmpTarget.startsWith(prefix);
-}
-
 export function resolveContainedPath(workspaceRoot: string, rel: string): string | null {
   const root = path.resolve(workspaceRoot);
   const target = path.resolve(root, rel || ".");
-  if (!isContainedInRoot(root, target)) return null;
+  if (!isPathInsideRoot(root, target)) return null;
   if (isSensitiveEnvName(target)) return null;
   const rootReal = resolveRealWithNonexistentLeaf(root);
   const targetReal = resolveRealWithNonexistentLeaf(target);
   if (!rootReal || !targetReal) return null;
-  if (!isContainedInRoot(rootReal, targetReal)) return null;
+  if (!isPathInsideRoot(rootReal, targetReal)) return null;
   if (isSensitiveEnvName(targetReal)) return null;
   return targetReal;
 }

@@ -74,26 +74,25 @@ export async function runPrint(opts: PrintOptions): Promise<number> {
   let usage: PrintResult["usage"] = null;
   let lastExit: RunExit | undefined;
   let text = "";
-  let signal: 130 | 143 | null = null;
+  let signal: 129 | 130 | 143 | null = null;
 
-  const onSigint = (): void => {
-    signal = 130;
+  const abortFor = (name: "SIGHUP" | "SIGINT" | "SIGTERM", code: 129 | 130 | 143): void => {
+    if (signal === null) {
+      signal = code;
+      process.stderr.write(`hzcode: interrupted (${name}) — turn aborted\n`);
+    }
     try {
       opts.runtime.abort();
     } catch {
       /* nothing in flight */
     }
   };
-  const onSigterm = (): void => {
-    signal = 143;
-    try {
-      opts.runtime.abort();
-    } catch {
-      /* nothing in flight */
-    }
-  };
+  const onSigint = (): void => abortFor("SIGINT", 130);
+  const onSigterm = (): void => abortFor("SIGTERM", 143);
+  const onSighup = (): void => abortFor("SIGHUP", 129);
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
+  process.on("SIGHUP", onSighup);
 
   const onEvent = (ev: RuntimeEvent): void => {
     if (!ev) return;
@@ -121,6 +120,7 @@ export async function runPrint(opts: PrintOptions): Promise<number> {
     setApprovalPrintMode(false);
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
+    process.removeListener("SIGHUP", onSighup);
   }
 
   const code = signal ?? exitCodeFor(lastExit);

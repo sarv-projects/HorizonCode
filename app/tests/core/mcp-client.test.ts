@@ -626,7 +626,7 @@ describe("mcp manager", () => {
       expect(declined.approvals.length).toBe(1);
       expect(declined.approvals[0]?.title).toContain("start MCP server echo");
       expect(declining.pids()).toEqual([]);
-      expect(declining.report()[0]?.reason ?? "").toContain("DECLINED");
+      expect(declining.report()[0]?.reason ?? "").toContain("approval unavailable or declined");
     } finally {
       await declining.stop();
     }

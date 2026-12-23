@@ -33,9 +33,11 @@
 //! `HZ_SANDBOX_FS_MODE=read-only|workspace-write` (default workspace-write)
 //! chooses RO vs RW access on that root;
 //! `HZ_SANDBOX_FS_RO_PATHS` (optional, `:`-separated) keeps named subtrees
-//! read-only under workspace-write by granting RW only on sibling trees;
-//! common system prefixes are read+exec so interpreters can start. Fails closed
-//! if Landlock cannot be applied on this host.
+//! read-only under workspace-write; in-workspace paths become read-only bind
+//! mounts in a private mount namespace (Landlock remains an allow-list for the
+//! workspace and external RO trees); common system prefixes are read+exec so
+//! interpreters can start. Fails closed if Landlock cannot be applied on this
+//! host.
 
 #[path = "../../sandbox_veth_netlink.rs"]
 mod sandbox_veth_netlink;
@@ -123,6 +125,15 @@ const HANDLED_ACCESS_FS: u64 = LANDLOCK_ACCESS_FS_EXECUTE
 const ACCESS_RO: u64 = LANDLOCK_ACCESS_FS_EXECUTE
     | LANDLOCK_ACCESS_FS_READ_FILE
     | LANDLOCK_ACCESS_FS_READ_DIR;
+
+/// Rights Landlock accepts on a non-directory inode. `READ_DIR` and the
+/// directory mutation/make bits are rejected with EINVAL for regular files, so
+/// callers must mask `ACCESS_RO`/`ACCESS_RW` to this set before adding a rule
+/// on a file (e.g. `.git/config` or `.mcp.json`).
+const FILE_ACCESS_MASK: u64 = LANDLOCK_ACCESS_FS_EXECUTE
+    | LANDLOCK_ACCESS_FS_WRITE_FILE
+    | LANDLOCK_ACCESS_FS_READ_FILE
+    | LANDLOCK_ACCESS_FS_TRUNCATE;
 
 const ACCESS_RW: u64 = ACCESS_RO
     | LANDLOCK_ACCESS_FS_WRITE_FILE
@@ -710,8 +721,13 @@ fn landlock_add_path(ruleset: RawFd, path: &Path, access: u64, handled_fs: u64) 
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)?;
+    // Landlock rejects directory-only rights (READ_DIR, MAKE_*, REMOVE_*,
+    // REFER) on a non-directory inode with EINVAL. Mask to file-safe rights so
+    // a single-file rule (`.git/config`, `.mcp.json`, hooks.json) can be added.
+    let is_dir = file.metadata().map(|m| m.is_dir()).unwrap_or(false);
+    let effective = if is_dir { access } else { access & FILE_ACCESS_MASK };
     let attr = LandlockPathBeneathAttr {
-        allowed_access: access & handled_fs,
+        allowed_access: effective & handled_fs,
         parent_fd: file.as_raw_fd(),
     };
     let ret = unsafe {
@@ -823,16 +839,6 @@ fn path_is_or_under(path: &Path, ancestor: &Path) -> bool {
     path == ancestor || path.starts_with(ancestor)
 }
 
-fn path_covers_any_ro(path: &Path, ro_paths: &[PathBuf]) -> bool {
-    ro_paths.iter().any(|ro| path_is_or_under(ro, path) && path != ro)
-}
-
-fn path_is_ro_protected(path: &Path, ro_paths: &[PathBuf]) -> bool {
-    ro_paths
-        .iter()
-        .any(|ro| path_is_or_under(path, ro))
-}
-
 /// Explicit ACCESS_RO on every entry under `dir` (files do not inherit reliably).
 /// Never follows symlinks.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -854,58 +860,134 @@ fn landlock_add_ro_tree(ruleset: RawFd, dir: &Path, handled_fs: u64) {
     }
 }
 
-/// Grant RW on each directory entry under `dir`, recursing into ancestors of an
-/// RO path so the protected subtree never inherits a parent RW grant.
-/// Never follows symlinks.
+/// Create a private mount namespace and make every in-workspace protected path
+/// a read-only bind mount of itself.
+///
+/// Landlock is an allow-list: granting RW on `fs_root` cannot be narrowed for a
+/// descendant, and withholding WRITE/REMOVE at the root breaks creating new
+/// files/directories and deleting at the workspace root. A read-only bind mount
+/// layered in a private mount namespace enforces the carve-outs without
+/// weakening the workspace grant.
+///
+/// Best-effort when unprivileged user/mount namespaces are unavailable: the
+/// Landlock workspace fence still applies and a warning is printed (never a
+/// silent claim that carve-outs are active).
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-fn landlock_add_rw_excluding(ruleset: RawFd, dir: &Path, ro_paths: &[PathBuf], handled_fs: u64) {
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-    for entry in entries.flatten() {
-        let p = entry.path();
-        if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(true) {
-            continue;
+fn ensure_private_mount_namespace() -> io::Result<()> {
+    if unsafe { libc::unshare(libc::CLONE_NEWNS) } != 0 {
+        let uid = unsafe { libc::getuid() };
+        let gid = unsafe { libc::getgid() };
+        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) } != 0 {
+            return Err(io::Error::last_os_error());
         }
-        if path_is_ro_protected(&p, ro_paths) {
-            if p.is_dir() {
-                landlock_add_ro_tree(ruleset, &p, handled_fs);
-            } else {
-                let _ = landlock_add_path(ruleset, &p, ACCESS_RO, handled_fs);
-            }
-            continue;
-        }
-        if path_covers_any_ro(&p, ro_paths) {
-            let _ = landlock_add_path(ruleset, &p, ACCESS_RO, handled_fs);
-            landlock_add_rw_excluding(ruleset, &p, ro_paths, handled_fs);
-            continue;
-        }
-        let _ = landlock_add_path(ruleset, &p, ACCESS_RW, handled_fs);
+        map_userns_identities(uid, gid)?;
     }
+    let root = CString::new("/").expect("static path");
+    let ret = unsafe {
+        libc::mount(
+            std::ptr::null(),
+            root.as_ptr(),
+            std::ptr::null(),
+            libc::MS_REC | libc::MS_PRIVATE,
+            std::ptr::null(),
+        )
+    };
+    if ret != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
-/// Access mask granted on `fs_root` itself.
-/// - `ReadOnly`: `ACCESS_RO`.
-/// - `WorkspaceWrite` with no in-workspace RO paths (even if external RO paths exist): `ACCESS_RW`.
-/// - `WorkspaceWrite` with in-workspace RO paths (`.git/hooks`, `.git/config`, `.mcp.json`,
-///   `.vscode`, or kernel state dir): grant `ACCESS_RO` plus top-level creation bits
-///   (`MAKE_REG | MAKE_DIR | MAKE_SYM`) while withholding `WRITE_FILE | TRUNCATE | REMOVE_FILE | REMOVE_DIR`
-///   on `fs_root` so protected RO files/dirs cannot be modified, truncated, or unlinked, while
-///   non-RO sibling entries receive full `ACCESS_RW` via `landlock_add_rw_excluding`.
-fn workspace_root_access(mode: FsMode, fs_root: &Path, ro_paths: &[PathBuf]) -> u64 {
-    match mode {
-        FsMode::ReadOnly => ACCESS_RO,
-        FsMode::WorkspaceWrite => {
-            let has_in_workspace_ro = ro_paths.iter().any(|ro| path_is_or_under(ro, fs_root));
-            if !has_in_workspace_ro {
-                ACCESS_RW
-            } else {
-                ACCESS_RO
-                    | LANDLOCK_ACCESS_FS_MAKE_REG
-                    | LANDLOCK_ACCESS_FS_MAKE_DIR
-                    | LANDLOCK_ACCESS_FS_MAKE_SYM
-            }
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn bind_mount_readonly(path: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    let is_dir = std::fs::symlink_metadata(path)?.is_dir();
+    let bind_flags = if is_dir {
+        libc::MS_BIND | libc::MS_REC
+    } else {
+        libc::MS_BIND
+    };
+    let ret = unsafe {
+        libc::mount(
+            c.as_ptr(),
+            c.as_ptr(),
+            std::ptr::null(),
+            bind_flags,
+            std::ptr::null(),
+        )
+    };
+    if ret != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Preserve the locked mount flags inherited from the parent mount in an
+    // unprivileged user namespace: omitting NOSUID/NODEV/NOEXEC makes the
+    // kernel reject the remount with EPERM.
+    let mut remount_flags = libc::MS_BIND
+        | libc::MS_REMOUNT
+        | libc::MS_RDONLY
+        | libc::MS_NOSUID
+        | libc::MS_NODEV
+        | libc::MS_NOEXEC;
+    if is_dir {
+        remount_flags |= libc::MS_REC;
+    }
+    let ret = unsafe {
+        libc::mount(
+            std::ptr::null(),
+            c.as_ptr(),
+            std::ptr::null(),
+            remount_flags,
+            std::ptr::null(),
+        )
+    };
+    if ret != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn apply_in_workspace_ro_mounts(fs_root: &Path, mode: FsMode) {
+    if mode != FsMode::WorkspaceWrite {
+        return;
+    }
+    let mut in_ws: Vec<PathBuf> = resolve_ro_paths(fs_root)
+        .into_iter()
+        .filter(|ro| path_is_or_under(ro, fs_root))
+        .filter(|ro| {
+            std::fs::symlink_metadata(ro)
+                .map(|m| !m.file_type().is_symlink())
+                .unwrap_or(false)
+        })
+        .collect();
+    if in_ws.is_empty() {
+        return;
+    }
+    in_ws.sort();
+    in_ws.dedup();
+    // Drop nested paths already covered by an ancestor's read-only mount.
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for p in in_ws {
+        if roots.iter().any(|r| path_is_or_under(&p, r)) {
+            continue;
+        }
+        roots.push(p);
+    }
+    if let Err(e) = ensure_private_mount_namespace() {
+        eprintln!(
+            "hz-sandbox-exec: warning: read-only bind mounts unavailable ({e}); \
+             protected workspace paths are not write-carved-out"
+        );
+        return;
+    }
+    for p in roots {
+        if let Err(e) = bind_mount_readonly(&p) {
+            eprintln!(
+                "hz-sandbox-exec: warning: could not make protected path {} read-only ({e})",
+                p.display()
+            );
         }
     }
 }
@@ -917,35 +999,20 @@ fn apply_landlock(fs_root: &Path, mode: FsMode, deny_net: bool) -> io::Result<()
     // isolation is active and allowed when child_net=on (Linux 6.7+/WSL2).
     let (ruleset, handled_fs) = landlock_create_ruleset(deny_net)?;
     let ro_paths = resolve_ro_paths(fs_root);
-    let has_in_workspace_ro = ro_paths.iter().any(|ro| path_is_or_under(ro, fs_root));
     match mode {
         FsMode::ReadOnly => {
             landlock_add_path(ruleset, fs_root, ACCESS_RO, handled_fs)?;
         }
-        FsMode::WorkspaceWrite if !has_in_workspace_ro => {
-            landlock_add_path(ruleset, fs_root, ACCESS_RW, handled_fs)?;
-        }
         FsMode::WorkspaceWrite => {
-            // Keep fs_root creation-capable while withholding WRITE_FILE/TRUNCATE/REMOVE
-            // on the root so protected RO paths (.git/hooks, .git/config, .mcp.json,
-            // .vscode) stay read-only; grant full ACCESS_RW on all non-RO siblings.
-            let root_access = workspace_root_access(mode, fs_root, &ro_paths);
-            landlock_add_path(ruleset, fs_root, root_access, handled_fs)?;
-            for ro in &ro_paths {
-                if path_is_or_under(ro, fs_root) {
-                    if ro.is_dir() && !ro.is_symlink() {
-                        landlock_add_ro_tree(ruleset, ro, handled_fs);
-                    } else if !ro.is_symlink() {
-                        landlock_add_path(ruleset, ro, ACCESS_RO, handled_fs)?;
-                    }
-                }
-            }
-            landlock_add_rw_excluding(ruleset, fs_root, &ro_paths, handled_fs);
+            // Full RW on the workspace root so new files, new directories and
+            // deletes work. In-workspace RO carve-outs are read-only bind mounts
+            // in the private mount namespace (see apply_in_workspace_ro_mounts).
+            landlock_add_path(ruleset, fs_root, ACCESS_RW, handled_fs)?;
         }
     }
     // Ruling **1223**: absolute HZ_SANDBOX_FS_RO_PATHS outside the workspace
     // (code_mode runner / bun install tree) need ACCESS_RO so landlock can exec
-    // them. In-workspace RO entries are handled above as write exclusions.
+    // them. In-workspace RO entries are handled by the read-only bind mounts.
     for ro in &ro_paths {
         if path_is_or_under(ro, fs_root) {
             continue;
@@ -1143,9 +1210,12 @@ fn pre_exec_confine() -> io::Result<()> {
     if deny_net {
         apply_child_network_isolation()?;
     }
-    install_seccomp_denylist()?;
     let fs_root = resolve_fs_root()?;
     let fs_mode = resolve_fs_mode()?;
+    // Mount setup must precede seccomp: mount/unshare are on the denylist.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    apply_in_workspace_ro_mounts(&fs_root, fs_mode);
+    install_seccomp_denylist()?;
     apply_landlock(&fs_root, fs_mode, deny_net)?;
     set_stdin_nonblocking_best_effort();
     Ok(())

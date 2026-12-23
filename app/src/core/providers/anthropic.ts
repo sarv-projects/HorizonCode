@@ -10,7 +10,11 @@
 import type { ChatMsg, Provider, ProviderEvent, ProviderRequest, ThinkingEcho, ToolCall, ToolSpec } from "../../contracts";
 import { wireAnthropicContentBlocks, wireAnthropicToolResultContent } from "../chat-content";
 import { anthropicSystemField } from "./anthropic-cache";
-import { applyAnthropicRequestCacheBreakpoints } from "./anthropic-cache-wire";
+import {
+  applyAnthropicRequestCacheBreakpoints,
+  createPromptCacheLatches,
+  planAnthropicWarmCacheEdits,
+} from "./anthropic-cache-wire";
 import { anthropicToolArguments, anthropicToolInput } from "./anthropic-tool-args";
 import { formatObservationMessages, NO_TOOL_OUTPUT, toolResultContent, toolResultIsMultipart } from "./tool-result-content";
 import type { MessageFormatter } from "./message-formatter";
@@ -190,14 +194,17 @@ async function* streamAnthropic(
     return;
   }
 
+  const cacheLatches = createPromptCacheLatches();
   const systemField =
     typeof wire.system === "string" && wire.system !== "" ? anthropicSystemField(wire.system) : undefined;
   const cached = applyAnthropicRequestCacheBreakpoints(
     systemField,
     messages as unknown as import("./anthropic-cache-wire").AnthropicWireMessage[],
+    { latches: cacheLatches },
   );
   // Cache markers are additive `cache_control` fields; block shapes stay AnthropicBlock.
   messages = cached.messages as unknown as AnthropicMessage[];
+  const warmEdits = planAnthropicWarmCacheEdits(wire.messages ?? [], { latches: cacheLatches });
 
   const body: Record<string, unknown> = {
     model: wire.model,
@@ -206,6 +213,16 @@ async function* streamAnthropic(
     stream: true,
   };
   if (cached.system !== undefined && cached.system !== "") body.system = cached.system;
+  if (
+    warmEdits.enabled &&
+    warmEdits.betaHeader &&
+    warmEdits.result &&
+    warmEdits.result.clearedCount > 0 &&
+    warmEdits.result.cache_edits.length > 0 &&
+    rejectedAnthropicBetas.filter([warmEdits.betaHeader]).length > 0
+  ) {
+    body.context_management = { edits: warmEdits.result.cache_edits };
+  }
   if (Array.isArray(wire.tools) && wire.tools.length > 0) {
     body.tools = toAnthropicTools(wire.tools);
     if (wire.toolChoice === "none") body.tool_choice = { type: "none" };
@@ -231,13 +248,14 @@ async function* streamAnthropic(
       accept: "text/event-stream",
     };
     const betaKey = Object.keys(out).find((k) => k.toLowerCase() === "anthropic-beta");
-    if (!betaKey) return { headers: out, sentBetas: [] };
-    const requested = out[betaKey]!.split(",").map((s) => s.trim()).filter(Boolean);
+    const existing = betaKey ? out[betaKey]!.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const requested = Array.from(new Set([...existing, ...cacheLatches.stickyBetaHeaders]));
+    if (requested.length === 0) return { headers: out, sentBetas: [] };
     const filtered = rejectedAnthropicBetas.filter(requested);
     if (filtered.length === 0) {
-      delete out[betaKey];
+      if (betaKey) delete out[betaKey];
     } else {
-      out[betaKey] = filtered.join(",");
+      out[betaKey ?? "anthropic-beta"] = filtered.join(",");
     }
     return { headers: out, sentBetas: filtered };
   };
@@ -328,6 +346,7 @@ async function* streamAnthropic(
 
   let stopReason: "end" | "tool_use" | "max_tokens" | "abort" = "end";
   let emittedTool = false;
+  let sawMessageStop = false;
   const usage: UsageShape = {};
   const meta = new Map<number, { id: string; name: string; input?: unknown }>();
   const args = new Map<number, string>();
@@ -383,7 +402,10 @@ async function* streamAnthropic(
         yield { type: "done", stopReason: "abort" };
         return;
       }
-      if (message.data === "[DONE]") break;
+      if (message.data === "[DONE]") {
+        sawMessageStop = true;
+        break;
+      }
       // H-5: strict frame parse lives in a single-purpose util, never inline in
       // the SSE loop (ruling 67 posture). An unparsable frame is not fatal: the
       // next one may be fine.
@@ -483,6 +505,7 @@ async function* streamAnthropic(
           break;
         }
         case "message_stop":
+          sawMessageStop = true;
           break;
         case "error": {
           const text = maskSecrets(typeof event.error?.message === "string" ? event.error.message : "anthropic stream error");
@@ -510,6 +533,11 @@ async function* streamAnthropic(
 
   if (req.signal?.aborted) {
     yield { type: "done", stopReason: "abort" };
+    return;
+  }
+
+  if (!sawMessageStop) {
+    yield { type: "error", message: "anthropic stream ended without message_stop", code: "TRANSIENT" };
     return;
   }
 

@@ -9,7 +9,7 @@
  * can swap the data source without touching callers.
  *
  * What lands here:
- *  - A reduced catalog record per HorizonCode's normalized shape: per model
+ *  - A reduced catalog record per the internal normalized shape: per model
  *    `{ id, provider, limit: { context, output? }, capabilities?, cost? }` and
  *    per provider a default model id.
  *  - TOLERANT decoding (mirrors HorizonCode's `normalize()`): an unparseable model

@@ -1,7 +1,6 @@
 /**
  * streaming-tool-executor.ts — Streaming tool executor with shared/exclusive
- * scheduling barriers and asymmetric bash-only sibling cancellation
- * (per HorizonCode's `StreamingToolExecutor.ts`).
+ * scheduling barriers and asymmetric shell-only sibling cancellation.
  *
  * Key properties:
  *  - Accepts tool calls incrementally via `enqueue(call)` while LLM streaming
@@ -111,6 +110,7 @@ export class StreamingToolExecutor {
 
   private readonly pending: QueuedEntry[] = [];
   private readonly resultPromises: Array<Promise<StreamingToolExecutionResult>> = [];
+  private readonly enqueuedById = new Map<string, Promise<StreamingToolExecutionResult>>();
   private inFlight = 0;
   private exclusiveInFlight = false;
   private discarded = false;
@@ -128,11 +128,23 @@ export class StreamingToolExecutor {
     this.parentSignal = opts.signal;
   }
 
+  /** True when a tool call with `id` has already been enqueued (e.g. in-stream). */
+  hasEnqueued(id: string): boolean {
+    return this.enqueuedById.has(id);
+  }
+
+  /** Return the promise for an already-enqueued tool call `id`, if any. */
+  resultFor(id: string): Promise<StreamingToolExecutionResult> | undefined {
+    return this.enqueuedById.get(id);
+  }
+
   /**
    * Enqueue a tool call as soon as it arrives from the model stream.
    * Starts executing immediately if concurrency & barrier rules allow.
    */
   enqueue(call: StreamingToolCall): Promise<StreamingToolExecutionResult> {
+    const existing = this.enqueuedById.get(call.id);
+    if (existing !== undefined) return existing;
     const index = this.nextIndex++;
     const concurrencyClass: ToolConcurrencyClass = call.concurrencyClass ?? "shared";
     const isShell = isShellToolCall(call);
@@ -164,6 +176,7 @@ export class StreamingToolExecutor {
       });
     });
 
+    this.enqueuedById.set(call.id, promise);
     this.resultPromises.push(promise);
     this.pump();
     return promise;

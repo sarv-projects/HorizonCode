@@ -40,6 +40,7 @@ import {
   refuseWorkspaceIdentityDrift,
 } from "../core/workspace-binding";
 import { checkpointDirtyPathBeforeEdit, formatLintFixCommitSuffix } from "../core/git-dirty-checkpoint";
+import { isSamePath } from "../core/path-containment";
 import { realpathish } from "../core/paths";
 import { guardEffectivelyAllows } from "../core/guard-g1-wire";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
@@ -142,6 +143,7 @@ export const writeTool: Tool = {
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     try {
+      if (ctx.signal?.aborted) return fail("aborted");
       // B-2: record the write target as "files in context".
       noteToolContext(ctx.sessionId, args);
       if (typeof args.path !== "string" || args.path === "") return fail("path is required");
@@ -183,6 +185,7 @@ export const writeTool: Tool = {
         );
         if (!approved) return fail("declined by user");
       }
+      if (ctx.signal?.aborted) return fail("aborted");
 
       // Where the effect would land, decided AFTER the approval window and before
       // anything is read or written. Re-resolve the requested path: a racer that
@@ -190,7 +193,7 @@ export const writeTool: Tool = {
       // the bytes to a path the policy never classified. The refusal names both
       // the requested path and where it now resolves.
       const effectReal = realpathish(resolved);
-      if (effectReal !== real) {
+      if (!isSamePath(effectReal, real)) {
         return fail(
           `HZ_PRECONDITION_FAILED: write refused: ${resolved} now resolves to ${effectReal} ` +
             `(the approved target was ${real}); nothing was written`,
@@ -244,6 +247,9 @@ export const writeTool: Tool = {
         if (beforeGuard.exists) {
           const existingSt = await stat(real).catch(() => undefined);
           if (existingSt !== undefined) {
+            if (existingSt.isDirectory()) {
+              return fail(`refusing to write directory: ${rel}`);
+            }
             const special = specialFileKind(existingSt);
             if (special !== undefined) {
               return fail(`refusing to write ${special}: ${rel}`);

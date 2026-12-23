@@ -50,3 +50,7 @@ hzcode session export <id> -o session.hzs
 # Verify receipt chain and reconcile state (exits 3 on failure)
 hzcode session verify <id>
 ```
+
+## Resume Recaps & Strict Transcript Pairing
+- **Away recaps (`/away` or `/recap`)**: `memory/away-summary.ts` uses the session's cached prefix (`runForkedAgent`, `skipCacheWrite: true`, tools disabled, default idle threshold 15 minutes) to generate a concise 2–3 line "where you left off" recap.
+- **Strict tool-result pairing (`HZ_STRICT_TOOL_PAIRING=1`)**: For evals and training pipelines, `assertStrictToolResultPairing()` in `session.ts` fails fast if any assistant `tool_call` lacks a matching `tool_result` (also exposed via `eval-run.ts --strict-pairing`).

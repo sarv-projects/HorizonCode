@@ -12,7 +12,10 @@ import {
   backgroundCapturesForSession,
   tailBackgroundOutput,
 } from "../core/shell-auto-background";
-import { killProcessTree, resolvePath, resolveShellArgv, truncate } from "./helpers";
+import { killProcessTree, resolvePath, resolveShellArgv, scrubEnv, truncate } from "./helpers";
+import { getExecutionCapability } from "../core/execution-capability";
+import { kernelStateDir } from "../core/owned-spawn";
+import { applyNonInteractiveEnv } from "../core/non-interactive-env";
 
 const KILL_GRACE_MS = 2000;
 const MAX_OUTPUT = 30_000;
@@ -498,12 +501,19 @@ async function startManagedJob(
   if (process.platform === "win32" && argv[1] === "-lc") {
     argv[1] = "-c";
   }
-  const proc = Bun.spawn(argv, {
+  const { proc: ownedProc } = await getExecutionCapability().spawnOwned(argv, {
+    stateDir: kernelStateDir(ctx.workspace),
+    label: "shell_bg",
     cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-    stdin: "ignore",
+    env: applyNonInteractiveEnv(scrubEnv()),
+    stdio: { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+    detached: process.platform !== "win32",
+    longLived: true,
+    sandboxWrap: ctx.permissionMode === "full-auto" ? "required" : "auto",
+    sandboxMode: ctx.sandboxMode ?? "workspace-write",
+    kernel: ctx.kernel,
   });
+  const proc = ownedProc as ReturnType<typeof Bun.spawn>;
 
   const jobId = `bg-${++nextJobSeq}-${proc.pid}`;
   const compiledPatterns = (wakeOn?.match ?? []).map(compilePattern);

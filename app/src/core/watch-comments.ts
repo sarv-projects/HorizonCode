@@ -1,7 +1,7 @@
 /**
  * watch-comments.ts — E-5 pure scan (ruling **1275**).
  *
- * Stolen per HorizonCode's `FileWatcher.get_ai_comments`
+ * Stolen per the internal `FileWatcher.get_ai_comments`
  * (`HorizonCode core): one-liner comments (`#`, `//`,
  * `--`, `;+`) whose payload either starts with the word `ai` or ends with
  * `ai` / `ai!` / `ai?` (case-insensitive). A trailing `!` requests changes,

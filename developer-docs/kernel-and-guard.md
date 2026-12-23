@@ -19,14 +19,20 @@
 - **Injective Event-Stream Naming & Fail-Closed Chain Reads**: `EventLog::sanitize` (`kernel/src/eventlog.rs`) and TS receipt helpers (`kernel-receipts.ts`, `session-kernel-reconcile.ts`) use injective percent-encoding (`%`, `:`, `/`, `\`, reserved/control bytes; rejecting `..`) so distinct streams never collide on disk. `read_lines` and `read_head` treat only `ErrorKind::NotFound` as an empty chain and fail closed on permission or I/O errors.
 - **Race-Safe Receipt Issuer Key Init**: `ReceiptIssuer::load_or_create` (`kernel/src/receipt_issuer.rs`) handles concurrent initialization races by falling back to `read_key_file(&path)` if another process created the key first.
 
-## Track A Shell Policy & Crash Recovery
+## Shell Policy & Crash Recovery
 
 - **Tri-State Shell Parser & `cd && git` Guard**: `kernel/src/execpolicy.rs` evaluates compound shell strings into tri-state decisions (`Allowed` / `Denied` / `NeedsAsk`), applies asymmetric ALLOW/DENY wrapper and env normalization (`env`, `sudo`, `command`, `exec`, `bash -c` / `sh -c`), and guards `cd && git` chains so directory-changing prefixes cannot smuggle unapproved git mutations.
 - **Torn-Tail & Corrupt-DB Recovery**: Event-log and SQLite recovery routines (`recover_torn_tail` and `replace_corrupt_database`) quarantine damaged tails or corrupt database files without silently discarding valid chain history.
 
-## Windows Build, Confinement Probe & Release Packaging (Track E)
+## Windows Build, Confinement Probe & Release Packaging
 
 - **Windows Binary Builds**: `ops/build-binary.ps1` compiles standalone Windows binaries (`hz-kernel.exe`, `hz-sandbox-exec.exe`, `hz-pty-daemon.exe`, and `dist/hzcode.exe`) and refreshes `kernel/kernel.sha256.win32`.
 - **Release Workflow**: `.github/workflows/release.yml` packages cross-platform release artifacts and binary SHA-256 manifests.
 - **Confinement & PTY Helpers**: `hz-sandbox-exec.exe --probe` reports active Windows confinement primitives (Restricted Token, Low IL, Job Object, capability SID / DACL rules), and `hz-pty-daemon.exe` backs restart-surviving PTY sessions where host ConPTY probe checks succeed.
 - **Windows DOS-Device Confinement & Rust Guardrails**: `kernel/src/sandbox_path_verify.rs` blocks Windows reserved DOS device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`, including extension/ADS variants) during sandbox path re-verification. Supply-chain and lint guardrails are enforced via `kernel/deny.toml`, `kernel/deps-allow.txt` (84 crates), `kernel/clippy.toml` (`disallowed-methods`), and `ops/check-rust-guardrails.mjs`. `hz-pty-daemon`, `hz-sandbox-exec`, and `tests/sandbox_exec.rs` compile with zero Clippy warnings on Windows, and `kernel/kernel.sha256.win32` tracks the release `hz-kernel.exe` digest.
+
+## Hardening & Policy Controls
+- **Canonical Path Containment (`app/src/core/path-containment.ts`)**: Shared `normalizePathSlashes`, `isPathInsideRoot`, and `isSamePath` helpers (used across `daemon-server.ts`, `session.ts`, `write.ts`, `apply-patch.ts`, `change-journal.ts`, and `undo.ts`) prevent Windows/POSIX path-traversal and case-mismatch drift.
+- **Bounded Shell AST Scanning (`app/src/core/shell-scan.ts`)**: Enforces `MAX_INPUT_LENGTH = 64 KiB`, `MAX_NESTING_DEPTH = 32`, `PARSE_TIMEOUT_MS = 50`, and `MAX_NODES = 50_000`, returning `opaque: true` on any cap hit so `shell-parse.ts` and `command-guard.ts` fail closed.
+- **Workspace Hook Trust Gate (`app/src/core/hooks.ts`)**: Workspace `hooks.json` files are ignored unless `trustedWorkspaceHooks` is granted in the workspace trust record (`app/src/core/trust.ts`).
+- **Signed Managed Policy (`kernel/src/managed_policy.rs`)**: `hzManagedPolicy` verifies an Ed25519-signed envelope (`key_id`, `payload_sha256`, `expires_at`) around `policy.json` against `HZ_MANAGED_POLICY_PUBKEYS`.

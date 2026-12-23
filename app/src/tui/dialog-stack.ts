@@ -1,7 +1,7 @@
 /**
  * dialog-stack.ts — Unified Composable TUI Dialog Stack (Wave 26)
  *
- * per HorizonCode's `useDialog()` stack (`packages/tui/src/ui/dialog.tsx`
+ * per the internal `useDialog()` stack (`packages/tui/src/ui/dialog.tsx`
  * & `packages/tui/src/component/dialog-*.tsx`):
  *   - Unifies all modals (`model`, `connect`, `variant`, `sessions`, `palette`,
  *     `changes`, `config`, `mcp`, `skills`, `theme`, `usage`) behind one stack.

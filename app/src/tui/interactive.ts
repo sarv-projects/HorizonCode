@@ -58,6 +58,7 @@ import { buildSessionTree } from "./session-tree";
 import { runWorktreeSlash } from "./worktree-slash";
 import { runSnapshotSlash } from "./snapshot-slash";
 import { formatTranscriptPlain } from "./transcript";
+import { withExclusiveStdin as runWithExclusiveStdin } from "./stdin-exclusive";
 import type { SessionInfo } from "../core/session";
 import type { PermissionMode } from "../core/permission-mode";
 import { PERMISSION_MODES, describeMode, isPermissionMode, modeBadge, parsePermissionMode, permissionModeError } from "../core/permission-mode";
@@ -2035,42 +2036,12 @@ export async function runInteractive(opts: InteractiveOptions): Promise<number> 
    * keypress listeners while a modal owns `process.stdin`, then cleanly
    * restore listeners, raw mode, and outer `rl` in `finally`.
    */
-  const withExclusiveStdin = async <T>(fn: () => Promise<T>): Promise<T> => {
-    live?.erase();
-    const stdin = process.stdin as NodeJS.ReadStream & { isRaw?: boolean; setRawMode?: (on: boolean) => void };
-    const wasRaw = stdin.isRaw === true;
-    const savedKeypress = stdin.rawListeners("keypress").slice();
-    try {
-      rl.pause();
-    } catch {
-      /* already paused */
-    }
-    stdin.removeAllListeners("keypress");
-    try {
-      return await fn();
-    } finally {
-      for (const listener of savedKeypress) {
-        stdin.on("keypress", listener as (...args: unknown[]) => void);
-      }
-      if (!exiting) {
-        try {
-          if (stdin.isTTY && typeof stdin.setRawMode === "function") stdin.setRawMode(wasRaw);
-        } catch {
-          /* terminal went away */
-        }
-        try {
-          stdin.resume();
-        } catch {
-          /* ignore */
-        }
-        try {
-          rl.resume();
-        } catch {
-          /* already closed */
-        }
-      }
-    }
-  };
+  const withExclusiveStdin = <T>(fn: () => Promise<T>): Promise<T> =>
+    runWithExclusiveStdin(fn, {
+      readline: rl,
+      before: () => live?.erase(),
+      shouldRestore: () => !exiting,
+    });
 
   const showOrSetModel = async (arg: string): Promise<void> => {
     const rt = runtime as RuntimeWithExtras;

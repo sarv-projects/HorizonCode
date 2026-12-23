@@ -1,7 +1,7 @@
 /**
  * interactive-theme-picker.ts — Live-Preview Theme Picker (Wave 31)
  *
- * per HorizonCode's `DialogThemeList` (`packages/tui/src/component/dialog-theme-list.tsx`):
+ * per the internal `DialogThemeList` (`packages/tui/src/component/dialog-theme-list.tsx`):
  *   - Moving ↑/↓ immediately previews the highlighted theme live (`setThemeMode`).
  *   - Pressing Enter confirms the theme.
  *   - Pressing Esc / Ctrl+C reverts to the initial theme cleanly.

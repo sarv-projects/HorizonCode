@@ -63,9 +63,12 @@ export async function runHeadless(opts: HeadlessOptions): Promise<number> {
 
   // There is no one to prompt here: an interrupted run must still leave cleanly.
   let lastExit: RunExit | undefined;
-  let interruptSignal: "SIGINT" | null = null;
-  let terminateSignal = false;
-  const stop = (): void => {
+  let reportedSignal: "SIGINT" | "SIGTERM" | "SIGHUP" | null = null;
+  const stop = (signal?: "SIGINT" | "SIGTERM" | "SIGHUP"): void => {
+    if (signal !== undefined && reportedSignal === null) {
+      reportedSignal = signal;
+      process.stderr.write(`hzcode: interrupted (${signal}) — turn aborted\n`);
+    }
     try {
       opts.runtime.abort();
     } catch {
@@ -79,18 +82,14 @@ export async function runHeadless(opts: HeadlessOptions): Promise<number> {
       /* already closed */
     }
   };
-  const onSigint = (): void => {
-    interruptSignal = "SIGINT";
-    stop();
-  };
-  process.on("SIGINT", onSigint);
+  const onSigint = (): void => stop("SIGINT");
   // SIGTERM is its own code (143), not a success: a supervisor that stops a run
   // must be able to tell that it stopped it.
-  const onSigterm = (): void => {
-    terminateSignal = true;
-    stop();
-  };
+  const onSigterm = (): void => stop("SIGTERM");
+  const onSighup = (): void => stop("SIGHUP");
+  process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
+  process.on("SIGHUP", onSighup);
 
   // Stdout stays the transcript only: a turn.diff is reduced to its summary
   // line on STDERR (docs/13, docs/14); the diff body is never printed here.
@@ -135,6 +134,7 @@ export async function runHeadless(opts: HeadlessOptions): Promise<number> {
   } finally {
     process.removeListener("SIGINT", onSigint);
     process.removeListener("SIGTERM", onSigterm);
+    process.removeListener("SIGHUP", onSighup);
     try {
       rl.close();
     } catch {
@@ -143,7 +143,8 @@ export async function runHeadless(opts: HeadlessOptions): Promise<number> {
     renderer.ensureLineStart();
   }
   // A signal is more specific than the run outcome it produced.
-  if (interruptSignal === "SIGINT") return 130;
-  if (terminateSignal) return 143;
+  if (reportedSignal === "SIGHUP") return 129;
+  if (reportedSignal === "SIGINT") return 130;
+  if (reportedSignal === "SIGTERM") return 143;
   return exitCodeFor(lastExit);
 }

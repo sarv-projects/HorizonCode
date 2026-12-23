@@ -65,8 +65,8 @@ import {
   type OwnedLease,
 } from "./kernel-policy";
 import {
-  acceptLegacyAnchorsFromEnv,
-  anchorKeyFromEnv,
+  acceptLegacyAnchorsForStateDir,
+  anchorKeyForStateDir,
   appendChain,
   errorMessage,
   eventPreimageOf,
@@ -130,8 +130,8 @@ export class LocalKernel {
     // Rust guard reloads per check (see currentPolicy).
     if (this.policyOverride === undefined) loadPolicy(opts.stateDir);
     this.samplePolicyRevision();
-    this.anchorKey = anchorKeyFromEnv();
-    this.acceptLegacy = acceptLegacyAnchorsFromEnv();
+    this.anchorKey = anchorKeyForStateDir(opts.stateDir);
+    this.acceptLegacy = acceptLegacyAnchorsForStateDir(opts.stateDir);
   }
 
   /**

@@ -1,9 +1,9 @@
 ---
 title: Built-In Tools Reference
-description: Complete catalog of HorizonCode's 46 statically registered tools, kernel risk classes, output limits, and example prompts.
+description: Complete catalog of HorizonCode's 46 statically registered tools (45 model-visible plus the hidden `todo_write` alias), kernel risk classes, output limits, and example prompts.
 ---
 
-HorizonCode equips the agent with **46** statically registered, schema-validated tools grouped by capability and kernel risk class. Deferred tools remain hidden from the initial system prompt to save tokens and are activated on demand via `tool_search`.
+HorizonCode equips the agent with **46** statically registered, schema-validated tools (45 model-visible plus the hidden `todo_write` compatibility alias) grouped by capability and kernel risk class. Deferred tools remain hidden from the initial system prompt to save tokens and are activated on demand via `tool_search`.
 
 ## Output limits & safety defaults
 
@@ -53,7 +53,7 @@ Refactor parseConfig in src/config.ts using edit, then show the diff before touc
 | --- | --- | --- |
 | `shell` | `shell.exec` | Execute a one-shot shell command and return exit code, stdout, and stderr. |
 | `shell_bg` | `shell.exec` | Start, poll, tail, or kill long-running background processes with declarative `wake_on` triggers. |
-| `shell_session` | `shell.exec` | Interactive PTY terminal session (`start`, `write`, `resize`, `close`). |
+| `shell_session` | `shell.exec` | Interactive PTY terminal session (`start`, `write`, `resize`, `reattach` with `afterOffset`, `close`). |
 | `preview` | `shell.exec` | Session-scoped local dev-server lifecycle manager (deferred; activated via `tool_search`). |
 | `debug` | `shell.exec` | Runtime inspection and diagnostics helper (deferred; activated via `tool_search`). |
 | `git_status` | `vcs.read` | Read-only working tree status and branch info. |
@@ -71,11 +71,11 @@ Start the Astro dev server in shell_bg, wait until it prints Local, then verify 
 
 | Tool | Kernel class | Description |
 | --- | --- | --- |
-| `todo` / `todo_write` | `session.state` | Manage task checklists (`add`, `complete`, `drop`, `merge`, and structured batch writes; durable with `HZ_TODO_DURABLE=1`). |
+| `todo` (`todo_write` hidden alias) | `session.state` | Manage task checklists (`add`, `complete`, `drop`, `merge`, and structured batch writes; durable with `HZ_TODO_DURABLE=1`). |
 | `ask_user` | `session.ui` | Pause and prompt the user for a decision only they can make. |
 | `agent` | `agent.spawn` | Delegate scoped work to a child subagent profile (`never`, `explore`, `plan`, `code`, `review`). |
 | `best_of_n` | `agent.spawn` | Run parallel candidate attempts and select the best verified solution. |
-| `tool_search` | `session.meta` | Discover and activate deferred tools on demand without bloating the initial prompt. |
+| `tool_search` | `session.meta` | Discover and activate deferred tools on demand using field-weighted scoring and `maxResults` (`1–50`). |
 | `session_search` / `session_read` | `session.read` | Full-text search and bounded lookback across workspace sessions and compacted turns. |
 | `history_snip_preview` | `session.read` | Preview compacted or snipped conversation history spans before expanding. |
 | `ctx_inspect` | `session.read` | Inspect active context window usage, compaction state, and lookback availability. |
@@ -89,3 +89,5 @@ Start the Astro dev server in shell_bg, wait until it prints Local, then verify 
 ```text
 Run ctx_inspect to check our token budget, then create a handoff packet with handoff_create summarizing what remains for the next session.
 ```
+
+> **Edit circuit breaker:** When `HZ_EXPERIMENTAL_CIRCUITS=1` is set, `edit` activates `diffEntropyGuard` and refuses rewrites exceeding `40%` of a file unless `explicitRefactor: true` is passed.

@@ -21,7 +21,7 @@
  * are therefore only emitted once the final line arrived, so a dropped pass
  * never leaves half-flushed calls behind.
  *
- * Reduced form, named: no /api/tags model discovery, no keep_alive/num_ctx/
+ * Reduced form, named: no /api/tags model discovery or keep_alive/images/
  * images/thinking options (the output cap maps to options.num_predict when the
  * request carries one), and no /v1 OpenAI-compat surface — the native
  * /api/chat endpoint is the one this adapter speaks. A turn that streams two
@@ -46,6 +46,7 @@ import {
   type RetryInfo,
   type RetryPolicy,
 } from "./retry";
+import { consumeBoundedLines } from "./bounded-stream";
 import { errorText, isAbortError, truncate } from "./sse";
 import {
   createProviderDeadline,
@@ -73,6 +74,8 @@ export interface OllamaSettings {
   /** Optional: only a proxied deployment in front of the server asks for one. */
   apiKey?: string;
   maxTokens?: number;
+  /** Requested model context window; Ollama's server default is often too small for tool schemas. */
+  numCtx?: number;
   /** Transport override; defaults to the global `fetch`. */
   fetch?: FetchLike;
   /** Request-phase retry tuning; defaults match providers/retry.ts. */
@@ -151,45 +154,11 @@ export async function* readNdjson(
   body: ReadableStream<Uint8Array>,
   options: ReadNdjsonOptions = {},
 ): AsyncGenerator<string, void, unknown> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  const idleMs = resolveIdleTimeoutMs(options.idleTimeoutMs);
-  const MAX_NDJSON_BUFFER_CHARS = 16 * 1024 * 1024;
-  let buffer = "";
-  let streamDone = false;
-  try {
-    for (;;) {
-      const { done, value } = await readWithIdleTimeout(reader, idleMs, options.signal);
-      if (done) {
-        streamDone = true;
-        break;
-      }
-      buffer += decoder.decode(value, { stream: true });
-      buffer = buffer.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-      let index = buffer.indexOf("\n");
-      while (index >= 0) {
-        const line = buffer.slice(0, index).trim();
-        buffer = buffer.slice(index + 1);
-        if (line !== "") yield line;
-        index = buffer.indexOf("\n");
-      }
-      if (buffer.length > MAX_NDJSON_BUFFER_CHARS) {
-        throw new Error(`NDJSON stream buffer exceeded maximum size (${MAX_NDJSON_BUFFER_CHARS} chars)`);
-      }
-    }
-    buffer += decoder.decode();
-    const tail = buffer.trim();
-    if (tail !== "") yield tail;
-  } finally {
-    if (!streamDone) {
-      await reader.cancel().catch(() => undefined);
-    }
-    try {
-      reader.releaseLock();
-    } catch {
-      /* the stream is already closed */
-    }
-  }
+  yield* consumeBoundedLines(body, {
+    idleTimeoutMs: options.idleTimeoutMs,
+    signal: options.signal,
+    label: "NDJSON stream",
+  });
 }
 
 /** One pending tool call while its fragments stream in. */
@@ -392,7 +361,10 @@ async function* streamOllama(
   const tools = toOllamaTools(req.tools ?? []);
   if (tools.length > 0) body.tools = tools;
   const maxTokens = req.maxTokens && req.maxTokens > 0 ? req.maxTokens : (settings.maxTokens ?? 0);
-  if (maxTokens > 0) body.options = { num_predict: maxTokens };
+  body.options = {
+    num_ctx: Math.max(1, Math.floor(settings.numCtx ?? (Number(process.env.HZ_OLLAMA_NUM_CTX) || 32_768))),
+    ...(maxTokens > 0 ? { num_predict: maxTokens } : {}),
+  };
   await maybeDumpProviderRequest("ollama", body);
 
   const url = `${baseUrl}/api/chat`;

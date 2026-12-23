@@ -2,7 +2,7 @@
  * shell-parse.ts — Zero-dependency `ARITY` permission pattern derivation &
  * workspace-boundary target extraction.
  *
- * Ported per HorizonCode's `packages/core/src/shell/parse.ts` without external
+ * Ported per the internal `packages/core/src/shell/parse.ts` without external
  * runtime dependencies (no `effect` package).
  *
  * Key guarantees:

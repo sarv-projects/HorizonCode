@@ -20,7 +20,7 @@ HorizonCode **never** commits, amends, rebases, or pushes unless you explicitly 
 
 Every file write or patch made by HorizonCode's editing tools (`edit`, `write`, `apply_patch`, `ast_edit`) records the prior file state so you can roll back cleanly:
 
-- **In the TUI**: Run `/undo` to revert the most recent agent change.
+- **In the TUI**: Run `/rewind [n]` to restore files from a checkpoint (in Studio TUI, `/rewind` opens `/timeline`; the `undo` tool is also available to the agent in `code` profile).
 - **Via Tool**: The agent can invoke `undo` itself when a verification check fails and it wants to restore the original file before trying another approach.
 
 ## Transcripts & Session Replay
@@ -31,3 +31,7 @@ Every session produces two durable artifacts under `.hz/state/`:
 2. **Markdown Transcripts**: Human-readable `.md` logs saved to `.hz/state/transcripts/<session-id>.md` (disable with `HZ_MARKDOWN_TRANSCRIPT=0`).
 
 You can resume an interrupted session or inspect past runs without losing context, and use the receipt ledger to audit exactly which files were touched and which commands ran.
+
+## Opt-In Edit & Checkpoint Guards
+- **Pre-edit & lint-fix checkpoints**: Set `HZ_GIT_DIRTY_COMMIT_BEFORE_EDIT=1` to snapshot a dirty working tree before agent edits, or `HZ_GIT_LINT_FIX_COMMIT=1` to commit automated lint fixes (both off by default).
+- **Diff-entropy circuit breaker**: Set `HZ_EXPERIMENTAL_CIRCUITS=1` to activate `diffEntropyGuard` in `edit`, which refuses rewrites exceeding `40%` of a file unless `explicitRefactor: true` is supplied.

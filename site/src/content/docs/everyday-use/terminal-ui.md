@@ -3,7 +3,7 @@ title: Terminal UI & Slash Commands
 description: Interactive TUI layout, status bar indicators, keyboard shortcuts, and slash commands in HorizonCode.
 ---
 
-HorizonCode launches into its full-canvas interactive terminal UI (Studio TUI) by default on TTYs when run without `--print` / `-p`. Pass `--minimal` / `--scrollback` (or set `HZ_TUI_MODE=scrollback`) if you prefer the lightweight native scrollback prompt.
+HorizonCode launches into its full-canvas interactive terminal UI (Studio TUI) by default on TTYs when run without `--print` / `-p`. Pass `--minimal` / `--scrollback` (or set `HZ_TUI_MODE=scrollback`) for the lightweight native scrollback prompt, or `--fullscreen` / `--tui-mode fullscreen-experimental` for the alternate fullscreen layout. Modal pickers isolate stdin cleanly via `stdin-exclusive.ts` (`withExclusiveStdin`).
 
 ## Layout & Status Bar
 
@@ -33,16 +33,17 @@ Type `/` in the prompt to run built-in commands:
 | `/mode [name]` | Switch permission mode (`default`, `plan`, `accept-edits`, `full-auto`, `read-only`, `bypass-permissions`). |
 | `/model` | Open the interactive model picker (filter, switch Connected / Free / All scope, capability strip, favorite, or connect a provider). |
 | `/connect` | Connect providers via API key, built-in OAuth/Device Flow (GitHub Copilot, Google, OpenAI, Anthropic), or OpenCode Free models. |
-| `/theme [id]` | Live-preview and switch between 38+ built-in JSON themes (`tokyonight`, `dracula`, `catppuccin`, `gruvbox`, `rosepine`, etc.) plus custom `.hz/themes/*.json`. |
+| `/theme [id]` | Live-preview and switch between 34 built-in JSON theme presets (`tokyonight`, `dracula`, `catppuccin`, `gruvbox`, `rosepine`, etc.) plus `auto`/`dark`/`light`/`mono` modes and custom `~/.config/horizon/themes/*.json` or `.hz/themes/*.json`. |
 | `/config` | Interactive configuration modal (theme, model, effort, mode, agent, Vim mode, OS keyring status, and `/import`). |
 | `/vim [on\|off]` | Toggle modal Vim editing (`INSERT` / `NORMAL`, motions, `dd`/`dw`/`x`/`A`/`I`) in the composer. |
 | `/diff` | Open the split-pane workspace diff viewer (file tree + scrollable hunks). |
 | `/timeline` | Browse session turns to jump, fork, or rewind the transcript view. |
 | `/find [query]` | Fuzzy-search conversation messages and jump straight to matches. |
 | `/import` | Discover and idempotently migrate rules, MCP servers, and skills from Claude Code, Codex, and OpenCode. |
-| `/compact` | Compact conversation history to free context window space. |
-| `/clear` | Clear the current conversation view and start fresh. |
-| `/undo` | Undo the agent's most recent workspace edit. |
+| `/new` (`/clear`) | Start a fresh session (`/clear` is available in Studio TUI; `/new` is registered across all TUI modes). |
+| `/rewind [n]` | Restore workspace files from a checkpoint (opens `/timeline` in Studio TUI). |
+| `/whats-new` (`/changelog`) | Show release highlights for the current HorizonCode version (Studio TUI). |
+| `/away` (`/recap`) | Generate a 2–3 line "where you left off" recap from the warmed session cache prefix (Studio TUI). |
 | `/sessions` | List, resume, or fork saved sessions. |
 | `/unknown reconcile` | Reconcile or clear an active effect-reconcile block latch. |
 | `/quit` / `/exit` | Exit the TUI cleanly. |

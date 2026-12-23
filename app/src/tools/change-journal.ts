@@ -69,6 +69,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import * as path from "node:path";
+import { isSamePath } from "../core/path-containment";
 import { realpathish, workspaceStateDir } from "../core/paths";
 
 /** One change the journal records, as callers build it. */
@@ -218,9 +219,10 @@ function sameEntry(a: ChangeEntry, b: ChangeEntry): boolean {
   return typeof a.id === "string" && a.id !== "" && a.id === b.id;
 }
 
-/** The canonical identity of a workspace: symlink-safe, like the layout rule. */
+/** The canonical identity of a workspace: symlink-safe and case-normalized on Windows. */
 function stateKey(workspace: string): string {
-  return realpathish(path.resolve(workspace));
+  const resolved = realpathish(path.resolve(workspace));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 function stateFor(workspace: string): JournalState {
@@ -260,14 +262,14 @@ export function bindJournalWorkspace(sessionId: string, workspace: string): void
 function workspaceFromEntry(entry: ChangeEntry): string | undefined {
   const rel = entry.rel;
   if (!path.isAbsolute(entry.path) || rel === "" || path.isAbsolute(rel)) return undefined;
-  const segments = rel.split(path.sep).filter((s) => s !== "" && s !== ".");
+  const segments = rel.split(/[\\/]/).filter((s) => s !== "" && s !== ".");
   if (segments.length === 0 || segments.some((s) => s === "..")) return undefined;
   let dir = path.resolve(entry.path);
   for (let i = 0; i < segments.length; i += 1) dir = path.dirname(dir);
   if (dir === path.parse(dir).root) return undefined;
   // The recovered directory must actually round-trip (a malformed pair, e.g. a
   // synthetic rel longer than the path, is refused rather than invented).
-  return path.join(dir, ...segments) === path.resolve(entry.path) ? dir : undefined;
+  return isSamePath(path.join(dir, ...segments), path.resolve(entry.path)) ? dir : undefined;
 }
 
 /** The workspace a bare sessionId speaks for (no entry to derive from). */
@@ -772,7 +774,7 @@ export function lastChangeFor(sessionId: string, resolved: string): ChangeEntry 
   const list = mergedEntries(sessionId);
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const e = list[i] as ChangeEntry;
-    if (e.path === resolved) return e;
+    if (isSamePath(e.path, resolved)) return e;
   }
   return undefined;
 }

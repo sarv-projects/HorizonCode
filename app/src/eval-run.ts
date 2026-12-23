@@ -84,7 +84,7 @@ interface CaseFileEntry {
 }
 
 const USAGE =
-  "usage: bun run src/eval-run.ts (--cases <file.json> | --postmortems <state-dir> | --bench-corpus <file.jsonl>) --forbidden <text-or-file> [--preds-out <preds.json>] [--submit] [--submit-cmd <cmd>] [--harness swebench-official] [--dataset <name>] [--split <split>] [--instances <id1,id2,...>] [--metrics-out <metrics.json>] [--max-suite-wall-ms <ms>] [--max-suite-cost-usd <usd>] [--approval <file.json>] [--write-approval <file.json>] [--held-out-fraction <0..1>] [--split-seed <int>] [--ratchet <spec.json>] [--ratchet-auto <spec.json>] [--keep] [--live]";
+  "usage: bun run src/eval-run.ts (--cases <file.json> | --postmortems <state-dir> | --bench-corpus <file.jsonl>) --forbidden <text-or-file> [--preds-out <preds.json>] [--submit] [--submit-cmd <cmd>] [--harness swebench-official] [--dataset <name>] [--split <split>] [--instances <id1,id2,...>] [--metrics-out <metrics.json>] [--max-suite-wall-ms <ms>] [--max-suite-cost-usd <usd>] [--approval <file.json>] [--write-approval <file.json>] [--held-out-fraction <0..1>] [--split-seed <int>] [--ratchet <spec.json>] [--ratchet-auto <spec.json>] [--strict-pairing] [--keep] [--live]";
 
 /** The value of `--flag`, or `undefined` when absent (an empty string when bare). */
 function argValue(argv: readonly string[], flag: string): string | undefined {
@@ -339,7 +339,11 @@ export async function runEvalCli(
       return 2;
     }
     const liveBench = argv.includes("--live");
-    const handle = makeRuntimeExecutor({ mock: !liveBench, keepWorkspaces: argv.includes("--keep") });
+    const handle = makeRuntimeExecutor({
+      mock: !liveBench,
+      keepWorkspaces: argv.includes("--keep"),
+      ...(argv.includes("--strict-pairing") ? { strictPairing: true } : {}),
+    });
     io.out(`indexed bench: ${benchCases.length} case(s) · model=${liveBench ? "configured live provider" : "mock (hermetic)"}`);
     const benchRun = await runIndexedBench(benchCases, handle.executor);
     for (const result of benchRun.results) {
@@ -456,7 +460,11 @@ export async function runEvalCli(
     io.err(`--ratchet-auto requires --metrics-out <file.json> (the run's own result file)\n${USAGE}`);
     return 2;
   }
-  const handle = makeRuntimeExecutor({ mock: !live, keepWorkspaces: keep });
+  const handle = makeRuntimeExecutor({
+    mock: !live,
+    keepWorkspaces: keep,
+    ...(argv.includes("--strict-pairing") ? { strictPairing: true } : {}),
+  });
 
   io.out(`eval runner: ${cases.length} case(s) · model=${live ? "configured live provider" : "mock (hermetic)"}`);
   // A case-side refusal (or a forbidden text inside a case) refuses the whole

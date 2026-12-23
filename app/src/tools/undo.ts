@@ -28,6 +28,7 @@ import path from "node:path";
 import type { GuardAction, Tool, ToolContext, ToolResult } from "../contracts";
 import { sha256Hex } from "../core/canon";
 import { withBunMutationDiskCriticalSection } from "../core/effect-r170-bun-mutation-fence";
+import { isSamePath } from "../core/path-containment";
 import { realpathish } from "../core/paths";
 import { guardEffectivelyAllows } from "../core/guard-g1-wire";
 import { tunnelPermissionError } from "../core/guards/defect-tunnel";
@@ -101,6 +102,7 @@ export const undoTool: Tool = {
 
   async execute(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult> {
     try {
+      if (ctx.signal?.aborted) return fail("aborted");
       // D-4: the journal names the effect's real path, so a scoped undo resolves
       // the caller's spelling the same way before it compares.
       const scope =
@@ -117,7 +119,7 @@ export const undoTool: Tool = {
       const candidates = [...load.entries, ...unpersistedEntries(ctx.sessionId)];
       const entry =
         scope !== undefined
-          ? newest(candidates.filter((e) => e.path === scope))
+          ? newest(candidates.filter((e) => isSamePath(e.path, scope)))
           : newest(candidates);
       if (entry === undefined) {
         const notes = journalNotes(load);
@@ -169,10 +171,11 @@ export const undoTool: Tool = {
         );
         if (!approved) return fail("declined by user");
       }
+      if (ctx.signal?.aborted) return fail("aborted");
 
       const locked = await withBunMutationDiskCriticalSection(ctx.workspace, real, async (): Promise<ToolResult> => {
         const effectReal = realpathish(entry.path);
-        if (effectReal !== real) {
+        if (!isSamePath(effectReal, real)) {
           return fail(
             `HZ_PRECONDITION_FAILED: undo refused: ${entry.path} now resolves to ${effectReal} ` +
               `(the approved target was ${real}); nothing was ${entry.before === null ? "removed" : "written"}`,

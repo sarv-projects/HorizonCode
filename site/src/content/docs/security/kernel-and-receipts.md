@@ -40,3 +40,10 @@ Every guarded tool call produces a receipt in the kernel ledger. Event-stream na
 ## Shell Egress Policy
 
 Shell commands are evaluated against the workspace egress policy in **`egress:advisory`** mode (auditing and surfacing network-touching commands). Note that HorizonCode does not currently enforce shell-level network egress via a routed MITM proxy — shell-net egress is reported honestly as advisory, never `enforced`.
+
+## Additional Defense-in-Depth Controls
+- **Canonical path containment (`path-containment.ts`)**: Shared Windows/POSIX containment and case-normalization checks across daemon, session, write, patch, journal, and undo paths.
+- **Bounded shell AST scanner (`shell-scan.ts`)**: Enforces 64 KiB length, depth 32, 50 ms timeout, and 50,000-node DoS caps (failing closed via `opaque: true`).
+- **Workspace hook trust gate (`hooks.ts`)**: Workspace `hooks.json` files are ignored until explicitly trusted via `trustedWorkspaceHooks`.
+- **Signed managed policy (`managed_policy.rs`)**: `hzManagedPolicy` verifies an Ed25519-signed envelope around `policy.json` against `HZ_MANAGED_POLICY_PUBKEYS`.
+- **Strict transcript pairing (`HZ_STRICT_TOOL_PAIRING=1`)**: Fails fast on any unpaired `tool_call` / `tool_result` in evals and training runs.

@@ -177,6 +177,19 @@ test("a second store on the same workspace sees the same transcript", () => {
   }
 });
 
+test("persisted message text and search input redact credential-shaped values", () => {
+  const session = store.createSession("redaction");
+  store.appendMessage(session.id, {
+    role: "user",
+    content: "AWS secret ABCDEFGHIJKLMNOPQRSTUVWX1234567890123456 password=hunter2hunter2",
+  });
+  const persisted = store.history(session.id)[0]?.content;
+  expect(persisted).toContain("AWS secret ***");
+  expect(persisted).toContain("password=***");
+  expect(persisted).not.toContain("hunter2hunter2");
+  expect(store.userPromptText(session.id)).not.toContain("ABCDEFGHIJKLMNOPQRSTUVWX1234567890123456");
+});
+
 test("another workspace has its own database and no sessions", () => {
   const other = new SessionStore(tempDir("hz-ws-other-"));
   try {

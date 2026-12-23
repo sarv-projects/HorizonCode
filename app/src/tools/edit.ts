@@ -22,6 +22,7 @@ import {
   captureWorkspaceBinding,
   isWorkspaceBindingError,
 } from "../core/workspace-binding";
+import { diffEntropyGuard } from "../core/circuit-breakers";
 import { isRefused, writeAtomic } from "./atomic-write";
 import {
   checkpointDirtyPathBeforeEdit,
@@ -425,7 +426,7 @@ export function projectExactEdit(
  * normalizeForMatch (FEAT-002) — fold the EXACT HorizonCode code points so an old
  * string whose only difference from the file is a smart quote, a typographic
  * dash, or a non-breaking / wide space still matches. The set is lifted verbatim
- * per HorizonCode's seek_sequence.rs (HorizonCode architecture spec); HorizonCode's
+ * per the internal seek_sequence.rs (HorizonCode architecture spec); HorizonCode's
  * normalizeForMatch is the TS reference for the regex shape. The code points are
  * written as \u escapes per the repo's source convention for non-ASCII.
  *
@@ -450,7 +451,7 @@ function normalizeForMatch(value: string): string {
 /* --------------------------- HorizonCode thresholds --------------------------- */
 
 /**
- * Named fuzzy-ladder thresholds, per HorizonCode's 10-strategy matcher
+ * Named fuzzy-ladder thresholds, per the internal 10-strategy matcher
  * (HorizonCode architecture spec) and recorded here as a documented,
  * future-stable PRIOR. HorizonCode's ladder is deliberately STRUCTURAL rather
  * than score-based — a rung matches when its normalised windows are equal and
@@ -842,7 +843,7 @@ const FAILED_SEARCH_EXACT_ONLY = `searched: exact only (fuzzy matching disabled 
  * `canShowContent` is the read-before-write gate (wasRead): the diff-shaped
  * closest block, the FEAT-002 multi-candidate previews, and the already-applied
  * branch all reveal file contents, so they are emitted ONLY when the session is
- * allowed to read the file (per HorizonCode's read-permission gate on
+ * allowed to read the file (per the internal read-permission gate on
  * missHint). When it has not read the file, those lines are omitted and only the
  * header + searched + reflection lines remain.
  */
@@ -1004,6 +1005,12 @@ async function executeAnchored(args: Record<string, unknown>, ctx: ToolContext):
           `(expected sha256 ${preimageSha256}; actual sha256 ${actualSha256}; changedBy unknown)`,
       );
     }
+    const entropy = diffEntropyGuard(before, after, { explicitRefactor: args.explicitRefactor === true });
+    if (!entropy.allowed) {
+      return fail(
+        `HZ_PRECONDITION_FAILED: edit refused by diffEntropyGuard (${Math.round(entropy.changedRatio * 100)}% of ${rel} changed, limit ${Math.round(entropy.threshold * 100)}%; pass explicitRefactor: true to override)`,
+      );
+    }
     checkpointNote = dirtyCheckpointPrefix(ctx, rel);
     // Ruling 1057/1062: pass preimage-time leaf + parent pins into writeAtomic.
     const outcome = await writeAtomic(real, after, ctx, real, wsBinding, expectedLeaf, expectedParent);
@@ -1124,6 +1131,12 @@ async function executeVerifiedSelection(args: Record<string, unknown>, ctx: Tool
       return fail(
         `HZ_PRECONDITION_FAILED: edit refused: preimage changed: ${rel} ` +
           `(expected sha256 ${preimageSha256}; actual sha256 ${actualSha256}; changedBy unknown)`,
+      );
+    }
+    const entropy = diffEntropyGuard(before, after, { explicitRefactor: args.explicitRefactor === true });
+    if (!entropy.allowed) {
+      return fail(
+        `HZ_PRECONDITION_FAILED: edit refused by diffEntropyGuard (${Math.round(entropy.changedRatio * 100)}% of ${rel} changed, limit ${Math.round(entropy.threshold * 100)}%; pass explicitRefactor: true to override)`,
       );
     }
     checkpointNote = dirtyCheckpointPrefix(ctx, rel);
@@ -1401,6 +1414,12 @@ export const editTool: Tool = {
           );
         }
 
+        const entropy = diffEntropyGuard(before, after, { explicitRefactor: args.explicitRefactor === true });
+        if (!entropy.allowed) {
+          return fail(
+            `HZ_PRECONDITION_FAILED: edit refused by diffEntropyGuard (${Math.round(entropy.changedRatio * 100)}% of ${rel} changed, limit ${Math.round(entropy.threshold * 100)}%; pass explicitRefactor: true to override)`,
+          );
+        }
         checkpointNote = dirtyCheckpointPrefix(ctx, rel);
 
         // The effect: an atomic replacement (temp file + fsync + rename, ./atomic-write.ts)

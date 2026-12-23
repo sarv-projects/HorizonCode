@@ -4,7 +4,7 @@
 
 **The coding agent that can't act without a signed receipt.**
 
-*Pre-release `v0.1.0` · Reasoning in TypeScript (`Bun 1.3+`), enforcement in a SHA-256-pinned Rust kernel (`hz-kernel`, 25 RPCs) · `Apache-2.0`*
+*Pre-release `v0.1.0` · Reasoning in TypeScript (`Bun 1.3+`), enforcement in a SHA-256-pinned Rust kernel (`hz-kernel`, 26 RPCs) · `Apache-2.0`*
 
 [**Website & Docs**](https://sarv-projects.github.io/HorizonCode/) · [**Why Not Alternatives?**](#why-horizoncode) · [**Quickstart**](#quickstart) · [**Workflows**](#everyday-workflows) · [**Security & Known Gaps**](#security-posture--transparency) · [**Roadmap**](#roadmap) · [**`llms.txt`**](https://sarv-projects.github.io/HorizonCode/llms.txt)
 
@@ -17,7 +17,7 @@
 Most coding agents keep policy checks inside the same JavaScript or Python process as the LLM loop. HorizonCode splits the architecture into two strict layers:
 
 - **Reasoning in TypeScript (`app/`)** — Zero runtime npm dependencies on Bun 1.3+. Fast streaming Studio TUI, 46 statically registered tools, PageRank `repo_map`, AST/LSP navigation, Code Mode VM scripting, orchestrator + scoped subagents, MCP, and ACP v2 editor integration.
-- **Enforcement in Rust (`kernel/`)** — A compiled, SHA-256-pinned security kernel (`hz-kernel`, 25 RPCs) that mediates file writes, command approvals, Ed25519 human-signed capability leases, canonical workspace confinement (including Windows DOS-device and alternate data stream guards), and tamper-evident hash-chained receipts.
+- **Enforcement in Rust (`kernel/`)** — A compiled, SHA-256-pinned security kernel (`hz-kernel`, 26 RPCs) that mediates file writes, command approvals, Ed25519 human-signed capability leases, canonical workspace confinement (including Windows DOS-device and alternate data stream guards), and tamper-evident hash-chained receipts.
 
 | Capability | Claude Code / Codex / OpenCode | HorizonCode (`hzcode` v0.1.0 pre-release) |
 | --- | --- | --- |
@@ -35,7 +35,7 @@ Most coding agents keep policy checks inside the same JavaScript or Python proce
 
 | Surface | Command | Best For |
 | --- | --- | --- |
-| **Studio TUI** *(default)* | `hzcode` | Full-canvas terminal workspace with live `/diff`, `/timeline` rewind, `/find`, SGR mouse scroll, `/model` switching, and 38+ built-in themes |
+| **Studio TUI** *(default)* | `hzcode` | Full-canvas terminal workspace with live `/diff`, `/timeline` rewind, `/find`, SGR mouse scroll, `/model` switching, and 34 built-in JSON theme presets |
 | **Scrollback TUI** | `hzcode --minimal` | Lightweight native terminal scrollback (`--scrollback` / `HZ_TUI_MODE=scrollback`) for direct copy-paste in your shell |
 | **Headless & CI** | `hzcode -p "..."` | Unix pipelines (`git diff \| hzcode -p ...`), scheduled checks, and `--output-format json\|stream-json` |
 | **Editor & RPC Protocols** | `hzcode acp` / `hzcode serve` | Zed, JetBrains, VS Code, Neovim (ACP v2) and custom NDJSON JSON-RPC clients |
@@ -67,8 +67,8 @@ Inside the interactive TUI, slash commands give you instant control:
 - **`/mode`** — Switch between all 6 permission modes: `default`, `plan`, `accept-edits`, `full-auto`, `read-only`, and `bypass-permissions`.
 - **`/import`** — Idempotently migrate project rules, MCP servers, and skills from existing Claude Code, Codex, or OpenCode setups.
 - **`/model` & `/connect`** — Fuzzy-filter models across Connected, Free, and All scopes; connect Anthropic, OpenAI, Gemini, NVIDIA NIM, GitHub Copilot (Device Flow), Bedrock, Vertex AI, OpenRouter, or local Ollama.
-- **`/diff`, `/timeline`, `/find`, `/undo`** — Inspect unified diffs, rewind or fork turns, search transcripts, or revert edits.
-- **`/theme`, `/vim`, `/config`** — Switch among 38+ built-in JSON themes (plus `.hz/themes/*.json`) or toggle modal Vim composer mode.
+- **`/diff`, `/timeline`, `/find`, `/rewind`** — Inspect unified diffs, rewind or fork turns, search transcripts, or revert edits.
+- **`/theme`, `/vim`, `/config`** — Switch among 34 built-in JSON theme presets (plus `.hz/themes/*.json`) or toggle modal Vim composer mode.
 
 ---
 
@@ -126,7 +126,7 @@ hzcode             # Launch the interactive Studio TUI
                         NDJSON Guard G1 Boundary
                                   ▼
                      hz-kernel (Rust EffectHost)
-             (25 RPCs, Ed25519 leases, path guards, SQLite)
+             (26 RPCs, Ed25519 leases, path guards, SQLite)
                                   │
                                   ▼
             Hash-Chained Receipts (.hz/state/kernel/)

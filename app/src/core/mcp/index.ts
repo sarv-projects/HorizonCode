@@ -509,7 +509,7 @@ export class McpManager {
       } catch {
         approved = false;
       }
-      if (!approved) return "DECLINED by the user";
+      if (!approved) return "approval unavailable or declined";
     }
     return undefined;
   }

@@ -505,6 +505,8 @@ export function maskSecrets(text: string): string {
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, "$1 ***")
     .replace(/\b(sk|pk|rk)-[A-Za-z0-9_-]{8,}/g, "$1-***")
     .replace(/\b(gh[pousr]_|xox[abprs]-|AKIA)[A-Za-z0-9_-]{8,}/g, "$1***")
+    // AWS secret access keys are 40 base64 characters and have no fixed prefix.
+    .replace(/\b[A-Za-z0-9/+=]{40}\b/g, "***")
     .replace(/\bnvapi-[A-Za-z0-9_-]{8,}/g, "nvapi-***")
     .replace(/\bAIza[A-Za-z0-9_-]{10,}/g, "AIza***")
     .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "***")

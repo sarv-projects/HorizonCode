@@ -52,9 +52,9 @@ function collectEmittedTypes(sources: string[]): Set<string> {
 }
 
 describe("shipped event catalogue", () => {
-  test("catalogue includes full RC-18 literal set + legacy aliases (50 shipped types)", () => {
-    expect(SHIPPED_EVENT_CATALOGUE).toHaveLength(50);
-    expect(new Set(SHIPPED_EVENT_CATALOGUE).size).toBe(50);
+  test("catalogue includes full RC-18 literal set + legacy aliases (51 shipped types)", () => {
+    expect(SHIPPED_EVENT_CATALOGUE).toHaveLength(51);
+    expect(new Set(SHIPPED_EVENT_CATALOGUE).size).toBe(51);
   });
 
   test("reserved message.delta is not in the shipped catalogue", () => {
@@ -98,7 +98,7 @@ describe("RC-18 shipped → hz.* mapping", () => {
   test("separates shipped event names, canonical mappings, equivalence, and literal hz.* emission", () => {
     const coverage = hzEventCoverageReport();
     expect(coverage.canonicalTotal).toBe(44);
-    expect(coverage.shippedTypes).toBe(50);
+    expect(coverage.shippedTypes).toBe(51);
     expect(coverage.mappedCanonicalNames).toHaveLength(44);
     expect(coverage.unmappedCanonicalNames).toHaveLength(0);
     expect(coverage.equivalentCanonicalNames).toHaveLength(36);
@@ -177,7 +177,7 @@ describe("I-4 local-only analytics catalogue", () => {
     }
     // The kernel catalogue stays exactly the 50 shipped emitters — the local
     // catalogue is a separate, richer, file-only set.
-    expect(SHIPPED_EVENT_CATALOGUE).toHaveLength(50);
+    expect(SHIPPED_EVENT_CATALOGUE).toHaveLength(51);
   });
 
   test("field allowlist is scalar-only and carries no secret-bearing field", () => {

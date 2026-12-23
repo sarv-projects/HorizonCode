@@ -742,7 +742,17 @@ async function runAcp(opts: CliOptions, workspace: string): Promise<number> {
       inFlightPrompts.add(task);
       return;
     }
-    const response = await agent.handleMessage(raw);
+    let response: unknown;
+    try {
+      response = await agent.handleMessage(raw);
+    } catch (err) {
+      const reqId = (raw as { id?: unknown }).id;
+      const id = typeof reqId === "string" || typeof reqId === "number" ? reqId : null;
+      process.stdout.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32603, message: errorMessage(err) } })}\n`,
+      );
+      return;
+    }
     if (response !== null) process.stdout.write(`${JSON.stringify(response)}\n`);
   };
   let buffer = "";
@@ -1226,7 +1236,7 @@ async function runReceiptCommand(args: string[]): Promise<number> {
 async function runSessionCommand(args: string[]): Promise<number> {
   if (args.length === 0) {
     process.stderr.write(
-      "usage: hzcode session list [--workspace <path>] | hzcode session fork <id> [--at n] | hzcode session export <id> [-o path] | hzcode session verify <id> [--workspace <path>]\n",
+      "usage: hzcode session list [--workspace <path>] | hzcode session fork <id> [--at n] | hzcode session export <id> [-o path] | hzcode session verify <id> [--workspace <path>] | hzcode session resolve <admissionId> requeue|drop|cancel [--workspace <path>]\n",
     );
     return 2;
   }
@@ -1329,6 +1339,41 @@ async function runSessionCommand(args: string[]): Promise<number> {
       return sessionVerifyExitCode(report);
     } catch (err) {
       process.stderr.write(`hzcode session verify: ${errorMessage(err)}\n`);
+      return 1;
+    }
+  }
+  if (verb === "resolve") {
+    const admissionId = rest[0];
+    const decision = rest[1];
+    if (admissionId === undefined || admissionId.startsWith("--") || decision === undefined) {
+      process.stderr.write("usage: hzcode session resolve <admissionId> requeue|drop|cancel [--workspace <path>]\n");
+      return 2;
+    }
+    if (decision !== "requeue" && decision !== "drop" && decision !== "cancel") {
+      process.stderr.write(`hzcode session resolve: unknown decision ${decision} (use requeue, drop, or cancel)\n`);
+      return 2;
+    }
+    try {
+      const { SessionStore } = await import("./core/session");
+      const { AdmissionQueue } = await import("./core/admission");
+      const store = new SessionStore(workspace);
+      try {
+        const row = new AdmissionQueue(store).resolve(admissionId, decision);
+        if (row === undefined) {
+          process.stderr.write(
+            `hzcode session resolve: admission ${admissionId} not found or not resolvable with ${decision}\n`,
+          );
+          return 1;
+        }
+        process.stdout.write(
+          `resolved admission ${row.id} (${row.sessionId}) → ${row.state}${row.evidence ? ` (evidence: ${row.evidence})` : ""}\n`,
+        );
+        return 0;
+      } finally {
+        store.close();
+      }
+    } catch (err) {
+      process.stderr.write(`hzcode session resolve: ${errorMessage(err)}\n`);
       return 1;
     }
   }
@@ -2442,7 +2487,26 @@ export async function main(): Promise<number> {
     return runServe(serveOpts, serveWorkspace);
   }
   if (rawArgs[0] === "acp") {
-    const acpOpts = parseArgs(rawArgs.slice(1));
+    const acpRaw = rawArgs.slice(1);
+    const wantsHttp = acpRaw.includes("--http");
+    let acpHost = "127.0.0.1";
+    let acpPort = 0;
+    const filteredAcpArgs: string[] = [];
+    for (let i = 0; i < acpRaw.length; i += 1) {
+      const tok = acpRaw[i]!;
+      if (tok === "--http") continue;
+      if (tok === "--host" && acpRaw[i + 1]) {
+        acpHost = acpRaw[++i]!;
+        continue;
+      }
+      if (tok === "--port" && acpRaw[i + 1]) {
+        const parsedPort = Number(acpRaw[++i]);
+        if (Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535) acpPort = parsedPort;
+        continue;
+      }
+      filteredAcpArgs.push(tok);
+    }
+    const acpOpts = parseArgs(filteredAcpArgs);
     if (acpOpts.errors.length > 0) {
       for (const message of acpOpts.errors) process.stderr.write(`hzcode: ${message}\n`);
       return 2;
@@ -2459,6 +2523,20 @@ export async function main(): Promise<number> {
     }
     if (acpOpts.provider !== undefined && !acpOpts.mock) {
       process.env.HZ_PROVIDER = acpOpts.provider;
+    }
+    if (wantsHttp) {
+      const { startAcpServer } = await import("./core/acp-server");
+      const srv = startAcpServer({ host: acpHost, port: acpPort, cwd: acpWorkspace });
+      process.stderr.write(`hzcode acp: HTTP/SSE ACP v2 server on ${srv.url} (workspace ${acpWorkspace})\n`);
+      await new Promise<void>((resolve) => {
+        const stop = () => {
+          srv.close();
+          resolve();
+        };
+        process.once("SIGINT", stop);
+        process.once("SIGTERM", stop);
+      });
+      return 0;
     }
     return runAcp(acpOpts, acpWorkspace);
   }
@@ -2682,10 +2760,13 @@ export async function main(): Promise<number> {
 
   // SIGTERM (and SIGINT outside interactive TUI) -> graceful shutdown with a
   // 10s teardown deadline, second-signal immediate exit, and 143/130 exit codes.
+  // Non-interactive surfaces (runPrint/runHeadless) own SIGINT/SIGTERM/SIGHUP
+  // so they can abort, settle the admission row and report the interruption.
   const signals = installSignalAndExitHandlers({
-    handleSigint: !interactive,
+    handleSigint: false,
+    handleSigterm: interactive,
     // The TUI owns SIGHUP too (restores the terminal, exits 129).
-    handleSighup: !interactive && Boolean(process.stdin.isTTY || process.stdout.isTTY),
+    handleSighup: interactive && Boolean(process.stdin.isTTY || process.stdout.isTTY),
     onShutdown: async () => {
       const done = trackTeardown("runtime.close");
       try {

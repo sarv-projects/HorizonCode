@@ -334,7 +334,7 @@ describe("ollama provider", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.url).toBe(`${OLLAMA_BASE}/api/chat`);
     expect(calls[0]!.headers["authorization"]).toBeUndefined(); // a local server needs no key
-    expect(calls[0]!.body).toEqual({ model: "hz-test-model", messages: [{ role: "user", content: "hello" }], stream: true });
+    expect(calls[0]!.body).toEqual({ model: "hz-test-model", messages: [{ role: "user", content: "hello" }], stream: true, options: { num_ctx: 32768 } });
   });
 
   test("assembles tool_call deltas, including string fragments, and sends tools", async () => {
@@ -382,7 +382,7 @@ describe("ollama provider", () => {
       ],
       stream: true,
       tools: [{ type: "function", function: { name: "read", description: "read a file", parameters: { type: "object" } } }],
-      options: { num_predict: 128 },
+      options: { num_predict: 128, num_ctx: 32768 },
     });
   });
 
@@ -512,7 +512,7 @@ describe("config and factory", () => {
   test("google, nvidia and ollama are provider names with their own defaults", () => {
     expect([...PROVIDER_NAMES]).toEqual(["anthropic", "openai", "google", "nvidia", "ollama", "azure", "bedrock", "mock"]);
     expect(DEFAULT_MODELS.google).toBe("gemini-2.5-flash");
-    expect(DEFAULT_MODELS.nvidia).toBe("minimaxai/minimax-m3.1-flash");
+    expect(DEFAULT_MODELS.nvidia).toBe("qwen/qwen4-35b-a3b");
     expect(DEFAULT_MODELS.ollama).toBe("llama3.1");
 
     const google = loadConfig({ HZ_PROVIDER: "google" }, missingConfig());
@@ -536,10 +536,10 @@ describe("config and factory", () => {
     // /v1, so openAiChatCompletionsUrl appends only /chat/completions.
     const nvidia = loadConfig({ HZ_PROVIDER: "NVIDIA", HZ_NO_COMMITTED_SNAPSHOT: "1" }, missingConfig());
     expect(nvidia.provider).toBe("nvidia");
-    expect(nvidia.model).toBe("minimaxai/minimax-m3.1-flash");
+    expect(nvidia.model).toBe("qwen/qwen4-35b-a3b");
     expect(nvidia.baseUrl).toBe("https://integrate.api.nvidia.com/v1");
     expect(missingKey(nvidia)).toBe("NVIDIA_API_KEY");
-    expect(describeConfig(nvidia)).toBe("nvidia \u00b7 minimaxai/minimax-m3.1-flash");
+    expect(describeConfig(nvidia)).toBe("nvidia \u00b7 qwen/qwen4-35b-a3b");
 
     const detectedNvidia = loadConfig({ NVIDIA_API_KEY: "nvapi-test" }, missingConfig());
     expect(detectedNvidia.provider).toBe("nvidia");

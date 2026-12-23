@@ -4,6 +4,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import * as net from "node:net";
@@ -266,7 +267,7 @@ async function writeWindowsControlPipeSecret(
 export function resolveKernelBinary(env: Record<string, string | undefined> = process.env): string | undefined {
   const override = kernelBinOverride(env);
   if (override !== "") return existsSync(override) ? override : undefined;
-  const repoRoot = path.resolve(import.meta.dir, "../../..");
+  const repoRoot = path.resolve(((import.meta as { dir?: string }).dir ?? path.dirname(fileURLToPath(import.meta.url))), "../../..");
   const suffix = process.platform === "win32" ? ".exe" : "";
   const candidates = [...kernelBinaryCandidates(repoRoot, process.platform)];
   if (!isBunRuntimeExecPath()) {
@@ -296,7 +297,7 @@ export function resolveSandboxExecBinary(
   const override = typeof env.HZ_SANDBOX_EXEC_BIN === "string" ? env.HZ_SANDBOX_EXEC_BIN.trim() : "";
   if (override !== "") return existsSync(override) ? override : undefined;
   const suffix = platform === "win32" ? ".exe" : "";
-  const repoRoot = path.resolve(import.meta.dir, "../../..");
+  const repoRoot = path.resolve(((import.meta as { dir?: string }).dir ?? path.dirname(fileURLToPath(import.meta.url))), "../../..");
   const candidates = [
     path.join(repoRoot, "kernel", "target", "release", `hz-sandbox-exec${suffix}`),
     path.join(repoRoot, "kernel", "target", "debug", `hz-sandbox-exec${suffix}`),

@@ -302,6 +302,100 @@ except PermissionError as e:
     );
 }
 
+/// TEST-002 seam: a real git-repository shape (`.git/config`, `.git/hooks`,
+/// `.mcp.json`, `.hz/state`) must not break the helper (SANDBOX-001) and must
+/// still allow new files/dirs/deletes while keeping the RO paths read-only
+/// (SANDBOX-002 mount-namespace bind mounts).
+#[test]
+#[cfg(target_os = "linux")]
+fn hz_sandbox_exec_git_repo_workspace_write_allows_new_files_and_protects_ro_paths() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let bin = env!("CARGO_BIN_EXE_hz-sandbox-exec");
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("hz-sbx-git-{stamp}"));
+    std::fs::create_dir_all(root.join(".git/hooks")).expect("mkdir hooks");
+    std::fs::create_dir_all(root.join(".hz/state")).expect("mkdir state");
+    let git_config = root.join(".git/config");
+    let mcp = root.join(".mcp.json");
+    let hook = root.join(".hz/hooks.json");
+    let doomed = root.join("remove-me.txt");
+    std::fs::write(&git_config, "[core]\n").expect("write config");
+    std::fs::write(&mcp, "{}\n").expect("write mcp");
+    std::fs::write(&hook, "{}\n").expect("write hook");
+    std::fs::write(&doomed, "bye\n").expect("write doomed");
+
+    let probe = r#"
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def attempt(name, fn):
+    try:
+        fn()
+        print(name, "ALLOWED")
+    except Exception:
+        print(name, "DENIED")
+attempt("NEW_ROOT", lambda: (root / "new.txt").write_text("new"))
+def new_dir():
+    (root / "newdir").mkdir()
+    (root / "newdir" / "f.txt").write_text("f")
+attempt("NEW_DIR", new_dir)
+attempt("DELETE_ROOT", lambda: os.unlink(root / "remove-me.txt"))
+attempt("GIT_CONFIG", lambda: (root / ".git/config").write_text("tamper"))
+attempt("MCP", lambda: (root / ".mcp.json").write_text("tamper"))
+def hook_write():
+    (root / ".hz" / "hooks.json").write_text("tamper")
+attempt("HOOK", hook_write)
+def state_write():
+    (root / ".hz" / "state" / "x").write_text("tamper")
+attempt("STATE", state_write)
+"#;
+    let out = Command::new(bin)
+        .env("HZ_SANDBOX_FS_ROOT", &root)
+        .env("HZ_SANDBOX_FS_MODE", "workspace-write")
+        .env("HZ_SANDBOX_CHILD_NET", "on")
+        .args(["--", python3_program(), "-c", probe, root.to_str().unwrap()])
+        .output()
+        .expect("spawn hz-sandbox-exec");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let after_config = std::fs::read_to_string(&git_config).unwrap_or_default();
+    let after_mcp = std::fs::read_to_string(&mcp).unwrap_or_default();
+    let after_hook = std::fs::read_to_string(&hook).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&root);
+
+    if stderr.to_lowercase().contains("no such file")
+        || stderr.to_lowercase().contains("not found")
+        || stderr.to_lowercase().contains("cannot find the file")
+    {
+        return;
+    }
+    if skip_if_host_refuses(&out, "hz_sandbox_exec_git_repo_workspace_write") {
+        return;
+    }
+    assert!(
+        out.status.success(),
+        "helper must start in a git repo with protected files, stdout={stdout} stderr={stderr} status={:?}",
+        out.status
+    );
+    for expected in [
+        "NEW_ROOT ALLOWED",
+        "NEW_DIR ALLOWED",
+        "DELETE_ROOT ALLOWED",
+        "GIT_CONFIG DENIED",
+        "MCP DENIED",
+        "HOOK DENIED",
+        "STATE DENIED",
+    ] {
+        assert!(stdout.contains(expected), "missing {expected:?} in stdout={stdout} stderr={stderr}");
+    }
+    assert_eq!(after_config, "[core]\n", "protected .git/config must not change");
+    assert_eq!(after_mcp, "{}\n", "protected .mcp.json must not change");
+    assert_eq!(after_hook, "{}\n", "protected hook file must not change");
+}
+
 /// Outbound TCP CONNECT denial (default netns or explicit `HZ_SANDBOX_CHILD_NET=off`).
 /// Does not prove routed proxy-only egress — honesty helper `netnsConnectDenialPosture` (TS).
 #[test]

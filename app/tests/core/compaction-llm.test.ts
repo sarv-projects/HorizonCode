@@ -32,8 +32,8 @@ function seqProvider(text: string, fail = false): Provider {
 }
 
 describe("llmCompactionEnabled (ruling 689)", () => {
-  test("default off without env or deps", () => {
-    expect(llmCompactionEnabled({}, { [LLM_COMPACTION_ENV]: undefined })).toBe(false);
+  test("default on without env or deps", () => {
+    expect(llmCompactionEnabled({}, { [LLM_COMPACTION_ENV]: undefined })).toBe(true);
     expect(llmCompactionEnabled({}, { [LLM_COMPACTION_ENV]: "0" })).toBe(false);
   });
 
