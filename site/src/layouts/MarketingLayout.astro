@@ -33,24 +33,28 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
     />
     <style is:global>
       :root {
-        --bg: #faf9f6;
-        --bg-white: #ffffff;
-        --bg-tint: #f2f0eb;
-        --bg-wash: linear-gradient(135deg, #f3efe7 0%, #eaedf4 55%, #eef2f0 100%);
-        --border: rgba(20, 20, 19, 0.10);
-        --border-strong: rgba(20, 20, 19, 0.20);
-        --ink: #141413;
-        --ink-2: #4a4945;
-        --ink-3: #76746e;
-        --accent: #b45309;
-        --accent-bright: #d97706;
-        --accent-soft: rgba(217, 119, 6, 0.10);
-        --ok: #15803d;
-        --ok-soft: rgba(21, 128, 61, 0.10);
+        --bg: #090a0f;
+        --bg-white: #0f1119;
+        --bg-tint: #151824;
+        --bg-wash: linear-gradient(135deg, rgba(16, 185, 129, 0.08) 0%, rgba(15, 17, 25, 0.96) 55%, rgba(6, 182, 212, 0.08) 100%);
+        --border: rgba(255, 255, 255, 0.10);
+        --border-strong: rgba(255, 255, 255, 0.20);
+        --ink: #f4f5f7;
+        --ink-2: #a5acc0;
+        --ink-3: #6b7285;
+        --accent: #34d399;
+        --accent-bright: #10b981;
+        --accent-soft: rgba(16, 185, 129, 0.12);
+        --cyan: #22d3ee;
+        --danger: #f87171;
+        --danger-soft: rgba(248, 113, 113, 0.12);
+        --ok: #34d399;
+        --ok-soft: rgba(52, 211, 153, 0.12);
+        --amber: #fbbf24;
         --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
         --serif: 'Instrument Serif', Georgia, serif;
         --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
-        --radius: 10px;
+        --radius: 12px;
       }
 
       * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -63,7 +67,10 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
       body {
         min-height: 100vh;
         overflow-x: hidden;
-        background: var(--bg);
+        background:
+          radial-gradient(circle at 50% -10%, rgba(16, 185, 129, 0.12), transparent 48%),
+          radial-gradient(circle at 85% 20%, rgba(34, 211, 238, 0.07), transparent 42%),
+          var(--bg);
         color: var(--ink);
         line-height: 1.6;
         -webkit-font-smoothing: antialiased;
@@ -75,11 +82,12 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
       img { max-width: 100%; height: auto; display: block; }
       .container { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
 
-      /* Crisp light sticky navbar */
+      /* Translucent obsidian sticky navbar */
       .site-nav {
         position: sticky; top: 0; z-index: 60;
-        background: rgba(250, 249, 246, 0.90);
-        backdrop-filter: blur(12px);
+        background: rgba(9, 10, 15, 0.78);
+        backdrop-filter: blur(14px);
+        -webkit-backdrop-filter: blur(14px);
         border-bottom: 1px solid var(--border);
       }
       .site-nav-inner {
@@ -92,10 +100,12 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
         color: var(--ink); white-space: nowrap;
       }
       .site-brand-mark {
-        width: 22px; height: 22px; border-radius: 6px;
-        background: var(--ink); color: #faf9f6;
+        width: 24px; height: 24px; border-radius: 7px;
+        background: linear-gradient(135deg, #10b981 0%, #06b6d4 100%);
+        color: #06120e;
         display: inline-flex; align-items: center; justify-content: center;
         font-family: var(--mono); font-size: 0.72rem; font-weight: 700;
+        box-shadow: 0 0 18px rgba(16, 185, 129, 0.35);
       }
       .site-nav-links {
         display: flex; align-items: center; gap: 26px;
@@ -139,13 +149,19 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
         transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
         cursor: pointer; border: 1px solid transparent; white-space: nowrap;
       }
-      .btn-primary { background: var(--ink); color: #ffffff; }
-      .btn-primary:hover { background: #2d2d2a; }
+      .btn-primary {
+        background: #f4f5f7; color: #090a0f;
+        box-shadow: 0 0 24px rgba(52, 211, 153, 0.14);
+      }
+      .btn-primary:hover { background: #ffffff; transform: translateY(-1px); }
       .btn-secondary {
-        background: var(--bg-white); color: var(--ink);
+        background: rgba(255, 255, 255, 0.04); color: var(--ink);
         border-color: var(--border-strong);
       }
-      .btn-secondary:hover { background: var(--bg-tint); border-color: var(--ink); }
+      .btn-secondary:hover {
+        background: rgba(255, 255, 255, 0.09);
+        border-color: rgba(255, 255, 255, 0.32);
+      }
       .btn-sm { padding: 7px 14px; font-size: 0.82rem; }
 
       /* Clean editorial subpage header */
@@ -207,8 +223,8 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
         transition: border-color 0.15s ease, box-shadow 0.15s ease;
       }
       .surface-card:hover {
-        border-color: var(--border-strong);
-        box-shadow: 0 8px 24px rgba(20, 20, 19, 0.05);
+        border-color: rgba(52, 211, 153, 0.28);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(52, 211, 153, 0.08);
       }
       .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
       .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
@@ -221,8 +237,8 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
         background: var(--bg-tint); color: var(--ink-2);
         border: 1px solid var(--border); white-space: nowrap;
       }
-      .badge-ok { background: var(--ok-soft); color: var(--ok); border-color: rgba(21,128,61,0.22); }
-      .badge-amber { background: var(--accent-soft); color: var(--accent); border-color: rgba(217,119,6,0.24); }
+      .badge-ok { background: var(--ok-soft); color: var(--ok); border-color: rgba(52, 211, 153, 0.28); }
+      .badge-amber { background: rgba(251, 191, 36, 0.12); color: var(--amber); border-color: rgba(251, 191, 36, 0.28); }
       .mono { font-family: var(--mono); }
 
       code.inline {
@@ -249,12 +265,12 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site ?? "https://sarv-pro
         color: var(--ink-2); vertical-align: top;
       }
       .clean-table tr:last-child td { border-bottom: none; }
-      .clean-table tbody tr:hover { background: #faf9f6; }
+      .clean-table tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
 
-      /* Clean light footer */
+      /* Obsidian footer */
       .site-footer {
         border-top: 1px solid var(--border);
-        background: var(--bg-white);
+        background: #07080d;
         padding: 56px 0 34px;
       }
       .footer-grid {

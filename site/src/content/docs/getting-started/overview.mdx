@@ -5,7 +5,7 @@ description: What HorizonCode (hzcode) is, how to install it across macOS, Linux
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-**HorizonCode (`hzcode` — pre-release `v0.1.0`)** is a local coding agent that separates **reasoning in TypeScript (Bun 1.3+)** from **enforcement in a SHA-256-pinned Rust kernel (`hz-kernel`, 25 RPCs)**—so every file write, command approval, and scoped subagent action produces a tamper-evident, hash-chained receipt.
+**HorizonCode (`hzcode` — pre-release `v0.1.0`)** is a local coding agent that separates **reasoning in TypeScript (Bun 1.3+)** from **enforcement in a SHA-256-pinned Rust kernel (`hz-kernel`, 26 RPCs)**—so every file write, command approval, and scoped subagent action produces a tamper-evident, hash-chained receipt.
 
 > **Transparency note:** Shell network egress is currently `egress:advisory` (observed and surfaced in `hzcode doctor`, not yet kernel-enforced via Linux `netns`). If `hz-kernel` is missing or untrusted, HorizonCode fails closed to `read-only` unless `--allow-untrusted` is explicitly passed.
 

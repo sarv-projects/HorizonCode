@@ -6,7 +6,7 @@ const base = rawBase.endsWith("/") ? rawBase.slice(0, -1) : rawBase;
 
 const releases = [
   {
-    version: "v0.9.0",
+    version: "v0.1.0",
     date: "December 2026",
     tag: "Latest",
     title: "Native AST engine, cross-platform process isolation, and security hardening",
@@ -20,9 +20,9 @@ const releases = [
     ],
   },
   {
-    version: "v0.8.0",
+    version: "v0.1.0 · Milestone 2",
     date: "November 2026",
-    tag: "Release",
+    tag: "Pre-release",
     title: "Default Studio TUI, ACP v2 editor protocol, and offline replays",
     items: [
       "Made the full-canvas Studio TUI the default on TTYs (use --minimal / --scrollback for lightweight native scrollback).",
@@ -32,12 +32,12 @@ const releases = [
     ],
   },
   {
-    version: "v0.7.0",
+    version: "v0.1.0 · Milestone 1",
     date: "October 2026",
-    tag: "Release",
+    tag: "Pre-release",
     title: "Compiled Rust security kernel, Ed25519 leases, and hash-chained receipts",
     items: [
-      "Separated the agent runtime from the SHA-256-pinned hz-kernel Rust binary.",
+      "Separated the agent runtime from the SHA-256-pinned hz-kernel Rust binary (26 RPCs).",
       "Added Ed25519-signed human approval leases and offline receipt verification (hzcode session verify).",
       "Added Landlock/seccomp (Linux) and Seatbelt (macOS) command sandboxing via hz-sandbox-exec.",
       "Launched headless CI mode (hzcode -p) with structured JSON and NDJSON streaming output.",
